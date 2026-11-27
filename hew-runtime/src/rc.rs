@@ -32,6 +32,9 @@ struct HewRcInner {
     /// (or within a detached `RcSurvivors` wave). Zero heap `Vec` allocations.
     prev: Cell<*mut HewRcInner>,
     next: Cell<*mut HewRcInner>,
+    /// The owning list's generation when this header joined it; zero once it
+    /// has left. A detached wave keeps its old generation.
+    list_generation: Cell<u64>,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
     managed_published: bool,
     membership_live: bool,
@@ -49,11 +52,13 @@ struct HewRcInner {
 /// Intrusive doubly-linked list of live `HewRcInner` headers owned by an actor.
 ///
 /// Preserves FIFO insertion order without allocating or resizing a `Vec`.
+/// Each detach starts a new generation, so removal can prove a header is a
+/// member of this list rather than of a wave detached from it.
 #[derive(Debug)]
 struct IntrusiveRcList {
     head: *mut HewRcInner,
     tail: *mut HewRcInner,
-    len: usize,
+    generation: u64,
 }
 
 impl Default for IntrusiveRcList {
@@ -68,19 +73,25 @@ impl IntrusiveRcList {
         Self {
             head: ptr::null_mut(),
             tail: ptr::null_mut(),
-            len: 0,
+            generation: 1,
         }
     }
 
     #[cfg(test)]
-    #[inline]
-    const fn len(&self) -> usize {
-        self.len
+    fn len(&self) -> usize {
+        let mut len = 0;
+        let mut current = self.head;
+        while !current.is_null() {
+            len += 1;
+            // SAFETY: every member is live while linked under the lock.
+            current = unsafe { (*current).next.get() };
+        }
+        len
     }
 
     #[inline]
     const fn is_empty(&self) -> bool {
-        self.len == 0
+        self.head.is_null()
     }
 
     /// Append `header` at the tail in O(1) with zero heap allocations.
@@ -93,6 +104,7 @@ impl IntrusiveRcList {
         // SAFETY: caller holds exclusive membership lock and `header` is live.
         unsafe {
             debug_assert!((*header).prev.get().is_null() && (*header).next.get().is_null());
+            (*header).list_generation.set(self.generation);
             (*header).prev.set(self.tail);
             (*header).next.set(ptr::null_mut());
             if self.tail.is_null() {
@@ -102,7 +114,6 @@ impl IntrusiveRcList {
             }
         }
         self.tail = header;
-        self.len += 1;
     }
 
     /// Unlink `header` in O(1) with zero heap allocations.
@@ -112,9 +123,14 @@ impl IntrusiveRcList {
     /// the owning `FastAllocationsLock`.
     #[inline]
     unsafe fn remove(&mut self, header: *mut HewRcInner) {
-        debug_assert!(self.len > 0);
         // SAFETY: `header` and its neighbors are live members protected by the lock.
         unsafe {
+            assert_eq!(
+                (*header).list_generation.get(),
+                self.generation,
+                "Rc header is not a member of this allocation list"
+            );
+            (*header).list_generation.set(0);
             let prev = (*header).prev.replace(ptr::null_mut());
             let next = (*header).next.replace(ptr::null_mut());
             if prev.is_null() {
@@ -130,17 +146,15 @@ impl IntrusiveRcList {
                 (*next).prev.set(prev);
             }
         }
-        self.len -= 1;
     }
 
-    /// Detach the entire chain in O(1), returning `(head, len)` and leaving
-    /// `self` empty.
+    /// Detach the entire chain in O(1), returning its head and leaving `self`
+    /// empty in a new generation.
     #[inline]
-    fn take_all(&mut self) -> (*mut HewRcInner, usize) {
-        let head = std::mem::replace(&mut self.head, ptr::null_mut());
+    fn take_all(&mut self) -> *mut HewRcInner {
         self.tail = ptr::null_mut();
-        let len = std::mem::replace(&mut self.len, 0);
-        (head, len)
+        self.generation += 1;
+        std::mem::replace(&mut self.head, ptr::null_mut())
     }
 }
 
@@ -441,12 +455,11 @@ impl RcSurvivors {
         let mut allocations = self.owner.inner.lock_or_recover();
         if allocations.transfer_pins == 0 {
             self.waiting = None;
-            let (head, wave_len) = allocations.blocks.take_all();
+            let head = allocations.blocks.take_all();
             if head.is_null() {
                 allocations.closed = true;
                 self.waves_complete = true;
             }
-            self.count += wave_len as u64;
             self.mark_cursor = head;
             self.release_cursor = head;
             self.free_cursor = head;
@@ -494,6 +507,7 @@ impl RcSurvivors {
                     .into_owned()
             };
             *self.by_type.entry(type_name).or_default() += 1;
+            self.count += 1;
             inner.dying = true;
             inner.strong.set(0);
             inner.weak.set(
@@ -964,6 +978,7 @@ pub unsafe extern "C" fn hew_rc_new(
             owner: None,
             prev: Cell::new(ptr::null_mut()),
             next: Cell::new(ptr::null_mut()),
+            list_generation: Cell::new(0),
             value_owner: crate::owned_value_budget::materialize::invocation_owner(invocation),
             managed_published: false,
             membership_live: false,
@@ -2053,6 +2068,48 @@ mod tests {
         assert_eq!(normalise_align(8), 8);
         assert_eq!(normalise_align(3), 4);
         assert_eq!(normalise_align(48), 64);
+    }
+
+    /// A header detached with its wave is no longer a member of the live list,
+    /// even from the middle of the chain where its neighbours still agree.
+    #[test]
+    fn rc_list_removal_refuses_a_header_detached_with_its_wave() {
+        let registry = Arc::new(RcAllocations::default());
+        let v = 10_i32;
+        // SAFETY: each test allocation is registered once and dropped once,
+        // after the detached wave is linked back into the list.
+        unsafe {
+            let values: Vec<_> = (0..3)
+                .map(|_| {
+                    let value = new_for_test(
+                        (&raw const v).cast(),
+                        size_of::<i32>(),
+                        align_of::<i32>(),
+                        None,
+                    );
+                    registry.register(header_from_data(value));
+                    value
+                })
+                .collect();
+            let middle = header_from_data(values[1]);
+            {
+                let mut allocations = registry.inner.lock_or_recover();
+                let head = allocations.blocks.take_all();
+                assert_eq!(head, header_from_data(values[0]));
+                let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    allocations.blocks.remove(middle);
+                }));
+                assert!(refused.is_err(), "a detached header is not removable");
+                assert_eq!((*head).next.get(), middle, "the refused wave stays intact");
+                allocations.blocks.generation -= 1;
+                allocations.blocks.head = head;
+                allocations.blocks.tail = header_from_data(values[2]);
+            }
+            for value in values {
+                hew_rc_drop(value);
+            }
+            assert!(registry.is_empty());
+        }
     }
 
     #[test]

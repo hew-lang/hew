@@ -1769,9 +1769,12 @@ impl Checker {
             let result = Ty::named_head(head, type_args);
             self.check_record_init_field_visibility(fields, site.field_labels, &result);
             result
-        } else if let Some((owner, variant_fields, enum_type_params)) =
-            self.lookup_struct_variant_init(name)
-        {
+        } else if let Some((owner, variant_fields, enum_type_params)) = match resolution {
+            Some(scope::Resolution::Variant(owner, _)) => {
+                self.resolved_struct_variant_init(owner, site.path)
+            }
+            _ => self.lookup_struct_variant_init(name),
+        } {
             if let Some(base) = base {
                 self.report_error_with_suggestions(TypeErrorKind::InvalidOperation, &base.1,
                     "enum variant constructors do not support record update syntax".to_string(),

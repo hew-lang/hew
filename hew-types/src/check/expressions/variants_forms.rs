@@ -884,6 +884,30 @@ else needs `impl Display for {rendered}`)"
         }
     }
 
+    /// The struct variant a resolved constructor path names, read from the
+    /// owner the resolver selected. Two declarations that share a leaf
+    /// spelling, such as a root `Gate.Opened` and a module's `Gate.Opened`,
+    /// never compete here.
+    #[expect(
+        clippy::type_complexity,
+        reason = "exact variant-owner lookup carries the owner, fields, and type parameters together"
+    )]
+    pub(super) fn resolved_struct_variant_init(
+        &self,
+        owner: crate::TypeHead,
+        path: &hew_parser::ast::Path,
+    ) -> Option<(crate::NominalId, Vec<(String, Ty)>, Vec<crate::ParamHead>)> {
+        let owner = owner.declaration(&self.defs)?;
+        let variant = path.last()?;
+        let type_def = self.type_defs.get(&owner)?;
+        match type_def.variants.get(variant.name.as_str())? {
+            VariantDef::Struct(fields) => {
+                Some((owner, fields.clone(), type_def.type_params.clone()))
+            }
+            _ => None,
+        }
+    }
+
     #[expect(
         clippy::type_complexity,
         reason = "exact variant-owner lookup carries the owner, fields, and type parameters together"

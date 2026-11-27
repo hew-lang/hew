@@ -1,0 +1,10 @@
+[[case]]
+id = "machine-same-leaf-modules"
+intent = "Root and module machines that share the name Gate and the state Opened each build their own state through elided, machine-qualified and contextual transition targets, a compound target and an importer's explicit construction."
+source = "cases/machine-same-leaf-modules.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "root opened 1\nplain opened 2\nspelled opened 3\ncontextual opened 4\nWide\ncross opened 6\n"
+exit = 0

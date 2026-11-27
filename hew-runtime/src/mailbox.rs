@@ -89,8 +89,8 @@ pub(crate) fn ask_node_for_reply_channel_for_test(reply_channel: *mut c_void) ->
 ///
 /// The queue is deliberately inconsistent at this seam: a consumer observes
 /// the new head but cannot yet reach the node from its tail. Targeting the hook
-/// by reply-channel identity prevents unrelated concurrent mailbox tests from
-/// participating.
+/// by reply-channel or queue identity prevents unrelated concurrent mailbox
+/// tests from participating.
 #[cfg(test)]
 type MpscPostSwapPreLinkHook = (
     usize,
@@ -244,8 +244,10 @@ pub(crate) struct SysCountPublicationHookGuard;
 
 #[cfg(test)]
 impl SysCountPublicationHookGuard {
+    /// Pause system sends to `mailbox` only, so a concurrent test's system
+    /// message cannot take the barriers.
     pub(crate) fn install(
-        sys_msg: HewSysMsg,
+        mailbox: &HewMailbox,
     ) -> (
         Self,
         std::sync::Arc<std::sync::Barrier>,
@@ -256,7 +258,7 @@ impl SysCountPublicationHookGuard {
         SYS_COUNT_PUBLICATION_HOOK.access(|hook| {
             assert!(hook.is_none(), "system-count hook already installed");
             *hook = Some((
-                usize::try_from(sys_msg.as_i32()).expect("system kind is non-negative"),
+                ptr::from_ref(mailbox).addr(),
                 entered.clone(),
                 release.clone(),
             ));
@@ -273,13 +275,10 @@ impl Drop for SysCountPublicationHookGuard {
 }
 
 #[cfg(test)]
-fn run_sys_count_publication_hook(node: *mut HewMsgNode) {
-    // SAFETY: producer exclusively owns the initialized node at either seam.
-    let msg_type = unsafe { (*node).msg_type };
+fn run_sys_count_publication_hook(mailbox: &HewMailbox) {
     let rendezvous = SYS_COUNT_PUBLICATION_HOOK.access(|hook| {
         hook.as_ref().and_then(|(target, entered, release)| {
-            (i32::try_from(*target).ok() == Some(msg_type))
-                .then(|| (entered.clone(), release.clone()))
+            (*target == ptr::from_ref(mailbox).addr()).then(|| (entered.clone(), release.clone()))
         })
     });
     if let Some((entered, release)) = rendezvous {
@@ -383,8 +382,9 @@ impl MpscPostSwapPreLinkHookGuard {
         (Self { system: false }, entered, release)
     }
 
+    /// Pause pushes onto `mailbox`'s system queue only.
     pub(crate) fn install_system(
-        sys_msg: HewSysMsg,
+        mailbox: &HewMailbox,
     ) -> (
         Self,
         std::sync::Arc<std::sync::Barrier>,
@@ -398,7 +398,7 @@ impl MpscPostSwapPreLinkHookGuard {
                 "system MPSC delayed-link hook already installed"
             );
             *hook = Some((
-                usize::try_from(sys_msg.as_i32()).expect("system kind is non-negative"),
+                ptr::from_ref(&mailbox.sys_queue).addr(),
                 entered.clone(),
                 release.clone(),
             ));
@@ -419,7 +419,7 @@ impl Drop for MpscPostSwapPreLinkHookGuard {
 }
 
 #[cfg(test)]
-fn run_mpsc_post_swap_pre_link_hook(node: *mut HewMsgNode) {
+fn run_mpsc_post_swap_pre_link_hook(queue: &MpscQueue, node: *mut HewMsgNode) {
     // SAFETY: enqueue owns `node` exclusively until it publishes the
     // predecessor link, and the hook only reads the initialized channel field.
     let reply_channel = unsafe { (*node).reply_channel };
@@ -432,11 +432,11 @@ fn run_mpsc_post_swap_pre_link_hook(node: *mut HewMsgNode) {
         entered.wait();
         release.wait();
     }
-    // SAFETY: as above; msg_type is initialized before queue publication.
-    let msg_type = unsafe { (*node).msg_type };
+    // A consumer re-pushing the queue's stub is not the producer under test.
+    let producer_node = node != queue.stub_ptr();
     let sys_rendezvous = MPSC_SYS_POST_SWAP_PRE_LINK_HOOK.access(|hook| {
         hook.as_ref().and_then(|(target, entered, release)| {
-            (i32::try_from(*target).ok() == Some(msg_type))
+            (producer_node && *target == ptr::from_ref(queue).addr())
                 .then(|| (entered.clone(), release.clone()))
         })
     });
@@ -1311,7 +1311,7 @@ impl MpscQueue {
 
         let prev = self.head.swap(node, Ordering::AcqRel);
         #[cfg(test)]
-        run_mpsc_post_swap_pre_link_hook(node);
+        run_mpsc_post_swap_pre_link_hook(self, node);
         // SAFETY: `prev` is either the stable stub or a previously-enqueued
         // live node. Linking with Release publishes `node` to the consumer.
         unsafe {
@@ -3335,7 +3335,7 @@ unsafe fn enqueue_sys_node_inner(
     let sys_queue_len = if publish_count_first {
         let len = mb.sys_count.fetch_add(1, Ordering::AcqRel) + 1;
         #[cfg(test)]
-        run_sys_count_publication_hook(node);
+        run_sys_count_publication_hook(mb);
         len
     } else {
         0
@@ -3346,7 +3346,7 @@ unsafe fn enqueue_sys_node_inner(
     let sys_queue_len = if publish_count_first {
         sys_queue_len
     } else {
-        run_sys_count_publication_hook(node);
+        run_sys_count_publication_hook(mb);
         mb.sys_count.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
     };
     #[cfg(not(test))]
@@ -5164,7 +5164,7 @@ mod tests {
             };
             assert!(!node.is_null());
 
-            let (hook, entered, release) = SysCountPublicationHookGuard::install(HewSysMsg::Exit);
+            let (hook, entered, release) = SysCountPublicationHookGuard::install(unsafe { &*mb });
             // SAFETY: mailbox and node outlive the joined producer.
             let mb_send = unsafe { crate::send_ptr::SendPtr::new(mb) };
             // SAFETY: node remains live until consumed or freed by this test.
@@ -6855,7 +6855,7 @@ mod tests {
                 HewError::Ok as i32
             );
             let (sys_hook, sys_entered, sys_release) =
-                MpscPostSwapPreLinkHookGuard::install_system(HewSysMsg::DelayedRestart);
+                MpscPostSwapPreLinkHookGuard::install_system(&*mb);
             let mb_send_sys = crate::send_ptr::SendPtr::new(mb);
             let sys_producer = std::thread::spawn(move || {
                 let mb_send_sys = mb_send_sys;

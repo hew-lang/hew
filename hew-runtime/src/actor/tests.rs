@@ -1950,7 +1950,7 @@ fn delayed_system_link_uses_common_terminal_handoff() {
         assert!(unsafe { live_actors::track_test_actor(actor) });
 
         let (hook, entered, release) =
-            mailbox::SysCountPublicationHookGuard::install(mailbox::HewSysMsg::Down);
+            mailbox::SysCountPublicationHookGuard::install(unsafe { &*mb });
         let actor_addr = actor.addr();
         let sender = std::thread::spawn(move || {
             let actor = ptr::with_exposed_provenance_mut::<HewActor>(actor_addr);

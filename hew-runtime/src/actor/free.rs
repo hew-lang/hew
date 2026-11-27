@@ -675,8 +675,8 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
         // state that holds AT destruction rather than around it.
         #[cfg(all(test, not(target_arch = "wasm32")))]
         run_pre_queue_destroy_hook(actor);
-        // Null the mailbox slot before freeing — same defense-in-depth
-        // discipline as the arena slot above (`raii-null-after-move`).
+        // Null the mailbox slot before freeing as defense in depth
+        // (`raii-null-after-move`).
         // SAFETY: caller guarantees exclusive access to `actor` during free.
         unsafe { (*actor).mailbox = std::ptr::null_mut() };
         // SAFETY: Mailbox was allocated by hew_mailbox_new.
@@ -923,7 +923,7 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
             // A terminal state alone is NOT enough: an external `hew_actor_trap`
             // CAS-es a still-dispatching actor straight to `Crashed`/`Stopped`
             // out from under its owning worker, which is still reading the actor
-            // box, arena, and mailbox in its post-dispatch settle. Freeing then
+            // box and mailbox in its post-dispatch settle. Freeing then
             // is a use-after-free. `dispatch_active` (cleared by the scheduler's
             // `ActivationOwnership` guard when the activation leaves) gates the
             // quiescence decision so we wait the worker out. The `Acquire` load

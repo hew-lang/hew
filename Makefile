@@ -1757,10 +1757,9 @@ endif
 # MIRIFLAGS:
 #   -Zmiri-disable-isolation       — timer/clock/random reads need host time/entropy.
 #
-# The filters select module test names. Arena uses the `cfg(miri)` std::alloc
-# implementation instead of mmap/VirtualAlloc.
+# The filters select module test names.
 MIRI_TOOLCHAIN ?= nightly
-MIRI_ALLOWLIST := send_ptr:: rc:: arc:: arena:: bytes:: vecdeque:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics::
+MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics::
 miri:
 	CARGO_TARGET_DIR=$(RUNTIME_MIRI_TARGET_DIR) \
 	MIRIFLAGS="-Zmiri-disable-isolation" \

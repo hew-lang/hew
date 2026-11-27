@@ -177,7 +177,6 @@ value only increments when `HEW_OBSERVE` enables the hot tier.
 | `io.handles_live` | gauge | no | Open socket and listener handles. |
 | `pool.threads` | gauge | no | Threads in the blocking-work pool. |
 | `pool.saturations_total` | counter | no | Jobs that queued because every pool thread was busy at the cap. |
-| `arena.resets_total` | counter | no | Arena reset count. |
 | `mailbox.depth` | gauge | no | Sum of live actors' queued user messages and bounded fast-path producer reservations. |
 | `mailbox.depth_max` | gauge | no | Largest current actor mailbox depth. |
 | `mailbox.depth_p99` | gauge | no | Nearest-rank 99th percentile of current actor mailbox depths. |

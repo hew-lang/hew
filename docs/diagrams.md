@@ -205,12 +205,11 @@ block-beta
     end
 
     block:L0["<b>L0: Primitives & Collections</b>"]
-        columns 5
+        columns 4
         print["print.rs"]
         string["string.rs"]
         vec["vec.rs"]
         hashmap["hashmap.rs"]
-        arena["arena.rs<br/>Scratch storage"]
     end
 
     L5 --> L4

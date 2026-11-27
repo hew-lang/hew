@@ -222,7 +222,7 @@ pub const HEW_CTX_FLAG_REPLY_CHANNEL_CONSUMED: u32 = 1 << 0;
 /// a runtime-owned `catch_unwind` boundary.
 ///
 /// An actor pointer alone is not this proof: synchronous lifecycle hooks install
-/// an actor context so `hew_actor_self()` and arena routing work, but they run on
+/// an actor context so `hew_actor_self()` works, but they run on
 /// the spawning stack and have no scheduler recovery frame beneath them. Starting
 /// a Rust unwind there crosses the generated entry frame and aborts the process
 /// before Hew can preserve its documented exit status. Scheduler dispatch,

@@ -139,7 +139,7 @@ pub const SPAN_MONITOR_CREATED: i32 = 30;
 /// `DOWN` notification delivered to a monitoring actor (`actor_id` = watcher,
 /// `msg_type` = `HewDownMessage::reason_kind`).
 pub const SPAN_MONITOR_DOWN: i32 = 31;
-/// Actor exceeded its configured arena or managed heap limit
+/// Actor exceeded its configured `#[max_heap]` owned-value budget
 /// (`msg_type` = `HEW_TRAP_HEAP_EXCEEDED`).
 pub const SPAN_MAX_HEAP_EXCEEDED: i32 = 32;
 /// Cluster membership confirmed a peer node unreachable (`MEMBER_DEAD`)

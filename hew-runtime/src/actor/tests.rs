@@ -558,7 +558,7 @@ fn route_exhaustion_rolls_back_spawn_ownership_and_publication() {
         .fail_next_registration_for_test();
     let mut state = 37_u64;
     // SAFETY: state is readable for its exact size; injected exhaustion is
-    // expected to release both copies, the mailbox, arena, and actor box.
+    // expected to release both copies, the mailbox, and actor box.
     let actor = unsafe {
         hew_actor_spawn(
             (&raw mut state).cast(),
@@ -4811,8 +4811,8 @@ fn native_self_stop_then_crash_publishes_crashed_and_notifies_supervisor() {
     unsafe { hew_actor_send(actor, 1, ptr::null_mut(), 0) };
 
     // (a) State reaches `Crashed` and the crash path has published its
-    // error code.  Bounded by 2s — the worker runs arena_reset + msg-node
-    // free + handle_crash_recovery synchronously and the test fails fast
+    // error code.  Bounded by 2s — the worker runs msg-node free +
+    // handle_crash_recovery synchronously and the test fails fast
     // rather than hanging.
     //
     // `hew_actor_trap` publishes the crash code before the terminal CAS,

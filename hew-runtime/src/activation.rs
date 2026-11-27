@@ -317,8 +317,8 @@ unsafe fn unobserved_stop(a: &HewActor) -> bool {
 /// the tag so a later park is still possible, RESOLVES the `ask` reply channel
 /// the cancelled handler still owed its caller (publishing the orphaned failure
 /// so the asking thread is not left blocked in `hew_reply_wait`), drops the
-/// suspend-edge cancel token, resets the per-activation arena, and hands
-/// off to [`settle_after_activation`], which runs the monitors + terminate
+/// suspend-edge cancel token, and hands off to
+/// [`settle_after_activation`], which runs the monitors + terminate
 /// callback for `Stopping`.
 ///
 /// # Safety
@@ -1847,7 +1847,7 @@ unsafe fn finish_failed_resume(
 
     // Transition `Running → Crashing` (accepting `Stopping` too, as a pending
     // self-stop is dominated by the crash) BEFORE any publication so a waiter in
-    // `hew_actor_free` cannot observe the actor terminal and free the arena out
+    // `hew_actor_free` cannot observe the actor terminal and free the actor out
     // from under this worker. Fails only if already terminal / a state this
     // worker did not set.
     let took_crashing = loop {
@@ -1901,8 +1901,8 @@ unsafe fn finish_failed_resume(
     // Publish terminal `Crashed` and run supervisor / link / monitor
     // notifications.
     if took_crashing {
-        // SAFETY: per-activation cleanup (frame reclaim, arena reset, late
-        // crash-reply) has already run and this frame owns the actor.
+        // SAFETY: per-activation cleanup (frame reclaim, late crash-reply)
+        // has already run and this frame owns the actor.
         unsafe { crate::actor::hew_actor_trap_from_activation(actor, code) };
     }
 }
@@ -2105,7 +2105,7 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
 /// The flag exists because an external `hew_actor_trap` CAS-es the actor
 /// straight to the quiescent `Crashed`/`Stopped` state out from under this
 /// worker — erasing the `Running` state while the worker is still reading
-/// `a.actor_state`, the arena, and the mailbox in its post-dispatch settle. The
+/// `a.actor_state` and the mailbox in its post-dispatch settle. The
 /// async free that the trap's supervisor-notify ultimately drives
 /// (`hew_actor_free`) treats `Crashed`/`Stopped` as quiescent and would reclaim
 /// the box + mailbox in that window — a use-after-free that surfaces as a

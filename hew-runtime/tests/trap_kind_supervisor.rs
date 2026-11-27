@@ -122,7 +122,7 @@ fn posix_signals_still_map_to_signal_variant() {
 }
 
 /// `HEW_TRAP_HEAP_EXCEEDED` mapping is unchanged by this fix — the
-/// arena-cap precedent that the per-kind work mirrors.
+/// `#[max_heap]` precedent that the per-kind work mirrors.
 #[test]
 fn heap_exceeded_code_still_maps_to_heap_exceeded_variant() {
     assert_eq!(

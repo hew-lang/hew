@@ -1,6 +1,6 @@
 # Runtime ownership and concurrent protocols
 
-These validators check production Rust for eleven core contracts and seven
+These validators check production Rust for ten core contracts and seven
 concurrent models. Run `make prove-runtime-protocols`; failures include
 logs and concrete counterexamples. They supplement the readiness-gate and
 request-deadline proofs.
@@ -9,25 +9,23 @@ The target uses Kani 0.68.0, Rust, Python 3, and Loom 0.7.2. The separate
 daily/manual workflow runs `make prove-runtime`. Normal PRs and builds do not
 run the validators or require these tools. No verification code runs in Hew.
 
-## Eleven core contracts
+## Ten core contracts
 
-Kani compiles the production files directly, including private timer-wheel and
-arena state through proof-only child modules. There are sixteen required
-Kani harnesses: three each for timers and arenas,
-two each for the general heap and supervisor pin admission/release, and one
-each for the remaining Kani contracts.
+Kani compiles the production files directly, including private timer-wheel
+state through a proof-only child module. There are thirteen required Kani
+harnesses: three for timers, two each for the general heap and supervisor pin
+admission/release, and one each for the remaining Kani contracts.
 Semaphore conservation is checked with Loom. Supervisor, read-slot, and
 managed-budget contracts combine Kani and Loom.
 Missing harnesses, unsupported reachable operations, timeouts, and solver
 failures fail the target.
 
-| Contract                                 | Checked property                                                                                                                                                                                       | Quantification and bounds                                                                                                                                                                                                                                                                                                                             |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Retained wakers                          | Each owner holds one retained reference; clone/wake/drop cannot access a logically released target                                                                                                     | Every four-operation sequence over two owned slots, including creator release; an independent callback monitor supplies the reference-count contract                                                                                                                                                                                                  |
-| Cancellation publication                 | Zero normalizes to a nonzero reason; the first published reason survives; only one requester gains publication authority                                                                               | Every valid token phase, every existing signed 32-bit reason, two arbitrary signed 32-bit requests                                                                                                                                                                                                                                                    |
-| Await settlement                         | A pending await selects one terminal outcome and its cleanup/wake policy; later requests preserve it                                                                                                   | Every valid await phase, every signed 32-bit cancellation input, completion choice, and wake flag                                                                                                                                                                                                                                                     |
-| Timer registration and payload ownership | Registration preserves deadlines and bucket placement; consumes unique generations until exhaustion; removal respects generation and sibling links; removal and collection cannot both claim a payload | Production registration: two operations from an empty wheel, arbitrary 64-bit generation/cursor/clock/deadline/duration and absolute/relative choice. List removal: three nodes, every removal position and wrong generation. Handoff: one node, every 64-bit deadline/tick/nonzero generation                                                        |
-| Actor arena allocation                   | Extents are aligned, nonempty, nonoverlapping and representable; quota cannot wrap; failed mapping leaves quota/cursors unchanged; reset reuses a retained chunk                                       | Arithmetic: every machine-width input, checked against wider arithmetic and independent postconditions. Real C ABI heap check: first eight-byte allocation, then every size 0–80 plus MAX, MAX−7, and ISIZE_MAX+1, at most two chunks. Failure/reset: one chunk with every valid cursor 0–32 and usage up to that cursor, mapping failure, then reuse |
+| Contract                                 | Checked property                                                                                                                                                                                       | Quantification and bounds                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retained wakers                          | Each owner holds one retained reference; clone/wake/drop cannot access a logically released target                                                                                                     | Every four-operation sequence over two owned slots, including creator release; an independent callback monitor supplies the reference-count contract                                                                                                                                           |
+| Cancellation publication                 | Zero normalizes to a nonzero reason; the first published reason survives; only one requester gains publication authority                                                                               | Every valid token phase, every existing signed 32-bit reason, two arbitrary signed 32-bit requests                                                                                                                                                                                             |
+| Await settlement                         | A pending await selects one terminal outcome and its cleanup/wake policy; later requests preserve it                                                                                                   | Every valid await phase, every signed 32-bit cancellation input, completion choice, and wake flag                                                                                                                                                                                              |
+| Timer registration and payload ownership | Registration preserves deadlines and bucket placement; consumes unique generations until exhaustion; removal respects generation and sibling links; removal and collection cannot both claim a payload | Production registration: two operations from an empty wheel, arbitrary 64-bit generation/cursor/clock/deadline/duration and absolute/relative choice. List removal: three nodes, every removal position and wrong generation. Handoff: one node, every 64-bit deadline/tick/nonzero generation |
 
 | Contract                       | Checked property                                                                                                                                                                                                              | Quantification and bounds                                                                                                                                                                                                                                                        |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -39,18 +37,16 @@ failures fail the target.
 | General heap realloc ownership | Realloc preserves the prefix and transfers the exact owner; invalid growth leaves the old owner intact; shrink-to-empty frees; grow-from-null allocates; free/realloc use the original size/alignment                         | Kani: every native-word layout size/alignment; actual C ABI lifecycle with an eight-byte original block, every new size 0–16 and MAX, at alignments 1, 2, 4, and 8. An allocator monitor forces relocation, checks exact layout pairing, preserves bytes, and records release    |
 
 The production kernels are `waker_target.rs`, `cancel_state.rs`,
-`await_state.rs`, `timer_entry.rs`, and `arena_layout.rs`. The full production
-`timer_wheel.rs` and `arena.rs` also participate directly. The managed ledger moved intact from `owned_value_budget.rs` to
+`await_state.rs` and `timer_entry.rs`. The full production `timer_wheel.rs`
+also participates directly. The managed ledger moved intact from `owned_value_budget.rs` to
 `owned_value_budget/account.rs`; actor/context adapters retain the original
 public API. `SupervisorControl` uses `lifetime/pin_state.rs` for the original
 admission/closure atomics. Read slots use the original `BytesTriple` type,
 shared through `bytes_value.rs`. These are not
 parallel implementations maintained for the verifier.
 
-The arena checks exposed unchecked offset/growth arithmetic and quota charged
-before allocation success. The allocator now checks arithmetic and commits
-state only after success. Those are runtime safety fixes; the other module
-extractions introduce no extra runtime locks, atomics, or allocations.
+The module extractions introduce no extra runtime locks, atomics, or
+allocations.
 
 ## Root and host frame ownership
 
@@ -119,13 +115,6 @@ exercise the production readiness gate; actual actor dispatch and frame
 access are outside these checks. FFI pointers and foreign callbacks must obey
 their lifetime contracts, and wheels must outlive their operations.
 
-The arena host replaces OS mappings with a fresh live 128-byte allocation or
-mapping failure. It assumes the returned address has the OS's 4096-byte
-alignment; requests larger than 128 bytes fail. No arena placement, accounting,
-or cursor operation is replaced. Heap harnesses deliberately omit arena
-teardown; they prove allocation and reset, not reclamation or all allocation
-histories. The separate arithmetic harness has no allocation-size bound.
-
 `boundaries.py` refuses drift in modeled ABI constants and closed state domains.
 Unexpected Kani panics become failing assertions, never successful assumptions.
 Kani's compiler/solver, Loom, Rust/LLVM, library contracts, and the environmental
@@ -152,14 +141,14 @@ rebind callbacks are outside those models. Standard `HashMap`, `Arc`, and
 ## Counterexamples and maintenance
 
 Logs are saved in `target/proof-logs` and uploaded by daily CI. Kani failures
-rerun with concrete playback and name a `protocol:`, `wheel:`, or `arena:`
+rerun with concrete playback and name a `protocol:`, `wheel:`, or `heap:`
 assertion. Rerun one contract with:
 
 ```sh
-python3 proofs/runtime_protocols/run.py arena
+python3 proofs/runtime_protocols/run.py timer
 ```
 
-Other contracts are `waker`, `cancellation`, `await`, `timer`, `heap`,
+Other contracts are `waker`, `cancellation`, `await`, `heap`,
 `read_slot`, `supervisor`, `managed_budget`, `root_driver`, and `semaphore`. Selecting a
 lifecycle contract runs its Kani checks where applicable and its Loom model. For a Loom
 counterexample, run:
@@ -172,10 +161,9 @@ LOOM_LOG=trace cargo run --manifest-path proofs/runtime_protocols/Cargo.toml \
 Other model names are `cancellation_delivery`, `sleep_teardown`, `semaphore`,
 `supervisor`, `read_slot`, and `managed_budget`.
 
-The mutation runner requires thirty-six counterexamples: omitted waker retain,
+The mutation runner requires thirty-three counterexamples: omitted waker retain,
 replaced cancellation reason, reversed await admission, ignored timer
-generation, wrapped arena extent, overlapping returned blocks, quota charged on mapping failure, reused
-wheel generation, wrong wheel bucket, skipped production removal, skipped
+generation, reused wheel generation, wrong wheel bucket, skipped production removal, skipped
 production callback firing, missed cancelled subscription, attached settled
 await timer, and notification from cancelled collected sleep. Thirteen further defects cover
 lost permit handoff, stranded waiters despite available permits, fabricated timeout permits, post-close supervisor access,

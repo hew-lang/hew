@@ -1149,8 +1149,8 @@ pub struct HewActor {
     /// `Running` lifecycle state because an external `hew_actor_trap` CAS-es the
     /// actor straight to the quiescent `Crashed`/`Stopped` state *out from under*
     /// the owning worker, erasing the `Running` marker while the worker is still
-    /// in its dispatch/settle critical section (reading `a.actor_state`, the
-    /// arena, the mailbox). `hew_actor_free` treats `Crashed`/`Stopped` as
+    /// in its dispatch/settle critical section (reading `a.actor_state` and
+    /// the mailbox). `hew_actor_free` treats `Crashed`/`Stopped` as
     /// quiescent and would reclaim the box+mailbox in that window — a
     /// use-after-free. The free path waits on this flag (in addition to the
     /// terminal state) so it never frees under an in-flight activation, no matter
@@ -1178,7 +1178,7 @@ pub struct HewActor {
     // ── Hibernation ─────────────────────────────────────────────────────
     /// Number of consecutive activations with zero messages.
     /// When this reaches `hibernation_threshold`, the actor is
-    /// considered hibernating and its arena may be freed.
+    /// considered hibernating.
     pub idle_count: AtomicI32,
 
     /// Number of consecutive idle activations before hibernation.
@@ -1202,7 +1202,7 @@ pub struct HewActor {
     // offset literals in `hew-codegen-rs/src/llvm.rs`, and both precede this
     // append point, so adding these fields keeps every mirrored offset fixed
     // (verified by `abi_offset_parity`). They are appended at the very end of
-    // the struct, mirroring how `prof_*` and `arena` were appended.
+    // the struct, mirroring how `prof_*` were appended.
     /// The continuation handle parked on this actor while it is `Suspended`,
     /// or null when no dispatch is suspended.
     ///
@@ -1254,7 +1254,7 @@ pub struct HewActor {
     // ── Runtime identity (appended to preserve C ABI layout) ────────────────
     //
     // Stamped at spawn with the spawning runtime's id (`build_spawned_actor`
-    // reads `rt_current().runtime_id()`). Like `prof_*`, `arena`, and the
+    // reads `rt_current().runtime_id()`). Like `prof_*` and the
     // Slice-4 suspend fields, this is appended at the very end of the struct
     // and is NOT codegen-mirrored: only `id` (offset 8) and `state` (offset
     // 16) have offset literals in `hew-codegen-rs/src/llvm.rs`, and both
@@ -1309,7 +1309,7 @@ pub struct HewActor {
     /// would conflate two orthogonal notions of "in use".
     ///
     /// **ABI note**: appended at the end of `HewActor` after all previously
-    /// appended fields (`prof_*`, `arena`, suspend/resume, `runtime_id`,
+    /// appended fields (`prof_*`, suspend/resume, `runtime_id`,
     /// `runtime`), so the only codegen-mirrored offsets — `id` at 8 and
     /// `state` at 16 — are unaffected (verified by `abi_offset_parity`).
     pub send_pin_count: AtomicU32,
@@ -1587,8 +1587,7 @@ fn take_actor_serial(counter: &AtomicU64) -> Option<u64> {
         .ok()
 }
 
-// Thread-local one-shot seed for the allocator's counter, mirroring
-// `FAIL_ARENA_ALLOC_NEXT`.
+// Thread-local one-shot seed for the allocator's counter.
 //
 // WHY: the exhaustion boundary is 2^48 allocations away; a test cannot reach it
 // by spawning. Seeding a private counter drives the real `take_actor_serial` at

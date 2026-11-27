@@ -32,14 +32,13 @@
     "subsystem": "Allocation",
     "suite": "runtime",
     "rules": [
-      "Successful arena extents fit and do not overlap earlier extents.",
-      "Failure consumes no arena quota or cursor space.",
+      "Invalid or unrepresentable layouts are refused; valid ones keep their size and alignment.",
       "Realloc preserves or releases the exact allocation owner."
     ],
     "basis": "Full-width layout arithmetic; bounded real API lifecycles; allocator contracts",
     "confidence": "Strong arithmetic; bounded allocator lifecycles",
     "missing": "Arbitrary allocation histories, OS allocator behavior and OOM abort execution.",
-    "summary": "Allocation extents fit, and failure preserves ownership/accounting."
+    "summary": "Layouts are representable, and realloc preserves its owner."
   },
   {
     "id": "managed",

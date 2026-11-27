@@ -8070,6 +8070,10 @@ Compute-only loops and recursive calls share a 4000-poll scheduling budget
 This physical scheduling does not change a function's written suspension effect.
 The deterministic native driver and sandbox advance virtual time by one tick
 per spent budget, allowing deadlines to interrupt compute-only work.
+Message traffic between other actors never starves a runnable actor: the
+actor a turn has just woken runs next on that worker, every other runnable
+actor waits in arrival order, and actors woken from outside the worker pool
+get a turn at a bounded interval.
 
 **Memory management:**
 

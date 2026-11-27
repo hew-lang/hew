@@ -1,0 +1,82 @@
+// Small plain replies from an unbudgeted actor still charge the asking
+// actor's account: eight bytes of state plus the reply itself.
+type Pair {
+    left: i64;
+    right: i64;
+}
+
+actor Worker {
+    receive fn scalar() -> i64 {
+        7
+    }
+
+    receive fn pair() -> Pair {
+        Pair { left: 3, right: 4 }
+    }
+}
+
+#[max_heap(16)]
+actor ScalarExact {
+    let worker: Worker;
+    receive fn run() -> i64 {
+        worker.scalar().expect("reply")
+    }
+}
+
+#[max_heap(15)]
+actor ScalarShort {
+    let worker: Worker;
+    receive fn run() -> i64 {
+        worker.scalar().expect("reply")
+    }
+}
+
+#[max_heap(24)]
+actor PairExact {
+    let worker: Worker;
+    receive fn run() -> i64 {
+        let pair = worker.pair().expect("reply");
+        pair.left + pair.right
+    }
+}
+
+#[max_heap(23)]
+actor PairShort {
+    let worker: Worker;
+    receive fn run() -> i64 {
+        let pair = worker.pair().expect("reply");
+        pair.left + pair.right
+    }
+}
+
+fn heap_exceeded(result: Result<i64, ActorError>) -> bool {
+    match result {
+        .Err(.Trapped(info)) => match info.kind {
+            .HeapExceeded => true,
+            _ => false,
+        }
+        _ => false,
+    }
+}
+
+fn main() -> i64 {
+    let worker = spawn Worker;
+    let scalar = spawn ScalarExact { worker: worker };
+    println(scalar.run().expect("an eight-byte reply fits"));
+    stop(scalar);
+    stopped(scalar);
+    let scalar_short = spawn ScalarShort { worker: worker };
+    assert(heap_exceeded(scalar_short.run()));
+    stopped(scalar_short);
+    let pair = spawn PairExact { worker: worker };
+    println(pair.run().expect("a sixteen-byte reply fits"));
+    stop(pair);
+    stopped(pair);
+    let pair_short = spawn PairShort { worker: worker };
+    assert(heap_exceeded(pair_short.run()));
+    stopped(pair_short);
+    println(worker.scalar().expect("the replier survived both refusals"));
+    stop(worker);
+    stopped(worker);
+    0
+}

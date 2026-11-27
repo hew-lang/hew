@@ -154,30 +154,33 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             size_ty.into(),
             ptr.into(),
         ];
-        let mut arguments = vec![
-            pid.into(),
-            i32_ty.const_int(u64::from(adapter.message), false).into(),
-            wrapper.into(),
-            size_ty.const_int(size, false).into(),
-            drop.as_global_value().as_pointer_value().into(),
-        ];
+        let mut arguments = CallArgs::new();
+        arguments.push(pid);
+        arguments.push(i32_ty.const_int(u64::from(adapter.message), false));
+        arguments.pass_wrapper(wrapper, use_inline);
+        arguments.push(size_ty.const_int(size, false));
+        arguments.push(drop.as_global_value().as_pointer_value());
         let symbol = match (handler.params.is_empty(), use_inline) {
             (true, true) => "hew_actor_submit_native_terminal_inline",
             (true, false) => "hew_actor_submit_native_terminal",
             (false, true) => {
                 parameters.push(i32_ty.into());
-                arguments.push(i32_ty.const_zero().into());
+                arguments.push(i32_ty.const_zero());
                 "hew_actor_submit_native_inline"
             }
             (false, false) => {
                 parameters.push(i32_ty.into());
-                arguments.push(i32_ty.const_zero().into());
+                arguments.push(i32_ty.const_zero());
                 "hew_actor_submit_native"
             }
         };
         parameters.push(ptr.into());
-        arguments
-            .push(message_release(&self.llvm, self.ctx, adapter.actor, adapter.message).into());
+        arguments.push(message_release(
+            &self.llvm,
+            self.ctx,
+            adapter.actor,
+            adapter.message,
+        ));
         let discarded =
             coro::entry_storage(self.ctx, entry_block, ptr.into(), "ingress.discarded")?;
         coro::emit_lifetime_start(self.ctx, &self.llvm, &builder, discarded)?;
@@ -185,15 +188,17 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_store(discarded, ptr.const_null())
             .llvm_ctx("initialize ingress discard cursor")?;
         parameters.push(ptr.into());
-        arguments.push(discarded.into());
+        arguments.lend(discarded);
         parameters.push(ptr.into());
         let stamp = sender_stamp(self.ctx, &self.llvm, &builder, None)?;
-        arguments.push(stamp.into());
+        arguments.lend(stamp);
         parameters.push(ptr.into());
-        arguments.push(message_layout(&self.llvm, adapter.actor, adapter.message)?.into());
+        arguments.push(message_layout(&self.llvm, adapter.actor, adapter.message)?);
         let submit =
             get_or_declare_external(&self.llvm, symbol, i32_ty.fn_type(&parameters, false))?;
-        let status = call_value(&builder, submit, &arguments, "ingress.status")?.into_int_value();
+        let status = arguments
+            .value(&builder, submit, "ingress.status")?
+            .into_int_value();
         coro::emit_lifetime_end(self.ctx, &self.llvm, &builder, stamp)?;
         coro::emit_lifetime_end(self.ctx, &self.llvm, &builder, discarded)?;
         if use_inline {

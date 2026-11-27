@@ -84,7 +84,7 @@ mod text;
 mod timestamp;
 mod value_emitter;
 
-use c_abi::{get_or_declare_external, get_or_declare_external_widened, Widen};
+use c_abi::{get_or_declare_external, get_or_declare_external_widened, CallArgs, Widen};
 use helpers::*;
 pub(crate) use module_emitter::verify_bounded;
 use module_emitter::*;

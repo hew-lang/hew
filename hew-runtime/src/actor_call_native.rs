@@ -9,7 +9,7 @@ use crate::internal::types::AskError;
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::mailbox::native::{poll_request_admission, request_wait_resume, HewNativeAsk};
-use crate::mailbox::{hew_msg_envelope_new, HewMsgEnvelope, HewMsgEnvelopeDropFn};
+use crate::mailbox::{HewMsgEnvelope, HewMsgEnvelopeDropFn};
 use crate::release_walker::{HewReleaseCursor, ReleaseDriver};
 use crate::reply_channel::native::{
     hew_reply_channel_new_native, hew_reply_channel_poll_native, hew_reply_channel_status_native,
@@ -571,6 +571,8 @@ pub unsafe extern "C" fn hew_actor_call_init_inline(
     }
 }
 
+/// Start a pooled call for a remote inbound request.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::too_many_arguments,
     reason = "the checked request and reply carry one complete admission contract"
@@ -599,7 +601,8 @@ pub(crate) unsafe fn actor_call_new(
         ptr::null_mut()
     } else {
         // SAFETY: this call owns the fresh payload on every outcome.
-        let envelope = unsafe { hew_msg_envelope_new(payload, size, Some(drop_payload)) };
+        let envelope =
+            unsafe { crate::mailbox::hew_msg_envelope_new(payload, size, Some(drop_payload)) };
         if envelope.is_null() {
             // SAFETY: no envelope accepted the transferred fields.
             unsafe {
@@ -622,7 +625,8 @@ pub(crate) unsafe fn actor_call_new(
     };
     // SAFETY: the sealed constructor takes this envelope and the same protocol.
     unsafe {
-        let operation = actor_call_resume(
+        let operation = actor_call_resume_into(
+            None,
             token,
             message,
             envelope,
@@ -690,46 +694,6 @@ pub unsafe extern "C" fn hew_actor_call_resume_in_place(
             *caller,
             dispatch,
             crate::platform::host_io::RemoteAdmissionSlot::NONE,
-            reply_layout,
-        )
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the checked request and reply carry one complete admission contract"
-)]
-pub(crate) unsafe fn actor_call_resume(
-    token: HewLocalPidId,
-    message: i32,
-    envelope: *mut HewMsgEnvelope,
-    reply_size: usize,
-    drop_reply: Option<HewReplyDropFn>,
-    waker: *const HewWaker,
-    deadline_ns: i64,
-    kind: RequestKind,
-    reply_release: Option<HewValueReleaseStart>,
-    caller: crate::actor_caller::HewCallerStamp,
-    dispatch: *const c_void,
-    remote_admission: crate::platform::host_io::RemoteAdmissionSlot,
-    reply_layout: *const hew_cabi::value::HewValueLayout,
-) -> *mut HewActorCall {
-    // SAFETY: pool-backed wrapper around `actor_call_resume_into`.
-    unsafe {
-        actor_call_resume_into(
-            None,
-            token,
-            message,
-            envelope,
-            reply_size,
-            drop_reply,
-            waker,
-            deadline_ns,
-            kind,
-            reply_release,
-            caller,
-            dispatch,
-            remote_admission,
             reply_layout,
         )
     }
@@ -1358,7 +1322,7 @@ mod tests {
                 let payload = crate::mem::buf_try_alloc(size_of::<*const AtomicUsize>())
                     .cast::<*const AtomicUsize>();
                 payload.write(Arc::into_raw(request_drops.clone()));
-                let envelope = hew_msg_envelope_new(
+                let envelope = crate::mailbox::hew_msg_envelope_new(
                     payload.cast(),
                     size_of::<*const AtomicUsize>(),
                     Some(drop_counted),

@@ -1413,10 +1413,14 @@ fn wake_one_worker(sched: &Scheduler) {
     if sched.worker_count == 0 {
         return;
     }
+    // The caller just published work, possibly with a plain release store
+    // (an owner-deque push). Order it before the reads below: a worker that
+    // published its park or left the spinning set fences before probing, so
+    // either this sees that worker or the worker's probe sees the work.
+    std::sync::atomic::fence(Ordering::SeqCst);
     // A spinning worker takes the work, or stops spinning before its final
-    // under-lock probe and observes it there; the same SeqCst total order as
-    // `parked_workers` covers it. A spinner that takes work while more remains
-    // wakes a peer itself (`wake_peer_if_work_remains`).
+    // under-lock probe and observes it there. A spinner that takes work while
+    // more remains wakes a peer itself (`wake_peer_if_work_remains`).
     if sched.spinning_workers.load(Ordering::SeqCst) != 0
         || sched.parked_workers.load(Ordering::SeqCst) == 0
     {
@@ -1870,8 +1874,9 @@ fn spin_for_work(
     );
     // Leave the spinning set before the search or the park's final probe, so
     // a notifier that skipped its wake for this spinner is observed by one of
-    // them.
+    // them. The fence pairs with the one in `wake_one_worker`.
     sched.spinning_workers.fetch_sub(1, Ordering::SeqCst);
+    std::sync::atomic::fence(Ordering::SeqCst);
     if outcome == spin::SpinOutcome::Exhausted {
         budget.miss();
     }
@@ -1910,6 +1915,9 @@ fn park_worker(
         sched.parked_mask.fetch_or(mask_bit, Ordering::SeqCst);
     }
     sched.parked_workers.fetch_add(1, Ordering::SeqCst);
+    // Pairs with the fence in `wake_one_worker`: a push this probe misses is
+    // followed there by a read that sees this worker parked.
+    std::sync::atomic::fence(Ordering::SeqCst);
 
     if sched.shutdown.load(Ordering::Acquire) {
         parker.parked.store(false, Ordering::SeqCst);

@@ -1306,10 +1306,12 @@ pub fn collection_value_dependencies(
                 ..
             }
         ) || matches!(&ty, ResolvedTy::Named { head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::ActorFn), args, .. } if args.len() == 2)
+            || ty.is_builtin(hew_types::BuiltinType::SupervisorPool)
         {
             // An actor handle's type arguments are the actor declaration's own,
-            // and an anonymous actor's are its protocol: neither is an embedded
-            // value. The handle's checked copy recipe is complete on its own.
+            // an anonymous actor's are its protocol, and a pool view's are its
+            // supervisor and member declarations: none is an embedded value.
+            // The handle's checked copy recipe is complete on its own.
             continue;
         }
         if crate::is_identity_carrier(&ty) {

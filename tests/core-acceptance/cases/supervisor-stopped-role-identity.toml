@@ -1,0 +1,10 @@
+[[case]]
+id = "supervisor-stopped-role-identity"
+intent = "Direct, nested and pool roles held across their supervisor's stop keep distinct identities and fail closed, while repeated spawn and stop reclaims each stopped supervisor's identities."
+source = "cases/supervisor-stopped-role-identity.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+
+[case.expected]
+stdout = "sum=2200\n"
+exit = 0

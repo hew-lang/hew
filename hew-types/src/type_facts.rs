@@ -2808,9 +2808,10 @@ fn main() {}"#,
             );
             let expected: Option<(ValueClass, CloneKind)> = match info.kind {
                 // Expected class of ordinary retained actor descriptors.
-                BuiltinType::ActorHandle => Some((ValueClass::PersistentShare, CloneKind::Retain)),
-                BuiltinType::SupervisorPool
-                | BuiltinType::NodeId
+                BuiltinType::ActorHandle | BuiltinType::SupervisorPool => {
+                    Some((ValueClass::PersistentShare, CloneKind::Retain))
+                }
+                BuiltinType::NodeId
                 | BuiltinType::Location
                 | BuiltinType::MonitorId
                 | BuiltinType::DownTarget
@@ -2918,11 +2919,13 @@ fn main() {}"#,
                 },
             );
             let classed = ValueClass::of_ty(&ty, &context);
-            // Actor handles carry a coarse Resource marker. Their exact class
-            // distinguishes retained descriptors from affine boxed actors.
+            // Actor handles, and pool views that carry one, carry a coarse
+            // Resource marker. Their exact class distinguishes retained
+            // descriptors from affine boxed actors.
             if matches!(
                 info.kind,
                 BuiltinType::ActorHandle
+                    | BuiltinType::SupervisorPool
                     | BuiltinType::ActorFn
                     | BuiltinType::HewActor
                     | BuiltinType::BoxedActor

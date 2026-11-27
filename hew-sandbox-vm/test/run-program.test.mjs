@@ -486,6 +486,19 @@ test("actor-owned direct ask charges the replying handler's whole envelope", asy
   assert.equal(result.exit_code, 1, JSON.stringify(result));
 });
 
+test("actor-owned asks type every reply shape through its handler", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/actor-owned-budget-reply-shapes.hew",
+    ),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(result.stdout, "12\n", JSON.stringify(result));
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+});
+
 test("actor-owned select retains the complete declared failure envelope", async () => {
   const source = fs.readFileSync(
     path.join(

@@ -1,0 +1,50 @@
+// A budgeted actor asks handlers that reply with unit, an Option and a tuple,
+// directly and through a forked task. Every reply shape is charged through
+// its handler's own descriptor.
+actor Worker {
+    receive fn touch() {}
+
+    receive fn maybe(n: i64) -> Option<i64> {
+        if n > 0 {
+            return .Some(n);
+        }
+        .None
+    }
+
+    receive fn both(n: i64) -> (i64, bool) {
+        (n, n > 0)
+    }
+}
+
+#[max_heap(256)]
+actor Probe {
+    let worker: Worker;
+    receive fn run() -> i64 {
+        worker.touch().expect("unit reply");
+        let direct = worker.maybe(3).expect("option reply");
+        let forked = scope {
+            let task = fork worker.maybe(4);
+            (await task).expect("forked option")
+        };
+        let pair = worker.both(5).expect("tuple reply");
+        let first = match direct {
+            .Some(n) => n,
+            .None => 0,
+        };
+        let second = match forked {
+            .Some(n) => n,
+            .None => 0,
+        };
+        pair.0 + first + second
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    let probe = spawn Probe { worker: worker };
+    println(probe.run().expect("run"));
+    stop(probe);
+    stopped(probe);
+    stop(worker);
+    stopped(worker);
+}

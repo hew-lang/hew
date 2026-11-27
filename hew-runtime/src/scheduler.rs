@@ -1677,7 +1677,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
     )]
     crate::signal::init_worker_recovery(id as u32);
 
-    let mut pick = PickState::new(sched.worker_count);
+    let mut pick = PickState::new(sched);
     let mut spin_budget = spin::SpinBudget::new(sched.spin_limit);
     // Set when this worker ran out of work; cleared by the next item it takes.
     let mut leaving_idle = false;
@@ -1811,12 +1811,12 @@ struct PickState {
 }
 
 impl PickState {
-    fn new(worker_count: usize) -> Self {
+    fn new(sched: &Scheduler) -> Self {
         Self {
             prefer_task: true,
             lifo_polls: 0,
             tick: 0,
-            watch: StallWatch::new(worker_count),
+            watch: StallWatch::new(sched),
         }
     }
 }
@@ -1829,6 +1829,11 @@ impl PickState {
 /// at its fairness tick once an interval has passed; otherwise a stalled
 /// worker's run queue waits out the stall while every other worker has work
 /// and none parks.
+///
+/// An interval begins only after a look that found no work to take. Parks and
+/// wakes leave it running, so a worker woken for other work more often than
+/// once an interval still looks once the interval has passed. A peer that
+/// stood still since an older interval began has stalled for longer still.
 struct StallWatch {
     /// This worker holds [`WATCH_HELD`].
     holding: bool,
@@ -1841,13 +1846,15 @@ struct StallWatch {
 }
 
 impl StallWatch {
-    fn new(worker_count: usize) -> Self {
-        Self {
+    fn new(sched: &Scheduler) -> Self {
+        let mut watch = Self {
             holding: false,
             due: false,
-            seen: vec![0; worker_count],
+            seen: vec![0; sched.worker_count],
             began: Instant::now(),
-        }
+        };
+        watch.begin_interval(sched);
+        watch
     }
 
     fn begin_interval(&mut self, sched: &Scheduler) {
@@ -1857,11 +1864,25 @@ impl StallWatch {
         }
     }
 
-    /// From a busy worker's fairness tick: once a whole interval has passed
-    /// since the interval began, take work from a stalled peer. The interval
-    /// stays open while there is work to take, so the next tick takes more
-    /// from a peer that is still stalled; a look that finds none begins the
-    /// next interval.
+    /// When a parked watcher looks next.
+    fn deadline(&self) -> Instant {
+        self.began + STALL_INTERVAL
+    }
+
+    /// Take work from a peer that stood still since the interval began. The
+    /// interval stays open while there is work to take, so the next look
+    /// takes more from a peer that is still stalled; a look that finds none
+    /// begins the next interval.
+    fn look(&mut self, sched: &Scheduler, id: usize, local: &WorkDeque) -> Option<*mut HewActor> {
+        let taken = take_stalled_work(sched, id, local, self);
+        if taken.is_none() {
+            self.begin_interval(sched);
+        }
+        taken
+    }
+
+    /// From a busy worker's fairness tick: look once a whole interval has
+    /// passed since the interval began.
     fn look_while_busy(
         &mut self,
         sched: &Scheduler,
@@ -1871,11 +1892,7 @@ impl StallWatch {
         if sched.worker_count < 2 || self.began.elapsed() < STALL_INTERVAL {
             return None;
         }
-        let taken = take_stalled_work(sched, id, local, self);
-        if taken.is_none() {
-            self.begin_interval(sched);
-        }
-        taken
+        self.look(sched, id, local)
     }
 }
 
@@ -2031,7 +2048,7 @@ fn next_work(
     pick: &mut PickState,
 ) -> Option<Work> {
     if std::mem::take(&mut pick.watch.due) {
-        if let Some(actor) = take_stalled_work(sched, id, local, &pick.watch) {
+        if let Some(actor) = pick.watch.look(sched, id, local) {
             return Some(Work::Actor(actor));
         }
     }
@@ -2201,8 +2218,8 @@ enum WorkerParkOutcome {
 
 /// Park worker `id`, synchronizing queue publication with wait registration.
 ///
-/// A worker that holds or takes the slot watcher role parks for one
-/// [`STALL_INTERVAL`]; every other park waits for a notification.
+/// A worker that holds or takes the slot watcher role parks until its watch
+/// interval runs out; every other park waits for a notification.
 ///
 /// `probe_queues` exists solely for the deterministic counterfactual test. The
 /// production caller always passes `true`, which constant-folds the branch.
@@ -2267,8 +2284,7 @@ fn park_worker(
         };
     }
     if keep_or_take_slot_watch(sched, id, watch) {
-        watch.begin_interval(sched);
-        let deadline = Instant::now() + STALL_INTERVAL;
+        let deadline = watch.deadline();
         while parker.parked.load(Ordering::Acquire) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -3406,13 +3422,7 @@ mod tests {
         let sched = get_scheduler().expect("test scheduler installed");
 
         assert_eq!(
-            park_worker(
-                sched,
-                0,
-                &local,
-                true,
-                &mut StallWatch::new(sched.worker_count)
-            ),
+            park_worker(sched, 0, &local, true, &mut StallWatch::new(sched)),
             WorkerParkOutcome::WorkAvailable,
             "the mutex-synchronized final probe must observe runnable work without waiting"
         );
@@ -3422,13 +3432,7 @@ mod tests {
             "the fixed path must leave the exact enqueued work for the next worker-loop probe"
         );
 
-        let counterfactual = park_worker(
-            sched,
-            0,
-            &local,
-            false,
-            &mut StallWatch::new(sched.worker_count),
-        );
+        let counterfactual = park_worker(sched, 0, &local, false, &mut StallWatch::new(sched));
         assert!(
             matches!(
                 counterfactual,
@@ -3505,13 +3509,7 @@ mod tests {
         // spinning set and parks, and the final probe observes the work.
         sched.spinning_workers.fetch_sub(1, Ordering::SeqCst);
         assert_eq!(
-            park_worker(
-                &sched,
-                0,
-                &local,
-                true,
-                &mut StallWatch::new(sched.worker_count)
-            ),
+            park_worker(&sched, 0, &local, true, &mut StallWatch::new(&sched)),
             WorkerParkOutcome::WorkAvailable,
             "the work whose wake was skipped must be seen by the final probe"
         );
@@ -3646,7 +3644,7 @@ mod tests {
         let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
         let _worker = CurrentWorkerDequeGuard::enter(sched, 0, &local);
         let mut rng = Xorshift64::new(1);
-        let mut pick = PickState::new(sched.worker_count);
+        let mut pick = PickState::new(sched);
 
         // Picks only move these pointers between queues; nothing activates
         // them, so they carry no queue references.
@@ -3765,7 +3763,7 @@ mod tests {
         let queued = stub_actor();
         let woken_ptr: *mut HewActor = (&raw const woken).cast_mut();
         let queued_ptr: *mut HewActor = (&raw const queued).cast_mut();
-        let mut watch = StallWatch::new(2);
+        let mut watch = StallWatch::new(&sched);
 
         // Worker 0's turn woke both; it starts a new turn within the
         // interval, so neither is stranded.
@@ -3782,7 +3780,7 @@ mod tests {
         // The owner takes its own work first: nothing is left to steal.
         watch.begin_interval(&sched);
         let mut rng = Xorshift64::new(1);
-        let mut owner_pick = PickState::new(2);
+        let mut owner_pick = PickState::new(&sched);
         for expected in [woken_ptr, queued_ptr] {
             assert!(matches!(
                 next_work(&sched, 0, &local0, &mut rng, &mut owner_pick),
@@ -3841,7 +3839,7 @@ mod tests {
         stranded.push(occupant_ptr);
 
         let mut rng = Xorshift64::new(1);
-        let mut pick = PickState::new(2);
+        let mut pick = PickState::new(&sched);
         pick.watch.begin_interval(&sched);
         // The interval has run out: start it in the past rather than wait.
         pick.watch.began = Instant::now()
@@ -3967,7 +3965,7 @@ mod tests {
         let claim = ActivationClaim::new(&sched.workers[0].epoch);
         sched.workers[0].lifo.store(woken_ptr, Ordering::SeqCst);
 
-        let mut pick = PickState::new(2);
+        let mut pick = PickState::new(&sched);
         assert_eq!(
             park_worker(&sched, 1, &local1, true, &mut pick.watch),
             WorkerParkOutcome::Watched
@@ -3986,13 +3984,62 @@ mod tests {
         drop(claim);
     }
 
+    /// A park does not begin a new watch interval. A watcher woken for other
+    /// work more often than once an interval would otherwise never look, and
+    /// the actor in a stalled peer's slot would wait out the stall.
+    #[test]
+    fn parking_again_keeps_the_watch_interval_running() {
+        let _sched_lock = SchedTestLock::acquire();
+        let (sched, _local0, local1) = two_worker_scheduler();
+        let woken = stub_actor();
+        let woken_ptr: *mut HewActor = (&raw const woken).cast_mut();
+        let claim = ActivationClaim::new(&sched.workers[0].epoch);
+        sched.workers[0].lifo.store(woken_ptr, Ordering::SeqCst);
+
+        // Worker 1 has watched for two intervals, woken each time for other
+        // work, and now parks again.
+        let mut pick = PickState::new(&sched);
+        pick.watch.began = Instant::now()
+            .checked_sub(STALL_INTERVAL * 2)
+            .expect("the monotonic clock reaches back two intervals");
+        let parked = AtomicBool::new(false);
+        let outcome = std::thread::scope(|scope| {
+            // Another wake arrives as soon as worker 1 waits: the notifier
+            // takes the parker mutex only once the waiter has released it.
+            scope.spawn(|| {
+                while !parked.load(Ordering::SeqCst) {
+                    if sched.parkers[1].parked.load(Ordering::SeqCst) {
+                        sched.parkers[1].notify_one_if_parked();
+                        return;
+                    }
+                    std::hint::spin_loop();
+                }
+            });
+            let outcome = park_worker(&sched, 1, &local1, true, &mut pick.watch);
+            parked.store(true, Ordering::SeqCst);
+            outcome
+        });
+        assert_eq!(
+            outcome,
+            WorkerParkOutcome::Watched,
+            "an interval that has already run out is due at once"
+        );
+        let mut rng = Xorshift64::new(1);
+        assert!(matches!(
+            next_work(&sched, 1, &local1, &mut rng, &mut pick),
+            Some(Work::Actor(actor)) if actor == woken_ptr
+        ));
+        release_slot_watch(&sched, 1, &mut pick.watch);
+        drop(claim);
+    }
+
     /// With nothing to watch a parker does not take the role, and it settles
     /// a request so the next slot store asks again; a request whose peer is
     /// still inside its claim is taken.
     #[test]
     fn slot_watch_is_taken_only_while_there_is_something_to_watch() {
         let (sched, _local0, _local1) = two_worker_scheduler();
-        let mut watch = StallWatch::new(2);
+        let mut watch = StallWatch::new(&sched);
         assert!(!keep_or_take_slot_watch(&sched, 1, &mut watch));
         assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_NONE);
 

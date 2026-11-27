@@ -111,6 +111,25 @@ checks are exhaustive within the stated scenarios and bounds. The timer's
 calendar and cascade behavior at arbitrary times, arbitrary thread counts,
 scheduler fairness and real-time delivery are not proved.
 
+## Worker wake handshake
+
+Loom runs the production `scheduler_wake.rs`, which every scheduler
+publication, park and spin exit goes through. The host supplies a one-item
+queue and a parker that clears its flag under its mutex. The item is
+published as `crossbeam_deque::Worker::push` publishes it, a release fence and
+a relaxed store, and probed with one acquire load: the weakest pair the
+scheduler uses, so the handshake's fences alone must exclude a lost wake.
+
+| Model     | Checked outcome                                                                                                                                             | Exploration bound                              |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `park`    | A worker that parks while an item is published sees it in its final probe or is woken for it                                                                | One worker, one publisher, no preemption bound |
+| `spin`    | The same after one spin round and the search that follows it                                                                                                | One worker, one publisher, no preemption bound |
+| `pass_on` | A spinner leaving the set with its own work passes on a wake for an item whose publisher skipped the wake for it, so the item does not wait behind its turn | Two workers, one publisher, four preemptions   |
+
+Run them with `python3 proofs/runtime_protocols/run.py worker_wake`. The
+mutation runner removes each of the three fences in turn and requires a
+named `worker wake:` counterexample for each.
+
 ## Trusted boundaries
 
 The host supplies sampled clocks, a valid installed execution context, actor

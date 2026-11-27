@@ -213,6 +213,14 @@ pub use reactor::verify as verify_reactor;
 #[cfg(all(kani, feature = "reactor"))]
 mod reactor_ordering;
 
+#[cfg(feature = "worker_wake_loom")]
+#[path = "../../../hew-runtime/src/scheduler_wake.rs"]
+mod scheduler_wake;
+#[cfg(feature = "worker_wake_loom")]
+mod worker_wake;
+#[cfg(feature = "worker_wake_loom")]
+pub use worker_wake::verify as verify_worker_wake;
+
 #[cfg(feature = "periodic_loom")]
 mod periodic;
 #[cfg(feature = "periodic_loom")]

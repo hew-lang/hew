@@ -39,6 +39,8 @@ use crate::util::{CondvarExt, MutexExt};
 
 #[path = "scheduler_spin.rs"]
 pub(crate) mod spin;
+#[path = "scheduler_wake.rs"]
+mod wake_handshake;
 
 // ── Constants ───────────────────────────────────────────────────────────
 
@@ -1508,17 +1510,9 @@ fn wake_one_worker(sched: &Scheduler) {
     if sched.worker_count == 0 {
         return;
     }
-    // The caller just published work, possibly with a plain release store
-    // (an owner-deque push). Order it before the reads below: a worker that
-    // published its park or left the spinning set fences before probing, so
-    // either this sees that worker or the worker's probe sees the work.
-    std::sync::atomic::fence(Ordering::SeqCst);
-    // A spinning worker takes the work, or stops spinning before its final
-    // under-lock probe and observes it there. A spinner that takes work while
-    // more remains wakes a peer itself (`wake_peer_if_work_remains`).
-    if sched.spinning_workers.load(Ordering::SeqCst) != 0
-        || sched.parked_workers.load(Ordering::SeqCst) == 0
-    {
+    // The caller just published work. A spinner that takes it while more
+    // remains wakes a peer itself (`wake_peer_if_work_remains`).
+    if !wake_handshake::needs_wake(&sched.spinning_workers, &sched.parked_workers) {
         return;
     }
     let start = WAKE_COUNTER.with(|counter| {
@@ -1536,10 +1530,7 @@ fn wake_one_worker(sched: &Scheduler) {
 /// Returns the selected worker id for deterministic scheduler tests.
 #[cfg(test)]
 fn notify_parked_worker(sched: &Scheduler, start: usize) -> Option<usize> {
-    if sched.spinning_workers.load(Ordering::SeqCst) != 0 {
-        return None;
-    }
-    if sched.parked_workers.load(Ordering::SeqCst) == 0 {
+    if !wake_handshake::needs_wake(&sched.spinning_workers, &sched.parked_workers) {
         return None;
     }
     notify_parked_worker_inner(sched, start)
@@ -2179,8 +2170,7 @@ fn spin_for_work(
         return spin::SpinOutcome::Exhausted;
     }
     let max_spinners = (sched.worker_count / 2).max(1) as u64;
-    if sched.spinning_workers.fetch_add(1, Ordering::SeqCst) >= max_spinners {
-        sched.spinning_workers.fetch_sub(1, Ordering::SeqCst);
+    if !wake_handshake::enter_spinning(&sched.spinning_workers, max_spinners) {
         return spin::SpinOutcome::Exhausted;
     }
     let outcome = spin::spin_until(
@@ -2190,9 +2180,8 @@ fn spin_for_work(
     );
     // Leave the spinning set before the search or the park's final probe, so
     // a notifier that skipped its wake for this spinner is observed by one of
-    // them. The fence pairs with the one in `wake_one_worker`.
-    sched.spinning_workers.fetch_sub(1, Ordering::SeqCst);
-    std::sync::atomic::fence(Ordering::SeqCst);
+    // them.
+    wake_handshake::leave_spinning(&sched.spinning_workers);
     if outcome == spin::SpinOutcome::Exhausted {
         budget.miss();
     }
@@ -2236,17 +2225,16 @@ fn park_worker(
     if mask_bit != 0 {
         sched.parked_mask.fetch_or(mask_bit, Ordering::SeqCst);
     }
-    sched.parked_workers.fetch_add(1, Ordering::SeqCst);
-    // Pairs with the fence in `wake_one_worker`: a push this probe misses is
-    // followed there by a read that sees this worker parked.
-    std::sync::atomic::fence(Ordering::SeqCst);
+    // A push the probe below misses is followed by a read that sees this
+    // worker parked.
+    wake_handshake::enter_parked(&sched.parked_workers);
 
     if sched.shutdown.load(Ordering::Acquire) {
         parker.parked.store(false, Ordering::SeqCst);
         if mask_bit != 0 {
             sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
         }
-        sched.parked_workers.fetch_sub(1, Ordering::SeqCst);
+        wake_handshake::leave_parked(&sched.parked_workers);
         return WorkerParkOutcome::Shutdown;
     }
     if probe_queues
@@ -2259,7 +2247,7 @@ fn park_worker(
         if mask_bit != 0 {
             sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
         }
-        sched.parked_workers.fetch_sub(1, Ordering::SeqCst);
+        wake_handshake::leave_parked(&sched.parked_workers);
         return WorkerParkOutcome::WorkAvailable;
     }
 
@@ -2271,7 +2259,7 @@ fn park_worker(
         if mask_bit != 0 {
             sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
         }
-        sched.parked_workers.fetch_sub(1, Ordering::SeqCst);
+        wake_handshake::leave_parked(&sched.parked_workers);
         return if result.timed_out() {
             WorkerParkOutcome::TimedOut
         } else {
@@ -2296,7 +2284,7 @@ fn park_worker(
             sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
         }
         drop(guard);
-        sched.parked_workers.fetch_sub(1, Ordering::SeqCst);
+        wake_handshake::leave_parked(&sched.parked_workers);
         if notified {
             return WorkerParkOutcome::Notified;
         }
@@ -2310,7 +2298,7 @@ fn park_worker(
         sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
     }
     drop(guard);
-    sched.parked_workers.fetch_sub(1, Ordering::SeqCst);
+    wake_handshake::leave_parked(&sched.parked_workers);
     WorkerParkOutcome::Notified
 }
 

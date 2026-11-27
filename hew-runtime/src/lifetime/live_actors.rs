@@ -31,9 +31,9 @@
 //! runtimes never share a serial. Retired slots are reused in FIFO order and
 //! every reuse advances the generation, so an id or token naming an earlier
 //! generation finds a different occupant and fails closed. Low slots, which a
-//! small program reuses most, carry the most generation bits. A slot whose
-//! generations run out is set aside rather than wrapped, so no serial is
-//! issued twice in a process.
+//! small program reuses most, carry the most generation bits, up to the 32 the
+//! slot's reference word records. A slot whose generations run out is set
+//! aside rather than wrapped, so no serial is issued twice in a process.
 //!
 //! Lookups take two loads and no lock. Memory and scans are bounded by the
 //! most slots in use at once, never by the number of spawns.
@@ -87,8 +87,10 @@ mod layout {
         })
     }
 
-    fn max_generation(class: u32) -> u64 {
-        1 << (PAYLOAD_BITS - class)
+    /// A slot's generations: what its serial field holds, capped so the
+    /// identity reference word (`refs_tag`) carries the whole generation.
+    pub(super) fn max_generation(class: u32) -> u64 {
+        (1 << (PAYLOAD_BITS - class)).min(u64::from(u32::MAX))
     }
 
     pub(super) fn encode(position: Position, generation: u64) -> u64 {
@@ -189,13 +191,15 @@ const LEASE_MASK: usize = !(SLOT_LIVE | SLOT_INIT | SLOT_WRITER);
 
 // Identity reference word: the generation tag binds the word to one
 // incarnation, so a stale token can neither retain nor release a successor.
+// `layout::max_generation` keeps every generation within the tag's 32 bits.
 const REFS_COUNT: u64 = (1 << 31) - 1;
 const REFS_RETIRED: u64 = 1 << 31;
 const REFS_TAG_SHIFT: u32 = 32;
 
 #[inline]
 fn refs_tag(generation: u64) -> u64 {
-    (generation & u64::from(u32::MAX)) << REFS_TAG_SHIFT
+    debug_assert!((1..=u64::from(u32::MAX)).contains(&generation));
+    generation << REFS_TAG_SHIFT
 }
 
 #[inline]
@@ -1383,6 +1387,34 @@ mod tests {
             assert!(next > serial, "generations never wrap toward an old serial");
             serial = next;
         }
+    }
+
+    #[test]
+    fn the_densest_slot_stops_where_its_reference_tag_ends() {
+        let first = layout::position_of_index(0).unwrap();
+        let generations = layout::max_generation(first.class);
+        assert_eq!(generations, u64::from(u32::MAX));
+        let last = layout::encode(first, generations);
+        assert_eq!(layout::decode(last), Some((first, generations)));
+        assert_eq!(layout::successor(last), None);
+
+        // The last generation's token owns its slot; the first generation's
+        // stale token, the farthest from it, can neither retain nor release it.
+        let actors = LiveActors::new();
+        actors.ensure_segment(first.class);
+        actors.free.access(|free| free.push_back(last));
+        let serial = actors.reserve().expect("the seeded generation");
+        assert_eq!(serial, last);
+        let id = crate::pid::hew_pid_make(0, serial);
+        let token = actors.register(serial, id, None);
+        let stale = HewLocalPidId::for_actor_serial(layout::encode(first, 1));
+        assert!(!actors.retain_token(stale));
+        assert_eq!(actors.release_token(stale), IdentityRelease::NotHeld);
+        assert_eq!(actors.observe_token(token), Some(id));
+
+        // Retiring the last generation sets the slot aside.
+        assert!(retire(&actors, id));
+        assert_eq!(actors.recycled_len(), 0);
     }
 
     #[test]

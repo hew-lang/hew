@@ -506,13 +506,14 @@ impl LiveActors {
         }
         slot.clear_writer_and_untrack();
         self.len.fetch_sub(1, Ordering::AcqRel);
-        self.retire_identity(slot, serial, generation);
+        let _ = self.retire_identity(slot, serial, generation);
         true
     }
 
     /// Drop the live route. The identity stays observable while handle values
-    /// name it and is reclaimed with the last of them.
-    fn retire_identity(&self, slot: &IdentitySlot, serial: u64, generation: u64) {
+    /// name it and is reclaimed with the last of them. Returns whether no
+    /// handle value named it, so retirement reclaimed it at once.
+    fn retire_identity(&self, slot: &IdentitySlot, serial: u64, generation: u64) -> bool {
         let tag = refs_tag(generation);
         let previous = slot
             .refs
@@ -520,9 +521,11 @@ impl LiveActors {
                 (refs_name(word, tag) && word & REFS_RETIRED == 0)
                     .then(|| (word - 1) | REFS_RETIRED)
             });
-        if previous.is_ok_and(|word| word & REFS_COUNT == 1) {
+        let reclaimed = previous.is_ok_and(|word| word & REFS_COUNT == 1);
+        if reclaimed {
             self.reclaim_identity(slot, serial);
         }
+        reclaimed
     }
 
     /// Recycle a retired identity whose last reference was just released.
@@ -678,7 +681,7 @@ impl LiveActors {
     pub(crate) fn retire_exact_for_test(&self, actor_id: u64) {
         let serial = id_serial(actor_id);
         let (slot, generation) = self.slot(serial).expect("registered test identity");
-        self.retire_identity(slot, serial, generation);
+        let _ = self.retire_identity(slot, serial, generation);
     }
 
     /// `(identities, live actors)` held by this registry.
@@ -850,11 +853,141 @@ pub(crate) fn with_live_actor_by_id<R>(
 }
 
 /// Look up an actor by ID and return a copy of its raw pointer if live.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn get_actor_ptr_by_id(actor_id: u64) -> Option<*mut HewActor> {
     lease_live(actor_id).map(|(actor, _guard)| actor)
 }
 
-/// RAII guard that decrements `HewActor.send_pin_count` on drop.
+// ── Allocation lifetime word (`HewActor::send_pin_count`) ────────────────
+//
+// The low bits count the references that may still dereference an actor
+// allocation: by-id pins, scheduler queue entries and the activation running
+// it. The two high bits record who frees the allocation:
+//
+//   00  external: its holder frees it (raw spawn API, supervisor roster).
+//   01  runtime-owned: the runtime frees it once its terminal cleanup ends.
+//   11  retiring: terminal cleanup has claimed it and is ending its liveness.
+//   10  retired: untracked; the release that drops the last reference frees it.
+//
+// A retired word only loses references: no pin can find an untracked actor,
+// and a queue entry is retained only by a holder of another reference. The one
+// release that leaves the word exactly `LIFETIME_RETIRED` is therefore the
+// unique free point.
+
+/// Reference count bits of the lifetime word.
+pub(crate) const LIFETIME_REFS: u32 = (1 << 30) - 1;
+const LIFETIME_RUNTIME: u32 = 1 << 30;
+const LIFETIME_RETIRED: u32 = 1 << 31;
+const LIFETIME_OWNER: u32 = LIFETIME_RUNTIME | LIFETIME_RETIRED;
+
+/// Take one more lifetime reference.
+///
+/// # Safety
+///
+/// `actor` is live, and the caller already holds a reference to it or finds
+/// it tracked under a slot lease.
+#[inline]
+pub(crate) unsafe fn retain_lifetime_ref(actor: *mut HewActor) {
+    // SAFETY: caller guarantees a live allocation.
+    let previous = unsafe { (*actor).send_pin_count.fetch_add(1, Ordering::AcqRel) };
+    assert!(
+        previous & LIFETIME_REFS < LIFETIME_REFS,
+        "actor lifetime reference count overflow"
+    );
+}
+
+/// Drop one lifetime reference. Returns `true` when it was the last reference
+/// of a retired actor, which the caller must then free.
+///
+/// # Safety
+///
+/// The caller owns exactly one reference to the live `actor`.
+#[inline]
+#[must_use]
+pub(crate) unsafe fn release_lifetime_ref(actor: *mut HewActor) -> bool {
+    // AcqRel: the final release acquires every earlier holder's writes.
+    // SAFETY: the caller's reference keeps the allocation live.
+    let previous = unsafe { (*actor).send_pin_count.fetch_sub(1, Ordering::AcqRel) };
+    assert!(
+        previous & LIFETIME_REFS != 0,
+        "actor lifetime reference count underflow"
+    );
+    previous == LIFETIME_RETIRED | 1
+}
+
+/// Hand the last reference of a retired actor to a scheduler worker, which
+/// frees it when that reference is released after a no-op activation.
+///
+/// # Safety
+///
+/// `actor` is retired and the caller holds its only reference.
+unsafe fn hand_off_retired_actor(actor: *mut HewActor) {
+    crate::resume::sched_enqueue_owned(crate::activation::SchedulerQueueEntry { actor });
+}
+
+/// Mark a freshly built actor as freed by the runtime once it retires.
+pub(crate) fn mark_runtime_owned(actor: &HewActor) {
+    actor
+        .send_pin_count
+        .fetch_or(LIFETIME_RUNTIME, Ordering::AcqRel);
+}
+
+/// Take the allocation for an explicit owner: a supervisor adopting a child,
+/// or a free path. Succeeds for an external actor and for a runtime-owned one
+/// that has not begun retiring; once retirement claims it, the runtime alone
+/// frees it.
+pub(crate) fn claim_allocation(actor: &HewActor) -> bool {
+    actor
+        .send_pin_count
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+            match word & LIFETIME_OWNER {
+                0 => Some(word),
+                LIFETIME_RUNTIME => Some(word & !LIFETIME_RUNTIME),
+                _ => None,
+            }
+        })
+        .is_ok()
+}
+
+/// Claim a runtime-owned actor for retirement. Fails for an external actor,
+/// or one already retiring.
+pub(crate) fn begin_retirement(actor: &HewActor) -> bool {
+    actor
+        .send_pin_count
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+            (word & LIFETIME_OWNER == LIFETIME_RUNTIME).then_some(word | LIFETIME_RETIRED)
+        })
+        .is_ok()
+}
+
+/// Return a retiring actor that could not be untracked to runtime ownership.
+pub(crate) fn abandon_retirement(actor: &HewActor) {
+    actor
+        .send_pin_count
+        .fetch_and(!LIFETIME_RETIRED, Ordering::AcqRel);
+}
+
+/// Publish retirement once the actor is untracked. From here the last
+/// reference frees the allocation; with none left, a worker is handed one.
+///
+/// # Safety
+///
+/// `actor` is live, retiring and no longer tracked.
+pub(crate) unsafe fn finish_retirement(actor: *mut HewActor) {
+    // SAFETY: the caller keeps the retiring allocation live.
+    let word = unsafe { &(*actor).send_pin_count };
+    let previous = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+        debug_assert_eq!(word & LIFETIME_OWNER, LIFETIME_OWNER);
+        // With no reference left, keep one for the hand-off below.
+        Some((word & !LIFETIME_RUNTIME) + u32::from(word & LIFETIME_REFS == 0))
+    });
+    if previous.is_ok_and(|word| word & LIFETIME_REFS == 0) {
+        // SAFETY: the update above minted the only reference.
+        unsafe { hand_off_retired_actor(actor) };
+    }
+}
+
+/// RAII guard holding one lifetime reference to a pinned actor.
 pub(crate) struct ActorPin(*mut HewActor);
 
 // SAFETY: `HewActor` is `Send`; the guard only touches the atomic
@@ -864,9 +997,17 @@ unsafe impl Send for ActorPin {}
 impl Drop for ActorPin {
     #[inline]
     fn drop(&mut self) {
-        // SAFETY: the pointer was validated-live when the pin was taken.
-        // The free path defers reclamation until `send_pin_count` reaches 0.
-        unsafe { (*self.0).send_pin_count.fetch_sub(1, Ordering::Release) };
+        // SAFETY: the pin owns one reference to the live allocation.
+        if unsafe { release_lifetime_ref(self.0) } {
+            // A pin can drop under any caller's locks, so the free runs on a
+            // worker instead. Nothing else can reach a retired actor with no
+            // references, so this thread may mint the worker's reference.
+            // SAFETY: this release left the actor retired and unreferenced.
+            unsafe {
+                retain_lifetime_ref(self.0);
+                hand_off_retired_actor(self.0);
+            }
+        }
     }
 }
 
@@ -893,8 +1034,8 @@ impl ActorPin {
 pub(crate) fn pin_actor_by_id(actor_id: u64) -> Option<ActorPin> {
     let (actor, guard) = lease_live(actor_id)?;
     // SAFETY: `guard` holds the slot's reader lease, so `untrack_actor`
-    // cannot complete before `send_pin_count` is incremented.
-    unsafe { (*actor).send_pin_count.fetch_add(1, Ordering::AcqRel) };
+    // cannot complete before the reference is counted.
+    unsafe { retain_lifetime_ref(actor) };
     drop(guard);
     Some(ActorPin(actor))
 }
@@ -1192,9 +1333,9 @@ mod tests {
         (id, actors.register(serial, id, None))
     }
 
-    fn retire(actors: &LiveActors, id: u64) {
+    fn retire(actors: &LiveActors, id: u64) -> bool {
         let (slot, generation) = actors.slot(id_serial(id)).expect("registered identity");
-        actors.retire_identity(slot, id_serial(id), generation);
+        actors.retire_identity(slot, id_serial(id), generation)
     }
 
     #[test]
@@ -1254,7 +1395,7 @@ mod tests {
             assert!(serials.insert(id), "no serial is issued twice");
             slots.insert(layout::decode(id_serial(id)).unwrap().0);
             assert_eq!(actors.resolve_token(token), Some(id));
-            retire(&actors, id);
+            assert!(retire(&actors, id));
             assert_eq!(actors.observe_token(token), None);
         }
         assert_eq!(slots.len(), 1, "sequential churn reuses one identity slot");
@@ -1309,9 +1450,9 @@ mod tests {
         let (id, token) = register(&actors);
         assert!(actors.retain_token(token));
         assert!(actors.retain_token(token));
-        retire(&actors, id);
+        assert!(!retire(&actors, id));
         // Retirement is exact: a second retire changes nothing.
-        retire(&actors, id);
+        assert!(!retire(&actors, id));
 
         assert_eq!(actors.resolve_token(token), None);
         assert_eq!(actors.observe_token(token), Some(id));
@@ -1328,11 +1469,11 @@ mod tests {
         // Held handles keep exactly their own slot; churn around them recycles.
         let (held_id, held) = register(&actors);
         assert!(actors.retain_token(held));
-        retire(&actors, held_id);
+        assert!(!retire(&actors, held_id));
         for _ in 0..2_000 {
             let (other_id, other) = register(&actors);
             assert_ne!(other, held);
-            retire(&actors, other_id);
+            assert!(retire(&actors, other_id));
         }
         assert_eq!(actors.counts(), (1, 0));
         assert_eq!(actors.observe_token(held), Some(held_id));
@@ -1346,7 +1487,7 @@ mod tests {
     fn sequential_runtime_registries_never_reuse_process_identity() {
         let first = LiveActors::new();
         let (old_id, old) = register(&first);
-        retire(&first, old_id);
+        assert!(retire(&first, old_id));
         drop(first);
 
         let second = LiveActors::new();
@@ -1397,15 +1538,56 @@ mod tests {
             })
             .collect();
         barrier.wait();
-        retire(&actors, id);
-        let reclaimed = workers
+        let retire_reclaimed = retire(&actors, id);
+        let release_reclaimed = workers
             .into_iter()
             .map(|worker| worker.join().expect("identity worker"))
             .filter(|release| *release == IdentityRelease::Reclaimed(id))
             .count();
-        assert_eq!(reclaimed, 1, "exactly one release reclaims the identity");
+        assert_eq!(
+            release_reclaimed + usize::from(retire_reclaimed),
+            1,
+            "exactly one of the final release and retirement reclaims the identity"
+        );
         assert_eq!(actors.observe_token(token), None);
         assert_eq!(actors.counts(), (0, 0));
+    }
+
+    #[test]
+    fn ownership_moves_once_between_runtime_external_and_retired() {
+        let actor = crate::test_actor::stub_actor();
+        let refs = |actor: &HewActor| actor.send_pin_count.load(Ordering::Acquire);
+        // External actors belong to their holder and never retire.
+        assert!(claim_allocation(&actor));
+        assert!(!begin_retirement(&actor));
+
+        // An adopter takes a runtime-owned actor before it retires.
+        mark_runtime_owned(&actor);
+        assert!(claim_allocation(&actor));
+        assert!(!begin_retirement(&actor));
+        assert_eq!(refs(&actor), 0);
+
+        // A retirement that cannot end liveness hands the actor back.
+        mark_runtime_owned(&actor);
+        assert!(begin_retirement(&actor));
+        abandon_retirement(&actor);
+        assert!(claim_allocation(&actor));
+
+        // Once retirement claims it, no adopter or free path can.
+        mark_runtime_owned(&actor);
+        assert!(begin_retirement(&actor));
+        assert!(!claim_allocation(&actor));
+        assert!(!begin_retirement(&actor));
+        let raw = std::ptr::from_ref(&actor).cast_mut();
+        // SAFETY: the stub stays live; one reference stands in for an activation.
+        unsafe {
+            retain_lifetime_ref(raw);
+            finish_retirement(raw);
+            assert!(!claim_allocation(&actor));
+            // The last release of a retired actor is the free point.
+            assert!(release_lifetime_ref(raw));
+        }
+        assert_eq!(refs(&actor), LIFETIME_RETIRED);
     }
 
     #[test]

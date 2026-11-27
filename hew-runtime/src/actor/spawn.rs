@@ -845,6 +845,10 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         // SAFETY: construction owns its context and the new actor cannot dispatch.
         unsafe {
             let actor = &*raw_actor;
+            // Compiled programs hold the actor only through handle values, so
+            // the runtime frees it after its terminal cleanup unless a
+            // supervisor adopts it first.
+            live_actors::mark_runtime_owned(actor);
             if let Some(owner) = actor
                 .native_completion
                 .as_ref()

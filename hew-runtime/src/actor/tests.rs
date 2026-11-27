@@ -3919,14 +3919,12 @@ unsafe extern "C" fn cleanup_runnable_leak_state_drop_callback(_state: *mut c_vo
 /// `Runnable` AND `sched_enqueue` the actor into the scheduler's global
 /// queue BEFORE `cleanup_all_actors` runs — exactly the end-state of a
 /// pinned by-ID sender that won `CAS Idle→Runnable` + `sched_enqueue` before
-/// the sweep reached the actor. `drain_all_for_cleanup` untracks it, and the
-/// per-actor finalize decision then observes `Runnable`. After cleanup we
-/// DRAIN the queue (`pop_global`) and deref the popped pointer — the
-/// "anything ever drains `global_queue` post-cleanup" scenario, where a
-/// later consumer pops the queue — proving the leaked pointer still resolves
-/// to a live actor (no UAF). On the buggy path that deref would hit freed
-/// memory, but the counter assertion fails first, so the deref only runs once
-/// the fix has proven the box was leaked, not freed.
+/// the sweep reached the actor. Cleanup releases the abandoned queue entry,
+/// so no queued pointer outlives it; `drain_all_for_cleanup` untracks the
+/// actor, and the per-actor finalize decision then observes `Runnable`. The
+/// box is then read once more to prove it was leaked, not freed. On the buggy
+/// path that read would hit freed memory, but the counter assertion fails
+/// first, so the read only runs once the fix has proven the box was leaked.
 ///
 /// **Under a snapshot-gated decision (FAIL):** cleanup loads `state =
 /// Runnable`, the `if state == Idle` short-circuits (no latch CAS, no
@@ -3998,28 +3996,20 @@ fn cleanup_skips_actor_already_runnable_before_finalize_decision() {
              re-enqueued actor (the snapshot-already-Runnable use-after-free)"
     );
 
-    // Drain the scheduler queue exactly as a post-cleanup consumer would.
-    // The pointer cleanup left enqueued must still be VALID. On the buggy
-    // (snapshot-gated) path cleanup freed this box, so this pop would return
-    // a dangling pointer and the deref below would read freed memory — but
-    // the counter assertion above already failed before we reach here, so
-    // the deref only ever runs on the fixed (leaked-not-freed) path. This is
-    // the "anything ever drains global_queue post-cleanup" scenario, made
-    // observable.
-    let popped = scheduler.pop_global();
+    // No worker can run after cleanup, so it released the abandoned entry:
+    // no queued pointer survives for a later consumer to dereference.
     assert_eq!(
-        popped,
-        Some(actor),
-        "the enqueued actor must still be in the scheduler queue (cleanup \
-             leaked it rather than freeing a queued pointer)"
+        scheduler.pop_global(),
+        None,
+        "cleanup must release the scheduler entry no worker will consume"
     );
     // SAFETY: reached only because the counter assertion passed, i.e. cleanup
-    // leaked (did not free) the actor — the queued pointer is still valid.
+    // leaked (did not free) the actor — the pointer is still valid.
     let queued_state = unsafe { (*actor).actor_state.load(Ordering::Acquire) };
     assert_eq!(
         queued_state,
         HewActorState::Runnable as i32,
-        "the queued pointer must still resolve to the live Runnable actor (no UAF)"
+        "the leaked pointer must still resolve to the live Runnable actor (no UAF)"
     );
 
     // The actor must be untracked (drain_all_for_cleanup removed it) even
@@ -7252,4 +7242,244 @@ fn actor_spawn_fails_closed_on_mailbox_oom() {
         crate::fault::hew_fault_drop(fault2);
         crate::coro_state::hew_coro_state_free(coro);
     }
+}
+
+// ── runtime reclamation of unsupervised native actors ───────────────
+
+/// Construct and publish an empty native actor as compiled code does, and
+/// return the caller's owned handle value.
+fn publish_native_test_actor() -> crate::lifetime::local_handles::HewLocalPidId {
+    unsafe extern "C" fn release_state(_state: *mut c_void) {}
+    unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
+        crate::mem::buf_alloc(1)
+    }
+    let mut fault = ptr::null_mut();
+    let (_construction_ready, construction_waker) = crate::wake::blocking::Readiness::new();
+    // SAFETY: the test retains this descriptor throughout synchronous construction.
+    let construction = unsafe {
+        crate::coro_state::hew_coro_state_new(construction_waker.descriptor(), ptr::null_mut())
+    };
+    // SAFETY: the callbacks and the fresh one-byte state obey the native
+    // construction ABI; construction has no suspended borrower at publish.
+    unsafe {
+        let token = hew_actor_construct_native(
+            crate::mem::buf_alloc(1),
+            1,
+            noop_dispatch,
+            release_state,
+            clone_state,
+            None,
+            0,
+            0,
+            0,
+            None,
+            None,
+            &raw mut fault,
+            None,
+            0,
+            None,
+            ptr::null_mut(),
+            construction,
+            0,
+            ptr::null(),
+        );
+        assert_eq!(
+            hew_actor_publish_native(token, ptr::null(), 0, construction, &raw mut fault),
+            0
+        );
+        crate::coro_state::hew_coro_state_free(construction);
+        assert!(fault.is_null());
+        token
+    }
+}
+
+/// Run every queued activation on this thread.
+fn run_queued(sched: &crate::scheduler::NoWorkerSchedulerForTest) {
+    while sched.activate_one_global() {}
+}
+
+/// A stopped native actor nothing references is freed during the program,
+/// not at runtime cleanup, and the next spawn reuses its identity slot.
+#[test]
+fn stopped_unreferenced_native_actors_are_freed_and_their_slots_recycled() {
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let mut slots = std::collections::HashSet::new();
+    let mut previous = None;
+    for _ in 0..2_000 {
+        let token = publish_native_test_actor();
+        let (completion, incarnation) =
+            live_actors::token_completion(token).expect("a published actor has a completion");
+        let id = incarnation.actor_id();
+        if let Some(previous) = previous {
+            assert!(
+                live_actors::shares_identity_slot_for_test(previous, id),
+                "each spawn recycles the slot its predecessor freed"
+            );
+            assert_ne!(previous, id);
+        }
+        slots.insert(id);
+        crate::actor_native::hew_actor_stop_native(token);
+        run_queued(&sched);
+        assert!(completion.is_finished());
+
+        // The handle value keeps only the identity, never the allocation.
+        assert_eq!(live_actors::actor_count_for_test(), 0);
+        assert_eq!(live_actors::identity_counts_for_test(), (1, 0));
+        assert_eq!(
+            std::sync::Arc::strong_count(&completion),
+            2,
+            "the allocation is freed: only the identity and this test keep the completion"
+        );
+        crate::lifetime::local_handles::hew_actor_handle_release(token);
+        assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
+        assert_eq!(std::sync::Arc::strong_count(&completion), 1);
+        previous = Some(id);
+    }
+    assert_eq!(slots.len(), 2_000, "no actor id is issued twice");
+}
+
+/// A handle that outlived its incarnation's slot cannot reach the actor that
+/// reuses the slot: every by-token operation fails closed.
+#[test]
+fn stale_token_after_slot_recycle_fails_closed() {
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let stale = publish_native_test_actor();
+    let stale_id = live_actors::resolve_token(stale).expect("live actor");
+    crate::actor_native::hew_actor_stop_native(stale);
+    run_queued(&sched);
+    crate::lifetime::local_handles::hew_actor_handle_release(stale);
+
+    let live = publish_native_test_actor();
+    let live_id = live_actors::resolve_token(live).expect("live actor");
+    assert!(live_actors::shares_identity_slot_for_test(
+        stale_id, live_id
+    ));
+    assert_ne!(stale, live);
+
+    // The stale token is a copied scalar with no reference: none of these may
+    // touch the slot's new occupant.
+    assert_eq!(live_actors::resolve_token(stale), None);
+    assert_eq!(
+        crate::lifetime::local_handles::hew_actor_handle_retain(stale),
+        stale
+    );
+    crate::lifetime::local_handles::hew_actor_handle_release(stale);
+    assert_eq!(
+        // SAFETY: the empty payload is valid; the API validates the token.
+        unsafe { hew_local_pid_send(stale, 1, ptr::null_mut(), 0) },
+        HewError::ErrActorStopped as i32
+    );
+    crate::actor_native::hew_actor_stop_native(stale);
+    run_queued(&sched);
+    assert_eq!(live_actors::resolve_token(live), Some(live_id));
+    assert_eq!(live_actors::identity_counts_for_test(), (1, 1));
+
+    crate::actor_native::hew_actor_stop_native(live);
+    run_queued(&sched);
+    crate::lifetime::local_handles::hew_actor_handle_release(live);
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
+}
+
+/// `stopped` issued after the allocation is freed still observes the
+/// incarnation's own terminal result, including a cleanup fault.
+#[test]
+fn stopped_after_reclamation_reads_the_retained_close_fault() {
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    crate::exit_status::reset_process_exit_status();
+    let token = publish_native_test_actor();
+    let (completion, _) = live_actors::token_completion(token).expect("completion");
+    completion.record_close_fault(crate::fault::HewFault::with_message(
+        212,
+        "state close failed".into(),
+    ));
+    crate::actor_native::hew_actor_stop_native(token);
+    run_queued(&sched);
+    assert_eq!(
+        live_actors::actor_count_for_test(),
+        0,
+        "the allocation is freed"
+    );
+    drop(completion);
+
+    let (_ready, waker) = crate::wake::blocking::Readiness::new();
+    // SAFETY: the waker and the owned token remain live for the observer.
+    unsafe {
+        let wait = crate::actor_native::hew_actor_wait_new(token, waker.descriptor());
+        assert_eq!(crate::actor_native::hew_actor_wait_poll(wait), 2);
+        let fault = crate::actor_native::hew_actor_wait_take_fault(wait);
+        assert_eq!(crate::fault::hew_fault_code(fault), 212);
+        crate::fault::hew_fault_drop(fault);
+        crate::actor_native::hew_actor_wait_free(wait);
+    }
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    crate::exit_status::reset_process_exit_status();
+}
+
+/// A pin that outlives the terminal activation becomes the last reference:
+/// dropping it hands the free to a worker instead of running teardown under
+/// the pin holder's locks.
+#[test]
+fn a_pin_held_across_retirement_hands_the_free_to_a_worker() {
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let token = publish_native_test_actor();
+    let id = live_actors::resolve_token(token).expect("live actor");
+    let (completion, _) = live_actors::token_completion(token).expect("completion");
+    let pin = live_actors::pin_actor_by_id(id).expect("live actor pins");
+    crate::actor_native::hew_actor_stop_native(token);
+    run_queued(&sched);
+    assert!(completion.is_finished());
+    assert_eq!(
+        live_actors::actor_count_for_test(),
+        0,
+        "retirement untracked it"
+    );
+    assert!(
+        live_actors::pin_actor_by_id(id).is_none(),
+        "no new pin after retirement"
+    );
+    assert_eq!(
+        std::sync::Arc::strong_count(&completion),
+        3,
+        "the pin keeps the box"
+    );
+
+    drop(pin);
+    assert_eq!(
+        std::sync::Arc::strong_count(&completion),
+        3,
+        "the pin holder does not run teardown"
+    );
+    run_queued(&sched);
+    assert_eq!(
+        std::sync::Arc::strong_count(&completion),
+        2,
+        "a worker freed it"
+    );
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
+}
+
+/// A final hand-off published after the workers are gone is freed by actor
+/// cleanup rather than stranded in the queue.
+#[test]
+fn a_hand_off_left_in_the_queue_is_freed_by_cleanup() {
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let token = publish_native_test_actor();
+    let id = live_actors::resolve_token(token).expect("live actor");
+    let (completion, _) = live_actors::token_completion(token).expect("completion");
+    let pin = live_actors::pin_actor_by_id(id).expect("live actor pins");
+    crate::actor_native::hew_actor_stop_native(token);
+    run_queued(&sched);
+    // No worker runs after this drop: the hand-off stays queued.
+    drop(pin);
+    assert_eq!(std::sync::Arc::strong_count(&completion), 3);
+    // SAFETY: no worker runs on the worker-less scheduler.
+    unsafe { cleanup_all_actors() };
+    assert_eq!(
+        std::sync::Arc::strong_count(&completion),
+        2,
+        "cleanup freed the retired actor"
+    );
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    drop(sched);
 }

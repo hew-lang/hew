@@ -606,24 +606,26 @@ pub(super) unsafe fn adopt_native_child(
     if role_kind != ROLE_KIND_ACTOR {
         return false;
     }
-    let actor = if token == crate::lifetime::local_handles::HewLocalPidId::INVALID {
-        ptr::null_mut()
-    } else {
-        crate::lifetime::local_handles::resolve_current_actor(token)
-            .and_then(crate::lifetime::live_actors::get_actor_ptr_by_id)
-            .unwrap_or(ptr::null_mut())
-    };
-    if actor.is_null() {
+    let Some(pin) = crate::lifetime::local_handles::resolve_current_actor(token)
+        .and_then(crate::lifetime::live_actors::pin_actor_by_id)
+    else {
         return false;
-    }
+    };
+    let actor = pin.as_ptr();
     // SAFETY: construction retains the parent throughout this publication.
     let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
     // SAFETY: Construction retains the parent; its roster lock serializes this child publication with cancellation.
     if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
         return false;
     }
-    // SAFETY: the adapter returned a live, published actor and this thread
-    // is the only writer of its supervision edge.
+    // Adoption is the commit point: the roster takes the allocation from the
+    // runtime, which would otherwise free it after its terminal cleanup. A
+    // child that already began retiring is not published.
+    if !crate::lifetime::live_actors::claim_allocation(pin.actor()) {
+        return false;
+    }
+    // SAFETY: the pinned actor is live and this thread is the only writer of
+    // its supervision edge.
     unsafe {
         (*actor).supervisor = sup.cast::<c_void>();
         #[expect(

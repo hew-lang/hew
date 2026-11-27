@@ -141,9 +141,10 @@ pub(crate) fn retire_suspended_reply_channel(a: &HewActor) {
 }
 /// One allocation-lifetime reference destined for a scheduler queue entry.
 ///
-/// Queue ownership shares the actor's general lifetime-pin counter with by-ID
-/// operations. This is intentional: after untracking, free waits for both
-/// admitted senders and every queued/dequeued-before-claim scheduler pointer.
+/// Queue ownership shares the actor's lifetime word with by-ID pins
+/// (`live_actors`). A dequeued entry's reference stays with the activation
+/// until it returns, so the count alone says whether anything can still reach
+/// the allocation.
 pub(crate) struct SchedulerQueueEntry {
     pub(crate) actor: *mut HewActor,
 }
@@ -156,11 +157,7 @@ impl SchedulerQueueEntry {
     pub(crate) unsafe fn retain(actor: *mut HewActor) -> Self {
         debug_assert!(!actor.is_null());
         // SAFETY: caller guarantees a live actor allocation.
-        let pins = unsafe { &(*actor).send_pin_count };
-        pins.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            current.checked_add(1)
-        })
-        .expect("scheduler queue reference count overflow");
+        unsafe { crate::lifetime::live_actors::retain_lifetime_ref(actor) };
         Self { actor }
     }
 
@@ -176,17 +173,20 @@ impl Drop for SchedulerQueueEntry {
         }
     }
 }
-/// Release one scheduler queue entry's allocation-lifetime reference.
+/// Release one scheduler queue entry's allocation-lifetime reference, freeing
+/// a retired actor when it was the last.
 ///
 /// # Safety
 ///
-/// `actor` must still be protected by this queue reference (or by dispatch
-/// ownership published before this release), and exactly one matching retain
-/// must exist.
+/// `actor` must still be protected by this queue reference, exactly one
+/// matching retain must exist, and the caller holds no lock the actor's
+/// teardown takes: a scheduler worker between activations, or shutdown.
 pub(crate) unsafe fn release_scheduler_queue_ref(actor: *mut HewActor) {
     // SAFETY: caller guarantees this queue entry keeps the allocation live.
-    let previous = unsafe { (*actor).send_pin_count.fetch_sub(1, Ordering::Release) };
-    assert!(previous > 0, "scheduler queue reference count underflow");
+    if unsafe { crate::lifetime::live_actors::release_lifetime_ref(actor) } {
+        // SAFETY: this was the last reference of a retired, untracked actor.
+        unsafe { crate::actor::reclaim_retired_actor(actor) };
+    }
 }
 /// The SUSPEND edge: park the actor's current continuation against a readiness
 /// source and return to the worker WITHOUT re-enqueuing, freeing the worker to
@@ -584,20 +584,17 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
     #[cfg(test)]
     run_scheduler_queue_handoff_hook(&ACTIVATE_PRE_CLAIM_HOOK, actor);
 
-    // Transfer the popped queue entry's lifetime reference to activation
-    // ownership before releasing it. A terminal trap/free can run at either
-    // side of this handoff: before the claim the queue reference keeps the box
-    // live; afterward `dispatch_active` does. A self-reenqueue can be consumed
-    // before its prior owner drops, so the claim waits while state remains
-    // Runnable; duplicates that have already been claimed or terminalized fail
-    // closed without clearing another worker's ownership.
+    // The popped entry's lifetime reference stays with this activation until
+    // it returns, after the ownership guard below has dropped, so a free path
+    // or the last release of a retired actor cannot reach the box while any
+    // of this frame still reads it. A self-reenqueue can be consumed before
+    // its prior owner drops, so the claim waits while state remains Runnable;
+    // duplicates that have already been claimed or terminalized fail closed
+    // without clearing another worker's ownership.
+    let _queue_ref = SchedulerQueueEntry { actor };
     let Some(activation_ownership) = ActivationOwnership::claim_dequeued(a, actor) else {
-        // SAFETY: this popped entry still owns exactly one queue reference.
-        unsafe { release_scheduler_queue_ref(actor) };
         return;
     };
-    // SAFETY: dispatch_active is now published and keeps free from finalizing.
-    unsafe { release_scheduler_queue_ref(actor) };
 
     // Mark the activation owned BEFORE the state load/CAS so `dispatch_active`
     // is already
@@ -2200,17 +2197,10 @@ impl Drop for ActivationOwnership<'_> {
         #[cfg(test)]
         run_activation_pre_terminal_lock_hook(self.actor);
 
-        // Defer pinning the actor for `finish_native_terminal` until we
-        // actually observe a terminal state under the terminal-reclaim lock.
-        // While `dispatch_active` is still `true`, `self.actor` cannot be
-        // freed, so incrementing `send_pin_count` directly via
-        // `SchedulerQueueEntry::retain` keeps the allocation live past
-        // `dispatch_active = false` without touching the shared `LIVE_ACTORS`
-        // shard mutexes on the 99.99% non-terminal path. The retain must
-        // precede the Release clear below: the freers' `lifetime_quiescent`
-        // re-reads the pin count after observing the clear.
-        let mut terminal_pin: Option<SchedulerQueueEntry> = None;
-        let actor_ptr = std::ptr::from_ref(self.actor).cast_mut();
+        // The activation's lifetime reference outlives this guard, so the
+        // allocation stays live past `dispatch_active = false` for the
+        // terminal finish below.
+        let mut terminal = false;
         // Test terminal state, perform the final drain, and publish ownership
         // release under one terminal-reclaim lock. If an external trap gets the
         // lock first and observes this owner, this check must run afterward and
@@ -2233,14 +2223,7 @@ impl Drop for ActivationOwnership<'_> {
                     let state = self.actor.actor_state.load(Ordering::Acquire);
                     let is_terminal = state == HewActorState::Stopped as i32
                         || state == HewActorState::Crashed as i32;
-                    if is_terminal
-                        && terminal_pin.is_none()
-                        && self.actor.native_completion.is_some()
-                    {
-                        // SAFETY: `dispatch_active` is still `true`, keeping
-                        // `self.actor` live while we retain a lifetime pin.
-                        terminal_pin = Some(SchedulerQueueEntry::retain(actor_ptr));
-                    }
+                    terminal |= is_terminal;
                     is_terminal
                 },
                 || {
@@ -2251,14 +2234,16 @@ impl Drop for ActivationOwnership<'_> {
                 },
             );
         }
-        if let Some(_pin) = terminal_pin {
-            let actor = self.actor;
-            if !actor.dispatch_active.load(Ordering::Acquire) {
-                // SAFETY: the terminal state excludes future handler execution;
-                // `_pin` retains the allocation after activation release. All
-                // mailbox locks have been released before invoking destructors.
-                unsafe { crate::actor_native::finish_native_terminal(actor) };
-            }
+        let actor = self.actor;
+        if terminal
+            && actor.native_completion.is_some()
+            && !actor.dispatch_active.load(Ordering::Acquire)
+        {
+            // SAFETY: the terminal state excludes future handler execution;
+            // the activation's reference retains the allocation after
+            // ownership release. All mailbox locks have been released before
+            // invoking destructors.
+            unsafe { crate::actor_native::finish_native_terminal(actor) };
         }
     }
 }

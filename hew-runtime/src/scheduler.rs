@@ -1378,6 +1378,17 @@ pub(crate) unsafe fn sched_enqueue_omitting_queue_ref_for_test(actor: *mut HewAc
     sched_try_wake();
 }
 
+/// Release the scheduler references a thread other than a worker published
+/// after the workers joined, such as a retired actor's final hand-off.
+///
+/// Called by actor cleanup once every such thread has stopped.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn release_late_global_queue_refs() {
+    if let Some(sched) = get_scheduler() {
+        release_abandoned_global_queue_refs(sched);
+    }
+}
+
 /// Release every scheduler reference still resident in the global injector.
 ///
 /// Called only after worker joins. Batch-steal may move extra entries into the

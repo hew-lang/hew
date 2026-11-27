@@ -855,6 +855,13 @@ pub(super) fn publish_restart_snapshot(
             unsafe { actor::hew_actor_set_state_clone(child, clone_fn) };
         }
     }
+    // Adoption is the commit point: the roster takes the allocation from the
+    // runtime, which would otherwise free it after its terminal cleanup. A
+    // child that already began retiring is not published.
+    // SAFETY: the caller keeps `child` live through this publish.
+    if !child.is_null() && !crate::lifetime::live_actors::claim_allocation(unsafe { &*child }) {
+        return false;
+    }
     circuit_breaker_record_success(spec, sup_actor_id);
     if !child.is_null() {
         spec.backoff.published();

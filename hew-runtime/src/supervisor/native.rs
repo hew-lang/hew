@@ -184,16 +184,16 @@ pub(super) unsafe fn discard_native_result(
         if kind == ROLE_KIND_SUPERVISOR {
             retain_nested_completion(sup, token);
             stop_local_supervisor(token, true);
-        } else if let Some(actor) = local_handles::resolve_current_actor(token)
-            .and_then(crate::lifetime::live_actors::get_actor_ptr_by_id)
+        } else if let Some(pin) = local_handles::resolve_current_actor(token)
+            .and_then(crate::lifetime::live_actors::pin_actor_by_id)
         {
-            // SAFETY: the returned direct actor is newly transferred and unadopted.
-            if let Some(completion) = (*actor).native_completion.clone() {
+            // The unadopted actor stays runtime-owned: the runtime frees it
+            // once the stop below finishes its terminal cleanup.
+            if let Some(completion) = pin.actor().native_completion.clone() {
                 retain_child_completion(sup, completion);
             }
-            // SAFETY: this invocation owns the unpublished actor.
-            actor::hew_actor_stop(actor);
-            spawn_deferred_restart_free(vec![DeferredFree(actor)]);
+            // SAFETY: the pin keeps the actor live across the stop request.
+            actor::hew_actor_stop(pin.as_ptr());
         }
     }
 }
@@ -624,11 +624,14 @@ impl NativePublication {
                     revision,
                     template,
                 } => {
-                    let Some(child) = local_handles::resolve_current_actor(token)
-                        .and_then(crate::lifetime::live_actors::get_actor_ptr_by_id)
+                    let Some(pin) = local_handles::resolve_current_actor(token)
+                        .and_then(crate::lifetime::live_actors::pin_actor_by_id)
                     else {
                         return false;
                     };
+                    // The pin keeps the child live until the publication below
+                    // adopts it or refuses.
+                    let child = pin.as_ptr();
                     // The fresh actor has no supervision edge until this invocation
                     // transfers it; the generation-checked store is the publication.
 

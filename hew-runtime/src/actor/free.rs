@@ -88,19 +88,63 @@ pub(crate) unsafe fn scrub_actor_relationships_after_pin_drain(actor: *mut HewAc
     }
 }
 
-/// Whether no lifetime pin and no activation can still reach `a`'s box: the
-/// one free gate for every path that waits out pins and dispatch ownership.
-///
-/// The leading pin read covers activation start. A dequeued entry's pin is
-/// released only after its claim sets `dispatch_active`, so reading that
-/// release as zero makes the claim visible to the flag read. The trailing pin
-/// read covers activation end. A terminal activation retains a pin before its
-/// Release clear of `dispatch_active`, so once the flag read observes that
-/// clear, the retain or its later release is visible here.
+/// Whether no pin, queue entry or activation can still reach `a`'s box: the
+/// one free gate for every path that waits out lifetime references. An
+/// activation holds its dequeued reference until it returns, so the count
+/// covers it too.
 fn lifetime_quiescent(a: &HewActor) -> bool {
-    a.send_pin_count.load(Ordering::Acquire) == 0
-        && !a.dispatch_active.load(Ordering::Acquire)
-        && a.send_pin_count.load(Ordering::Acquire) == 0
+    a.send_pin_count.load(Ordering::Acquire) & live_actors::LIFETIME_REFS == 0
+}
+
+/// Retire a runtime-owned actor whose terminal cleanup has just published its
+/// completion: end its liveness and identity route, after which the release
+/// of its last lifetime reference frees the allocation.
+///
+/// External actors (the raw spawn API and supervised children) are left to
+/// their owner.
+///
+/// # Safety
+///
+/// `actor` has finished terminal cleanup, and the caller keeps it live for the
+/// call.
+pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
+    if !live_actors::begin_retirement(actor) {
+        return;
+    }
+    let raw = std::ptr::from_ref(actor).cast_mut();
+    // Quiesce wake producers before liveness ends, as every free path does.
+    // SAFETY: the actor is terminal and still tracked.
+    unsafe { prepare_quiescent_actor_for_cleanup(raw) };
+    if !live_actors::untrack_actor(raw) {
+        // Not tracked by this thread's runtime: keep it runtime-owned so its
+        // own runtime's cleanup frees it, rather than free a tracked actor.
+        live_actors::abandon_retirement(actor);
+        return;
+    }
+    // SAFETY: the actor is retiring, untracked and kept live by the caller.
+    unsafe { live_actors::finish_retirement(raw) };
+}
+
+/// Free a retired actor whose last lifetime reference was just released.
+///
+/// # Safety
+///
+/// `actor` is retired and untracked, no reference to it remains, and the
+/// caller holds no lock its teardown takes.
+pub(crate) unsafe fn reclaim_retired_actor(actor: *mut HewActor) {
+    // The leak oracle's counterfactual omits one free here as in the shutdown
+    // sweep, since most actors of a compiled program are freed here.
+    if crate::actor_balance::take_selftest_free_omission() {
+        return;
+    }
+    // Retirement prevented new pins and every admitted one has dropped, so no
+    // relationship operation can reinsert this identity after the scrub.
+    // SAFETY: the allocation is untracked and unreferenced.
+    unsafe { scrub_actor_relationships_after_pin_drain(actor) };
+    // SAFETY: as above; its terminal state is final.
+    let state = unsafe { (*actor).actor_state.load(Ordering::Acquire) };
+    // SAFETY: the actor is terminal, untracked and owned by this release.
+    unsafe { finalize_quiescent_actor_cleanup(actor, state) };
 }
 
 /// Release the continuation frame of an actor that is being abandoned mid-suspend,
@@ -354,6 +398,11 @@ pub(crate) unsafe fn cleanup_all_actors() {
     // out from under it would be a use-after-free followed by a double-free.
     live_actors::drain_deferred_teardown_threads();
 
+    // The reactor and timer threads have joined too. A pin dropped after the
+    // workers left handed its retired actor to a queue no worker drains;
+    // release those entries so the actor is freed here.
+    crate::scheduler::release_late_global_queue_refs();
+
     // Close the publication gate and wait for every spawn that reserved a
     // route to either publish a fully initialised actor or roll back. No actor
     // in LIVE_ACTORS can therefore carry an invalid or uncommitted token.
@@ -365,25 +414,26 @@ pub(crate) unsafe fn cleanup_all_actors() {
     // before finalizing each actor.  LIVE_ACTORS is not held here, so
     // pinned senders can re-acquire it freely (e.g. enqueue_resume).
 
-    let mut skipped_free_for_selftest = false;
-
     for live_actors::ActorPtr(actor) in actors.into_values() {
         if actor.is_null() {
             continue;
         }
         // Counterfactual for the actor-box balance oracle: with
-        // `HEW_ACTOR_LEAK_SELFTEST=skip-free` armed, omit the free of exactly
-        // one actor this sweep would otherwise reclaim. The same program must
-        // then exit `HEW_EXIT_ACTOR_LEAK`; if it still exits cleanly, the
-        // accounting in `actor_balance` has stopped proving anything and the
-        // corpus gate that relies on it fails. Inert unless
-        // `HEW_ACTOR_LEAK_CHECK=1` is also set — see `actor_balance`.
-        if !skipped_free_for_selftest && crate::actor_balance::leak_selftest_skips_free() {
-            skipped_free_for_selftest = true;
+        // `HEW_ACTOR_LEAK_SELFTEST=skip-free` armed, omit the process's first
+        // actor free. The same program must then exit `HEW_EXIT_ACTOR_LEAK`;
+        // if it still exits cleanly, the accounting in `actor_balance` has
+        // stopped proving anything and the corpus gate that relies on it
+        // fails. Inert unless `HEW_ACTOR_LEAK_CHECK=1` is also set — see
+        // `actor_balance`.
+        if crate::actor_balance::take_selftest_free_omission() {
             continue;
         }
         // SAFETY: actor is valid (from LIVE_ACTORS); scheduler is shut down.
         let a = unsafe { &*actor };
+        // A tracked actor has not begun retiring, so cleanup can always take
+        // a runtime-owned allocation from the runtime.
+        let claimed = live_actors::claim_allocation(a);
+        debug_assert!(claimed, "a tracked actor is not retiring at cleanup");
 
         // Quiesce timers and other actor-owned wake producers before the
         // wake-proof decision. Relationship registries are scrubbed only after
@@ -821,6 +871,13 @@ pub(crate) unsafe fn call_terminate_fn(actor: *mut HewActor) {
 /// - The actor must not be used after this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_free(actor: *mut HewActor) -> c_int {
+    // An explicit free takes the allocation from the runtime's terminal
+    // reclamation, unless that has already claimed it.
+    // SAFETY: a non-null caller pointer names an actor the caller owns.
+    if !actor.is_null() && !live_actors::claim_allocation(unsafe { &*actor }) {
+        crate::set_last_error("hew_actor_free: the runtime is reclaiming this actor");
+        return -1;
+    }
     // SAFETY: caller forwards the same invariants the inner requires.
     unsafe { hew_actor_free_inner(actor) }
 }
@@ -1191,6 +1248,10 @@ mod native_drain {
         // stop-first contract this is `Err(Stopped) ⇒ Finalize(Stopped)`; a
         // re-enqueued actor (contract drift) takes the fail-closed `Skip` leak.
         let a = pin.actor();
+        if !live_actors::claim_allocation(a) {
+            // Retirement already owns this actor; its last reference frees it.
+            return;
+        }
         let finalize_state = match decide_finalize_by_latch(a) {
             FinalizeDecision::Finalize(state) => state,
             FinalizeDecision::Skip => {

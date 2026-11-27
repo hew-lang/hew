@@ -590,6 +590,78 @@ fn two_node_inbound_actor_stopped_reports_actor_stopped() {
     crate::registry::hew_registry_clear();
 }
 
+/// An unsupervised actor is freed once it stops. A remote ask after its
+/// `stopped` returns finds the incarnation gone and reports `StaleRef`, the
+/// same public `ActorError.Dead` a stopped-but-tracked target reports.
+#[cfg(feature = "quic")]
+#[test]
+fn two_node_inbound_ask_after_reclamation_reports_dead() {
+    let _guard = crate::runtime_test_guard();
+    let _real_sched;
+    crate::registry::hew_registry_clear();
+    let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(323, 324);
+    _real_sched = init_real_scheduler();
+
+    crate::pid::hew_pid_set_local_node(324);
+    let token = spawn_native_test_actor(noop_dispatch, 0);
+    crate::pid::hew_pid_set_local_node(323);
+    let actor_id =
+        crate::lifetime::local_handles::resolve_current_actor(token).expect("live test actor");
+
+    let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
+    // SAFETY: node1 and connect_addr are valid for this connection attempt.
+    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
+    // SAFETY: both node pointers remain valid until teardown.
+    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    let target = granted_target_for_node(
+        &node1,
+        &node2,
+        actor_id,
+        inbound_test_codec(noop_dispatch, 0),
+        1,
+    );
+
+    crate::actor_native::hew_actor_stop_native(token);
+    let (ready, waker) = crate::wake::blocking::Readiness::new();
+    // SAFETY: the waker and the owned token outlive this observer.
+    unsafe {
+        let wait = crate::actor_native::hew_actor_wait_new(token, waker.descriptor());
+        if crate::actor_native::hew_actor_wait_poll(wait) == 0 {
+            ready.wait();
+        }
+        assert_eq!(crate::actor_native::hew_actor_wait_poll(wait), 1);
+        crate::actor_native::hew_actor_wait_free(wait);
+    }
+    // `stopped` returned, so liveness has already ended.
+    assert!(crate::lifetime::live_actors::get_actor_ptr_by_id(actor_id).is_none());
+
+    // SAFETY: this is a remote void ask; null payload/size are valid.
+    let (_, status) = unsafe {
+        ask_for_test(
+            target.route(),
+            inbound_test_codec(noop_dispatch, 0),
+            1,
+            TEST_U32_REQUEST.cast_mut(),
+            std::mem::size_of::<u32>(),
+            NO_ASK_DEADLINE_MS,
+            0,
+        )
+    };
+    assert_eq!(status, AskError::StaleRef as i32);
+    assert_eq!(
+        AskError::ALL[usize::try_from(status).expect("ask status")].public_role(),
+        Some(crate::internal::types::ActorErrorRole::Dead),
+    );
+
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    // SAFETY: nodes were allocated in this test and remain valid here.
+    unsafe {
+        assert_eq!(hew_node_stop(node1.as_ptr()), 0);
+        assert_eq!(hew_node_stop(node2.as_ptr()), 0);
+    }
+    crate::registry::hew_registry_clear();
+}
+
 /// A remote ask targeting an actor id that was never spawned at all (a
 /// bogus serial under the peer's real node identity and session) must
 /// report `StaleRef`/`Dead`, the same as a genuinely freed one below.

@@ -308,6 +308,11 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
             }
         }
     }
+    // Observers hold the completion, not the allocation: an unsupervised
+    // actor is freed once its last reference is released. Its liveness ends
+    // before `stopped` can return, so no observer then reaches it.
+    // SAFETY: terminal cleanup is complete and the caller retains the actor.
+    unsafe { crate::actor::retire_terminal_runtime_actor(actor) };
     // A crash was reported when it happened and already counts toward the
     // exit status (or its supervisor's ruling). Only a distinct fault raised
     // by terminal cleanup passes through `stopped`.

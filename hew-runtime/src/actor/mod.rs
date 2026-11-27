@@ -1270,22 +1270,12 @@ pub struct HewActor {
     /// zero-sized.
     pub(crate) runtime: crate::platform::executor::RuntimeHandle,
 
-    /// Count of in-flight by-ID operations and scheduler queue entries
-    /// currently pinning this actor allocation.
-    ///
-    /// `with_actor_send_by_id` increments this field (atomically, under
-    /// `LIVE_ACTORS`) before releasing the registry lock, then decrements it
-    /// via a RAII guard when the operation completes. Scheduler producers take
-    /// another reference before making an actor Runnable, and the queue
-    /// consumer transfers that ownership to `dispatch_active` before releasing
-    /// it. The free path in `hew_actor_free_inner` calls `untrack_actor` first
-    /// (removing the actor from `LIVE_ACTORS` so no new registry pins can be
-    /// taken), then waits for both this count and `dispatch_active` before
-    /// finalizing.
-    ///
-    /// **Why not `dispatch_active`**: `dispatch_active` serialises the
-    /// scheduler worker's activation ownership; reusing it for external sends
-    /// would conflate two orthogonal notions of "in use".
+    /// The allocation's lifetime word (`live_actors`): a count of the by-id
+    /// pins, scheduler queue entries and running activation that may still
+    /// dereference this box, under two bits recording who frees it — its
+    /// holder, or the runtime once its terminal cleanup ends. A free waits for
+    /// the count to drain; for a runtime-owned actor the release that drops the
+    /// last reference is the free point.
     ///
     /// **ABI note**: appended at the end of `HewActor` after all previously
     /// appended fields (`prof_*`, `arena`, suspend/resume, `runtime_id`,

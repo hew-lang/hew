@@ -26,7 +26,11 @@ pub mod native;
 #[cfg(test)]
 static ACTIVE_CHANNELS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
-static FORCE_REPLY_ALLOC_FAILURE: AtomicBool = AtomicBool::new(false);
+std::thread_local! {
+    /// Fail this thread's next reply-buffer allocation.
+    static FORCE_REPLY_ALLOC_FAILURE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 /// Typed destructor for a delivered-but-never-consumed reply payload.
 ///
@@ -427,7 +431,7 @@ pub unsafe extern "C" fn hew_reply_channel_cancel_cleanup(source: *mut c_void, _
 
 unsafe fn alloc_reply_buffer(size: usize) -> *mut c_void {
     #[cfg(test)]
-    if FORCE_REPLY_ALLOC_FAILURE.swap(false, Ordering::AcqRel) {
+    if FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.replace(false)) {
         return ptr::null_mut();
     }
     crate::mem::buf_try_alloc(size) // ALLOCATOR-PAIRING: GlobalAlloc
@@ -2122,7 +2126,7 @@ mod tests {
         // SAFETY: test exercises the forced-allocation-failure path on a live channel.
         unsafe {
             hew_reply_channel_retain(ch);
-            FORCE_REPLY_ALLOC_FAILURE.store(true, Ordering::Release);
+            FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.set(true));
             let delivered = hew_reply(
                 ch,
                 (&raw const payload).cast_mut().cast(),
@@ -2274,7 +2278,7 @@ mod tests {
             assert!(!cloned.is_null(), "strdup must succeed");
 
             hew_reply_channel_retain(ch);
-            FORCE_REPLY_ALLOC_FAILURE.store(true, Ordering::Release);
+            FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.set(true));
 
             let mut cloned_ptr: *mut libc::c_char = cloned;
             let delivered = hew_reply(
@@ -2543,7 +2547,7 @@ mod tests {
             let embedded: *mut libc::c_char = crate::cabi::cstr_strdup(original.as_ptr());
             assert!(!embedded.is_null(), "strdup must succeed");
 
-            FORCE_REPLY_ALLOC_FAILURE.store(true, Ordering::Release);
+            FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.set(true));
 
             let mut reply_value: *mut libc::c_char = embedded;
             let delivered = hew_reply(
@@ -2740,6 +2744,7 @@ mod tests {
 
     #[test]
     fn crash_reply_retains_the_failure_after_sender_release() {
+        let _runtime = crate::runtime_test_guard();
         let failure = Arc::new(crate::failure_snapshot::FailureSnapshot {
             code: 212,
             message: Some("broken".into()),
@@ -2773,6 +2778,7 @@ mod tests {
         use crate::internal::types::{
             HEW_REPLY_FAIL_ACTOR_STOPPED, HEW_REPLY_FAIL_HANDLER_TRAPPED,
         };
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: the channel is created, used, and freed within this test.
         unsafe {
             let ch = hew_reply_channel_new();
@@ -2806,6 +2812,7 @@ mod tests {
         use crate::internal::types::{
             HEW_REPLY_FAIL_ACTOR_STOPPED, HEW_REPLY_FAIL_CANCELLED, HEW_REPLY_FAIL_NONE,
         };
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: each channel is created, used, and freed within this test.
         unsafe {
             let clean = hew_reply_channel_new();
@@ -2839,6 +2846,7 @@ mod tests {
     #[test]
     fn join_branch_failed_names_the_classified_cause() {
         use crate::internal::types::HEW_REPLY_FAIL_HANDLER_TRAPPED;
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: the channel is created, used, and freed within this test.
         unsafe {
             let ch = hew_reply_channel_new();
@@ -2863,6 +2871,7 @@ mod tests {
     #[test]
     fn hew_reply_null_value_with_nonzero_size_fails_closed() {
         use crate::internal::types::HEW_REPLY_FAIL_PAYLOAD_ALLOC_FAILED;
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: channel owns one waiter and one sender reference.
         unsafe {
             let ch = hew_reply_channel_new();
@@ -2883,6 +2892,7 @@ mod tests {
     #[test]
     fn reply_channel_await_cancel_replacement_and_concurrent_publish_is_sound() {
         use crate::send_ptr::SendPtr;
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: both arbiter registrations and channel live through join/free.
         unsafe {
             for round in 0..4 {
@@ -2933,6 +2943,7 @@ mod tests {
         unsafe extern "C" fn count_drop(_val: *mut c_void) {
             DROP_CALLS.fetch_add(1, Ordering::SeqCst);
         }
+        let _runtime = crate::runtime_test_guard();
 
         // 1. Cancelled-before-reply invokes drop_fn once on producer payload.
         DROP_CALLS.store(0, Ordering::SeqCst);

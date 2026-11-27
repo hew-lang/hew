@@ -606,6 +606,7 @@ mod tests {
 
     #[test]
     fn reply_gate_keeps_one_waiter_inline_and_wakes_spilled_waiters() {
+        let _runtime = crate::runtime_test_guard();
         let (first_ready, first) = Readiness::new();
         let (second_ready, second) = Readiness::new();
         let channel = hew_reply_channel_new();
@@ -663,6 +664,7 @@ mod tests {
 
     #[test]
     fn native_ask_reply_wakes_after_creator_release_and_transfers_owned_value() {
+        let _runtime = crate::runtime_test_guard();
         let (ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: descriptor and typed destructor meet the channel contract.
@@ -715,6 +717,7 @@ mod tests {
 
     #[test]
     fn native_ask_cancel_detaches_waker_and_drops_late_owned_reply() {
+        let _runtime = crate::runtime_test_guard();
         let (ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: the sender retains the channel after its receiver abandons it.
@@ -743,6 +746,7 @@ mod tests {
 
     #[test]
     fn native_ask_rejected_payload_size_keeps_reply_with_channel_cleanup() {
+        let _runtime = crate::runtime_test_guard();
         let (ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: the expected size is deliberately wrong but output is never read.
@@ -772,6 +776,7 @@ mod tests {
 
     #[test]
     fn native_ask_failed_admission_consumes_request_without_orphaning_receiver() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: the unpublished malloc wrapper holds one initialized Reply.
@@ -806,6 +811,7 @@ mod tests {
     #[test]
     fn native_ask_full_mailbox_preserves_request_and_reply_sender_reference() {
         use crate::mailbox::{self, OverflowPolicy, SendOutcome};
+        let _runtime = crate::runtime_test_guard();
         for policy in [OverflowPolicy::Fail, OverflowPolicy::Block] {
             let (ready, waker) = Readiness::new();
             let drops = Arc::new(AtomicUsize::new(0));
@@ -870,6 +876,7 @@ mod tests {
 
     #[test]
     fn native_ask_receiver_trap_and_orphan_are_distinct_terminal_outcomes() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, waker) = Readiness::new();
         // SAFETY: each branch retains exactly one sender reference for publication.
         unsafe {

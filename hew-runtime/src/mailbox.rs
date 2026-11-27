@@ -4101,6 +4101,7 @@ mod tests {
 
     #[test]
     fn cooperative_block_ask_is_admitted_without_a_capacity_wait_slot() {
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: this test exclusively owns the mailbox.
         let mb = unsafe { hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block) };
         // SAFETY: mailbox and zero-sized payload are valid.
@@ -5991,6 +5992,7 @@ mod tests {
         reason = "keeps both drop-old obligation boundaries and their owned cleanup in one scenario"
     )]
     fn drop_old_evicts_a_queued_submission_and_never_a_queued_ask() {
+        let _runtime = crate::runtime_test_guard();
         let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: this test owns the mailbox, the reply channel and each envelope.
@@ -6834,7 +6836,12 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one stalled-producer scenario drives the user lane, then the system lane"
+    )]
     fn terminal_drain_yields_and_retries_through_inconsistent_mpsc_producer() {
+        let _runtime = crate::runtime_test_guard();
         let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
         // SAFETY: mailbox stays pinned until all worker threads join.
         unsafe {

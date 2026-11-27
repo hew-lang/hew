@@ -552,6 +552,7 @@ mod tests {
 
     #[test]
     fn publication_waits_for_receiver_transfer_and_uses_its_new_account() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(8));
         let original = ValueOwner::new(Some(8));
@@ -625,6 +626,7 @@ mod tests {
 
     #[test]
     fn inline_reply_is_charged_to_a_budgeted_receiver() {
+        let _runtime = crate::runtime_test_guard();
         for limit in [8, 7] {
             let (_ready, wake) = Readiness::new();
             let destination = ValueOwner::new(Some(limit));
@@ -694,6 +696,7 @@ mod tests {
 
     #[test]
     fn refused_reply_wrapper_preserves_the_initialized_handler_value() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(7));
         // SAFETY: the fixture retains the input and invocation through refusal.
@@ -720,6 +723,7 @@ mod tests {
 
     #[test]
     fn cancelled_publisher_stops_waiting_for_receiver_transfer() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(8));
         let destination = ValueOwner::new(Some(8));
@@ -785,6 +789,7 @@ mod tests {
 
     #[test]
     fn recipient_refusal_keeps_the_reply_charged_until_sender_cleanup() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(8));
         let destination = ValueOwner::new(Some(0));
@@ -874,6 +879,7 @@ mod tests {
             drop_fn: Some(close),
             ..SCALAR
         };
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(16));
         let destination = ValueOwner::new(Some(16));
@@ -971,6 +977,7 @@ mod tests {
 
     #[test]
     fn poll_with_null_parent_completes_terminal_failure_without_aborting_cleanup() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         // SAFETY: fixture owns channel, parent coro state, value, and operation cleanly.
         unsafe {

@@ -1375,6 +1375,7 @@ mod tests {
 
     #[test]
     fn ready_owned_reply_is_observed_repeatedly_and_transferred_only_by_take() {
+        let _runtime = crate::runtime_test_guard();
         let (ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: the call has one receiver and one sender; the typed Arc is

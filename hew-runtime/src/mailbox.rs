@@ -512,10 +512,6 @@ fn should_fail_mailbox_alloc() -> bool {
     })
 }
 
-std::thread_local! {
-    static MSG_NODE_POOL: crate::util::TlsBufPool = const { crate::util::TlsBufPool::new() };
-}
-
 fn mailbox_malloc(size: usize) -> *mut c_void {
     #[cfg(test)]
     {
@@ -526,24 +522,6 @@ fn mailbox_malloc(size: usize) -> *mut c_void {
 
     // SAFETY: `size` is forwarded to libc unchanged.
     crate::mem::buf_try_alloc(size)
-}
-
-fn alloc_msg_node_raw() -> *mut HewMsgNode {
-    #[cfg(test)]
-    {
-        if should_fail_mailbox_alloc() {
-            return ptr::null_mut();
-        }
-    }
-    if let Some(ptr) = MSG_NODE_POOL.with(crate::util::TlsBufPool::pop) {
-        return ptr.cast::<HewMsgNode>();
-    }
-    crate::mem::buf_try_alloc(std::mem::size_of::<HewMsgNode>()).cast::<HewMsgNode>()
-}
-
-unsafe fn free_msg_node_raw(node: *mut HewMsgNode) {
-    // SAFETY: `node` is a uniquely owned `HewMsgNode` block from `buf_try_alloc`.
-    MSG_NODE_POOL.with(|pool| unsafe { pool.push(node.cast()) });
 }
 
 fn mailbox_envelope_alloc(size: usize) -> *mut c_void {
@@ -563,12 +541,12 @@ fn mailbox_envelope_alloc(size: usize) -> *mut c_void {
 
 /// A single message in a mailbox queue.
 ///
-/// Allocated with the sized-block allocator and freed by the caller (or by
-/// [`hew_msg_node_free`]).
-///
-/// Every message owns one envelope. Raw C ingress copies its bytes into an
-/// envelope before publication; typed requests transfer their envelope.
-/// The `data` fields are borrowed C ABI views and never own allocations.
+/// Every message owns one envelope, and its node is that envelope's embedded
+/// node: an envelope has one owner and is queued at most once, so queueing
+/// allocates nothing and releasing the envelope retires the node. Raw C
+/// ingress copies its bytes into an envelope before publication; typed
+/// requests transfer their envelope. The `data` fields are borrowed C ABI
+/// views and never own allocations.
 #[repr(C)]
 #[derive(Debug)]
 pub struct HewMsgNode {
@@ -599,9 +577,6 @@ pub struct HewMsgNode {
     /// `CANCEL_TOKEN_NONE (0)` when no token is attached.
     /// Cross-node serialisation of this field is deferred to a future lane.
     pub cancel_token_handle: u64,
-    /// True when this node lives inside `(*envelope).embedded_node` rather
-    /// than a standalone `MSG_NODE_POOL` / sized-block allocation.
-    pub is_embedded: bool,
 }
 
 // The envelope representation and lifecycle live in `crate::cow_envelope`.
@@ -744,6 +719,16 @@ unsafe fn msg_node_alloc_sys(
     }
 }
 
+/// The queue node embedded in an unqueued envelope the caller owns.
+///
+/// # Safety
+/// `envelope` is live, exclusively owned and not queued.
+#[inline]
+unsafe fn envelope_node(envelope: *mut HewMsgEnvelope) -> *mut HewMsgNode {
+    // SAFETY: the caller's exclusive envelope owns its embedded node storage.
+    unsafe { (*envelope).embedded_node.get().cast::<HewMsgNode>() }
+}
+
 /// Allocate a [`HewMsgNode`], deep-copying `data` and stamping the provided
 /// `trace_context` onto the node.
 ///
@@ -754,34 +739,6 @@ unsafe fn msg_node_alloc_sys(
 /// # Safety
 ///
 /// Same requirements as [`msg_node_alloc`].
-/// Try to claim `(*envelope).embedded_node` when `envelope` is uniquely owned.
-#[inline]
-unsafe fn try_claim_embedded_node(envelope: *mut HewMsgEnvelope) -> *mut HewMsgNode {
-    if envelope.is_null() {
-        return ptr::null_mut();
-    }
-    // SAFETY: `envelope` is a live owned envelope.
-    unsafe {
-        if (*envelope).refcount.load(Ordering::Acquire) != 1 {
-            return ptr::null_mut();
-        }
-        if (*envelope)
-            .embedded_node_claimed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return ptr::null_mut();
-        }
-        if (*envelope).refcount.load(Ordering::Acquire) != 1 {
-            (*envelope)
-                .embedded_node_claimed
-                .store(false, Ordering::Release);
-            return ptr::null_mut();
-        }
-        (*envelope).embedded_node.get().cast::<HewMsgNode>()
-    }
-}
-
 unsafe fn msg_node_alloc_with_trace(
     msg_type: i32,
     data: *const c_void,
@@ -817,10 +774,8 @@ unsafe fn msg_node_alloc_with_trace(
     if envelope.is_null() {
         return ptr::null_mut();
     }
-    // SAFETY: `envelope` was just allocated with `refcount == 1`, so its
-    // embedded node is guaranteed unclaimed.
-    let node = unsafe { try_claim_embedded_node(envelope) };
-    debug_assert!(!node.is_null(), "fresh envelope must yield embedded node");
+    // SAFETY: the fresh envelope is unqueued and owned here.
+    let node = unsafe { envelope_node(envelope) };
     // SAFETY: `node` points to `(*envelope).embedded_node` owned exclusively.
     unsafe {
         ptr::write(&raw mut (*node).next, AtomicPtr::new(ptr::null_mut()));
@@ -834,7 +789,6 @@ unsafe fn msg_node_alloc_with_trace(
         (*node).payload_class = 0;
         (*node).caller = caller;
         (*node).cancel_token_handle = 0;
-        (*node).is_embedded = true;
         crate::request_state::bind_reply(envelope, reply_channel.cast());
     }
 
@@ -843,33 +797,21 @@ unsafe fn msg_node_alloc_with_trace(
     node
 }
 
-/// Allocate a [`HewMsgNode`] that takes an existing owned envelope.
-///
-/// Claims `(*envelope).embedded_node` when `envelope` is uniquely owned
-/// (`refcount == 1`), falling back to `alloc_msg_node_raw` only when shared.
+/// Initialize the queue node of an existing owned envelope.
 ///
 /// # Safety
 ///
-/// `envelope` must be a live envelope obtained from [`hew_msg_envelope_new`]
-/// or [`hew_msg_envelope_new_inline`].
-unsafe fn msg_node_alloc_owned(
+/// `envelope` must be a live, unqueued envelope obtained from
+/// [`hew_msg_envelope_new`] or [`hew_msg_envelope_new_inline`].
+unsafe fn msg_node_init_owned(
     msg_type: i32,
     envelope: *mut HewMsgEnvelope,
     reply_channel: *mut c_void,
 ) -> *mut HewMsgNode {
-    // SAFETY: `envelope` is live.
-    let embedded = unsafe { try_claim_embedded_node(envelope) };
-    let (node, is_embedded) = if embedded.is_null() {
-        let raw = alloc_msg_node_raw();
-        if raw.is_null() {
-            return ptr::null_mut();
-        }
-        (raw, false)
-    } else {
-        (embedded, true)
-    };
+    // SAFETY: the caller transfers its unqueued envelope.
+    let node = unsafe { envelope_node(envelope) };
 
-    // SAFETY: `node` is non-null, properly aligned, and we own it exclusively.
+    // SAFETY: `node` is the envelope's own node, owned exclusively.
     unsafe {
         ptr::write(&raw mut (*node).next, AtomicPtr::new(ptr::null_mut()));
         (*node).msg_type = msg_type;
@@ -885,7 +827,6 @@ unsafe fn msg_node_alloc_owned(
         (*node).payload_class = 0;
         (*node).caller = crate::actor_caller::local_sender();
         (*node).cancel_token_handle = 0;
-        (*node).is_embedded = is_embedded;
     }
 
     #[cfg(test)]
@@ -1190,45 +1131,31 @@ where
     unsafe { detached.retire(mailbox) };
 }
 
-/// Free a [`HewMsgNode`] and its payload.
+/// Release a message: its envelope, payload and the node inside the envelope.
 ///
 /// # Safety
 ///
-/// `node` must have been allocated by [`msg_node_alloc`],
-/// [`msg_node_alloc_owned`], or the sized-block allocator with the same
-/// layout and must not be used after this call.
+/// `node` is a message node the caller exclusively owns, from
+/// [`msg_node_alloc`] or [`msg_node_init_owned`], and is not used after this
+/// call. A node whose envelope was already taken releases nothing.
 #[no_mangle]
 pub unsafe extern "C" fn hew_msg_node_free(node: *mut HewMsgNode) {
     cabi_guard!(node.is_null());
     #[cfg(test)]
     untrack_ask_node_for_test(node);
-    // SAFETY: caller exclusively owns `node` (either embedded inside `(*node).envelope`
-    // or allocated from `MSG_NODE_POOL` / sized-block allocator). Extract all fields
-    // from `node` BEFORE releasing `env`, because releasing `env` frees embedded nodes.
+    // SAFETY: the caller exclusively owns `node`, which lives inside its
+    // envelope: take every field before releasing the envelope frees it.
     unsafe {
-        let is_embedded = (*node).is_embedded;
         let env = std::mem::replace(&mut (*node).envelope, ptr::null_mut());
         let reply_channel = std::mem::replace(&mut (*node).reply_channel, ptr::null_mut());
         if !env.is_null() && (*env).release_start.is_some() {
             (*env).release_reply = reply_channel;
-            if is_embedded {
-                (*env).embedded_node_claimed.store(false, Ordering::Release);
-            }
             crate::cow_envelope::release(env);
-            if !is_embedded {
-                free_msg_node_raw(node);
-            }
             return;
-        }
-        if is_embedded && !env.is_null() {
-            (*env).embedded_node_claimed.store(false, Ordering::Release);
         }
         // Payload cleanup settles before the sender's completion reference.
         crate::cow_envelope::release(env);
         retire_orphaned_ask_sender_ref(reply_channel);
-        if !is_embedded {
-            free_msg_node_raw(node);
-        }
     }
 }
 
@@ -1283,8 +1210,7 @@ fn alloc_stub_node() -> *mut HewMsgNode {
         (*node).data_size = 0;
         (*node).reply_channel = ptr::null_mut();
         (*node).obligated = false;
-        // The stub never carries an envelope payload; zero so that
-        // hew_msg_node_free safely releases its absent envelope.
+        // The stub never carries an envelope.
         (*node).envelope = ptr::null_mut();
         (*node).trace_context = HewTraceContext::default();
         // Explicit zero-init for the mailbox-envelope ABI fields.
@@ -1292,7 +1218,6 @@ fn alloc_stub_node() -> *mut HewMsgNode {
         (*node).payload_class = 0;
         (*node).caller = crate::actor_caller::HewCallerStamp::default();
         (*node).cancel_token_handle = 0;
-        (*node).is_embedded = false;
     }
     node
 }
@@ -1548,10 +1473,10 @@ impl MpscQueue {
             // SAFETY: dequeue transferred exclusive ownership of `node`.
             unsafe { hew_msg_node_free(node) };
         }
-        // Free the stable stub last.
-        // SAFETY: the stub was heap-allocated at queue creation and is still
-        // exclusively owned during teardown.
-        unsafe { hew_msg_node_free(self.stub_ptr()) };
+        // Free the stable stub last: the one node not inside an envelope.
+        // SAFETY: the stub was allocated by `mailbox_malloc` at queue creation
+        // and is still exclusively owned during teardown.
+        unsafe { crate::mem::buf_free(self.stub_ptr().cast()) };
     }
 }
 
@@ -2590,11 +2515,8 @@ impl Drop for NativeReservation<'_> {
         }
         // SAFETY: refusal returns both unpublished references to their caller.
         unsafe {
-            let env = std::mem::replace(&mut (*self.node).envelope, ptr::null_mut());
+            (*self.node).envelope = ptr::null_mut();
             (*self.node).reply_channel = ptr::null_mut();
-            if (*self.node).is_embedded && !env.is_null() {
-                (*env).embedded_node_claimed.store(false, Ordering::Release);
-            }
             hew_msg_node_free(self.node);
         }
         if self.counted || !self.victim.is_null() {
@@ -2703,10 +2625,7 @@ pub(crate) unsafe fn reserve_native_request(
         (*envelope).admission_pending = false;
     }
     // SAFETY: this wrapper borrows both caller-owned references until commit.
-    let node = unsafe { msg_node_alloc_owned(msg_type, envelope, reply) };
-    if node.is_null() {
-        return Err(SendOutcome::Oom);
-    }
+    let node = unsafe { msg_node_init_owned(msg_type, envelope, reply) };
     // SAFETY: the node is fresh and not reachable from either queue.
     unsafe {
         (*node).obligated = obligated;
@@ -6186,7 +6105,7 @@ mod tests {
     }
 
     #[test]
-    fn native_admission_preserves_message_on_close_and_allocation_failure() {
+    fn native_admission_preserves_message_on_close_and_allocates_nothing() {
         let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: the mailbox and envelope are private to this test.
@@ -6194,26 +6113,6 @@ mod tests {
             let mailbox = hew_mailbox_new();
             let payload = alloc_test_payload(b"retained");
             let envelope = hew_msg_envelope_new(payload, 8, Some(envelope_test_drop_glue));
-            // Shared envelopes (`refcount > 1`) cannot claim `embedded_node` and
-            // therefore exercise the standalone `alloc_msg_node_raw` OOM fallback.
-            (*envelope).refcount.fetch_add(1, Ordering::AcqRel);
-            {
-                let _fail = fail_mailbox_alloc_on_nth(0);
-                assert!(matches!(
-                    try_admit_native_request(
-                        &*mailbox,
-                        7,
-                        envelope,
-                        ptr::null_mut(),
-                        false,
-                        crate::actor_caller::local_sender()
-                    ),
-                    SendOutcome::Oom
-                ));
-                assert!(!mailbox_alloc_failure_still_armed());
-            }
-            hew_msg_envelope_release(envelope);
-            assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
             mailbox_close(mailbox);
             assert!(matches!(
                 try_admit_native_request(
@@ -6228,8 +6127,8 @@ mod tests {
             ));
             assert_eq!((*envelope).payload, payload);
             assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
-            // Exclusive envelopes (`refcount == 1`) admit using `embedded_node`
-            // with zero heap allocations even when `mailbox_malloc` is armed to fail.
+            // The envelope's own node carries the message, so admission
+            // allocates nothing even when `mailbox_malloc` is armed to fail.
             let live_mailbox = hew_mailbox_new();
             {
                 let _fail = fail_mailbox_alloc_on_nth(0);
@@ -6373,7 +6272,7 @@ mod tests {
         unsafe {
             let payload = alloc_test_payload(b"node-envelope");
             let env = hew_msg_envelope_new(payload, 13, Some(envelope_test_drop_glue));
-            let node = msg_node_alloc_owned(7, env, ptr::null_mut());
+            let node = msg_node_init_owned(7, env, ptr::null_mut());
             assert!(!node.is_null());
             assert_eq!((*node).msg_type, 7);
             assert_eq!((*node).data, payload, "the C ABI view borrows the payload");

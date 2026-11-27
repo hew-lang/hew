@@ -8,7 +8,7 @@ use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::mailbox_header::header_validate;
 
@@ -71,11 +71,9 @@ pub struct HewMsgEnvelope {
     code: Option<crate::code_owner::CodeRoot>,
     /// True when `payload` points into `inline_payload` rather than a heap block.
     pub(crate) payload_is_inline: bool,
-    /// Guards exclusive MPSC/queue claim of `embedded_node` when `refcount == 1`.
-    pub(crate) embedded_node_claimed: AtomicBool,
     /// Inline SBO storage for `<= 64B` message wrappers and raw payloads.
     pub(crate) inline_payload: InlinePayloadBuf,
-    /// Intrusive mailbox queue node eliminating separate `HewMsgNode` allocation.
+    /// The mailbox queue node that carries this message while it is queued.
     pub(crate) embedded_node: UnsafeCell<MaybeUninit<crate::mailbox::HewMsgNode>>,
 }
 
@@ -201,10 +199,6 @@ pub unsafe fn new(
         (*env).admission_pending = false;
         ptr::write(&raw mut (*env).code, None);
         (*env).payload_is_inline = false;
-        ptr::write(
-            &raw mut (*env).embedded_node_claimed,
-            AtomicBool::new(false),
-        );
     }
     env
 }

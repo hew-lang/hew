@@ -7458,6 +7458,46 @@ fn a_pin_held_across_retirement_hands_the_free_to_a_worker() {
     assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
 }
 
+/// A final hand-off published while cleanup itself frees another actor is
+/// freed by the same cleanup rather than stranded in the queue.
+#[test]
+fn a_hand_off_published_during_cleanup_is_freed_by_cleanup() {
+    static HELD: std::sync::Mutex<Option<live_actors::ActorPin>> = std::sync::Mutex::new(None);
+    unsafe extern "C" fn drop_holder_state(_state: *mut c_void) {
+        drop(
+            HELD.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+    }
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let token = publish_native_test_actor();
+    let id = live_actors::resolve_token(token).expect("live actor");
+    let (completion, _) = live_actors::token_completion(token).expect("completion");
+    *HELD.lock().unwrap() = Some(live_actors::pin_actor_by_id(id).expect("live actor pins"));
+    crate::actor_native::hew_actor_stop_native(token);
+    run_queued(&sched);
+    // The stopped actor's last reference now lives in another actor's state,
+    // released only when cleanup frees that holder.
+    let mut state = 0_u64;
+    // SAFETY: the holder copies this live word and owns no handlers.
+    let holder = unsafe { hew_actor_spawn((&raw mut state).cast(), 8, None) };
+    assert!(!holder.is_null());
+    // SAFETY: the holder is live and its drop callback matches its state.
+    unsafe { hew_actor_set_state_drop(holder, drop_holder_state) };
+    assert_eq!(std::sync::Arc::strong_count(&completion), 3);
+    // SAFETY: no worker runs on the worker-less scheduler.
+    unsafe { cleanup_all_actors() };
+    assert!(HELD.lock().unwrap().is_none(), "cleanup freed the holder");
+    assert_eq!(
+        std::sync::Arc::strong_count(&completion),
+        2,
+        "cleanup freed the retired actor the holder released"
+    );
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    drop(sched);
+}
+
 /// A final hand-off published after the workers are gone is freed by actor
 /// cleanup rather than stranded in the queue.
 #[test]

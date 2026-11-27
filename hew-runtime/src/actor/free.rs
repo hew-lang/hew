@@ -564,6 +564,9 @@ pub(crate) unsafe fn cleanup_all_actors() {
         // out of Idle, or already terminal), and all send pins have drained.
         unsafe { finalize_quiescent_actor_cleanup(actor, finalize_state) };
     }
+    // Freeing those actors can release the last reference of a retired one,
+    // whose hand-off then waits in the queue no worker drains: free it here.
+    crate::scheduler::release_late_global_queue_refs();
     // Handles that outlive the runtime may still name retired identities; no
     // live route may survive.
     live_actors::assert_current_actor_routes_retired();

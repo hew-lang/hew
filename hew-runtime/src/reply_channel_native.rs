@@ -825,6 +825,7 @@ mod tests {
         unsafe extern "C" fn drop_payload(_p: *mut c_void) {
             DROPS.fetch_add(1, Ordering::SeqCst);
         }
+        let _runtime = crate::runtime_test_guard();
 
         // SAFETY: every entry point rejects null safely; allocated payload is freed on failure.
         unsafe {

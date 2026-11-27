@@ -4905,7 +4905,7 @@ fn native_ask_send_oom_releases_reply_channel() {
     let _guard = crate::runtime_test_guard();
     let runtime = NativeSchedulerGuard::new();
 
-    assert_eq!(reply_channel::active_channel_count(), 0);
+    let baseline = reply_channel::active_channel_count();
     // SAFETY: null state + valid dispatch are valid spawn args.
     let actor = unsafe { hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch)) };
     assert!(!actor.is_null());
@@ -4923,7 +4923,7 @@ fn native_ask_send_oom_releases_reply_channel() {
     );
     assert_eq!(
         reply_channel::active_channel_count(),
-        0,
+        baseline,
         "failed ask send must release both reply-channel references"
     );
 

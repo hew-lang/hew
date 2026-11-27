@@ -4340,7 +4340,7 @@ mod tests {
 
         const SENDERS: usize = 16;
 
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for (policy, is_coalesce) in [
             (HewOverflowPolicy::Block, false),
             (HewOverflowPolicy::DropOld, false),
@@ -4442,7 +4442,7 @@ mod tests {
 
         const SENDERS: usize = 16;
 
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for (policy, is_coalesce) in [
             (HewOverflowPolicy::Block, false),
             (HewOverflowPolicy::DropOld, false),
@@ -4631,7 +4631,7 @@ mod tests {
 
     #[test]
     fn message_drop_consumes_drop_new_payload_exactly_once() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: test owns the mailbox and both stack payloads for each
         // synchronous send call.
@@ -4673,7 +4673,7 @@ mod tests {
 
     #[test]
     fn raw_ingress_allocation_failures_preserve_sender_fields() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: this test owns the mailbox and payload for every submission.
         unsafe {
@@ -4767,7 +4767,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn cooperative_close_after_copy_preserves_source_ownership() {
         let _runtime = crate::runtime_test_guard();
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for ask in [false, true] {
             MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
             // SAFETY: this test keeps the mailbox and channel live through the
@@ -4933,7 +4933,7 @@ mod tests {
     /// window; no timing delay or follow-up notification participates.
     #[test]
     fn block_close_in_check_to_park_gap_wakes_copy_sender() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         // SAFETY: the mailbox remains live until both spawned threads join.
         unsafe {
             let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block);
@@ -4996,7 +4996,7 @@ mod tests {
 
     #[test]
     fn block_one_capacity_wake_then_close_wakes_remaining_sender() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         // SAFETY: the mailbox remains live until both senders join.
         unsafe {
             let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block);
@@ -5463,6 +5463,8 @@ mod tests {
         use std::sync::{Arc, Barrier};
         use std::thread;
         use std::time::Duration;
+        // Reply channels are counted process-wide.
+        let _guard = crate::runtime_test_guard();
 
         // SAFETY: all raw pointers are valid; ownership is carefully tracked.
         unsafe {
@@ -5832,10 +5834,10 @@ mod tests {
 
     /// Drop-glue probe used by envelope tests; bumps a counter so the
     /// test can assert that the final release fires `drop_glue` exactly
-    /// once. Each test that touches this state takes
-    /// `ENVELOPE_DROP_LOCK` to serialise — the counter is process-wide.
+    /// once. The counter is process-wide, so each test that touches it holds
+    /// `runtime_test_guard`, which also serialises the runtime state the
+    /// submissions reach.
     static ENVELOPE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static ENVELOPE_DROP_LOCK: Mutex<()> = Mutex::new(());
     static MESSAGE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "C" fn envelope_test_drop_glue(_payload: *mut c_void) {
@@ -5865,7 +5867,7 @@ mod tests {
     /// envelope, so nothing is released until it says so.
     #[test]
     fn a_refusing_declaration_preserves_the_rejected_message() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for policy in [HewOverflowPolicy::Fail, HewOverflowPolicy::Block] {
             ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
             // SAFETY: this test owns both mailboxes and the unpublished envelope.
@@ -5923,7 +5925,7 @@ mod tests {
     /// evicted. Neither hands anything back, so neither is retryable.
     #[test]
     fn a_discarding_declaration_answers_a_full_queue_itself() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for policy in [HewOverflowPolicy::DropNew, HewOverflowPolicy::DropOld] {
             ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
             // SAFETY: this test owns the mailbox and both unpublished envelopes.
@@ -5992,7 +5994,7 @@ mod tests {
     )]
     fn drop_old_evicts_a_queued_submission_and_never_a_queued_ask() {
         let _runtime = crate::runtime_test_guard();
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: this test owns the mailbox, the reply channel and each envelope.
         unsafe {
@@ -6107,7 +6109,7 @@ mod tests {
 
     #[test]
     fn native_admission_preserves_message_on_close_and_allocates_nothing() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: the mailbox and envelope are private to this test.
         unsafe {
@@ -6172,7 +6174,7 @@ mod tests {
     /// intact. Its sender keeps the envelope and decides what happens next.
     #[test]
     fn an_unresolvable_destination_refuses_and_preserves_the_message() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: standard envelope-new contract; the submission never
         // publishes the envelope, so this test stays its only owner.
@@ -6201,7 +6203,7 @@ mod tests {
     /// container, and fires `drop_glue` exactly once.
     #[test]
     fn envelope_release_after_new_drops_payload_exactly_once() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: standard envelope-new contract; this test owns the envelope.
         unsafe {
@@ -6243,7 +6245,7 @@ mod tests {
 
     #[test]
     fn envelope_node_free_releases_envelope_branch() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: build a node on the envelope path and free it through
         // the same `hew_msg_node_free` entry point used by the runtime.
@@ -6267,7 +6269,7 @@ mod tests {
     /// the node free is the envelope's one release.
     #[test]
     fn envelope_admission_delivers_by_reference_and_releases_once() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: test owns the mailbox exclusively; standard envelope
         // contract; the envelope transfers into the send.
@@ -6508,7 +6510,7 @@ mod tests {
 
     #[test]
     fn coalescing_refreshes_the_raw_c_payload_view() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: the fixture owns the mailbox, raw submission and replacement.
@@ -6628,7 +6630,7 @@ mod tests {
 
     #[test]
     fn coalesce_config_preserves_fast_path_and_concurrent_updates_stay_race_free() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: mailbox stays live until senders/receivers finish and join.
         unsafe {
@@ -6705,7 +6707,7 @@ mod tests {
 
     #[test]
     fn coalesce_without_matcher_falls_back_gracefully_without_panic() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: mailbox and envelopes are uniquely owned by this test.
         unsafe {
@@ -6815,7 +6817,7 @@ mod tests {
     )]
     fn terminal_drain_yields_and_retries_through_inconsistent_mpsc_producer() {
         let _runtime = crate::runtime_test_guard();
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         // SAFETY: mailbox stays pinned until all worker threads join.
         unsafe {
             let mb = hew_mailbox_new();
@@ -6932,7 +6934,7 @@ mod tests {
 
     #[test]
     fn coalesce_replacement_updates_metadata_and_null_data_rejects_nonzero_size() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: mailbox, nodes, and envelopes are uniquely owned by this test.
         unsafe {
@@ -7022,7 +7024,7 @@ mod tests {
             NULL_REJECT_DROPS.fetch_add(1, Ordering::SeqCst);
         }
 
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         NULL_REJECT_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: bounded and unbounded mailboxes are uniquely owned by this test.
         unsafe {

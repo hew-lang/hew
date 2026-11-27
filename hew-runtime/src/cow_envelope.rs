@@ -757,9 +757,7 @@ mod tests {
     use crate::mailbox_header::HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK;
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::sync::atomic::AtomicUsize;
-    use std::sync::Mutex;
 
-    static CORE_TEST_LOCK: Mutex<()> = Mutex::new(());
     static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "C" fn drop_probe(_payload: *mut c_void) {
@@ -820,7 +818,7 @@ mod tests {
 
     #[test]
     fn inline_sbo_sealing_and_release_preserve_alignment_and_budget() {
-        let _serial = CORE_TEST_LOCK.lock().unwrap();
+        let _serial = crate::runtime_test_guard();
         DROP_COUNT.store(0, Ordering::SeqCst);
         let layout = &crate::layout_intrinsics::hew_layout_val_string;
         // SAFETY: stack wrapper owns one initialized HewString across seal_checked_inline.
@@ -866,7 +864,7 @@ mod tests {
 
     #[test]
     fn null_payload_is_borrowable_and_never_calls_drop_glue() {
-        let _serial = CORE_TEST_LOCK.lock().unwrap();
+        let _serial = crate::runtime_test_guard();
         DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: the test owns the null-payload envelope.
         unsafe {
@@ -880,7 +878,7 @@ mod tests {
 
     #[test]
     fn final_release_runs_drop_glue_exactly_once() {
-        let _serial = CORE_TEST_LOCK.lock().unwrap();
+        let _serial = crate::runtime_test_guard();
         DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: the test owns the payload and its envelope.
         unsafe {
@@ -919,7 +917,7 @@ mod tests {
 
     #[test]
     fn reserved_bits_refuse_final_release() {
-        let _serial = CORE_TEST_LOCK.lock().unwrap();
+        let _serial = crate::runtime_test_guard();
         // SAFETY: this test restores the live envelope after observing the
         // fail-closed panic so it can release the allocation normally.
         unsafe {
@@ -940,7 +938,7 @@ mod tests {
             INGRESS_DROPS.fetch_add(1, Ordering::SeqCst);
         }
 
-        let _serial = CORE_TEST_LOCK.lock().unwrap();
+        let _serial = crate::runtime_test_guard();
         INGRESS_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: envelope is uniquely owned by this test and carries null payload.
         unsafe {

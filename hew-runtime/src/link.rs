@@ -461,7 +461,7 @@ fn send_exit_notification(
         }
 
         #[cfg(test)]
-        run_propagate_exit_hook();
+        run_propagate_exit_hook(linked_actor_id);
     }
 }
 
@@ -556,14 +556,17 @@ pub(crate) fn deliver_cross_node_link_exit(
     true
 }
 
+/// The linked actor whose EXIT delivery pauses, and the barriers it pauses on.
 #[cfg(test)]
-type PropagateExitHook = Option<(Arc<Barrier>, Arc<Barrier>)>;
+type PropagateExitHook = Option<(u64, Arc<Barrier>, Arc<Barrier>)>;
 
 #[cfg(test)]
 static PROPAGATE_EXIT_HOOK: LazyLock<Mutex<PropagateExitHook>> = LazyLock::new(|| Mutex::new(None));
 
+/// Pause only the delivery the hook names, so an EXIT another test sends
+/// meanwhile cannot take the barriers.
 #[cfg(test)]
-fn run_propagate_exit_hook() {
+fn run_propagate_exit_hook(linked_actor_id: u64) {
     let hook = {
         let guard = PROPAGATE_EXIT_HOOK
             .lock()
@@ -571,7 +574,7 @@ fn run_propagate_exit_hook() {
         guard.clone()
     };
 
-    if let Some((entered, release)) = hook {
+    if let Some((_, entered, release)) = hook.filter(|(id, _, _)| *id == linked_actor_id) {
         entered.wait();
         release.wait();
     }
@@ -582,11 +585,11 @@ struct PropagateExitHookGuard;
 
 #[cfg(test)]
 impl PropagateExitHookGuard {
-    fn install(entered: Arc<Barrier>, release: Arc<Barrier>) -> Self {
+    fn install(linked_actor_id: u64, entered: Arc<Barrier>, release: Arc<Barrier>) -> Self {
         let mut guard = PROPAGATE_EXIT_HOOK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Some((entered, release));
+        *guard = Some((linked_actor_id, entered, release));
         Self
     }
 }
@@ -1123,7 +1126,6 @@ mod tests {
         let _guard = crate::runtime_test_guard();
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
-        let _hook = PropagateExitHookGuard::install(Arc::clone(&entered), Arc::clone(&release));
 
         // SAFETY: spawned actors are owned by this test and freed before return.
         unsafe {
@@ -1141,6 +1143,11 @@ mod tests {
 
             hew_actor_link(linked_actor, target);
             let target_id = (*target).id;
+            let _hook = PropagateExitHookGuard::install(
+                (*linked_actor).id,
+                Arc::clone(&entered),
+                Arc::clone(&release),
+            );
 
             let propagate = std::thread::spawn(move || propagate_exit_to_links(target_id, 91));
             entered.wait();

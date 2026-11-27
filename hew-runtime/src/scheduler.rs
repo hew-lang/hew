@@ -1727,8 +1727,9 @@ impl PickState {
 
 /// Take the next runnable item for worker `id`.
 ///
-/// Every [`GLOBAL_QUEUE_INTERVAL`] picks, one task or the oldest global-queue
-/// actor goes first; a LIFO-slot occupant stays put, and the next enqueue
+/// Every [`GLOBAL_QUEUE_INTERVAL`] picks, the oldest global-queue actor, or a
+/// task when that queue is empty, goes first; a LIFO-slot occupant stays put,
+/// and the next enqueue
 /// evicts it to the stealable deque. Otherwise the LIFO slot runs up to
 /// [`MAX_LIFO_POLLS`] times in a row; then, if other work is queued, its
 /// occupant joins the global FIFO and [`find_work`] searches the queues.
@@ -1741,11 +1742,14 @@ fn next_work(
 ) -> Option<Work> {
     pick.tick = pick.tick.wrapping_add(1);
     if pick.tick.is_multiple_of(GLOBAL_QUEUE_INTERVAL) {
-        if let Some(task) = pop_task(sched) {
-            return Some(Work::Task(task));
-        }
+        // The global queue goes first: tasks also run from `find_work`, which
+        // alternates them with actors, but the global queue has no other turn
+        // while local work persists.
         if let Some(actor) = sched.global_queue.steal() {
             return Some(Work::Actor(actor.cast::<HewActor>()));
+        }
+        if let Some(task) = pop_task(sched) {
+            return Some(Work::Task(task));
         }
     }
     let lifo_actor = CURRENT_WORKER_LIFO.with(|slot| slot.replace(std::ptr::null_mut()));
@@ -3305,11 +3309,29 @@ mod tests {
         }
     }
 
-    /// A global-queue entry is picked within `GLOBAL_QUEUE_INTERVAL` picks
-    /// even while a 1:1 handoff keeps the LIFO slot full and the owner deque
-    /// never runs dry. Without the tick it waits for all local work to drain.
-    #[test]
-    fn global_queue_is_picked_while_local_work_persists() {
+    /// What [`first_pick_of`] waits for.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Wanted {
+        GlobalActor,
+        Task,
+    }
+
+    /// Drive `next_work` as a worker whose 1:1 handoff refills the LIFO slot
+    /// before every pick and whose owner deque never runs dry. One actor waits
+    /// on the global queue; `task_always_ready` and `global_always_ready`
+    /// refill the task queue and the global queue after each pick. Returns the
+    /// pick that first took the wanted item, or `None` after `limit` picks.
+    fn first_pick_of(
+        wanted: Wanted,
+        task_always_ready: bool,
+        global_always_ready: bool,
+        limit: u32,
+    ) -> Option<u32> {
+        struct ReadyTask;
+        impl crate::wake::scheduled::ReadyWork for ReadyTask {
+            fn poll(self: std::sync::Arc<Self>) {}
+        }
+
         let _sched = NoWorkerSchedulerForTest::install();
         let sched = get_scheduler().expect("worker-less scheduler installed");
         // SAFETY: the test thread owns this deque and stands in for its worker.
@@ -3329,27 +3351,75 @@ mod tests {
 
         local.push(backlog_ptr.cast());
         sched.global_queue.push(woken_ptr.cast());
-        let mut picked_global = false;
-        for _ in 0..GLOBAL_QUEUE_INTERVAL {
+        if task_always_ready {
+            enqueue_work(std::sync::Arc::new(ReadyTask));
+        }
+        let mut found = None;
+        for n in 1..=limit {
             CURRENT_WORKER_LIFO.with(|slot| slot.set(handoff_ptr));
-            match next_work(sched, 0, &local, &mut rng, &mut pick) {
-                Some(Work::Actor(actor)) if actor == woken_ptr => {
-                    picked_global = true;
-                    break;
+            let taken = match next_work(sched, 0, &local, &mut rng, &mut pick) {
+                Some(Work::Actor(actor)) if actor == woken_ptr => Wanted::GlobalActor,
+                Some(Work::Actor(actor)) => {
+                    if actor == backlog_ptr {
+                        local.push(actor.cast());
+                    } else {
+                        assert_eq!(actor, handoff_ptr);
+                    }
+                    continue;
                 }
-                Some(Work::Actor(actor)) if actor == backlog_ptr => local.push(actor.cast()),
-                Some(Work::Actor(actor)) => assert_eq!(actor, handoff_ptr),
-                Some(Work::Task(_)) => panic!("no task was queued"),
+                Some(Work::Task(_)) => Wanted::Task,
                 None => panic!("local work is always available"),
+            };
+            if taken == wanted {
+                found = Some(n);
+                break;
+            }
+            match taken {
+                Wanted::GlobalActor if global_always_ready => {
+                    sched.global_queue.push(woken_ptr.cast());
+                }
+                Wanted::Task if task_always_ready => {
+                    enqueue_work(std::sync::Arc::new(ReadyTask));
+                }
+                _ => {}
             }
         }
 
         CURRENT_WORKER_LIFO.with(|slot| slot.set(ptr::null_mut()));
         while local.pop().is_some() {}
         while sched.global_queue.steal().is_some() {}
+        while pop_task(sched).is_some() {}
+        found
+    }
+
+    /// A global-queue actor is picked within `GLOBAL_QUEUE_INTERVAL` picks
+    /// even while a 1:1 handoff keeps the LIFO slot full and the owner deque
+    /// never runs dry. Without the tick it waits for all local work to drain.
+    #[test]
+    fn global_queue_is_picked_while_local_work_persists() {
         assert!(
-            picked_global,
+            first_pick_of(Wanted::GlobalActor, false, false, GLOBAL_QUEUE_INTERVAL).is_some(),
             "the global queue must be polled while local work persists"
+        );
+    }
+
+    /// A task that is ready at every pick does not take the global queue's
+    /// turn at the tick, so the global actor still runs within one interval.
+    #[test]
+    fn global_queue_is_picked_while_a_task_is_always_ready() {
+        assert!(
+            first_pick_of(Wanted::GlobalActor, true, false, GLOBAL_QUEUE_INTERVAL).is_some(),
+            "a task ready at every tick must not starve the global queue"
+        );
+    }
+
+    /// The reverse: a global queue that never empties takes every tick, and
+    /// a ready task still runs within one interval through the slot cap.
+    #[test]
+    fn task_runs_while_the_global_queue_never_empties() {
+        assert!(
+            first_pick_of(Wanted::Task, true, true, GLOBAL_QUEUE_INTERVAL).is_some(),
+            "a global queue that never empties must not starve ready tasks"
         );
     }
 

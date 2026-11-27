@@ -12,266 +12,20 @@ use live_actors::ActorIncarnation;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::ptr;
-use std::sync::atomic::{fence, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-const STATE_DISARMED: u8 = 0;
-const STATE_ARMED: u8 = 1;
-const STATE_PENDING: u8 = 2;
-
-const FLAG_CAN_BLOCK: u8 = 1 << 0;
-const FLAG_HAS_EXTRA: u8 = 1 << 1;
-
-/// Per-actor inline outgoing wait-graph slot stored inside [`crate::actor::HewActor`].
-///
-/// Foreign threads (`ready`, `is_target_pending`, `detect_cycle_slow`) inspect
-/// or disarm this slot while holding a `live_actors` pin on the owning actor,
-/// without touching any global wait-graph shard mutex or dereferencing the
-/// operation-owned [`HewActorWaitEdge`] handle.
-#[derive(Debug, Default)]
-pub(crate) struct ActorWaitSlot {
-    /// Monotonic seqlock/generation counter:
-    /// - `0`: never installed.
-    /// - Odd (`seq & 1 == 1`): `install` is updating target metadata.
-    /// - Even (`seq >= 2`): published registration ID (or cleared generation).
-    seq: AtomicU64,
-    /// `STATE_DISARMED` (0), `STATE_ARMED` (1), or `STATE_PENDING` (2).
-    state: AtomicU8,
-    /// Entries into `STATE_PENDING`, counted before each one. The same count
-    /// read around a pending state proves the slot stayed pending in between,
-    /// which a disarm and re-pend under one registration would otherwise hide.
-    pending_epoch: AtomicU64,
-    flags: AtomicU8,
-    primary_actor_id: AtomicU64,
-    primary_spawn_serial: AtomicU64,
-    /// Cold overflow list populated only when a multi-arm `select` registers
-    /// two or more actor targets. Single-target asks and waits never lock or
-    /// allocate this field.
-    extra_targets: Mutex<Option<(u64, Box<[ActorIncarnation]>)>>,
+/// The primitives the wait slot is built from; the Loom models compile the
+/// same slot against Loom's.
+mod sync {
+    pub(super) use std::hint::spin_loop;
+    pub(super) use std::sync::atomic::{fence, AtomicU64, AtomicU8, Ordering};
+    pub(super) use std::sync::Mutex;
 }
 
-#[derive(Clone)]
-struct PendingNode {
-    /// Registration and pending period this snapshot was read in.
-    seq: u64,
-    epoch: u64,
-    primary_target: Option<ActorIncarnation>,
-    extra_targets: Box<[ActorIncarnation]>,
-    can_block: bool,
-}
-
-impl PendingNode {
-    fn targets(&self) -> impl Iterator<Item = ActorIncarnation> + '_ {
-        self.primary_target
-            .into_iter()
-            .chain(self.extra_targets.iter().copied())
-    }
-}
-
-impl ActorWaitSlot {
-    #[inline]
-    pub(crate) const fn new() -> Self {
-        Self {
-            seq: AtomicU64::new(0),
-            state: AtomicU8::new(STATE_DISARMED),
-            pending_epoch: AtomicU64::new(0),
-            flags: AtomicU8::new(0),
-            primary_actor_id: AtomicU64::new(0),
-            primary_spawn_serial: AtomicU64::new(0),
-            extra_targets: Mutex::new(None),
-        }
-    }
-
-    #[inline]
-    fn install(
-        &self,
-        primary_target: Option<ActorIncarnation>,
-        extra_targets: &[ActorIncarnation],
-        external_progress: bool,
-    ) -> u64 {
-        self.state.swap(STATE_DISARMED, Ordering::SeqCst);
-
-        let mut observed = self.seq.load(Ordering::Acquire);
-        let odd = loop {
-            if (observed & 1) != 0 {
-                std::hint::spin_loop();
-                observed = self.seq.load(Ordering::Acquire);
-                continue;
-            }
-            match self.seq.compare_exchange_weak(
-                observed,
-                observed + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break observed + 1,
-                Err(next) => observed = next,
-            }
-        };
-        let reg_seq = odd + 1;
-        // The odd sequence must be visible before any field store below. The
-        // CAS's release half orders only earlier writes, so without this fence
-        // a weakly ordered core can publish a new field while readers still see
-        // the old even sequence on both sides of their copy, and accept a torn
-        // target.
-        fence(Ordering::Release);
-
-        let mut flags = 0u8;
-        if !external_progress && primary_target.is_some() {
-            flags |= FLAG_CAN_BLOCK;
-        }
-        if !extra_targets.is_empty() {
-            flags |= FLAG_HAS_EXTRA;
-        }
-
-        let (pid, serial) = primary_target.map_or((0, 0), |t| (t.actor_id(), t.spawn_serial()));
-        self.primary_actor_id.store(pid, Ordering::Relaxed);
-        self.primary_spawn_serial.store(serial, Ordering::Relaxed);
-        self.flags.store(flags, Ordering::Relaxed);
-
-        if (flags & FLAG_HAS_EXTRA) != 0 {
-            *self.extra_targets.lock_or_recover() = Some((reg_seq, extra_targets.into()));
-        }
-
-        self.seq.store(reg_seq, Ordering::Release);
-        reg_seq
-    }
-
-    #[inline]
-    pub(crate) fn disarm(&self) {
-        // RMW `swap` forms a C11 synchronization edge with `prepare`'s `swap`,
-        // ensuring any predicate release store sequenced before `disarm`
-        // happens-before the predicate check sequenced after `prepare`.
-        self.state.swap(STATE_DISARMED, Ordering::SeqCst);
-    }
-
-    #[inline]
-    fn prepare(&self, reg_seq: u64) {
-        if self.seq.load(Ordering::Acquire) != reg_seq {
-            return;
-        }
-        self.state.swap(STATE_ARMED, Ordering::SeqCst);
-        if self.seq.load(Ordering::Acquire) != reg_seq {
-            self.state.swap(STATE_DISARMED, Ordering::SeqCst);
-        }
-    }
-
-    #[inline]
-    fn try_mark_pending(&self, reg_seq: u64) -> bool {
-        if self.seq.load(Ordering::Acquire) != reg_seq {
-            return false;
-        }
-        // Count the period before it begins, so a validator holding the
-        // previous count sees this new pending period as a change.
-        self.pending_epoch.fetch_add(1, Ordering::SeqCst);
-        if self
-            .state
-            .compare_exchange(
-                STATE_ARMED,
-                STATE_PENDING,
-                Ordering::SeqCst,
-                Ordering::Acquire,
-            )
-            .is_err()
-        {
-            return false;
-        }
-        if self.seq.load(Ordering::Acquire) != reg_seq {
-            self.state.swap(STATE_DISARMED, Ordering::SeqCst);
-            return false;
-        }
-        true
-    }
-
-    #[inline]
-    fn is_pending(&self) -> bool {
-        self.state.load(Ordering::SeqCst) == STATE_PENDING
-    }
-
-    /// Whether this slot has stayed pending since `node` was read from it.
-    #[inline]
-    fn pending_since(&self, node: &PendingNode) -> bool {
-        self.state.load(Ordering::SeqCst) == STATE_PENDING
-            && self.pending_epoch.load(Ordering::SeqCst) == node.epoch
-    }
-
-    /// Disarm `reg_seq` while it is still pending; false when a wake won.
-    #[inline]
-    fn claim_pending(&self, reg_seq: u64) -> bool {
-        self.seq.load(Ordering::Acquire) == reg_seq
-            && self
-                .state
-                .compare_exchange(
-                    STATE_PENDING,
-                    STATE_DISARMED,
-                    Ordering::SeqCst,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-    }
-
-    #[inline]
-    fn clear_on_free(&self, reg_seq: u64, had_extra: bool) {
-        if self.seq.load(Ordering::Acquire) != reg_seq {
-            return;
-        }
-        self.state.swap(STATE_DISARMED, Ordering::SeqCst);
-        if had_extra {
-            let mut extra = self.extra_targets.lock_or_recover();
-            if extra.as_ref().is_some_and(|(s, _)| *s == reg_seq) {
-                *extra = None;
-            }
-        }
-        // A newer registration already replaced this one; leave it intact.
-        let _ =
-            self.seq
-                .compare_exchange(reg_seq, reg_seq + 2, Ordering::AcqRel, Ordering::Acquire);
-    }
-
-    fn snapshot_if_pending(&self) -> Option<PendingNode> {
-        loop {
-            let seq1 = self.seq.load(Ordering::Acquire);
-            if seq1 == 0 || (seq1 & 1) != 0 {
-                return None;
-            }
-            // Epoch before state: `pending_since` reads them in reverse.
-            let epoch = self.pending_epoch.load(Ordering::SeqCst);
-            if self.state.load(Ordering::SeqCst) != STATE_PENDING {
-                return None;
-            }
-            let flags = self.flags.load(Ordering::Relaxed);
-            let pid = self.primary_actor_id.load(Ordering::Relaxed);
-            let serial = self.primary_spawn_serial.load(Ordering::Relaxed);
-            let extra_targets = if (flags & FLAG_HAS_EXTRA) != 0 {
-                self.extra_targets
-                    .lock_or_recover()
-                    .as_ref()
-                    .filter(|(s, _)| *s == seq1)
-                    .map(|(_, targets)| targets.clone())
-                    .unwrap_or_default()
-            } else {
-                Box::default()
-            };
-            fence(Ordering::Acquire);
-            let seq2 = self.seq.load(Ordering::Relaxed);
-            if seq1 == seq2 {
-                if self.state.load(Ordering::SeqCst) != STATE_PENDING {
-                    return None;
-                }
-                let primary_target = (pid != 0).then(|| ActorIncarnation::from_parts(pid, serial));
-                let can_block = (flags & FLAG_CAN_BLOCK) != 0;
-                return Some(PendingNode {
-                    seq: seq1,
-                    epoch,
-                    primary_target,
-                    extra_targets,
-                    can_block,
-                });
-            }
-            std::hint::spin_loop();
-        }
-    }
-}
+#[path = "actor_native_wait_graph_slot.rs"]
+mod slot;
+pub(crate) use slot::ActorWaitSlot;
+use slot::PendingNode;
 
 /// Serializes rare potential-cycle graph snapshots so two actors closing the
 /// same knot simultaneously do not race diagnostic publication.
@@ -540,11 +294,6 @@ pub unsafe extern "C" fn hew_actor_wait_edge_pending(edge: *const HewActorWaitEd
         return 0;
     }
 
-    // Drain store buffers under RC11/Loom `SeqCst` semantics so two actors
-    // concurrently transitioning `STATE_ARMED -> STATE_PENDING` on distinct
-    // `ActorWaitSlot` atomics cannot both read `STATE_ARMED` from each other.
-    fence(Ordering::SeqCst);
-
     // An independent or non-pending alternative rules out this edge before
     // the graph walk. Keep the edge pending so a later confirmation can close
     // a cycle through it.
@@ -654,7 +403,9 @@ fn detect_cycle(
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join(" -> ");
-    if !with_actor_wait_slot(edge.owner, |slot| slot.claim_pending(edge.reg_seq)).unwrap_or(false) {
+    if !with_actor_wait_slot(edge.owner, |slot| slot.claim_pending(&active[&edge.owner]))
+        .unwrap_or(false)
+    {
         return 0;
     }
     let _ = edge
@@ -711,6 +462,77 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *const HewActorWaitEdge)
     {
         // SAFETY: fallback when thread-local storage is already tearing down.
         drop(unsafe { Box::from_raw(raw) });
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "actor_native_wait_graph_loom.rs"]
+mod loom_models;
+
+/// The slot's own protocol, without live actors, on every target.
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    fn target(id: u64) -> ActorIncarnation {
+        ActorIncarnation::from_parts(id, id + 1)
+    }
+
+    #[test]
+    fn a_wake_or_a_re_pend_ends_the_pending_period_a_walk_read() {
+        let slot = ActorWaitSlot::default();
+        assert!(slot.snapshot_if_pending().is_none(), "never installed");
+        let first = slot.install(Some(target(10)), &[], false);
+        assert!(
+            slot.snapshot_if_pending().is_none(),
+            "installed, not pending"
+        );
+        assert!(!slot.try_mark_pending(first), "a disarmed slot cannot pend");
+        slot.prepare(first);
+        assert!(slot.try_mark_pending(first));
+        let node = slot.snapshot_if_pending().expect("pending");
+        assert_eq!(node.seq, first);
+        assert_eq!(node.primary_target, Some(target(10)));
+        assert!(node.can_block);
+        assert!(slot.pending_since(&node));
+        // A wake that loses its race re-pends the same registration.
+        assert!(slot.disarm());
+        assert!(!slot.disarm(), "an idle slot reports no interrupted wait");
+        slot.prepare(first);
+        assert!(slot.try_mark_pending(first));
+        assert!(!slot.pending_since(&node), "the re-pend began a new period");
+        assert!(!slot.claim_pending(&node), "a stale read claims nothing");
+        let again = slot.snapshot_if_pending().expect("pending again");
+        assert!(slot.claim_pending(&again));
+        assert!(!slot.is_pending());
+        slot.clear_on_free(first, false);
+        assert!(slot.snapshot_if_pending().is_none());
+    }
+
+    #[test]
+    fn a_newer_registration_replaces_an_older_one() {
+        let slot = ActorWaitSlot::default();
+        let older = slot.install(Some(target(10)), &[target(30)], true);
+        let newer = slot.install(Some(target(20)), &[], false);
+        assert!(newer > older);
+        slot.prepare(older);
+        assert!(
+            !slot.try_mark_pending(older),
+            "the older registration is gone"
+        );
+        slot.prepare(newer);
+        assert!(slot.try_mark_pending(newer));
+        slot.clear_on_free(older, true);
+        let node = slot.snapshot_if_pending().expect("the newer wait survives");
+        assert_eq!(node.targets().collect::<Vec<_>>(), [target(20)]);
+        slot.clear_on_free(newer, false);
+        let select = slot.install(Some(target(10)), &[target(30)], true);
+        slot.prepare(select);
+        assert!(slot.try_mark_pending(select));
+        let node = slot.snapshot_if_pending().expect("pending select");
+        assert!(!node.can_block, "external progress can escape");
+        assert_eq!(node.targets().collect::<Vec<_>>(), [target(10), target(30)]);
+        slot.clear_on_free(select, true);
     }
 }
 
@@ -948,91 +770,5 @@ mod tests {
         let live = actors.incarnation(0);
         assert!(HewActorWaitEdge::register(retired(live), live, 0).is_null());
         assert!(select_alternatives(retired(live), vec![live], false).is_null());
-    }
-
-    #[test]
-    fn loom_concurrent_two_actor_cycle_is_never_missed() {
-        use loom::sync::atomic::{
-            fence as loom_fence, AtomicU8 as LoomAtomicU8, Ordering as LoomOrdering,
-        };
-        use loom::sync::Arc as LoomArc;
-
-        loom::model(|| {
-            let state_a = LoomArc::new(LoomAtomicU8::new(STATE_ARMED));
-            let state_b = LoomArc::new(LoomAtomicU8::new(STATE_ARMED));
-
-            let a_for_b = LoomArc::clone(&state_a);
-            let b_for_b = LoomArc::clone(&state_b);
-            let tb = loom::thread::spawn(move || {
-                b_for_b
-                    .compare_exchange(
-                        STATE_ARMED,
-                        STATE_PENDING,
-                        LoomOrdering::SeqCst,
-                        LoomOrdering::Acquire,
-                    )
-                    .expect("B transitions armed -> pending");
-                loom_fence(LoomOrdering::SeqCst);
-                a_for_b.load(LoomOrdering::SeqCst) == STATE_PENDING
-            });
-
-            state_a
-                .compare_exchange(
-                    STATE_ARMED,
-                    STATE_PENDING,
-                    LoomOrdering::SeqCst,
-                    LoomOrdering::Acquire,
-                )
-                .expect("A transitions armed -> pending");
-            loom_fence(LoomOrdering::SeqCst);
-            let a_saw_b = state_b.load(LoomOrdering::SeqCst) == STATE_PENDING;
-            let b_saw_a = tb.join().expect("thread B");
-
-            assert!(
-                a_saw_b || b_saw_a,
-                "concurrent 2-cycle must be observed by at least one participant"
-            );
-        });
-    }
-
-    #[test]
-    fn loom_wake_disarm_never_leaves_satisfied_wait_pending() {
-        use loom::sync::atomic::{
-            AtomicBool as LoomAtomicBool, AtomicU8 as LoomAtomicU8, Ordering as LoomOrdering,
-        };
-        use loom::sync::Arc as LoomArc;
-
-        loom::model(|| {
-            let predicate_ready = LoomArc::new(LoomAtomicBool::new(false));
-            let slot_state = LoomArc::new(LoomAtomicU8::new(STATE_DISARMED));
-
-            let pred_waker = LoomArc::clone(&predicate_ready);
-            let state_waker = LoomArc::clone(&slot_state);
-            let waker = loom::thread::spawn(move || {
-                pred_waker.store(true, LoomOrdering::Release);
-                state_waker.swap(STATE_DISARMED, LoomOrdering::SeqCst);
-            });
-
-            // Poller protocol: prepare -> check predicate -> confirm pending.
-            slot_state.swap(STATE_ARMED, LoomOrdering::SeqCst);
-            let became_pending = if predicate_ready.load(LoomOrdering::Acquire) {
-                false
-            } else {
-                slot_state
-                    .compare_exchange(
-                        STATE_ARMED,
-                        STATE_PENDING,
-                        LoomOrdering::SeqCst,
-                        LoomOrdering::Acquire,
-                    )
-                    .is_ok()
-            };
-
-            waker.join().expect("waker thread");
-            assert!(
-                !became_pending || slot_state.load(LoomOrdering::SeqCst) == STATE_DISARMED,
-                "after waker completes, slot must never remain stuck in STATE_PENDING"
-            );
-        });
     }
 }

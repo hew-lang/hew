@@ -270,6 +270,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
     for (const handler of actor.handlers) {
       callable(handler.callable);
       variant(handler.result_shape);
+      managedType(handler.reply);
     }
     for (const key of actor.coalesce?.keys ?? []) {
       const handler = message(actor.id, key.message);

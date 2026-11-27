@@ -295,6 +295,10 @@ pub struct ActorHandler {
     pub streams: bool,
     pub fallible: bool,
     pub result_shape: Option<u32>,
+    /// Managed descriptor of the handler's reply, which a budgeted asker
+    /// holds while the reply is delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

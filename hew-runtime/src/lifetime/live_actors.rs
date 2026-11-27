@@ -35,8 +35,10 @@
 //! slot's reference word records. A slot whose generations run out is set
 //! aside rather than wrapped, so no serial is issued twice in a process.
 //!
-//! Lookups take two loads and no lock. Memory and scans are bounded by the
-//! most slots in use at once, never by the number of spawns.
+//! Lookups take two loads and no lock. Scans visit only tracked slots,
+//! through a sharded index that tracking and untracking maintain. The slot
+//! table is bounded by the most identities alive at once, never by the number
+//! of spawns.
 
 use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
 use std::collections::VecDeque;
@@ -75,6 +77,11 @@ mod layout {
     pub(super) struct Position {
         pub(super) class: u32,
         pub(super) offset: u64,
+    }
+
+    /// The dense slot index of `position`.
+    pub(super) fn index_of(position: Position) -> u64 {
+        (1 << position.class) - 1 + position.offset
     }
 
     /// The position of dense slot index `index`, or `None` past the last class.
@@ -240,6 +247,22 @@ struct IdentitySlot {
     /// Terminal completion retained for observers (`Arc::into_raw`), so a
     /// `stopped` issued after reclamation still reads the incarnation's result.
     completion: AtomicPtr<NativeActorCompletion>,
+    /// Where this slot sits in its live-index shard while tracked; written
+    /// under that shard's lock.
+    live_index: AtomicUsize,
+}
+
+/// Shards of the live-slot index. A slot's shard is fixed by its dense index.
+const LIVE_SHARDS: usize = 16;
+
+fn live_shard(index: u64) -> usize {
+    // Only the low bits select the shard.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the modulus drops the truncated bits"
+    )]
+    let low = index as usize;
+    low % LIVE_SHARDS
 }
 
 struct SlotLeaseGuard<'a>(&'a IdentitySlot);
@@ -352,6 +375,8 @@ pub(crate) struct LiveActors {
     segments: [AtomicPtr<IdentitySlot>; CLASS_COUNT],
     /// Recycled serials, oldest first.
     free: PoisonSafe<VecDeque<u64>>,
+    /// Dense indices of the tracked slots.
+    live: [PoisonSafe<Vec<u64>>; LIVE_SHARDS],
     /// Tracked (live) actors.
     len: AtomicUsize,
     /// Background teardown threads that hold raw actor/supervisor pointers.
@@ -365,6 +390,7 @@ impl LiveActors {
         Self {
             segments: [const { AtomicPtr::new(ptr::null_mut()) }; CLASS_COUNT],
             free: PoisonSafe::new(VecDeque::new()),
+            live: [const { PoisonSafe::new(Vec::new()) }; LIVE_SHARDS],
             len: AtomicUsize::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             deferred_teardown_threads: PoisonSafe::new(Vec::new()),
@@ -472,7 +498,10 @@ impl LiveActors {
     unsafe fn track(&self, actor: *mut HewActor) -> bool {
         // SAFETY: caller guarantees `actor` is valid and initialised.
         let id = unsafe { (*actor).id };
-        let Some((slot, generation)) = self.slot(id_serial(id)) else {
+        let Some((position, generation)) = layout::decode(id_serial(id)) else {
+            return false;
+        };
+        let Some(slot) = self.slot_at(position) else {
             return false;
         };
         let word = slot.refs.load(Ordering::Acquire);
@@ -487,16 +516,49 @@ impl LiveActors {
             return false;
         }
         slot.actor.store(actor, Ordering::Relaxed);
+        let index = layout::index_of(position);
+        self.live[live_shard(index)].access(|live| {
+            slot.live_index.store(live.len(), Ordering::Relaxed);
+            live.push(index);
+        });
         slot.lease.store(SLOT_LIVE, Ordering::Release);
         self.len.fetch_add(1, Ordering::AcqRel);
         true
+    }
+
+    /// Drop an untracked slot from the live index.
+    fn unindex_live(&self, position: Position, slot: &IdentitySlot) {
+        let index = layout::index_of(position);
+        self.live[live_shard(index)].access(|live| {
+            let at = slot.live_index.load(Ordering::Relaxed);
+            debug_assert_eq!(live.get(at), Some(&index));
+            live.swap_remove(at);
+            if let Some(&moved) = live.get(at) {
+                let moved = layout::position_of_index(moved).and_then(|moved| self.slot_at(moved));
+                if let Some(moved) = moved {
+                    moved.live_index.store(at, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+
+    /// The dense indices of every tracked slot, copied shard by shard.
+    fn live_indices(&self) -> Vec<u64> {
+        let mut indices = Vec::with_capacity(self.len.load(Ordering::Acquire));
+        for shard in &self.live {
+            shard.access(|live| indices.extend_from_slice(live));
+        }
+        indices
     }
 
     /// End liveness for `actor_id` if it is tracked as `expected`, then drop
     /// the identity's live route.
     fn untrack(&self, actor_id: u64, expected: *mut HewActor) -> bool {
         let serial = id_serial(actor_id);
-        let Some((slot, generation)) = self.slot(serial) else {
+        let Some((position, generation)) = layout::decode(serial) else {
+            return false;
+        };
+        let Some(slot) = self.slot_at(position) else {
             return false;
         };
         if !slot.acquire_writer() {
@@ -509,6 +571,7 @@ impl LiveActors {
             return false;
         }
         slot.clear_writer_and_untrack();
+        self.unindex_live(position, slot);
         self.len.fetch_sub(1, Ordering::AcqRel);
         let _ = self.retire_identity(slot, serial, generation);
         true
@@ -654,6 +717,7 @@ impl LiveActors {
     }
 
     /// Visit every segment slot, stopping early when `visit` returns `Some`.
+    #[cfg(test)]
     fn visit_slots<R>(&self, mut visit: impl FnMut(&IdentitySlot) -> Option<R>) -> Option<R> {
         for (class, entry) in self.segments.iter().enumerate() {
             let segment = entry.load(Ordering::Acquire);
@@ -1148,12 +1212,18 @@ pub(crate) fn is_actor_live_with_id(actor_id: u64, expected: *mut HewActor) -> b
     with_live_actor_by_id(actor_id, expected, |_| ()).is_some()
 }
 
-/// Lease every live slot in turn, stopping early when `visit` returns `Some`.
+/// Lease every tracked slot in turn, stopping early when `visit` returns
+/// `Some`. A slot untracked after the index was copied is skipped.
 fn visit_live<R>(mut visit: impl FnMut(u64, *mut HewActor) -> Option<R>) -> Option<R> {
-    current()?.visit_slots(|slot| {
-        let (id, actor, _guard) = slot.lease_any()?;
-        visit(id, actor)
-    })
+    let actors = current()?;
+    actors
+        .live_indices()
+        .into_iter()
+        .filter_map(|index| actors.slot_at(layout::position_of_index(index)?))
+        .find_map(|slot| {
+            let (id, actor, _guard) = slot.lease_any()?;
+            visit(id, actor)
+        })
 }
 
 /// Assert that actor cleanup ended every live actor route in the current
@@ -1685,6 +1755,44 @@ mod tests {
         release.store(true, Ordering::Release);
         drain_deferred_teardown_threads();
         assert_eq!(deferred_teardown_thread_count(), 0);
+    }
+
+    #[test]
+    fn scans_visit_only_the_tracked_slots() {
+        let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let stubs: Vec<*mut HewActor> = (0..64)
+            .map(|_| Box::into_raw(Box::new(crate::test_actor::stub_actor())))
+            .collect();
+        for &raw in &stubs {
+            // SAFETY: each boxed stub is live and untracked.
+            assert!(unsafe { track_test_actor(raw) });
+        }
+        // Untracking from the front moves later entries within their shards.
+        for &raw in stubs.iter().step_by(2) {
+            assert!(untrack_actor(raw));
+        }
+        let mut live = snapshot_live_actor_ids();
+        live.sort_unstable();
+        let mut expected: Vec<u64> = stubs
+            .iter()
+            .skip(1)
+            .step_by(2)
+            // SAFETY: the stubs stay live until the end of the test.
+            .map(|&raw| unsafe { (*raw).id })
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(live, expected);
+        let actors = current().unwrap();
+        assert_eq!(actors.live_indices().len(), expected.len());
+        assert!(!has_drain_blocking_suspended_actor());
+
+        assert_eq!(drain_all_for_cleanup().len(), expected.len());
+        assert!(actors.live_indices().is_empty());
+        assert_current_actor_routes_retired();
+        for raw in stubs {
+            // SAFETY: every stub is untracked and owned by this test.
+            drop(unsafe { Box::from_raw(raw) });
+        }
     }
 
     #[test]

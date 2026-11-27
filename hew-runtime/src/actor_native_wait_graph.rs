@@ -12,8 +12,8 @@ use live_actors::ActorIncarnation;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::ptr;
-use std::sync::atomic::{fence, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::atomic::{fence, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 const STATE_DISARMED: u8 = 0;
 const STATE_ARMED: u8 = 1;
@@ -178,9 +178,9 @@ impl ActorWaitSlot {
     }
 
     #[inline]
-    fn clear_on_free(&self, reg_seq: u64, had_extra: bool) -> bool {
+    fn clear_on_free(&self, reg_seq: u64, had_extra: bool) {
         if self.seq.load(Ordering::Acquire) != reg_seq {
-            return false;
+            return;
         }
         self.state.swap(STATE_DISARMED, Ordering::SeqCst);
         if had_extra {
@@ -189,9 +189,10 @@ impl ActorWaitSlot {
                 *extra = None;
             }
         }
-        self.seq
-            .compare_exchange(reg_seq, reg_seq + 2, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        // A newer registration already replaced this one; leave it intact.
+        let _ =
+            self.seq
+                .compare_exchange(reg_seq, reg_seq + 2, Ordering::AcqRel, Ordering::Acquire);
     }
 
     fn snapshot_if_pending(&self) -> Option<PendingNode> {
@@ -235,15 +236,6 @@ impl ActorWaitSlot {
     }
 }
 
-/// Cold fallback registry used ONLY when an `ActorIncarnation` is not backed by
-/// a tracked `HewActor` in `live_actors` (for example, standalone unit tests
-/// constructing synthetic `ActorIncarnation::from_parts(900_001_001, 1)`).
-/// `FALLBACK_COUNT` remains `0` across normal runtime execution so production
-/// hot paths never lock `FALLBACK_WAITS`.
-static FALLBACK_COUNT: AtomicUsize = AtomicUsize::new(0);
-static FALLBACK_WAITS: LazyLock<Mutex<FxHashMap<ActorIncarnation, Arc<ActorWaitSlot>>>> =
-    LazyLock::new(|| Mutex::new(FxHashMap::default()));
-
 /// Serializes rare potential-cycle graph snapshots so two actors closing the
 /// same knot simultaneously do not race diagnostic publication.
 static CYCLE_CHECK_LOCK: Mutex<()> = Mutex::new(());
@@ -258,7 +250,6 @@ pub struct HewActorWaitEdge {
     external_progress: bool,
     operation: i32,
     reg_seq: u64,
-    fallback_slot: Option<Arc<ActorWaitSlot>>,
     diagnostic: OnceLock<String>,
 }
 
@@ -300,101 +291,18 @@ fn with_actor_wait_slot<R>(
     live_actors::with_live_incarnation(owner, |pin| f(pin.actor().active_wait_edge()))
 }
 
-#[cold]
-fn install_fallback_slot(
-    owner: ActorIncarnation,
-    primary_target: Option<ActorIncarnation>,
-    extra_targets: &[ActorIncarnation],
-    external_progress: bool,
-) -> (u64, Arc<ActorWaitSlot>) {
-    let slot = {
-        let mut map = FALLBACK_WAITS.lock_or_recover();
-        match map.entry(owner) {
-            std::collections::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let fresh = Arc::new(ActorWaitSlot::new());
-                entry.insert(Arc::clone(&fresh));
-                FALLBACK_COUNT.fetch_add(1, Ordering::Release);
-                fresh
-            }
-        }
-    };
-    let reg_seq = slot.install(primary_target, extra_targets, external_progress);
-    (reg_seq, slot)
-}
-
-#[cold]
-fn release_fallback_slot(
-    owner: ActorIncarnation,
-    slot: &Arc<ActorWaitSlot>,
-    reg_seq: u64,
-    had_extra: bool,
-) {
-    if !slot.clear_on_free(reg_seq, had_extra) {
-        return;
-    }
-    let mut map = FALLBACK_WAITS.lock_or_recover();
-    // Re-check under the fallback lock so a concurrent replacement on the same
-    // synthetic incarnation is not evicted.
-    if slot.seq.load(Ordering::Acquire) == reg_seq + 2
-        && map
-            .get(&owner)
-            .is_some_and(|stored| Arc::ptr_eq(stored, slot))
-    {
-        map.remove(&owner);
-        FALLBACK_COUNT.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-#[cold]
-fn fallback_ready(owner: ActorIncarnation) {
-    let slot = FALLBACK_WAITS.lock_or_recover().get(&owner).cloned();
-    if let Some(slot) = slot {
-        slot.disarm();
-    }
-}
-
-#[cold]
-fn fallback_is_target_pending(target: ActorIncarnation) -> bool {
-    let slot = FALLBACK_WAITS.lock_or_recover().get(&target).cloned();
-    slot.is_some_and(|s| s.is_pending())
-}
-
-#[cold]
-fn fallback_snapshot_if_pending(owner: ActorIncarnation) -> Option<PendingNode> {
-    let slot = FALLBACK_WAITS.lock_or_recover().get(&owner).cloned()?;
-    slot.snapshot_if_pending()
-}
-
+/// A retired or untracked target never blocks: its asks and waits fail.
 #[inline]
 fn is_target_pending(target: ActorIncarnation) -> bool {
-    if target.is_none() {
-        return false;
-    }
-    if let Some(pending) = live_actors::with_live_incarnation(target, |pin| {
-        pin.actor().active_wait_edge().is_pending()
-    }) {
-        return pending;
-    }
-    if FALLBACK_COUNT.load(Ordering::Acquire) != 0 {
-        return fallback_is_target_pending(target);
-    }
-    false
+    live_actors::with_live_incarnation(target, |pin| pin.actor().active_wait_edge().is_pending())
+        .unwrap_or(false)
 }
 
 fn snapshot_pending_actor(owner: ActorIncarnation) -> Option<PendingNode> {
-    if owner.is_none() {
-        return None;
-    }
-    if let Some(snapshot) = live_actors::with_live_incarnation(owner, |pin| {
+    live_actors::with_live_incarnation(owner, |pin| {
         pin.actor().active_wait_edge().snapshot_if_pending()
-    }) {
-        return snapshot;
-    }
-    if FALLBACK_COUNT.load(Ordering::Acquire) != 0 {
-        return fallback_snapshot_if_pending(owner);
-    }
-    None
+    })
+    .flatten()
 }
 
 impl HewActorWaitEdge {
@@ -408,15 +316,14 @@ impl HewActorWaitEdge {
             .cast_const()
     }
 
+    /// Null when `owner` is no longer a live incarnation: a retired turn
+    /// cannot take part in a wait cycle.
     fn register(owner: ActorIncarnation, target: ActorIncarnation, operation: i32) -> *const Self {
         let primary_target = Some(target);
-        let (reg_seq, fallback_slot) = if let Some(seq) =
+        let Some(reg_seq) =
             with_actor_wait_slot(owner, |slot| slot.install(primary_target, &[], false))
-        {
-            (seq, None)
-        } else {
-            let (seq, slot) = install_fallback_slot(owner, primary_target, &[], false);
-            (seq, Some(slot))
+        else {
+            return ptr::null();
         };
         Self::alloc_pooled(Self {
             owner,
@@ -425,7 +332,6 @@ impl HewActorWaitEdge {
             external_progress: false,
             operation,
             reg_seq,
-            fallback_slot,
             diagnostic: OnceLock::new(),
         })
     }
@@ -439,14 +345,10 @@ impl HewActorWaitEdge {
         let mut iter = targets.into_iter();
         let primary_target = iter.next();
         let extra_targets: Box<[ActorIncarnation]> = iter.collect();
-        let (reg_seq, fallback_slot) = if let Some(seq) = with_actor_wait_slot(owner, |slot| {
+        let Some(reg_seq) = with_actor_wait_slot(owner, |slot| {
             slot.install(primary_target, &extra_targets, external_progress)
-        }) {
-            (seq, None)
-        } else {
-            let (seq, slot) =
-                install_fallback_slot(owner, primary_target, &extra_targets, external_progress);
-            (seq, Some(slot))
+        }) else {
+            return ptr::null();
         };
         Self::alloc_pooled(Self {
             owner,
@@ -455,19 +357,12 @@ impl HewActorWaitEdge {
             external_progress,
             operation,
             reg_seq,
-            fallback_slot,
             diagnostic: OnceLock::new(),
         })
     }
 
     #[inline]
     fn disarm_self(&self) {
-        if let Some(slot) = &self.fallback_slot {
-            if slot.seq.load(Ordering::Acquire) == self.reg_seq {
-                slot.disarm();
-            }
-            return;
-        }
         let _ = with_actor_wait_slot(self.owner, |slot| {
             if slot.seq.load(Ordering::Acquire) == self.reg_seq {
                 slot.disarm();
@@ -477,9 +372,6 @@ impl HewActorWaitEdge {
 
     #[inline]
     fn is_still_pending(&self) -> bool {
-        if let Some(slot) = &self.fallback_slot {
-            return slot.is_pending_for(self.reg_seq);
-        }
         with_actor_wait_slot(self.owner, |slot| slot.is_pending_for(self.reg_seq)).unwrap_or(false)
     }
 }
@@ -488,19 +380,9 @@ impl HewActorWaitEdge {
 /// its candidate again before the next poll, then confirms only a pending poll.
 #[inline]
 pub(crate) fn ready(owner: ActorIncarnation) {
-    if owner.is_none() {
-        return;
-    }
-    if live_actors::with_live_incarnation(owner, |pin| {
+    let _ = live_actors::with_live_incarnation(owner, |pin| {
         pin.actor().active_wait_edge().disarm();
-    })
-    .is_some()
-    {
-        return;
-    }
-    if FALLBACK_COUNT.load(Ordering::Acquire) != 0 {
-        fallback_ready(owner);
-    }
+    });
 }
 
 pub(crate) fn resolve_target(target: local_handles::HewLocalPidId) -> Option<ActorIncarnation> {
@@ -605,10 +487,6 @@ pub unsafe extern "C" fn hew_actor_wait_edge_prepare(edge: *const HewActorWaitEd
     let Some(edge) = (unsafe { edge.as_ref() }) else {
         return;
     };
-    if let Some(slot) = &edge.fallback_slot {
-        slot.prepare(edge.reg_seq);
-        return;
-    }
     let _ = with_actor_wait_slot(edge.owner, |slot| slot.prepare(edge.reg_seq));
 }
 
@@ -626,12 +504,8 @@ pub unsafe extern "C" fn hew_actor_wait_edge_pending(edge: *const HewActorWaitEd
     let Some(edge) = (unsafe { edge.as_ref() }) else {
         return 0;
     };
-    let marked = if let Some(slot) = &edge.fallback_slot {
-        slot.try_mark_pending(edge.reg_seq)
-    } else {
-        with_actor_wait_slot(edge.owner, |slot| slot.try_mark_pending(edge.reg_seq))
-            .unwrap_or(false)
-    };
+    let marked = with_actor_wait_slot(edge.owner, |slot| slot.try_mark_pending(edge.reg_seq))
+        .unwrap_or(false);
     if !marked {
         return 0;
     }
@@ -660,8 +534,7 @@ fn detect_cycle_slow(edge: &HewActorWaitEdge) -> i32 {
     }
 
     // Walk only the subgraph reachable from `edge.owner` through `live_actors`
-    // (or `FALLBACK_WAITS` in standalone unit tests), rather than scanning a
-    // global table. A turn is proven blocked only when every alternative is
+    // rather than scanning a global table. A turn is proven blocked only when every alternative is
     // another proven blocked turn.
     let mut active: FxHashMap<ActorIncarnation, PendingNode> = FxHashMap::default();
     let mut queue: VecDeque<ActorIncarnation> = VecDeque::new();
@@ -767,13 +640,9 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *const HewActorWaitEdge)
         // metadata only before `free` drops the value in place.
         let edge_ref = unsafe { &*raw };
         let had_extra = !edge_ref.extra_targets.is_empty();
-        if let Some(slot) = &edge_ref.fallback_slot {
-            release_fallback_slot(edge_ref.owner, slot, edge_ref.reg_seq, had_extra);
-        } else {
-            let _ = with_actor_wait_slot(edge_ref.owner, |slot| {
-                slot.clear_on_free(edge_ref.reg_seq, had_extra);
-            });
-        }
+        let _ = with_actor_wait_slot(edge_ref.owner, |slot| {
+            slot.clear_on_free(edge_ref.reg_seq, had_extra);
+        });
     }
     if WAIT_EDGE_POOL
         .try_with(|pool| {
@@ -788,17 +657,52 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *const HewActorWaitEdge)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::scheduler::NoWorkerSchedulerForTest;
+    use crate::test_actor::TrackedTestActor;
+
+    /// Live owners: the wait graph reads only tracked incarnations.
+    struct Actors {
+        tracked: Vec<TrackedTestActor>,
+        _scheduler: NoWorkerSchedulerForTest,
+        _runtime: crate::RuntimeTestGuard,
+    }
+
+    impl Actors {
+        fn install(count: usize) -> Self {
+            let runtime = crate::runtime_test_guard();
+            let scheduler = NoWorkerSchedulerForTest::install();
+            Self {
+                tracked: (0..count)
+                    .map(|_| TrackedTestActor::install_parked())
+                    .collect(),
+                _scheduler: scheduler,
+                _runtime: runtime,
+            }
+        }
+
+        fn incarnation(&self, index: usize) -> ActorIncarnation {
+            self.tracked[index].incarnation()
+        }
+    }
+
+    /// An incarnation of `actor`'s identity that is not live.
+    fn retired(actor: ActorIncarnation) -> ActorIncarnation {
+        ActorIncarnation::from_parts(actor.actor_id(), actor.spawn_serial() + 1_000_000)
+    }
 
     #[test]
     fn select_requires_every_alternative_to_close_the_actor_knot() {
+        let actors = Actors::install(3);
+        let (a, b, c) = (
+            actors.incarnation(0),
+            actors.incarnation(1),
+            actors.incarnation(2),
+        );
         for (external_progress, escaping_actor) in [(false, false), (true, false), (false, true)] {
-            let a = ActorIncarnation::from_parts(900_001_001, 1);
-            let b = ActorIncarnation::from_parts(900_001_002, 2);
-            let c = ActorIncarnation::from_parts(900_001_003, 3);
-            let outside = ActorIncarnation::from_parts(900_001_004, 4);
+            let outside = retired(a);
             let select = select_alternatives(a, vec![b, c], external_progress);
             let first = HewActorWaitEdge::register(b, a, 0);
             let second = HewActorWaitEdge::register(c, if escaping_actor { outside } else { a }, 0);
@@ -824,8 +728,8 @@ mod tests {
 
     #[test]
     fn readiness_breaks_old_dependencies_before_actor_resumption() {
-        let a = ActorIncarnation::from_parts(900_000_001, 1);
-        let b = ActorIncarnation::from_parts(900_000_002, 2);
+        let actors = Actors::install(2);
+        let (a, b) = (actors.incarnation(0), actors.incarnation(1));
         let first = HewActorWaitEdge::register(a, b, 0);
         let second = HewActorWaitEdge::register(b, a, 2);
         // SAFETY: each pointer is an exclusively driven, live registration.
@@ -841,9 +745,8 @@ mod tests {
             crate::fault::hew_fault_drop(fault);
             hew_actor_wait_edge_free(first);
             hew_actor_wait_edge_free(second);
-            let replacement = ActorIncarnation::from_parts(a.actor_id(), 3);
             let first = HewActorWaitEdge::register(a, b, 1);
-            let second = HewActorWaitEdge::register(b, replacement, 1);
+            let second = HewActorWaitEdge::register(b, retired(a), 1);
             hew_actor_wait_edge_prepare(first);
             assert_eq!(hew_actor_wait_edge_pending(first), 0);
             hew_actor_wait_edge_prepare(second);
@@ -853,47 +756,14 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn tracked_actors_use_inline_actor_wait_slot_without_fallback() {
-        let _guard = crate::runtime_test_guard();
-        let _sched = crate::scheduler::NoWorkerSchedulerForTest::install();
-        let actor_a = crate::test_actor::TrackedTestActor::install_parked();
-        let actor_b = crate::test_actor::TrackedTestActor::install_parked();
-        // SAFETY: both test actors are live and tracked in `_sched`.
-        let (inc_a, inc_b) = unsafe {
-            (
-                ActorIncarnation::of(actor_a.ptr()),
-                ActorIncarnation::of(actor_b.ptr()),
-            )
-        };
-        let fallback_before = FALLBACK_COUNT.load(Ordering::Acquire);
-        let edge_ab = HewActorWaitEdge::register(inc_a, inc_b, 0);
-        let edge_ba = HewActorWaitEdge::register(inc_b, inc_a, 0);
-        assert_eq!(
-            FALLBACK_COUNT.load(Ordering::Acquire),
-            fallback_before,
-            "tracked actors must install directly on HewActor::active_wait_edge"
-        );
-        // SAFETY: each edge is uniquely owned by this test.
-        unsafe {
-            assert!((*edge_ab).fallback_slot.is_none());
-            assert!((*edge_ba).fallback_slot.is_none());
-            hew_actor_wait_edge_prepare(edge_ab);
-            assert_eq!(hew_actor_wait_edge_pending(edge_ab), 0);
-            ready(inc_a);
-            hew_actor_wait_edge_prepare(edge_ba);
-            assert_eq!(hew_actor_wait_edge_pending(edge_ba), 0);
-            hew_actor_wait_edge_prepare(edge_ab);
-            assert_eq!(hew_actor_wait_edge_pending(edge_ab), 1);
-            let fault = hew_actor_wait_edge_fault(edge_ab);
-            crate::fault::hew_fault_drop(fault);
-            hew_actor_wait_edge_free(edge_ab);
-            hew_actor_wait_edge_free(edge_ba);
-        }
+    fn retired_owner_registers_no_dependency() {
+        let actors = Actors::install(1);
+        let live = actors.incarnation(0);
+        assert!(HewActorWaitEdge::register(retired(live), live, 0).is_null());
+        assert!(select_alternatives(retired(live), vec![live], false).is_null());
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn loom_concurrent_two_actor_cycle_is_never_missed() {
         use loom::sync::atomic::{
@@ -939,7 +809,6 @@ mod tests {
         });
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn loom_wake_disarm_never_leaves_satisfied_wait_pending() {
         use loom::sync::atomic::{

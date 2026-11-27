@@ -197,6 +197,30 @@ MUTATIONS = [
         "earlier_insert",
     ),
     (
+        "worker_wake_publisher_fence",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    fence(Ordering::SeqCst);\n    // A spinner takes the work",
+        "    // A spinner takes the work",
+        "park",
+    ),
+    (
+        "worker_wake_park_fence",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    parked.fetch_add(1, Ordering::SeqCst);\n    fence(Ordering::SeqCst);",
+        "    parked.fetch_add(1, Ordering::SeqCst);",
+        "park",
+    ),
+    (
+        "worker_wake_spin_fence",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    spinning.fetch_sub(1, Ordering::SeqCst);\n    fence(Ordering::SeqCst);",
+        "    spinning.fetch_sub(1, Ordering::SeqCst);",
+        "pass_on",
+    ),
+    (
         "deadline_rounding",
         "failure_properties",
         "timer_deadline.rs",
@@ -778,6 +802,7 @@ FILES = [
     "timer_actor/protocol.rs",
     "timer_periodic/entry.rs",
     "reactor_wait.rs",
+    "scheduler_wake.rs",
     "timer_deadline.rs",
     "waker_target.rs",
     "ready_state.rs",
@@ -889,6 +914,20 @@ def main():
                     "--",
                     harness,
                 ]
+            elif feature == "worker_wake_loom":
+                args = [
+                    "cargo",
+                    "run",
+                    "--manifest-path",
+                    str(proof / "Cargo.toml"),
+                    "--locked",
+                    "--features",
+                    feature,
+                    "--bin",
+                    "worker-wake",
+                    "--",
+                    harness,
+                ]
             elif feature in ("channel_loom", "fault_loom"):
                 args = [
                     "cargo",
@@ -964,6 +1003,12 @@ def main():
                     result.returncode != 0
                     and "panicked at" in result.stderr
                     and "reactor:" in result.stderr
+                )
+            elif feature == "worker_wake_loom":
+                detected = (
+                    result.returncode != 0
+                    and "panicked at" in result.stderr
+                    and "worker wake:" in result.stderr
                 )
             elif feature in ("channel_loom", "fault_loom"):
                 detected = (

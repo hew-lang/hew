@@ -102,6 +102,21 @@ impl WorkStealer {
         }
     }
 
+    /// Steals a batch from the top of the associated deque into `dest`,
+    /// returning one item immediately.
+    ///
+    /// Moves roughly half the deque into `dest`.
+    #[must_use]
+    pub fn steal_batch_and_pop(&self, dest: &WorkDeque) -> Option<*mut ()> {
+        loop {
+            match self.stealer.steal_batch_and_pop(&dest.worker) {
+                Steal::Success(ptr) => return Some(ptr),
+                Steal::Empty => return None,
+                Steal::Retry => {}
+            }
+        }
+    }
+
     /// Returns `true` if the associated deque is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {

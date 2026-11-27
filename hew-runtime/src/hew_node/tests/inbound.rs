@@ -1862,8 +1862,10 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
             .node_identity()
             .expect("lower identity");
         let reissued = Arc::new(Mutex::new(None));
+        let progress: Progress = Arc::default();
         let higher_hook: connection::admission_script::Hook = {
             let reissued = Arc::clone(&reissued);
+            let progress = Arc::clone(&progress);
             let mgr = higher_mgr as usize;
             Arc::new(move |point, origin| {
                 use connection::admission_script::Point;
@@ -1873,14 +1875,10 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
                     // Hold the higher node's own dial until the lower node's
                     // dial has published here, so the higher dial yields.
                     (Point::Authenticated, ConnectionOrigin::Dialled) => {
-                        let deadline =
-                            std::time::Instant::now() + std::time::Duration::from_secs(5);
-                        while connection::peer_connection_view(mgr, lower_identity).owner
-                            != Some((ClaimState::Published, ConnectionOrigin::Accepted))
-                            && std::time::Instant::now() < deadline
-                        {
-                            std::thread::sleep(std::time::Duration::from_millis(1));
-                        }
+                        await_progress(&progress, |_| {
+                            connection::peer_connection_view(mgr, lower_identity).owner
+                                == Some((ClaimState::Published, ConnectionOrigin::Accepted))
+                        });
                     }
                     (Point::Admitted(conn_id), ConnectionOrigin::Dialled) => {
                         connection::install_stand_in_for_test(mgr, conn_id);
@@ -1898,6 +1896,10 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
         assert_eq!(lower_dial.join().expect("lower dial").0, 0);
         assert_eq!(higher_dial.join().expect("higher dial").0, 0);
         drop(script);
+        assert!(
+            !progress.0.lock_or_recover().timed_out,
+            "the lower dial published before the higher dial went on"
+        );
         let reissued = reissued
             .lock_or_recover()
             .expect("the higher dial was admitted");

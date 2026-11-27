@@ -38,7 +38,7 @@ COVER_COUNTS = {
     "one_shot": 7,
 }
 LIFECYCLE = {"semaphore", "read_slot", "supervisor", "managed_budget"}
-FEATURES = list(COUNTS) + ["semaphore", "channel", "periodic"]
+FEATURES = list(COUNTS) + ["semaphore", "channel", "periodic", "worker_wake"]
 ROOT = Path(__file__).resolve().parent
 
 
@@ -154,6 +154,21 @@ if __name__ == "__main__":
                 ],
                 "Verified reactor ",
                 10,
+            ),
+            "worker_wake": (
+                [
+                    "cargo",
+                    "run",
+                    "--manifest-path",
+                    str(ROOT / "Cargo.toml"),
+                    "--locked",
+                    "--features",
+                    "worker_wake_loom",
+                    "--bin",
+                    "worker-wake",
+                ],
+                "Verified worker wake ",
+                3,
             ),
             "channel": (
                 [

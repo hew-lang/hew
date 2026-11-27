@@ -1445,7 +1445,6 @@ non-declarable = [
   "hew_actor_payload_free",
   "hew_actor_payload_try_alloc",
   "hew_actor_publish_native",
-  "hew_actor_reply_native",
   "hew_actor_send_wait_free",
   "hew_actor_send_wait_new",
   "hew_actor_send_wait_new_inline",

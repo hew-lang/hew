@@ -1249,6 +1249,27 @@ mod tests {
         reply_drops: Arc<AtomicUsize>,
     }
 
+    unsafe extern "C-unwind" fn drop_counted_reply(slot: *mut c_void) {
+        // SAFETY: the reply slot owns the same raw Arc as a request payload.
+        unsafe { drop_counted(slot) };
+    }
+
+    static COUNTED_REPLY_MANAGED: hew_cabi::managed::HewManagedValueDescriptor =
+        hew_cabi::managed::HewManagedValueDescriptor {
+            slot_bytes: size_of::<*const AtomicUsize>() as u64,
+            visit: None,
+        };
+    static COUNTED_REPLY: hew_cabi::value::HewValueLayout = hew_cabi::value::HewValueLayout {
+        size: size_of::<*const AtomicUsize>(),
+        align: align_of::<*const AtomicUsize>(),
+        ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Plain,
+        clone_fn: None,
+        drop_fn: Some(drop_counted_reply),
+        release_start: None,
+        managed: &raw const COUNTED_REPLY_MANAGED,
+        code_owner: ptr::null(),
+    };
+
     unsafe extern "C-unwind" fn dispatch_late_reply(
         _: *mut crate::execution_context::HewExecutionContext,
         state: *mut c_void,
@@ -1258,19 +1279,35 @@ mod tests {
         _: i32,
     ) -> *mut c_void {
         // SAFETY: activation owns this fixture state. Abandon after the dispatch
-        // claim, then publish an owned reply through the real scheduler context.
+        // claim, then publish an owned reply through the generated publication
+        // sequence on the real scheduler context.
         unsafe {
             let state = &mut *state.cast::<DispatchState>();
             state.calls += 1;
             hew_actor_call_free(state.operation);
             state.operation = ptr::null_mut();
+            let (_ready, waker) = Readiness::new();
+            let parent = crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
             let mut reply = Arc::into_raw(state.reply_drops.clone());
-            crate::reply_channel::native::hew_actor_reply_native(
+            let mut status = -1;
+            let publication = crate::reply_channel::native::hew_actor_reply_start_native(
                 (&raw mut reply).cast(),
-                size_of_val(&reply),
-                Some(drop_counted),
-                None,
+                &raw const COUNTED_REPLY,
+                parent,
+                &raw mut status,
             );
+            assert_eq!(status, 0);
+            assert_eq!(
+                crate::reply_channel::native::hew_actor_reply_poll_native(publication, parent),
+                crate::coro_state::CoroStatus::Complete as i32
+            );
+            // The abandoned call refused the reply, so it returns for cleanup.
+            let cleanup =
+                crate::reply_channel::native::hew_actor_reply_take_cleanup_native(publication);
+            assert!(!cleanup.is_null());
+            crate::release_walker::hew_release_sync(cleanup);
+            crate::reply_channel::native::hew_actor_reply_free_native(publication);
+            crate::coro_state::hew_coro_state_free(parent);
         }
         ptr::null_mut()
     }

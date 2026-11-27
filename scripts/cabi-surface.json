@@ -890,21 +890,6 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
-      "extent": "length-or-count",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_reply_native( *mut c_void, usize, Option<HewReplyDropFn>, Option<HewValueReleaseStart>, ) -> *mut HewReleaseCursor",
-        "wasm32-wasip1": "fn hew_actor_reply_native( *mut c_void, usize, Option<HewReplyDropFn>, Option<HewValueReleaseStart>, ) -> *mut HewReleaseCursor"
-      },
-      "symbol": "hew_actor_reply_native"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "non-declarable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",

@@ -2,7 +2,6 @@
 
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -79,18 +78,6 @@ fn allocate() -> Option<HewLocalPidId> {
     allocate_from(&NEXT_LOCAL_PID_ID)
 }
 
-/// Semantic target behind one local handle identity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Route {
-    Supervisor {
-        runtime_id: RuntimeId,
-        control_id: HewLocalPidId,
-    },
-    /// Scalar provenance remains after the allocation is reclaimed, so a
-    /// stopped supervisor's declared roles retain distinct identities.
-    RetiredSupervisor { runtime_id: RuntimeId },
-}
-
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum LocalHandleError {
     Exhausted,
@@ -113,14 +100,34 @@ pub(crate) enum ObservedActorTarget {
     },
 }
 
+/// Supervisor and role identities of one runtime.
+///
+/// A supervisor identity lives while its direct route is open. A role lives
+/// while its root's route is open, so the role a remote export or a carried
+/// target names stays canonical. Once the root retires, each identity lives
+/// until the last reference to it is released: a handle value naming it, or a
+/// role it owns. Every role holds one reference on its owner, so the chain
+/// up to the root stays resolvable while any role in it does.
 #[derive(Default)]
 struct LocalHandleState {
-    routes: FxHashMap<HewLocalPidId, Route>,
-    controls: HashMap<HewLocalPidId, Arc<SupervisorControl>>,
-    supervisor_tokens: HashMap<usize, HewLocalPidId>,
-    supervisor_roles: HashMap<HewLocalPidId, SupervisorRole>,
-    supervisor_role_tokens: HashMap<(HewLocalPidId, u32, SupervisorRoleKind), HewLocalPidId>,
+    supervisors: FxHashMap<HewLocalPidId, SupervisorIdentity>,
+    controls: FxHashMap<HewLocalPidId, Arc<SupervisorControl>>,
+    supervisor_tokens: FxHashMap<usize, HewLocalPidId>,
+    supervisor_roles: FxHashMap<HewLocalPidId, SupervisorRole>,
+    supervisor_role_tokens: FxHashMap<(HewLocalPidId, u32, SupervisorRoleKind), HewLocalPidId>,
     imports: crate::platform::host_io::ImportedActorRegistry,
+}
+
+/// One supervisor incarnation's identity.
+struct SupervisorIdentity {
+    runtime_id: RuntimeId,
+    /// The direct route has closed: the identity admits no new access.
+    retired: bool,
+    /// Handle values naming this supervisor, plus the roles it owns.
+    refs: usize,
+    /// Roles rooted here, minted while the route was open. Retirement
+    /// reclaims those no reference names.
+    roles: Vec<HewLocalPidId>,
 }
 
 /// The disjoint declared child rosters share one canonical role-token table.
@@ -131,12 +138,149 @@ pub(crate) enum SupervisorRoleKind {
 }
 
 /// A stable declared role, independent of its current occupant.
-#[derive(Clone, Copy)]
 struct SupervisorRole {
     kind: SupervisorRoleKind,
     root: HewLocalPidId,
     owner: HewLocalPidId,
     slot: u32,
+    /// Handle values naming this role, plus the nested roles it owns.
+    refs: usize,
+}
+
+impl LocalHandleState {
+    /// The identity behind `root`, if it belongs to `runtime_id`.
+    fn supervisor_in(
+        &self,
+        runtime_id: RuntimeId,
+        root: HewLocalPidId,
+    ) -> Option<&SupervisorIdentity> {
+        self.supervisors
+            .get(&root)
+            .filter(|identity| identity.runtime_id == runtime_id)
+    }
+
+    /// The canonical role `(owner, slot, kind)` names, with one reference
+    /// added for the caller, or `None` when `owner` is no identity here.
+    fn mint_role(
+        &mut self,
+        runtime_id: RuntimeId,
+        owner: HewLocalPidId,
+        slot: u32,
+        kind: SupervisorRoleKind,
+    ) -> Option<HewLocalPidId> {
+        let root = self
+            .supervisor_roles
+            .get(&owner)
+            .map_or(owner, |role| role.root);
+        let retired = self.supervisor_in(runtime_id, root)?.retired;
+        if let Some(&token) = self.supervisor_role_tokens.get(&(owner, slot, kind)) {
+            self.retain(token);
+            return Some(token);
+        }
+        let token = allocate()?;
+        self.supervisor_roles.insert(
+            token,
+            SupervisorRole {
+                kind,
+                root,
+                owner,
+                slot,
+                refs: 1,
+            },
+        );
+        self.supervisor_role_tokens
+            .insert((owner, slot, kind), token);
+        // The role keeps its owner resolvable.
+        self.retain(owner);
+        if !retired {
+            if let Some(identity) = self.supervisors.get_mut(&root) {
+                identity.roles.push(token);
+            }
+        }
+        Some(token)
+    }
+
+    /// Add one reference to a supervisor or role identity. Returns whether
+    /// `token` names one.
+    fn retain(&mut self, token: HewLocalPidId) -> bool {
+        if let Some(role) = self.supervisor_roles.get_mut(&token) {
+            role.refs += 1;
+            true
+        } else if let Some(identity) = self.supervisors.get_mut(&token) {
+            identity.refs += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Release one reference to a supervisor or role identity, reclaiming
+    /// each identity in the owner chain whose last reference this was and
+    /// whose root has retired. Returns whether `token` named one.
+    fn release(&mut self, token: HewLocalPidId) -> bool {
+        let known =
+            self.supervisor_roles.contains_key(&token) || self.supervisors.contains_key(&token);
+        let mut next = Some(token);
+        while let Some(token) = next.take() {
+            if let Some(role) = self.supervisor_roles.get_mut(&token) {
+                role.refs = role
+                    .refs
+                    .checked_sub(1)
+                    .expect("unowned supervisor role release");
+                let (refs, root) = (role.refs, role.root);
+                if refs == 0 && self.supervisors[&root].retired {
+                    next = self.reclaim_role(token);
+                }
+            } else if let Some(identity) = self.supervisors.get_mut(&token) {
+                identity.refs = identity
+                    .refs
+                    .checked_sub(1)
+                    .expect("unowned supervisor identity release");
+                if identity.refs == 0 && identity.retired {
+                    self.supervisors.remove(&token);
+                }
+            }
+        }
+        known
+    }
+
+    /// Remove an unreferenced role and return the owner whose reference it held.
+    fn reclaim_role(&mut self, token: HewLocalPidId) -> Option<HewLocalPidId> {
+        let role = self.supervisor_roles.remove(&token)?;
+        self.supervisor_role_tokens
+            .remove(&(role.owner, role.slot, role.kind));
+        Some(role.owner)
+    }
+
+    /// Close a supervisor's direct route and reclaim what no reference names.
+    fn retire_supervisor(&mut self, token: HewLocalPidId, runtime_id: RuntimeId) {
+        let Some(identity) = self
+            .supervisors
+            .get_mut(&token)
+            .filter(|identity| identity.runtime_id == runtime_id && !identity.retired)
+        else {
+            return;
+        };
+        identity.retired = true;
+        for role in std::mem::take(&mut identity.roles) {
+            if self
+                .supervisor_roles
+                .get(&role)
+                .is_some_and(|role| role.refs == 0)
+            {
+                if let Some(owner) = self.reclaim_role(role) {
+                    self.release(owner);
+                }
+            }
+        }
+        if self
+            .supervisors
+            .get(&token)
+            .is_some_and(|identity| identity.refs == 0)
+        {
+            self.supervisors.remove(&token);
+        }
+    }
 }
 
 use super::pin_state::PinState;
@@ -737,11 +881,13 @@ impl LocalHandles {
             }
             let token = allocate().ok_or(LocalHandleError::Exhausted)?;
             let control = Arc::new(SupervisorControl::new(supervisor, token, runtime_id));
-            match state.routes.entry(token) {
+            match state.supervisors.entry(token) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Route::Supervisor {
+                    entry.insert(SupervisorIdentity {
                         runtime_id,
-                        control_id: token,
+                        retired: false,
+                        refs: 0,
+                        roles: Vec::new(),
                     });
                 }
                 std::collections::hash_map::Entry::Occupied(_) => {
@@ -785,18 +931,17 @@ impl LocalHandles {
         runtime_id: RuntimeId,
         token: HewLocalPidId,
     ) -> Option<SupervisorPin> {
-        let control = self.state.access(|state| match state.routes.get(&token) {
-            Some(Route::Supervisor {
-                runtime_id: owner,
-                control_id,
-            }) if *owner == runtime_id && *control_id == token => {
-                state.controls.get(control_id).cloned()
-            }
-            _ => None,
+        let control = self.state.access(|state| {
+            state
+                .supervisor_in(runtime_id, token)
+                .filter(|identity| !identity.retired)?;
+            state.controls.get(&token).cloned()
         })?;
         control.try_pin()
     }
 
+    /// Mint the canonical role from an owned `owner` reference, which this
+    /// consumes, and return an owned reference to the role.
     fn supervisor_role_owner(
         &self,
         runtime_id: RuntimeId,
@@ -805,37 +950,9 @@ impl LocalHandles {
         kind: SupervisorRoleKind,
     ) -> Option<HewLocalPidId> {
         self.state.access(|state| {
-            let root = state
-                .supervisor_roles
-                .get(&owner)
-                .map_or(owner, |role| role.root);
-            match state.routes.get(&root)? {
-                Route::Supervisor {
-                    runtime_id: owner_runtime,
-                    ..
-                }
-                | Route::RetiredSupervisor {
-                    runtime_id: owner_runtime,
-                } if *owner_runtime == runtime_id => {}
-                _ => return None,
-            }
-            if let Some(token) = state.supervisor_role_tokens.get(&(owner, slot, kind)) {
-                return Some(*token);
-            }
-            let token = allocate()?;
-            state.supervisor_roles.insert(
-                token,
-                SupervisorRole {
-                    kind,
-                    root,
-                    owner,
-                    slot,
-                },
-            );
-            state
-                .supervisor_role_tokens
-                .insert((owner, slot, kind), token);
-            Some(token)
+            let role = state.mint_role(runtime_id, owner, slot, kind);
+            state.release(owner);
+            role
         })
     }
 
@@ -846,16 +963,8 @@ impl LocalHandles {
     ) -> Option<(HewLocalPidId, u32, SupervisorRoleKind)> {
         self.state.access(|state| {
             let role = state.supervisor_roles.get(&token)?;
-            match state.routes.get(&role.root)? {
-                Route::Supervisor {
-                    runtime_id: owner_runtime,
-                    ..
-                }
-                | Route::RetiredSupervisor {
-                    runtime_id: owner_runtime,
-                } if *owner_runtime == runtime_id => Some((role.owner, role.slot, role.kind)),
-                _ => None,
-            }
+            state.supervisor_in(runtime_id, role.root)?;
+            Some((role.owner, role.slot, role.kind))
         })
     }
 
@@ -872,19 +981,7 @@ impl LocalHandles {
 
     pub(crate) fn retire_supervisor_route(&self, control: &SupervisorControl) {
         self.state.access(|state| {
-            if matches!(
-                state.routes.get(&control.direct_id()),
-                Some(Route::Supervisor { runtime_id, control_id })
-                    if *runtime_id == control.runtime_id()
-                        && *control_id == control.direct_id()
-            ) {
-                state.routes.insert(
-                    control.direct_id(),
-                    Route::RetiredSupervisor {
-                        runtime_id: control.runtime_id(),
-                    },
-                );
-            }
+            state.retire_supervisor(control.direct_id(), control.runtime_id());
             if state.supervisor_tokens.get(&control.supervisor_addr) == Some(&control.direct_id()) {
                 state.supervisor_tokens.remove(&control.supervisor_addr);
             }
@@ -899,8 +996,6 @@ impl LocalHandles {
                 .is_some_and(|stored| ptr::eq(stored.as_ref(), control));
             if matches {
                 state.controls.remove(&control.direct_id());
-                // Canonical role keys retain scalar identity until this runtime
-                // ends. They own no supervisor allocation or completion state.
             }
         });
     }
@@ -919,22 +1014,30 @@ impl LocalHandles {
             .all(|control| control.wait_for_pins(timeout))
     }
 
+    /// `(open supervisor routes and roles rooted under them, controls)`.
     fn supervisor_counts(&self) -> (usize, usize) {
         self.state.access(|state| {
-            let routes = state
-                .routes
-                .values()
-                .filter(|route| matches!(route, Route::Supervisor { .. }))
-                .count()
+            let open = |root: &HewLocalPidId| {
+                state
+                    .supervisors
+                    .get(root)
+                    .is_some_and(|identity| !identity.retired)
+            };
+            let routes = state.supervisors.keys().filter(|token| open(token)).count()
                 + state
                     .supervisor_roles
                     .values()
-                    .filter(|role| {
-                        matches!(state.routes.get(&role.root), Some(Route::Supervisor { .. }))
-                    })
+                    .filter(|role| open(&role.root))
                     .count();
             (routes, state.controls.len())
         })
+    }
+
+    /// `(supervisor identities, role identities)` this runtime still holds.
+    #[cfg(test)]
+    fn identity_counts(&self) -> (usize, usize) {
+        self.state
+            .access(|state| (state.supervisors.len(), state.supervisor_roles.len()))
     }
 }
 
@@ -1026,8 +1129,9 @@ pub extern "C" fn hew_actor_handle_identical(left: HewLocalPidId, right: HewLoca
     0
 }
 
-/// Copy an actor value, retaining its identity metadata or imported descriptor.
-/// No actor value owns the target allocation or extends its lifecycle.
+/// Copy an actor, supervisor or role value, retaining its identity or imported
+/// descriptor. No handle value owns the target allocation or extends its
+/// lifecycle.
 #[no_mangle]
 pub extern "C" fn hew_actor_handle_retain(token: HewLocalPidId) -> HewLocalPidId {
     if token == HewLocalPidId::INVALID {
@@ -1039,19 +1143,19 @@ pub extern "C" fn hew_actor_handle_retain(token: HewLocalPidId) -> HewLocalPidId
         }
         return token;
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(handles) = current_handles() {
-        if handles.import_count.load(Ordering::Acquire) != 0 {
-            handles.state.access(|state| {
+        handles.state.access(|state| {
+            if !state.retain(token) {
                 state.imports.retain(token);
-            });
-        }
+            }
+        });
     }
     token
 }
 
-/// Release one actor value. The final value frees a retired identity's metadata
-/// or an imported descriptor, independently of actor lifecycle and revocation.
+/// Release one actor, supervisor or role value. The final value frees a
+/// retired identity or an imported descriptor, independently of actor
+/// lifecycle and revocation.
 #[no_mangle]
 pub extern "C" fn hew_actor_handle_release(token: HewLocalPidId) {
     if token == HewLocalPidId::INVALID {
@@ -1063,18 +1167,20 @@ pub extern "C" fn hew_actor_handle_release(token: HewLocalPidId) {
         }
         return;
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(handles) = current_handles() {
-        if handles.import_count.load(Ordering::Acquire) != 0 {
-            let retired = handles.state.access(|state| {
-                let dropped = state.imports.release(token);
-                if dropped.is_some() {
-                    handles.import_count.fetch_sub(1, Ordering::AcqRel);
-                }
-                dropped
-            });
-            drop(retired);
-        }
+        let dropped = handles.state.access(|state| {
+            if state.release(token) {
+                return None;
+            }
+            let dropped = state.imports.release(token);
+            #[cfg(not(target_arch = "wasm32"))]
+            if dropped.is_some() {
+                handles.import_count.fetch_sub(1, Ordering::AcqRel);
+            }
+            Some(dropped)
+        });
+        // An imported descriptor is dropped after the lock is released.
+        drop(dropped);
     }
 }
 
@@ -1134,6 +1240,12 @@ pub(crate) fn current_supervisor_counts_for_test() -> (usize, usize) {
     current_handles().map_or((0, 0), LocalHandles::supervisor_counts)
 }
 
+/// `(supervisor identities, role identities)` the current runtime holds.
+#[cfg(test)]
+pub(crate) fn current_supervisor_identity_counts_for_test() -> (usize, usize) {
+    current_handles().map_or((0, 0), LocalHandles::identity_counts)
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn current_supervisor_teardown_state_for_test() -> (bool, usize) {
     current_handles().map_or((false, 0), |handles| {
@@ -1162,6 +1274,8 @@ pub(crate) fn pin_current_supervisor(token: HewLocalPidId) -> Option<SupervisorP
     handles.pin_supervisor(runtime_id, token)
 }
 
+/// Mint a canonical role from an owned `owner` value, which this consumes,
+/// and return an owned role value.
 pub(crate) fn current_supervisor_role_owner(
     owner: HewLocalPidId,
     slot: u32,
@@ -1171,6 +1285,7 @@ pub(crate) fn current_supervisor_role_owner(
         return HewLocalPidId::INVALID;
     };
     let Some(runtime_id) = current_runtime_id() else {
+        hew_actor_handle_release(owner);
         return HewLocalPidId::INVALID;
     };
     handles
@@ -1200,17 +1315,11 @@ pub(crate) fn current_actor_role_root(token: HewLocalPidId) -> Option<HewLocalPi
     let runtime_id = current_runtime_id()?;
     handles.state.access(|state| {
         let role = state.supervisor_roles.get(&token)?;
-        match state.routes.get(&role.root)? {
-            Route::Supervisor {
-                runtime_id: owner, ..
-            }
-            | Route::RetiredSupervisor { runtime_id: owner }
-                if *owner == runtime_id && role.kind == SupervisorRoleKind::Actor =>
-            {
-                Some(role.root)
-            }
-            _ => None,
+        if role.kind != SupervisorRoleKind::Actor {
+            return None;
         }
+        state.supervisor_in(runtime_id, role.root)?;
+        Some(role.root)
     })
 }
 
@@ -1463,6 +1572,147 @@ mod tests {
             reserve_and_publish(&publication, &actors),
             Err(LocalHandleError::PublicationAlreadyUsed)
         );
+    }
+
+    /// A standalone authority with one registered supervisor and the
+    /// program's first handle value to it.
+    fn registered_supervisor(handles: &LocalHandles) -> HewLocalPidId {
+        let publication = handles.begin_publication().expect("publication lease");
+        let token = publication
+            .register_supervisor(RuntimeId::DEFAULT, ptr::dangling_mut())
+            .expect("supervisor identity");
+        drop(publication);
+        assert!(handles.state.access(|state| state.retain(token)));
+        token
+    }
+
+    fn mint(
+        handles: &LocalHandles,
+        owner: HewLocalPidId,
+        slot: u32,
+        kind: SupervisorRoleKind,
+    ) -> Option<HewLocalPidId> {
+        // The mint consumes an owned owner value, as compiled code passes one.
+        handles.state.access(|state| state.retain(owner));
+        handles.supervisor_role_owner(RuntimeId::DEFAULT, owner, slot, kind)
+    }
+
+    fn release(handles: &LocalHandles, token: HewLocalPidId) -> bool {
+        handles.state.access(|state| state.release(token))
+    }
+
+    fn retire(handles: &LocalHandles, token: HewLocalPidId) {
+        let control = handles
+            .state
+            .access(|state| Arc::clone(&state.controls[&token]));
+        handles.retire_supervisor_route(&control);
+        handles.remove_supervisor_control(&control);
+    }
+
+    #[test]
+    fn roles_stay_canonical_while_their_root_route_is_open() {
+        let handles = LocalHandles::new();
+        let sup = registered_supervisor(&handles);
+        let worker = mint(&handles, sup, 0, SupervisorRoleKind::Actor).unwrap();
+        let inner = mint(&handles, sup, 1, SupervisorRoleKind::Supervisor).unwrap();
+        let leaf = mint(&handles, inner, 0, SupervisorRoleKind::Actor).unwrap();
+        assert_ne!(worker, leaf, "a nested role is its own identity");
+
+        // No handle value names a role any more, yet an open root keeps each
+        // canonical: a remote export or carried target may still name it.
+        for role in [worker, leaf, inner] {
+            assert!(release(&handles, role));
+        }
+        assert_eq!(handles.identity_counts(), (1, 3));
+        assert_eq!(
+            mint(&handles, sup, 0, SupervisorRoleKind::Actor),
+            Some(worker)
+        );
+        assert_eq!(
+            mint(&handles, inner, 0, SupervisorRoleKind::Actor),
+            Some(leaf)
+        );
+        assert!(release(&handles, worker));
+        assert!(release(&handles, leaf));
+        assert!(release(&handles, sup));
+        assert_eq!(
+            handles.identity_counts(),
+            (1, 3),
+            "an open route keeps its identity"
+        );
+    }
+
+    #[test]
+    fn a_retired_supervisor_and_its_roles_go_with_their_last_references() {
+        let handles = LocalHandles::new();
+        let sup = registered_supervisor(&handles);
+        let worker = mint(&handles, sup, 0, SupervisorRoleKind::Actor).unwrap();
+        let inner = mint(&handles, sup, 1, SupervisorRoleKind::Supervisor).unwrap();
+        let leaf = mint(&handles, inner, 0, SupervisorRoleKind::Actor).unwrap();
+        let unheld = mint(&handles, sup, 2, SupervisorRoleKind::Actor).unwrap();
+        assert!(release(&handles, unheld));
+        assert!(release(&handles, inner));
+
+        // Retirement reclaims the role no value names. The held leaf keeps
+        // its owner chain, and the held direct role keeps the supervisor.
+        retire(&handles, sup);
+        assert_eq!(handles.identity_counts(), (1, 3));
+        assert_eq!(
+            mint(&handles, sup, 0, SupervisorRoleKind::Actor),
+            Some(worker),
+            "a stopped supervisor's held role keeps its identity"
+        );
+        assert!(release(&handles, worker));
+        assert_ne!(
+            mint(&handles, sup, 2, SupervisorRoleKind::Actor),
+            Some(unheld),
+            "a reclaimed role's token is never reissued"
+        );
+
+        // Releasing the leaf reclaims it and then its unheld nested owner.
+        assert!(release(&handles, leaf));
+        assert_eq!(handles.identity_counts(), (1, 2));
+        for token in [worker, sup] {
+            assert!(release(&handles, token));
+        }
+        let late = handles.state.access(|state| {
+            *state
+                .supervisor_role_tokens
+                .get(&(sup, 2, SupervisorRoleKind::Actor))
+                .expect("the late role")
+        });
+        assert!(release(&handles, late));
+        assert_eq!(handles.identity_counts(), (0, 0));
+
+        // Every stale token fails closed and changes nothing.
+        for token in [sup, worker, inner, leaf, unheld, late] {
+            assert!(!release(&handles, token));
+            assert!(!handles.state.access(|state| state.retain(token)));
+        }
+        assert_eq!(mint(&handles, sup, 0, SupervisorRoleKind::Actor), None);
+        assert!(handles.pin_supervisor(RuntimeId::DEFAULT, sup).is_none());
+    }
+
+    #[test]
+    fn supervisor_churn_keeps_identity_storage_bounded() {
+        let handles = LocalHandles::new();
+        for _ in 0..2_000 {
+            let sup = registered_supervisor(&handles);
+            let roles: Vec<_> = (0..4)
+                .map(|slot| mint(&handles, sup, slot, SupervisorRoleKind::Actor).unwrap())
+                .collect();
+            retire(&handles, sup);
+            for role in roles {
+                assert!(release(&handles, role));
+            }
+            assert!(release(&handles, sup));
+            assert_eq!(handles.identity_counts(), (0, 0));
+        }
+        handles.state.access(|state| {
+            assert!(state.supervisor_role_tokens.is_empty());
+            assert!(state.supervisor_tokens.is_empty());
+            assert!(state.controls.is_empty());
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]

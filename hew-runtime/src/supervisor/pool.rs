@@ -700,7 +700,8 @@ pub unsafe extern "C" fn hew_supervisor_native_child(
     }
 }
 
-/// Retain a stable nested owner path for another declared child projection.
+/// Project a declared child's stable role from a supervisor or nested role.
+/// Consumes the caller's `owner` value and returns an owned role value.
 #[no_mangle]
 pub extern "C" fn hew_supervisor_native_role_owner(
     owner: crate::lifetime::local_handles::HewLocalPidId,

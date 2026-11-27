@@ -910,7 +910,20 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .builder
             .build_int_add(base, offset, "pool.slot")
             .llvm_ctx("address the pool member's slot")?;
-        let role = self.mint_actor_role(token.into(), slot.into(), false)?;
+        // The mint consumes its owner; the view keeps its own supervisor value.
+        let retain = get_or_declare_external(
+            self.llvm,
+            "hew_actor_handle_retain",
+            token.get_type().fn_type(&[token.get_type().into()], false),
+        )?;
+        let owner = self
+            .builder
+            .build_call(retain, &[token.into()], "pool.owner")
+            .llvm_ctx("share the pool's supervisor")?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| CodegenError::FailClosed("actor retain returned void".into()))?;
+        let role = self.mint_actor_role(owner, slot.into(), false)?;
         if let Some(option) = option {
             self.write_variant_value(self.slots[result.0 as usize], 0, &[role], option)?;
         } else {

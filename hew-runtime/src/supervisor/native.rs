@@ -111,8 +111,9 @@ impl NativeInvocation {
                     crate::cont::hew_cont_resume(self.frame);
                 } else {
                     self.started = true;
+                    // The child body consumes an owned owner reference.
                     self.frame = (self.callback)(
-                        self.owner,
+                        local_handles::hew_actor_handle_retain(self.owner),
                         self.config,
                         &raw mut self.result,
                         &raw mut self.fault,
@@ -455,7 +456,8 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
             }
         }
         if op.fault.is_null() && hew_supervisor_start(op.supervisor) == 0 {
-            op.result = (*op.supervisor).local_pid_id;
+            // The result is the program's first handle value.
+            op.result = local_handles::hew_actor_handle_retain((*op.supervisor).local_pid_id);
             op.supervisor = ptr::null_mut();
             op.final_state = true;
             return 1;
@@ -513,6 +515,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_take(
             }
             if result != HewLocalPidId::INVALID {
                 super::lifecycle::stop_local_supervisor(result, true);
+                local_handles::hew_actor_handle_release(result);
             }
             return HewLocalPidId::INVALID;
         }
@@ -887,6 +890,91 @@ mod tests {
         drop(pin);
         // SAFETY: this test owns the published supervisor token.
         unsafe { hew_supervisor_stop(supervisor) };
+    }
+
+    #[test]
+    fn a_stopped_supervisor_identity_goes_with_its_last_handle_value() {
+        unsafe extern "C-unwind" fn spawn_worker(
+            owner: HewLocalPidId,
+            _config: *const c_void,
+            result: *mut HewLocalPidId,
+            _fault: *mut *mut HewFault,
+            state: *mut HewCoroState,
+        ) -> *mut c_void {
+            // A child body consumes its owner value, as compiled bodies do.
+            local_handles::hew_actor_handle_release(owner);
+            // SAFETY: the invocation owns its output and completion slots; the
+            // empty actor owns no state.
+            unsafe {
+                let actor = actor::hew_actor_spawn(ptr::null_mut(), 0, None);
+                *result = local_handles::hew_actor_handle_retain((*actor).local_pid_id);
+                coro_state::hew_coro_state_finish(state, 0);
+            }
+            ptr::null_mut()
+        }
+        let _runtime = crate::runtime_test_guard();
+        let child = HewNativeChildSpec {
+            restart_policy: RESTART_PERMANENT,
+            role_kind: ROLE_KIND_ACTOR,
+            spawn: spawn_worker,
+            name: ptr::null(),
+            stop_ns: 0,
+            startup_rank: 0,
+            dispatch: None,
+            backoff_initial_ns: 0,
+            backoff_maximum_ns: 0,
+        };
+        let baseline = local_handles::current_supervisor_identity_counts_for_test();
+        let role_of = |token: HewLocalPidId| {
+            pool::hew_supervisor_native_role_owner(
+                local_handles::hew_actor_handle_retain(token),
+                0,
+                false,
+            )
+        };
+        for _ in 0..200 {
+            let mut fault = ptr::null_mut();
+            // SAFETY: the descriptor is live and construction owns no config.
+            let token = unsafe {
+                native_spawn_for_test(
+                    STRATEGY_ONE_FOR_ONE,
+                    3,
+                    5,
+                    ptr::null_mut(),
+                    None,
+                    &raw const child,
+                    1,
+                    0,
+                    &raw mut fault,
+                )
+            };
+            assert!(fault.is_null());
+            let role = role_of(token);
+            assert_ne!(role, HewLocalPidId::INVALID);
+            let supervisor = local_handles::pin_current_supervisor(token)
+                .expect("a constructed supervisor is live")
+                .supervisor();
+            // SAFETY: the program's handle value keeps this test's access; the
+            // stop reclaims the allocation.
+            unsafe { hew_supervisor_stop(supervisor) };
+            assert!(local_handles::pin_current_supervisor(token).is_none());
+
+            // Held values keep the stopped identities, and the role still
+            // compares identical to a fresh projection of the same slot.
+            let (supervisors, roles) = local_handles::current_supervisor_identity_counts_for_test();
+            assert_eq!((supervisors, roles), (baseline.0 + 1, baseline.1 + 1));
+            let again = role_of(token);
+            assert_eq!(again, role);
+            local_handles::hew_actor_handle_release(again);
+
+            local_handles::hew_actor_handle_release(role);
+            local_handles::hew_actor_handle_release(token);
+            assert_eq!(
+                local_handles::current_supervisor_identity_counts_for_test(),
+                baseline,
+                "the last handle values reclaim the stopped identities"
+            );
+        }
     }
 
     struct Config {

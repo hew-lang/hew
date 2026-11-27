@@ -219,20 +219,42 @@ pub extern "C" fn hew_observe_barrier() -> i64 {
     crate::platform::host_io::observe_barrier()
 }
 
-/// The message type each worker shard is dispatching, for failure records and
-/// the hang snapshot. Zero when the shard is between turns.
-static TURN_MSG_TYPE: [std::sync::atomic::AtomicI32; SHARD_COUNT] =
-    [const { std::sync::atomic::AtomicI32::new(0) }; SHARD_COUNT];
-/// The actor each worker shard is dispatching, or zero.
-static TURN_ACTOR: [AtomicU64; SHARD_COUNT] = [const { AtomicU64::new(0) }; SHARD_COUNT];
-/// The dispatch function of each shard's actor, the handler registry's key.
-static TURN_DISPATCH: [AtomicU64; SHARD_COUNT] = [const { AtomicU64::new(0) }; SHARD_COUNT];
+/// One shard's dispatch in progress and its dispatch counts.
+///
+/// Only the shard's own thread writes the record on a worker shard, so each
+/// record sits on its own cache lines: packed per-field arrays made every
+/// dispatch begin and close invalidate seven other workers' lines.
+#[repr(align(128))]
+struct DispatchShard {
+    /// The actor being dispatched, or zero between turns.
+    actor: AtomicU64,
+    /// The dispatch function of that actor, the handler registry's key.
+    dispatch: AtomicU64,
+    /// The message type being dispatched, for failure records and the hang
+    /// snapshot. Zero between turns.
+    msg_type: std::sync::atomic::AtomicI32,
+    /// Dispatches begun on this shard.
+    begun: AtomicU64,
+    /// Dispatches that reached attribution or were abandoned on this shard.
+    closed: AtomicU64,
+}
 
-static NEXT_DISPATCH_TICKET: AtomicU64 = AtomicU64::new(0);
-static PUBLISHED_DISPATCH_TICKET: AtomicU64 = AtomicU64::new(0);
+impl DispatchShard {
+    const fn new() -> Self {
+        Self {
+            actor: AtomicU64::new(0),
+            dispatch: AtomicU64::new(0),
+            msg_type: std::sync::atomic::AtomicI32::new(0),
+            begun: AtomicU64::new(0),
+            closed: AtomicU64::new(0),
+        }
+    }
+}
+
+static DISPATCH_SHARDS: [DispatchShard; SHARD_COUNT] =
+    [const { DispatchShard::new() }; SHARD_COUNT];
+
 static DISPATCH_BARRIER_WAITERS: AtomicU64 = AtomicU64::new(0);
-static DISPATCH_ACTIVE_TICKETS: [AtomicU64; SHARD_COUNT] =
-    [const { AtomicU64::new(0) }; SHARD_COUNT];
 #[cfg(test)]
 static DISPATCH_BARRIER_MUTEX_ACQUISITIONS: AtomicU64 = AtomicU64::new(0);
 
@@ -246,8 +268,12 @@ struct DispatchBarrier {
     cond: Condvar,
 }
 
+/// An open dispatch, closed on the shard it began on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ObserveDispatchTicket(u64);
+#[must_use]
+pub(crate) struct ObserveDispatchTicket {
+    shard: usize,
+}
 
 fn dispatch_barrier_lock() -> std::sync::MutexGuard<'static, ()> {
     #[cfg(test)]
@@ -255,65 +281,33 @@ fn dispatch_barrier_lock() -> std::sync::MutexGuard<'static, ()> {
     DISPATCH_BARRIER.lock.lock_or_recover()
 }
 
-fn publish_dispatch_begin(ticket: u64) {
-    while PUBLISHED_DISPATCH_TICKET
-        .compare_exchange(
-            ticket.saturating_sub(1),
-            ticket,
-            Ordering::Release,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
-        std::hint::spin_loop();
-    }
-}
-
+/// Publish a dispatch start on the calling thread's shard.
+///
+/// The count needs no ordering of its own: whatever lets a barrier caller
+/// learn of this dispatch (a reply, a message) is sequenced after it, so the
+/// barrier's read of the count happens after it too.
 pub(crate) fn observe_dispatch_begin(
     actor_id: u64,
     dispatch: usize,
     msg_type: i32,
 ) -> ObserveDispatchTicket {
     let shard = current_shard();
-    TURN_ACTOR[shard].store(actor_id, Ordering::Relaxed);
-    TURN_DISPATCH[shard].store(dispatch as u64, Ordering::Relaxed);
-    TURN_MSG_TYPE[shard].store(msg_type, Ordering::Relaxed);
-    let ticket = NEXT_DISPATCH_TICKET
-        .fetch_add(1, Ordering::Relaxed)
-        .saturating_add(1);
-    DISPATCH_ACTIVE_TICKETS[current_shard()].store(ticket, Ordering::Release);
-    publish_dispatch_begin(ticket);
-    ObserveDispatchTicket(ticket)
-}
-
-fn clear_active_dispatch_ticket(ticket: ObserveDispatchTicket) {
-    let shard = current_shard();
-    TURN_ACTOR[shard].store(0, Ordering::Relaxed);
-    TURN_MSG_TYPE[shard].store(0, Ordering::Relaxed);
-    if DISPATCH_ACTIVE_TICKETS[shard]
-        .compare_exchange(ticket.0, 0, Ordering::SeqCst, Ordering::Relaxed)
-        .is_ok()
-    {
-        return;
-    }
-
-    for slot in &DISPATCH_ACTIVE_TICKETS {
-        if slot
-            .compare_exchange(ticket.0, 0, Ordering::SeqCst, Ordering::Relaxed)
-            .is_ok()
-        {
-            return;
-        }
-    }
-
-    debug_assert!(
-        false,
-        "observe dispatch ticket closed without an active slot"
-    );
+    let record = &DISPATCH_SHARDS[shard];
+    record.actor.store(actor_id, Ordering::Relaxed);
+    record.dispatch.store(dispatch as u64, Ordering::Relaxed);
+    record.msg_type.store(msg_type, Ordering::Relaxed);
+    record.begun.fetch_add(1, Ordering::Relaxed);
+    ObserveDispatchTicket { shard }
 }
 
 fn observe_dispatch_close(ticket: ObserveDispatchTicket) {
-    clear_active_dispatch_ticket(ticket);
+    let record = &DISPATCH_SHARDS[ticket.shard];
+    record.actor.store(0, Ordering::Relaxed);
+    record.msg_type.store(0, Ordering::Relaxed);
+    // Releases the attribution writes to the barrier; SeqCst pairs with the
+    // barrier's waiter registration, so either it sees this close or this
+    // sees its registration and notifies.
+    record.closed.fetch_add(1, Ordering::SeqCst);
 
     if DISPATCH_BARRIER_WAITERS.load(Ordering::SeqCst) > 0 {
         let _guard = dispatch_barrier_lock();
@@ -934,12 +928,11 @@ mod native {
         dispatch_barrier_lock, AtomicU64, Ordering, ACTORS_CRASHES_TOTAL, ACTORS_RESTARTS_TOTAL,
         ACTOR_TURNS_TOTAL, ACTOR_TURN_DURATION_NS_TOTAL, ARENA_RESETS_TOTAL, ATTRIBUTED_TURNS,
         COROUTINES_FRAME_BYTES_LIVE, COROUTINES_LIVE, COROUTINES_RESUMES_TOTAL,
-        COROUTINES_SUSPENDED, COROUTINES_SUSPENDS_TOTAL, CRASHES_BY_KIND, DISPATCH_ACTIVE_TICKETS,
-        DISPATCH_BARRIER, DISPATCH_BARRIER_WAITERS, HEAP_COUNTERS, HOT_TIER_ENABLED,
-        IO_HANDLES_LIVE, NEXT_DISPATCH_TICKET, OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL,
-        POOL_THREADS, PUBLISHED_DISPATCH_TICKET, REACTOR_READY_EVENTS_TOTAL,
-        REACTOR_REGISTRATIONS_LIVE, SCHEDULER_PARKS_TOTAL, SCHEDULER_UNPARKS_TOTAL, SHARD_COUNT,
-        SUPERVISOR_GIVEUPS_TOTAL, THREADS_BLOCKING_COUNT, TURN_ACTOR, TURN_DISPATCH, TURN_MSG_TYPE,
+        COROUTINES_SUSPENDED, COROUTINES_SUSPENDS_TOTAL, CRASHES_BY_KIND, DISPATCH_BARRIER,
+        DISPATCH_BARRIER_WAITERS, DISPATCH_SHARDS, HEAP_COUNTERS, HOT_TIER_ENABLED,
+        IO_HANDLES_LIVE, OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL, POOL_THREADS,
+        REACTOR_READY_EVENTS_TOTAL, REACTOR_REGISTRATIONS_LIVE, SCHEDULER_PARKS_TOTAL,
+        SCHEDULER_UNPARKS_TOTAL, SHARD_COUNT, SUPERVISOR_GIVEUPS_TOTAL, THREADS_BLOCKING_COUNT,
         WORKER_SHARD,
     };
     use std::time::{Duration, Instant};
@@ -951,7 +944,6 @@ mod native {
     const OBSERVE_BARRIER_TIMEOUT: Duration = Duration::from_secs(30);
 
     static SHARDS_IN_USE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-    pub(super) static DISPATCH_COMPLETION_WATERMARK: AtomicU64 = AtomicU64::new(0);
 
     struct DispatchBarrierWaiter;
 
@@ -1147,15 +1139,16 @@ mod native {
     /// What every worker shard is dispatching now.
     #[must_use]
     pub(crate) fn busy_workers() -> Vec<BusyWorker> {
-        (0..SHARD_COUNT)
-            .filter_map(|shard| {
-                let actor_id = TURN_ACTOR[shard].load(Ordering::Relaxed);
+        DISPATCH_SHARDS
+            .iter()
+            .enumerate()
+            .filter_map(|(shard, record)| {
+                let actor_id = record.actor.load(Ordering::Relaxed);
                 (actor_id != 0).then(|| BusyWorker {
                     worker_id: shard,
                     actor_id,
-                    dispatch: usize::try_from(TURN_DISPATCH[shard].load(Ordering::Relaxed))
-                        .unwrap_or(0),
-                    msg_type: TURN_MSG_TYPE[shard].load(Ordering::Relaxed),
+                    dispatch: usize::try_from(record.dispatch.load(Ordering::Relaxed)).unwrap_or(0),
+                    msg_type: record.msg_type.load(Ordering::Relaxed),
                 })
             })
             .collect()
@@ -1172,33 +1165,23 @@ mod native {
             });
     }
 
-    fn computed_dispatch_watermark() -> u64 {
-        let published_ticket = PUBLISHED_DISPATCH_TICKET.load(Ordering::Acquire);
-        DISPATCH_ACTIVE_TICKETS
-            .iter()
-            .filter_map(|slot| {
-                let ticket = slot.load(Ordering::SeqCst);
-                (ticket != 0 && ticket <= published_ticket).then_some(ticket)
-            })
-            .min()
-            .map_or(published_ticket, |ticket| ticket.saturating_sub(1))
+    /// The barrier's cut: the dispatches each shard had begun when it started.
+    pub(super) type DispatchCut = [u64; SHARD_COUNT];
+
+    pub(super) fn dispatch_cut() -> DispatchCut {
+        std::array::from_fn(|shard| DISPATCH_SHARDS[shard].begun.load(Ordering::Acquire))
     }
 
-    fn publish_dispatch_watermark() -> u64 {
-        let watermark = computed_dispatch_watermark();
-        let mut current = DISPATCH_COMPLETION_WATERMARK.load(Ordering::Acquire);
-        while watermark > current {
-            match DISPATCH_COMPLETION_WATERMARK.compare_exchange(
-                current,
-                watermark,
-                Ordering::Release,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return watermark,
-                Err(actual) => current = actual,
-            }
-        }
-        current
+    /// Whether every dispatch inside `cut` has closed. A worker shard runs one
+    /// dispatch at a time, so its close count reaching its begin count at the
+    /// cut means the dispatch open at the cut closed. A dispatch nests only on
+    /// the single-thread driver, whose root has none open when it can call
+    /// this.
+    pub(super) fn cut_closed(cut: &DispatchCut) -> bool {
+        DISPATCH_SHARDS
+            .iter()
+            .zip(cut)
+            .all(|(record, &begun)| record.closed.load(Ordering::SeqCst) >= begun)
     }
 
     /// Wait until in-flight attributed dispatches settle and return 0, or a
@@ -1209,8 +1192,8 @@ mod native {
             return OBSERVE_BARRIER_ERR_WORKER_CONTEXT;
         }
 
-        let target_ticket = PUBLISHED_DISPATCH_TICKET.load(Ordering::Acquire);
-        if DISPATCH_COMPLETION_WATERMARK.load(Ordering::Acquire) >= target_ticket {
+        let cut = dispatch_cut();
+        if cut_closed(&cut) {
             return OBSERVE_BARRIER_OK;
         }
 
@@ -1219,7 +1202,7 @@ mod native {
         DISPATCH_BARRIER_WAITERS.fetch_add(1, Ordering::SeqCst);
         let _waiter = DispatchBarrierWaiter;
 
-        while publish_dispatch_watermark() < target_ticket {
+        while !cut_closed(&cut) {
             let now = Instant::now();
             if now >= deadline {
                 crate::set_last_error("observe.barrier: timed out after 30 seconds");
@@ -1272,15 +1255,6 @@ mod native {
         THREADS_BLOCKING_COUNT.store(0, Ordering::Relaxed);
 
         crate::metrics::session_reset_metrics();
-        let _guard = dispatch_barrier_lock();
-        NEXT_DISPATCH_TICKET.store(0, Ordering::Release);
-        PUBLISHED_DISPATCH_TICKET.store(0, Ordering::Release);
-        DISPATCH_COMPLETION_WATERMARK.store(0, Ordering::Release);
-        DISPATCH_BARRIER_WAITERS.store(0, Ordering::Release);
-        for slot in &DISPATCH_ACTIVE_TICKETS {
-            slot.store(0, Ordering::Release);
-        }
-        DISPATCH_BARRIER.cond.notify_all();
     }
 
     pub(crate) fn register_reset_hooks() {
@@ -1299,13 +1273,13 @@ pub(crate) use native::{
     record_scheduler_unpark, register_reset_hooks, reset_live_safe_counters,
     set_current_worker_shard,
 };
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use native::{cut_closed, dispatch_cut, reset_all, OBSERVE_BARRIER_ERR_WORKER_CONTEXT};
 #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 pub(crate) use native::{
     rc_live_by_type, record_heap_alloc, record_heap_free, record_rc_allocation, record_rc_free,
     runtime_series_snapshot, shards_in_use,
 };
-#[cfg(all(test, not(target_arch = "wasm32")))]
-use native::{reset_all, DISPATCH_COMPLETION_WATERMARK, OBSERVE_BARRIER_ERR_WORKER_CONTEXT};
 
 #[cfg(test)]
 mod tests {
@@ -1574,62 +1548,53 @@ mod tests {
             );
         }
 
-        #[test]
-        fn observe_barrier_wakes_when_concurrent_dispatch_is_attributed() {
-            let _guard = crate::runtime_test_guard();
-            reset_all();
-            set_current_worker_shard(0);
-            let ticket = observe_dispatch_begin(0, 0, 0);
-
-            let worker = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(25));
-                observe_dispatch_attributed(ticket);
-            });
-
-            let started = Instant::now();
-            assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
-            assert!(
-                started.elapsed() < Duration::from_secs(1),
-                "barrier should wake on attribution notify"
-            );
-            worker.join().unwrap();
+        /// Pin the test thread to a shard no worker or other test uses, so a
+        /// concurrent dispatch elsewhere cannot move this test's counts.
+        fn use_private_shard(index: usize) {
+            set_current_worker_shard(crate::actor::HEW_MAX_WORKERS - 1 - index);
         }
 
         #[test]
-        fn observe_barrier_holds_for_earlier_ticket_when_later_ticket_closes_first() {
+        fn observe_barrier_holds_for_earlier_dispatch_when_later_dispatch_closes_first() {
             let _guard = crate::runtime_test_guard();
-            reset_all();
-            set_current_worker_shard(0);
-            let ticket_a = observe_dispatch_begin(0, 0, 0);
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            use_private_shard(0);
+            let earlier = observe_dispatch_begin(0, 0, 0);
+            let cut = dispatch_cut();
 
+            use_private_shard(1);
+            let later = observe_dispatch_begin(0, 0, 0);
+            observe_dispatch_attributed(later);
+            assert!(
+                !cut_closed(&cut),
+                "a later close must not settle a cut that holds an earlier open dispatch"
+            );
+
+            observe_dispatch_attributed(earlier);
+            assert!(
+                cut_closed(&cut),
+                "closing the earlier dispatch settles the cut"
+            );
+            assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
+        }
+
+        #[test]
+        fn observe_barrier_wakes_when_its_cut_closes() {
+            let _guard = crate::runtime_test_guard();
+            use_private_shard(0);
+            let open = observe_dispatch_begin(0, 0, 0);
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
             let waiter = std::thread::spawn(move || {
                 done_tx.send(hew_observe_barrier()).unwrap();
             });
-
-            let wait_started = Instant::now();
-            while DISPATCH_BARRIER_WAITERS.load(Ordering::Acquire) == 0 {
-                assert!(
-                    wait_started.elapsed() < Duration::from_secs(1),
-                    "barrier did not start waiting"
-                );
-                std::thread::yield_now();
-            }
-
-            set_current_worker_shard(1);
-            let ticket_b = observe_dispatch_begin(0, 0, 0);
-            observe_dispatch_attributed(ticket_b);
-
-            std::thread::sleep(Duration::from_millis(50));
+            wait_for_barrier_waiters(1);
             assert!(
                 done_rx.try_recv().is_err(),
-                "later ticket must not release a barrier targeting an earlier incomplete ticket"
+                "a barrier waits while its cut holds an open dispatch"
             );
 
-            set_current_worker_shard(0);
-            observe_dispatch_attributed(ticket_a);
+            observe_dispatch_attributed(open);
             assert_eq!(
-                done_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+                done_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
                 OBSERVE_BARRIER_OK
             );
             waiter.join().unwrap();
@@ -1668,8 +1633,7 @@ mod tests {
         #[test]
         fn observe_barriers_keep_distinct_cuts_when_future_dispatch_remains_live() {
             let _guard = crate::runtime_test_guard();
-            reset_all();
-            set_current_worker_shard(0);
+            use_private_shard(0);
             let first = observe_dispatch_begin(0, 0, 0);
             let (first_tx, first_rx) = std::sync::mpsc::channel();
             let first_waiter = std::thread::spawn(move || {
@@ -1677,7 +1641,7 @@ mod tests {
             });
             wait_for_barrier_waiters(1);
 
-            set_current_worker_shard(1);
+            use_private_shard(1);
             let second = observe_dispatch_begin(0, 0, 0);
             let (second_tx, second_rx) = std::sync::mpsc::channel();
             let second_waiter = std::thread::spawn(move || {
@@ -1685,7 +1649,6 @@ mod tests {
             });
             wait_for_barrier_waiters(2);
 
-            set_current_worker_shard(0);
             observe_dispatch_attributed(first);
             assert_eq!(
                 first_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1695,12 +1658,7 @@ mod tests {
                 second_rx.try_recv().is_err(),
                 "a later cut still owns its live dispatch"
             );
-            assert_eq!(
-                DISPATCH_COMPLETION_WATERMARK.load(Ordering::Acquire),
-                first.0
-            );
 
-            set_current_worker_shard(1);
             observe_dispatch_abandon(second);
             assert_eq!(
                 second_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1709,8 +1667,20 @@ mod tests {
             first_waiter.join().unwrap();
             second_waiter.join().unwrap();
             assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
+        }
+
+        /// A session reset clears metrics, not the dispatch counts: a barrier
+        /// after the reset still waits for a dispatch that opened before it.
+        #[test]
+        fn session_reset_keeps_an_open_dispatch_inside_the_next_cut() {
+            let _guard = crate::runtime_test_guard();
+            use_private_shard(0);
+            let open = observe_dispatch_begin(0, 0, 0);
             reset_all();
-            assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
+            let cut = dispatch_cut();
+            assert!(!cut_closed(&cut));
+            observe_dispatch_abandon(open);
+            assert!(cut_closed(&cut));
         }
 
         #[test]
@@ -1726,29 +1696,6 @@ mod tests {
             });
             observe_dispatch_attributed(ticket);
             drop(guard);
-            assert_eq!(
-                done_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-                OBSERVE_BARRIER_OK
-            );
-            waiter.join().unwrap();
-        }
-
-        #[test]
-        fn observe_barrier_excludes_a_dispatch_until_begin_is_published() {
-            let _guard = crate::runtime_test_guard();
-            reset_all();
-            set_current_worker_shard(0);
-            let ticket = NEXT_DISPATCH_TICKET.fetch_add(1, Ordering::Relaxed) + 1;
-            DISPATCH_ACTIVE_TICKETS[current_shard()].store(ticket, Ordering::Release);
-            assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
-            publish_dispatch_begin(ticket);
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
-            let waiter = std::thread::spawn(move || {
-                done_tx.send(hew_observe_barrier()).unwrap();
-            });
-            wait_for_barrier_waiters(1);
-            assert!(done_rx.try_recv().is_err());
-            observe_dispatch_abandon(ObserveDispatchTicket(ticket));
             assert_eq!(
                 done_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
                 OBSERVE_BARRIER_OK

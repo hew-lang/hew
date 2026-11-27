@@ -7493,7 +7493,7 @@ mod tests {
             .store(HewActorState::Runnable as i32, Ordering::Release);
         let woken_ptr = &raw mut woken;
         // SAFETY: the stack actor remains live until it is untracked below.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(woken_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(woken_ptr) });
         assert!(
             !drain_is_idle(),
             "a runnable actor not yet queued is work still to drain"

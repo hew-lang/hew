@@ -49,10 +49,6 @@ impl HeapCounters {
 
 static HEAP_COUNTERS: [HeapCounters; SHARD_COUNT] = [const { HeapCounters::new() }; SHARD_COUNT];
 
-static ACTOR_TURNS_TOTAL: [AtomicU64; SHARD_COUNT] = [const { AtomicU64::new(0) }; SHARD_COUNT];
-static ACTOR_TURN_DURATION_NS_TOTAL: [AtomicU64; SHARD_COUNT] =
-    [const { AtomicU64::new(0) }; SHARD_COUNT];
-
 static SCHEDULER_PARKS_TOTAL: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
 static SCHEDULER_UNPARKS_TOTAL: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
 static COROUTINES_LIVE: crate::util::ShardedGauge = crate::util::ShardedGauge::new();
@@ -74,9 +70,6 @@ static THREADS_BLOCKING_COUNT: AtomicU64 = AtomicU64::new(0);
 static IO_HANDLES_LIVE: AtomicU64 = AtomicU64::new(0);
 static POOL_THREADS: AtomicU64 = AtomicU64::new(0);
 static POOL_SATURATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
-
-static ATTRIBUTED_TURNS: PoisonSafe<Option<HashMap<(usize, i32), AttributedTurn>>> =
-    PoisonSafe::new(None);
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AttributedTurn {
@@ -131,22 +124,30 @@ pub(crate) fn current_shard() -> usize {
     WORKER_SHARD.with(Cell::get)
 }
 
-fn shard_add(shards: &[AtomicU64; SHARD_COUNT], value: u64) {
-    shards[current_shard()].fetch_add(value, Ordering::Relaxed);
+pub(crate) fn record_actor_turn(duration_ns: u64) {
+    if observe_hot_tier_enabled() {
+        let record = &DISPATCH_SHARDS[current_shard()];
+        record.turns.fetch_add(1, Ordering::Relaxed);
+        record
+            .turn_duration_ns
+            .fetch_add(duration_ns, Ordering::Relaxed);
+    }
 }
 
-fn shard_sum(shards: &[AtomicU64; SHARD_COUNT]) -> u64 {
-    shards
+/// Turns recorded across every shard.
+fn turns_total() -> u64 {
+    DISPATCH_SHARDS
         .iter()
-        .map(|counter| counter.load(Ordering::Relaxed))
+        .map(|record| record.turns.load(Ordering::Relaxed))
         .sum()
 }
 
-pub(crate) fn record_actor_turn(duration_ns: u64) {
-    if observe_hot_tier_enabled() {
-        shard_add(&ACTOR_TURNS_TOTAL, 1);
-        shard_add(&ACTOR_TURN_DURATION_NS_TOTAL, duration_ns);
-    }
+/// Turn duration recorded across every shard.
+fn turn_duration_ns_total() -> u64 {
+    DISPATCH_SHARDS
+        .iter()
+        .map(|record| record.turn_duration_ns.load(Ordering::Relaxed))
+        .sum()
 }
 
 #[cfg(test)]
@@ -219,11 +220,14 @@ pub extern "C" fn hew_observe_barrier() -> i64 {
     crate::platform::host_io::observe_barrier()
 }
 
-/// One shard's dispatch in progress and its dispatch counts.
+/// One shard's dispatch in progress, its dispatch counts and its hot-tier
+/// turn attribution.
 ///
 /// Only the shard's own thread writes the record on a worker shard, so each
 /// record sits on its own cache lines: packed per-field arrays made every
-/// dispatch begin and close invalidate seven other workers' lines.
+/// dispatch begin and close invalidate seven other workers' lines, and one
+/// attribution map took a global lock on every hot-tier turn. Readers merge
+/// the shards.
 #[repr(align(128))]
 struct DispatchShard {
     /// The actor being dispatched, or zero between turns.
@@ -237,6 +241,11 @@ struct DispatchShard {
     begun: AtomicU64,
     /// Dispatches that reached attribution or were abandoned on this shard.
     closed: AtomicU64,
+    /// Hot tier: turns run on this shard and their total duration.
+    turns: AtomicU64,
+    turn_duration_ns: AtomicU64,
+    /// Hot tier: this shard's turns by dispatch function and message type.
+    attributed: PoisonSafe<Option<HashMap<(usize, i32), AttributedTurn>>>,
 }
 
 impl DispatchShard {
@@ -247,6 +256,9 @@ impl DispatchShard {
             msg_type: std::sync::atomic::AtomicI32::new(0),
             begun: AtomicU64::new(0),
             closed: AtomicU64::new(0),
+            turns: AtomicU64::new(0),
+            turn_duration_ns: AtomicU64::new(0),
+            attributed: PoisonSafe::new(None),
         }
     }
 }
@@ -332,7 +344,7 @@ pub extern "C" fn hew_observe_probe_turn(
     if !observe_hot_tier_enabled() || dispatch_ptr.is_null() || duration_ns == 0 {
         return;
     }
-    ATTRIBUTED_TURNS.access(|slot| {
+    DISPATCH_SHARDS[current_shard()].attributed.access(|slot| {
         let entry = slot
             .get_or_insert_with(HashMap::new)
             .entry((dispatch_ptr as usize, msg_type))
@@ -353,8 +365,8 @@ pub extern "C" fn hew_observe_probe_suspend(dispatch_ptr: *const c_void) {
 #[must_use]
 pub fn hot_counters_snapshot() -> HotCounterSnapshot {
     let mut snapshot = HotCounterSnapshot {
-        actor_turns_total: shard_sum(&ACTOR_TURNS_TOTAL),
-        actor_turn_duration_ns_total: shard_sum(&ACTOR_TURN_DURATION_NS_TOTAL),
+        actor_turns_total: turns_total(),
+        actor_turn_duration_ns_total: turn_duration_ns_total(),
         ..HotCounterSnapshot::default()
     };
     for counters in &HEAP_COUNTERS {
@@ -387,30 +399,39 @@ pub fn coroutine_snapshot() -> CoroutineSnapshot {
     }
 }
 
+impl AttributedTurn {
+    fn add(&mut self, other: &Self) {
+        self.turns_total = self.turns_total.saturating_add(other.turns_total);
+        self.duration_ns_total = self
+            .duration_ns_total
+            .saturating_add(other.duration_ns_total);
+    }
+}
+
 #[must_use]
 pub fn attributed_turns_snapshot() -> Vec<((usize, i32), AttributedTurn)> {
-    ATTRIBUTED_TURNS.access(|slot| {
-        slot.as_ref()
-            .map(|map| map.iter().map(|(key, value)| (*key, *value)).collect())
-            .unwrap_or_default()
-    })
+    let mut merged = HashMap::<(usize, i32), AttributedTurn>::new();
+    for record in &DISPATCH_SHARDS {
+        record.attributed.access(|slot| {
+            for (key, turn) in slot.iter().flatten() {
+                merged.entry(*key).or_default().add(turn);
+            }
+        });
+    }
+    merged.into_iter().collect()
 }
 
 #[must_use]
 fn attributed_turns_totals() -> AttributedTurn {
-    ATTRIBUTED_TURNS.access(|slot| {
-        slot.as_ref().map_or_else(AttributedTurn::default, |turns| {
-            turns
-                .values()
-                .fold(AttributedTurn::default(), |mut totals, turn| {
-                    totals.turns_total = totals.turns_total.saturating_add(turn.turns_total);
-                    totals.duration_ns_total = totals
-                        .duration_ns_total
-                        .saturating_add(turn.duration_ns_total);
-                    totals
-                })
-        })
-    })
+    let mut totals = AttributedTurn::default();
+    for record in &DISPATCH_SHARDS {
+        record.attributed.access(|slot| {
+            for turn in slot.iter().flat_map(HashMap::values) {
+                totals.add(turn);
+            }
+        });
+    }
+    totals
 }
 
 #[must_use]
@@ -445,8 +466,8 @@ pub fn read_u64(name: &str) -> Option<u64> {
         "heap.frees_total" => Some(heap_counter_sum(|counters| &counters.frees)),
         "scheduler.parks_total" => Some(crate::observe::scheduler_parks_total()),
         "scheduler.unparks_total" => Some(crate::observe::scheduler_unparks_total()),
-        "actors.turns_total" => Some(shard_sum(&ACTOR_TURNS_TOTAL)),
-        "actors.turn_duration_ns_total" => Some(shard_sum(&ACTOR_TURN_DURATION_NS_TOTAL)),
+        "actors.turns_total" => Some(turns_total()),
+        "actors.turn_duration_ns_total" => Some(turn_duration_ns_total()),
         "actors.attributed_turns_total" => Some(attributed_turns_totals().turns_total),
         "actors.attributed_turn_duration_ns_total" => {
             Some(attributed_turns_totals().duration_ns_total)
@@ -925,9 +946,8 @@ mod native {
     #[cfg(feature = "profiler")]
     use super::{current_shard, observe_hot_tier_enabled, observe_series, read_u64, PoisonSafe};
     use super::{
-        dispatch_barrier_lock, AtomicU64, Ordering, ACTORS_CRASHES_TOTAL, ACTORS_RESTARTS_TOTAL,
-        ACTOR_TURNS_TOTAL, ACTOR_TURN_DURATION_NS_TOTAL, ARENA_RESETS_TOTAL, ATTRIBUTED_TURNS,
-        COROUTINES_FRAME_BYTES_LIVE, COROUTINES_LIVE, COROUTINES_RESUMES_TOTAL,
+        dispatch_barrier_lock, Ordering, ACTORS_CRASHES_TOTAL, ACTORS_RESTARTS_TOTAL,
+        ARENA_RESETS_TOTAL, COROUTINES_FRAME_BYTES_LIVE, COROUTINES_LIVE, COROUTINES_RESUMES_TOTAL,
         COROUTINES_SUSPENDED, COROUTINES_SUSPENDS_TOTAL, CRASHES_BY_KIND, DISPATCH_BARRIER,
         DISPATCH_BARRIER_WAITERS, DISPATCH_SHARDS, HEAP_COUNTERS, HOT_TIER_ENABLED,
         IO_HANDLES_LIVE, OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL, POOL_THREADS,
@@ -1078,12 +1098,6 @@ mod native {
         WORKER_SHARD.with(|slot| slot.set(shard));
     }
 
-    fn shard_reset(shards: &[AtomicU64; SHARD_COUNT]) {
-        for counter in shards {
-            counter.store(0, Ordering::Relaxed);
-        }
-    }
-
     pub(crate) fn record_scheduler_park() {
         SCHEDULER_PARKS_TOTAL.fetch_add(1, Ordering::Relaxed);
     }
@@ -1226,8 +1240,15 @@ mod native {
             counters.allocations.store(0, Ordering::Relaxed);
             counters.frees.store(0, Ordering::Relaxed);
         }
-        shard_reset(&ACTOR_TURNS_TOTAL);
-        shard_reset(&ACTOR_TURN_DURATION_NS_TOTAL);
+        for record in &DISPATCH_SHARDS {
+            record.turns.store(0, Ordering::Relaxed);
+            record.turn_duration_ns.store(0, Ordering::Relaxed);
+            record.attributed.access(|slot| {
+                if let Some(map) = slot.as_mut() {
+                    map.clear();
+                }
+            });
+        }
         SCHEDULER_PARKS_TOTAL.store(0, Ordering::Relaxed);
         SCHEDULER_UNPARKS_TOTAL.store(0, Ordering::Relaxed);
         COROUTINES_RESUMES_TOTAL.store(0, Ordering::Relaxed);
@@ -1238,11 +1259,6 @@ mod native {
         CRASHES_BY_KIND.access(Vec::clear);
         ACTORS_RESTARTS_TOTAL.store(0, Ordering::Relaxed);
         ARENA_RESETS_TOTAL.store(0, Ordering::Relaxed);
-        ATTRIBUTED_TURNS.access(|slot| {
-            if let Some(map) = slot.as_mut() {
-                map.clear();
-            }
-        });
     }
 
     /// Reset observe/session counters after the runtime has quiesced.
@@ -1552,6 +1568,46 @@ mod tests {
         /// concurrent dispatch elsewhere cannot move this test's counts.
         fn use_private_shard(index: usize) {
             set_current_worker_shard(crate::actor::HEW_MAX_WORKERS - 1 - index);
+        }
+
+        /// Each shard attributes its own turns; readers merge them, and a
+        /// live-safe reset clears every shard.
+        #[test]
+        fn attributed_turns_merge_across_shards() {
+            let _guard = crate::runtime_test_guard();
+            reset_all();
+            set_hot_tier_enabled(true);
+            let dispatch = fake_dispatch as *const c_void;
+            use_private_shard(0);
+            hew_observe_probe_turn(dispatch, 9, 5);
+            record_actor_turn(5);
+            use_private_shard(1);
+            hew_observe_probe_turn(dispatch, 9, 7);
+            record_actor_turn(7);
+
+            let merged: Vec<_> = attributed_turns_snapshot()
+                .into_iter()
+                .filter(|((key, msg_type), _)| *key == dispatch as usize && *msg_type == 9)
+                .collect();
+            assert_eq!(merged.len(), 1, "one row per handler, whatever the shard");
+            assert_eq!(merged[0].1.turns_total, 2);
+            assert_eq!(merged[0].1.duration_ns_total, 12);
+            let private = |index: usize| &DISPATCH_SHARDS[crate::actor::HEW_MAX_WORKERS - index];
+            for (index, duration) in [(0, 5), (1, 7)] {
+                assert_eq!(private(index).turns.load(Ordering::Relaxed), 1);
+                assert_eq!(
+                    private(index).turn_duration_ns.load(Ordering::Relaxed),
+                    duration
+                );
+            }
+
+            crate::observe::reset_live_safe_counters();
+            assert!(attributed_turns_snapshot()
+                .iter()
+                .all(|((key, _), _)| *key != dispatch as usize));
+            assert_eq!(private(0).turns.load(Ordering::Relaxed), 0);
+            assert_eq!(private(1).turns.load(Ordering::Relaxed), 0);
+            set_hot_tier_enabled(false);
         }
 
         #[test]

@@ -2349,7 +2349,7 @@ pub(crate) unsafe fn schedule_actor_after_enqueue(
         let sender = unsafe { &*sender };
         (
             Some(sender.id),
-            Some(sender.spawn_serial),
+            Some(sender.spawn_serial()),
             sender.dispatch.map_or(0, |dispatch| dispatch as usize),
         )
     };
@@ -2358,7 +2358,7 @@ pub(crate) unsafe fn schedule_actor_after_enqueue(
         source_spawn_serial,
         source_dispatch_ptr,
         a.id,
-        a.spawn_serial,
+        a.spawn_serial(),
         a.dispatch.map_or(0, |dispatch| dispatch as usize),
         msg_type,
     );
@@ -2695,51 +2695,6 @@ pub(crate) unsafe fn hew_actor_ask_by_id(
     data: *mut c_void,
     size: usize,
 ) -> *mut c_void {
-    // SAFETY: same contract as this fn; `expected_serial: None` selects the
-    // plain by-ID pin.
-    unsafe { actor_ask_by_id_inner(actor_id, None, msg_type, data, size) }
-}
-
-/// Identity-verified variant of [`hew_actor_ask_by_id`]: pins the resolved
-/// incarnation by `actor_id` AND requires its full [`HewActor::spawn_serial`]
-/// to equal `expected_serial` before enqueuing, so a masked-`id` alias (a fresh
-/// actor reusing a retired incarnation's low-48-bit `id` after 2^48
-/// allocations) fails closed to `AskError::ActorStopped` instead of delivering
-/// to the wrong actor. Used by the blocking owner-scoped role ask, whose phase
-/// one resolves the serial under `children_lock`.
-///
-/// # Safety
-///
-/// Same as [`hew_actor_ask_by_id`].
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) unsafe fn hew_actor_ask_by_identity(
-    actor_id: u64,
-    expected_serial: u64,
-    msg_type: i32,
-    data: *mut c_void,
-    size: usize,
-) -> *mut c_void {
-    // SAFETY: same contract as this fn; the serial gate runs under the pin.
-    unsafe { actor_ask_by_id_inner(actor_id, Some(expected_serial), msg_type, data, size) }
-}
-
-/// Shared body for the by-ID blocking ask. When `expected_serial` is `Some`,
-/// the send phase pins through [`live_actors::with_actor_send_by_identity`] so
-/// an aliased `id` (serial mismatch) refuses closed without enqueuing;
-/// otherwise it uses the plain by-ID pin.
-///
-/// # Safety
-///
-/// `data` must point to at least `size` readable bytes, or be null when `size`
-/// is 0.
-#[cfg(not(target_arch = "wasm32"))]
-unsafe fn actor_ask_by_id_inner(
-    actor_id: u64,
-    expected_serial: Option<u64>,
-    msg_type: i32,
-    data: *mut c_void,
-    size: usize,
-) -> *mut c_void {
     let ch = reply_channel::hew_reply_channel_new();
 
     // SAFETY: `ch` is a live reply channel owned by this ask call and the
@@ -2749,9 +2704,9 @@ unsafe fn actor_ask_by_id_inner(
             // Use the liveness-pin protocol (same as hew_actor_send_by_id):
             // under LIVE_ACTORS, validate + pin; release lock; run the send;
             // SendPinGuard decrements on return.  The untrack-first free path
-            // cannot finalize while this pin is held.  With `expected_serial`
-            // set, the pin additionally verifies the incarnation's full serial
-            // so an aliased `id` fails closed here instead of at a later deref.
+            // cannot finalize while this pin is held, and a recycled slot's
+            // later generation carries a different id, so a stale id fails
+            // closed here instead of at a later deref.
             let dispatch = |actor: *mut HewActor| {
                 // SAFETY: `actor` is pinned live by the by-ID pin; allocation
                 // valid for the closure.  `ch` is a live reply channel retained
@@ -2765,13 +2720,8 @@ unsafe fn actor_ask_by_id_inner(
                     crate::actor_caller::local_sender(),
                 )
             };
-            match expected_serial {
-                Some(serial) => live_actors::with_actor_send_by_identity(actor_id, serial, |pin| {
-                    dispatch(pin.as_ptr())
-                }),
-                None => live_actors::with_actor_send_by_id(actor_id, dispatch),
-            }
-            .unwrap_or(HewError::ErrActorStopped as i32)
+            live_actors::with_actor_send_by_id(actor_id, dispatch)
+                .unwrap_or(HewError::ErrActorStopped as i32)
         })
     };
 
@@ -2945,7 +2895,7 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
                 &a.pending_external_trap_code,
                 error_code,
                 a.id,
-                a.spawn_serial,
+                a.spawn_serial(),
             )
         },
     );

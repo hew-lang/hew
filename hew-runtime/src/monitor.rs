@@ -1530,9 +1530,7 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
             for _ in 0..2 {
-                let Some((target_id, target_serial)) =
-                    crate::supervisor::current_actor_role_identity(token)
-                else {
+                let Some(target_id) = crate::supervisor::current_actor_role_identity(token) else {
                     let state = monitor_state();
                     let ref_id = state
                         .next_observation_id()
@@ -1547,24 +1545,19 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
                     return 0;
                 };
                 // Pin the exact incarnation selected under the supervisor's
-                // roster lock. A packed actor ID alone could alias another
-                // incarnation before the monitor is registered.
-                let status = crate::lifetime::live_actors::with_actor_send_by_identity(
-                    target_id,
-                    target_serial,
-                    |pin| {
-                        // SAFETY: the activation owns watcher; `pin` retains
-                        // the selected target through registration.
-                        unsafe {
-                            register_local_monitor(
-                                watcher_id,
-                                target_id,
-                                Some(pin.actor()),
-                                out_monitor_id,
-                            )
-                        }
-                    },
-                );
+                // roster lock; a replacement carries a different id.
+                let status = crate::lifetime::live_actors::with_actor_pin(target_id, |pin| {
+                    // SAFETY: the activation owns watcher; `pin` retains the
+                    // selected target through registration.
+                    unsafe {
+                        register_local_monitor(
+                            watcher_id,
+                            target_id,
+                            Some(pin.actor()),
+                            out_monitor_id,
+                        )
+                    }
+                });
                 if let Some(status) = status {
                     return if status == 0 {
                         0
@@ -2325,7 +2318,6 @@ mod tests {
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: std::sync::atomic::AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: id,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),

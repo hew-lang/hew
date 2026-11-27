@@ -3527,8 +3527,7 @@ mod tests {
     fn blocked_sender_wake_refuses_reused_actor_address() {
         let _guard = crate::runtime_test_guard();
         let sched = NoWorkerSchedulerForTest::install();
-        let mut sender_stub = stub_actor();
-        sender_stub.spawn_serial = 1;
+        let sender_stub = stub_actor();
         let sender = TrackedTestActor::install(sender_stub);
         let sender_ptr = sender.ptr();
         let sender_id = sender.id;
@@ -4455,7 +4454,6 @@ mod tests {
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: std::sync::atomic::AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: 0,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),
@@ -6990,7 +6988,6 @@ mod tests {
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: std::sync::atomic::AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: 0,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),

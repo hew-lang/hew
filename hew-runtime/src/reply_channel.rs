@@ -94,14 +94,9 @@ pub struct HewReplyChannel {
     /// is a CONDVAR-blocked foreign/main thread woken by `cond.notify_one()`
     /// (E6 - the foreign-thread ask path stays on the condvar). Set BEFORE the
     /// ask is submitted (so before any possible reply) by
-    /// [`hew_reply_channel_set_parked_waiter`].
-    ///
-    /// Two scalars rather than one field because the set lands after
-    /// construction: `caller_actor_id` is published last with `Release` and
-    /// read first with `Acquire`, so a reader that sees an id also sees the
-    /// serial that belongs to it.
+    /// [`hew_reply_channel_set_parked_waiter`], with `Release`, and read with
+    /// `Acquire`.
     caller_actor_id: AtomicU64,
-    caller_actor_serial: AtomicU64,
     /// Mutex protecting the condvar wait.
     lock: Mutex<()>,
     /// Condvar signalled by [`hew_reply`].
@@ -173,7 +168,6 @@ pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
             fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
             failure: Mutex::new(None),
             caller_actor_id: AtomicU64::new(0),
-            caller_actor_serial: AtomicU64::new(0),
             lock: Mutex::new(()),
             cond: Condvar::new(),
             await_cancel: AtomicPtr::new(ptr::null_mut()),
@@ -215,7 +209,6 @@ fn new_native_channel(
             fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
             failure: Mutex::new(None),
             caller_actor_id: AtomicU64::new(0),
-            caller_actor_serial: AtomicU64::new(0),
             lock: Mutex::new(()),
             cond: Condvar::new(),
             await_cancel: AtomicPtr::new(ptr::null_mut()),
@@ -316,9 +309,6 @@ pub unsafe extern "C" fn hew_reply_channel_set_parked_waiter(
     // `actor` - when non-null - is the live actor parking on this ask.
     unsafe {
         let target = ActorIncarnation::of(actor);
-        (*ch)
-            .caller_actor_serial
-            .store(target.spawn_serial(), Ordering::Relaxed);
         (*ch)
             .caller_actor_id
             .store(target.actor_id(), Ordering::Release);
@@ -542,10 +532,7 @@ unsafe fn publish_reply_from_sender_ref(
         // Acquire-paired with the Release store in
         // `hew_reply_channel_set_parked_waiter`, which happens-before the ask
         // submission and therefore before any reply can fire.
-        let caller_actor = ActorIncarnation::from_parts(
-            (*ch).caller_actor_id.load(Ordering::Acquire),
-            (*ch).caller_actor_serial.load(Ordering::Relaxed),
-        );
+        let caller_actor = ActorIncarnation::from_id((*ch).caller_actor_id.load(Ordering::Acquire));
         let native_waker = if (*ch).has_native_waker.load(Ordering::Acquire) {
             (*ch).native.lock_or_recover().waker.take()
         } else {
@@ -1658,7 +1645,6 @@ mod tests {
                 runtime: crate::platform::executor::RuntimeHandle::null(),
                 send_pin_count: std::sync::atomic::AtomicU32::new(0),
                 local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-                spawn_serial: id,
                 sys_dispatch: None,
                 state_drop_consumed: AtomicBool::new(false),
                 state_drop_borrowed: AtomicBool::new(false),

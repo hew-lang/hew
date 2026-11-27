@@ -96,7 +96,7 @@ pub(crate) enum ObservedActorTarget {
     Actor(u64),
     Role {
         token: HewLocalPidId,
-        incarnation: Option<(u64, u64)>,
+        incarnation: Option<u64>,
     },
 }
 
@@ -1330,19 +1330,19 @@ pub(crate) fn with_current_target_actor<R>(
     local_route: u16,
     run: impl FnOnce(*mut crate::actor::HewActor) -> R,
 ) -> Option<R> {
-    let (id, serial) = match target {
+    let id = match target {
         crate::node_identity::Target::Direct(serial) => {
             let serial = serial.get();
             if !crate::pid::actor_slot_fits_internal_alias(serial) {
                 return None;
             }
-            (crate::pid::hew_pid_make(local_route, serial), serial)
+            crate::pid::hew_pid_make(local_route, serial)
         }
         crate::node_identity::Target::Role(token) => {
             crate::supervisor::current_actor_role_identity(carried_role(token.get())?)?
         }
     };
-    crate::lifetime::live_actors::with_actor_send_by_identity(id, serial, |pin| run(pin.as_ptr()))
+    crate::lifetime::live_actors::with_actor_send_by_id(id, run)
 }
 
 /// Observe the stable control even after close has retired the direct route.
@@ -1439,7 +1439,7 @@ pub(crate) fn resolve_current_actor(token: HewLocalPidId) -> Option<u64> {
 }
 
 /// Pin the actor selected by a direct handle or a stable supervised role.
-/// Role resolution preserves the full incarnation serial across the pin seam.
+/// Role resolution carries the selected incarnation's id across the pin seam.
 pub(crate) fn with_current_actor<R>(
     token: HewLocalPidId,
     f: impl FnOnce(*mut crate::actor::HewActor) -> R,
@@ -1447,10 +1447,8 @@ pub(crate) fn with_current_actor<R>(
     if let Some(id) = resolve_current_actor(token) {
         return crate::lifetime::live_actors::with_actor_send_by_id(id, f);
     }
-    if let Some((id, serial)) = crate::supervisor::current_actor_role_identity(token) {
-        return crate::lifetime::live_actors::with_actor_send_by_identity(id, serial, |pin| {
-            f(pin.as_ptr())
-        });
+    if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
+        return crate::lifetime::live_actors::with_actor_send_by_id(id, f);
     }
     None
 }

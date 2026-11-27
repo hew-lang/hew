@@ -72,7 +72,7 @@ fn two_node_remote_ask_reply_records_remote_attribution() {
         inbound_ask.destination_spawn_serial,
         Some(unsafe {
             // SAFETY: echo_actor remains live until teardown below.
-            (*echo_actor).spawn_serial
+            (*echo_actor).spawn_serial()
         })
     );
     assert_eq!(

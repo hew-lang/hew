@@ -273,7 +273,6 @@ fn build_spawned_actor(
         runtime: crate::platform::executor::RuntimeHandle::current(),
         send_pin_count: AtomicU32::new(0),
         local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-        spawn_serial: identity.serial,
         sys_dispatch: config.sys_dispatch,
         state_drop_consumed: AtomicBool::new(false),
         state_drop_borrowed: AtomicBool::new(false),

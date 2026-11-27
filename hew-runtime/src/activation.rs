@@ -2474,11 +2474,10 @@ pub(crate) unsafe fn enqueue_resume_pinned(actor: *mut HewActor, cont: *mut c_vo
 ///
 /// - the id is untracked — the actor died and its own teardown already
 ///   destroyed the continuation this wake would have resumed;
-/// - the id resolves but the `spawn_serial` differs — the address (or the id,
-///   after a 2^48 wrap that the spawn allocator refuses anyway) now belongs to
-///   a DIFFERENT incarnation. Waking it would CAS a stranger
-///   `Suspended -> Runnable` with no readiness behind it, and a suspending
-///   `select` resumed that way fabricates a timeout.
+/// - the id's identity slot now holds a later generation — the address (or
+///   the slot) belongs to a DIFFERENT incarnation, whose id differs. Waking
+///   it would CAS a stranger `Suspended -> Runnable` with no readiness behind
+///   it, and a suspending `select` resumed that way fabricates a timeout.
 ///
 /// The refusal happens before any mutation of the resolved actor, so a stale
 /// wake cannot leave a `pending_wake` marker on the wrong incarnation either.

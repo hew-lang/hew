@@ -1451,7 +1451,6 @@ fn make_stop_test_actor_with_id(
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: id,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),

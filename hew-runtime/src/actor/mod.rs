@@ -1287,15 +1287,6 @@ pub struct HewActor {
     /// codegen mirrors only the earlier `id` and `state` fields.
     pub local_pid_id: crate::lifetime::local_handles::HewLocalPidId,
 
-    /// The serial naming this incarnation's identity slot and generation
-    /// (`live_actors`): the same value `id` packs under its route slot, and
-    /// never issued twice in a process. Paired with `id` it is the exact
-    /// incarnation a role resolution or remote direct target selected, which
-    /// `live_actors::with_actor_send_by_identity` re-checks after pinning.
-    /// Runtime-internal; not mirrored by codegen. Appended at the struct tail so
-    /// no codegen-mirrored offset (`id` at 8, `state` at 16) moves.
-    pub spawn_serial: u64,
-
     /// Dispatch entry point for runtime lifecycle signals — the second,
     /// disjoint channel. Reached only by nodes dequeued with
     /// [`crate::mailbox_header::Origin::Sys`], so no application `msg_type`
@@ -1306,8 +1297,8 @@ pub struct HewActor {
     /// and are not supervisors: an arriving system signal is then freed with
     /// a diagnostic instead of being routed anywhere (fail-closed).
     ///
-    /// **ABI note**: appended at the struct tail, after `spawn_serial`, so no
-    /// previously-mirrored offset moves. Registered post-spawn via
+    /// **ABI note**: appended at the struct tail, so no previously-mirrored
+    /// offset moves. Registered post-spawn via
     /// [`hew_actor_set_sys_dispatch`], never through the spawn arg list.
     pub sys_dispatch: Option<HewSysDispatchFn>,
 
@@ -1497,6 +1488,15 @@ pub const HEW_ACTOR_OFFSET_ID: usize = std::mem::offset_of!(HewActor, id);
 pub const HEW_ACTOR_OFFSET_STATE: usize = std::mem::offset_of!(HewActor, state);
 
 impl HewActor {
+    /// The serial naming this incarnation's identity slot and generation
+    /// (`live_actors`): the serial half of `id`, never issued twice in a
+    /// process.
+    #[inline]
+    #[must_use]
+    pub fn spawn_serial(&self) -> u64 {
+        crate::pid::hew_pid_serial(self.id)
+    }
+
     /// Inline lock-free outgoing wait-graph slot for this actor incarnation.
     #[inline]
     pub(crate) fn active_wait_edge(&self) -> &crate::actor_native::wait_graph::ActorWaitSlot {

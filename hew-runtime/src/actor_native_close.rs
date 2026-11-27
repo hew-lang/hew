@@ -339,10 +339,10 @@ pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
         return;
     }
     {
-        if let Some((id, serial)) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_identity(id, serial, |actor| {
-                // SAFETY: the identity pin protects the selected incarnation.
-                unsafe { crate::actor::hew_actor_request_stop(actor.as_ptr()) };
+        if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
+            live_actors::with_actor_send_by_id(id, |actor| {
+                // SAFETY: the guard pins the selected incarnation.
+                unsafe { crate::actor::hew_actor_request_stop(actor) };
             });
         }
     }
@@ -359,10 +359,10 @@ pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId
         return;
     }
     {
-        if let Some((id, serial)) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_identity(id, serial, |actor| {
-                // SAFETY: the identity pin protects the selected incarnation.
-                unsafe { crate::actor::hew_actor_terminate(actor.as_ptr()) };
+        if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
+            live_actors::with_actor_send_by_id(id, |actor| {
+                // SAFETY: the guard pins the selected incarnation.
+                unsafe { crate::actor::hew_actor_terminate(actor) };
             });
         }
     }

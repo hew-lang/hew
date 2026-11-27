@@ -194,9 +194,7 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
             for _ in 0..2 {
-                let Some((target_id, target_serial)) =
-                    crate::supervisor::current_actor_role_identity(token)
-                else {
+                let Some(target_id) = crate::supervisor::current_actor_role_identity(token) else {
                     // An empty role reports its stable identity immediately.
                     // It does not subscribe the caller to a future occupant.
                     send_exit_notification(
@@ -207,20 +205,16 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
                     );
                     return (0, None);
                 };
-                let linked = crate::lifetime::live_actors::with_actor_send_by_identity(
-                    target_id,
-                    target_serial,
-                    |pin| {
-                        if current.id == target_id {
-                            return (0, None);
-                        }
-                        let (_, terminal, inserted) = register_link(current, pin.actor());
-                        if let Some(reason) = terminal {
-                            send_exit_signal(current.id, target_id, reason);
-                        }
-                        (0, inserted.then_some(target_id))
-                    },
-                );
+                let linked = crate::lifetime::live_actors::with_actor_pin(target_id, |pin| {
+                    if current.id == target_id {
+                        return (0, None);
+                    }
+                    let (_, terminal, inserted) = register_link(current, pin.actor());
+                    if let Some(reason) = terminal {
+                        send_exit_signal(current.id, target_id, reason);
+                    }
+                    (0, inserted.then_some(target_id))
+                });
                 if let Some(linked) = linked {
                     return linked;
                 }
@@ -247,14 +241,12 @@ pub extern "C" fn hew_native_actor_unlink(target: HewLocalPidId) {
             unlink_by_ids(current, target);
         }
         Some(crate::lifetime::local_handles::ObservedActorTarget::Role {
-            incarnation: Some((target_id, target_serial)),
+            incarnation: Some(target_id),
             ..
         }) => {
-            let _ = crate::lifetime::live_actors::with_actor_send_by_identity(
-                target_id,
-                target_serial,
-                |_| unlink_by_ids(current, target_id),
-            );
+            let _ = crate::lifetime::live_actors::with_actor_pin(target_id, |_| {
+                unlink_by_ids(current, target_id);
+            });
         }
         Some(crate::lifetime::local_handles::ObservedActorTarget::Role {
             incarnation: None,
@@ -796,7 +788,6 @@ mod tests {
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: std::sync::atomic::AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: id,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),

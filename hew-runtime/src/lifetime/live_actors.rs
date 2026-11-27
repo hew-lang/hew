@@ -710,10 +710,7 @@ impl LiveActors {
             Arc::increment_strong_count(completion);
             Arc::from_raw(completion)
         };
-        Some((
-            completion,
-            ActorIncarnation::from_parts(actor_id, id_serial(actor_id)),
-        ))
+        Some((completion, ActorIncarnation::from_id(actor_id)))
     }
 
     /// Visit every segment slot, stopping early when `visit` returns `Some`.
@@ -826,7 +823,6 @@ pub(crate) unsafe fn track_test_actor(actor: *mut HewActor) -> bool {
     // SAFETY: caller guarantees `actor` is valid and exclusively owned.
     unsafe {
         (*actor).id = crate::pid::next_actor_id(serial).expect("reserved serial is representable");
-        (*actor).spawn_serial = serial;
         let completion = (*actor).native_completion.clone();
         (*actor).local_pid_id = actors.register(serial, (*actor).id, completion);
         actors.track(actor)
@@ -1135,34 +1131,23 @@ pub(crate) fn with_actor_send_by_id<R>(
     Some(f(pin.as_ptr()))
 }
 
-/// Like [`with_actor_send_by_id`], additionally verifying `spawn_serial`.
+/// Like [`with_actor_send_by_id`], lending the pin itself.
 #[inline]
-pub(crate) fn with_actor_send_by_identity<R>(
-    actor_id: u64,
-    expected_serial: u64,
-    f: impl FnOnce(&ActorPin) -> R,
-) -> Option<R> {
+pub(crate) fn with_actor_pin<R>(actor_id: u64, f: impl FnOnce(&ActorPin) -> R) -> Option<R> {
     let pin = pin_actor_by_id(actor_id)?;
-    if pin.actor().spawn_serial != expected_serial {
-        return None;
-    }
     Some(f(&pin))
 }
 
-/// The exact identity of one actor incarnation: the location-transparent `id`
-/// plus the never-reissued [`HewActor::spawn_serial`].
+/// The exact identity of one actor incarnation: its packed id, whose serial
+/// names one identity slot generation and is never issued twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ActorIncarnation {
     actor_id: u64,
-    spawn_serial: u64,
 }
 
 impl ActorIncarnation {
     /// No wake target.
-    pub(crate) const NONE: Self = Self {
-        actor_id: 0,
-        spawn_serial: 0,
-    };
+    pub(crate) const NONE: Self = Self { actor_id: 0 };
 
     /// Capture the incarnation of a live actor, or [`Self::NONE`] for null.
     ///
@@ -1175,21 +1160,13 @@ impl ActorIncarnation {
             return Self::NONE;
         }
         // SAFETY: caller guarantees `actor` is live for this read.
-        unsafe {
-            Self {
-                actor_id: (*actor).id,
-                spawn_serial: (*actor).spawn_serial,
-            }
-        }
+        Self::from_id(unsafe { (*actor).id })
     }
 
-    /// Rebuild an incarnation from its two scalars (an ABI-boundary record).
+    /// Rebuild an incarnation from its packed id (an ABI-boundary record).
     #[inline]
-    pub(crate) const fn from_parts(actor_id: u64, spawn_serial: u64) -> Self {
-        Self {
-            actor_id,
-            spawn_serial,
-        }
+    pub(crate) const fn from_id(actor_id: u64) -> Self {
+        Self { actor_id }
     }
 
     /// Whether this records no target at all.
@@ -1198,16 +1175,10 @@ impl ActorIncarnation {
         self.actor_id == 0
     }
 
-    /// The location-transparent actor id half of the pair.
+    /// The incarnation's packed actor id.
     #[inline]
     pub(crate) const fn actor_id(self) -> u64 {
         self.actor_id
-    }
-
-    /// The never-reissued serial half of the pair.
-    #[inline]
-    pub(crate) const fn spawn_serial(self) -> u64 {
-        self.spawn_serial
     }
 }
 
@@ -1220,7 +1191,7 @@ pub(crate) fn with_live_incarnation<R>(
     if target.is_none() {
         return None;
     }
-    with_actor_send_by_identity(target.actor_id, target.spawn_serial, f)
+    with_actor_pin(target.actor_id, f)
 }
 
 /// Check whether `actor_id` still maps to the expected live actor pointer.

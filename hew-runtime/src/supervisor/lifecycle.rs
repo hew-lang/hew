@@ -3153,7 +3153,7 @@ mod tests {
                 let _roster_guard = (*sup).roster.lock_or_recover();
                 assert_eq!((*sup).child_count_atomic.load(Ordering::Acquire), 1);
                 let resolved = role::role_resolve_current_child_id(supervisor_token, 0, false);
-                assert_eq!(resolved, Ok(((*old_child).id, (*old_child).spawn_serial)));
+                assert_eq!(resolved, Ok((*old_child).id));
                 let lookup = hew_supervisor_child_get(sup, 0);
                 assert_eq!(lookup.tag, 0);
                 assert_eq!(lookup.handle, old_child);
@@ -3166,7 +3166,6 @@ mod tests {
                     .expect("chunk-1 slot must be published");
                 assert_eq!(high.actor_ptr, old_child);
                 assert_eq!(high.actor_id, (*old_child).id);
-                assert_eq!(high.spawn_serial, (*old_child).spawn_serial);
                 (*sup).live_slots.publish(20, ptr::null_mut());
                 assert!((*sup).live_slots.try_load(20).is_none());
             }
@@ -3178,10 +3177,7 @@ mod tests {
             {
                 let _roster_guard = (*sup).roster.lock_or_recover();
                 let resolved = role::role_resolve_current_child_id(supervisor_token, 0, false);
-                assert_eq!(
-                    resolved,
-                    Ok(((*replacement).id, (*replacement).spawn_serial))
-                );
+                assert_eq!(resolved, Ok((*replacement).id));
                 let lookup = hew_supervisor_child_get(sup, 0);
                 assert_eq!(lookup.tag, 0);
                 assert_eq!(lookup.handle, replacement);

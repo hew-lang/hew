@@ -695,6 +695,54 @@ mod tests {
     }
 
     #[test]
+    fn inline_reply_that_cannot_move_publishes_an_allocation_failure() {
+        let _runtime = crate::runtime_test_guard();
+        let (_ready, wake) = Readiness::new();
+        let destination = ValueOwner::new(Some(8));
+        // SAFETY: the fixture owns both channel references and the reply.
+        unsafe {
+            let channel =
+                crate::owned_value_budget::with_value_owner(&Some(destination.clone()), || {
+                    super::super::hew_reply_channel_new_native(
+                        wake.descriptor(),
+                        None,
+                        None,
+                        &raw const SCALAR,
+                    )
+                });
+            super::super::super::hew_reply_channel_retain(channel);
+            let _context = TestExecutionContext::install(HewExecutionContext {
+                reply_channel: channel.cast(),
+                ..HewExecutionContext::default()
+            });
+            let parent = crate::coro_state::hew_coro_state_new(wake.descriptor(), ptr::null_mut());
+            let mut value = 42_u64;
+            let mut status = -1;
+            let operation = hew_actor_reply_start_native(
+                (&raw mut value).cast(),
+                &raw const SCALAR,
+                parent,
+                &raw mut status,
+            );
+            assert!((*operation).is_inline);
+            super::super::super::FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.set(true));
+            assert_eq!(
+                hew_actor_reply_poll_native(operation, parent),
+                CoroStatus::Complete as i32
+            );
+            assert_eq!(
+                super::super::hew_reply_channel_status_native(channel, 8),
+                crate::internal::types::AskError::SendFailed as i32
+            );
+            assert_eq!(destination.live_bytes(), 0);
+            assert!(hew_actor_reply_take_cleanup_native(operation).is_null());
+            hew_actor_reply_free_native(operation);
+            super::super::super::hew_reply_channel_free(channel);
+            crate::coro_state::hew_coro_state_free(parent);
+        }
+    }
+
+    #[test]
     fn refused_reply_wrapper_preserves_the_initialized_handler_value() {
         let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();

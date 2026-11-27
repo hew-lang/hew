@@ -838,7 +838,7 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     if hew_actor_self() == actor {
         let state = a.actor_state.load(Ordering::Acquire);
         if state == HewActorState::Stopping as i32 || actor_free_state_is_quiescent(state) {
-            if !live_actors::is_actor_live(actor) {
+            if !live_actors::is_actor_live_with_id(a.id, actor) {
                 // Retirement already gave reclamation to the outer finalizer.
                 return 0;
             }

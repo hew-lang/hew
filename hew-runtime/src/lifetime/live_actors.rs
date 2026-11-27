@@ -956,13 +956,6 @@ pub(crate) fn is_actor_live(actor: *mut HewActor) -> bool {
 }
 
 /// Check whether `actor_id` still maps to the expected live actor pointer.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "supervisor and actor tests rely on the liveness probe"
-    )
-)]
 pub(crate) fn is_actor_live_with_id(actor_id: u64, expected: *mut HewActor) -> bool {
     with_live_actor_by_id(actor_id, expected, |_| ()).is_some()
 }

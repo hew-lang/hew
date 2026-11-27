@@ -113,8 +113,10 @@ scheduler fairness and real-time delivery are not proved.
 
 ## Worker wake handshake
 
-Loom runs the production `scheduler_wake.rs`, which every scheduler
-publication, park and spin exit goes through. The host supplies a one-item
+Loom runs the production `scheduler_wake.rs`, which every publication to a
+deque, the global queue or the task queue goes through, and every park and
+spin exit. A first wake's LIFO-slot store reaches peers through the slot
+watcher instead, which these models do not cover. The host supplies a one-item
 queue and a parker that clears its flag under its mutex. The item is
 published as `crossbeam_deque::Worker::push` publishes it, a release fence and
 a relaxed store, and probed with one acquire load: the weakest pair the

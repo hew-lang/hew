@@ -7,7 +7,7 @@
       "One poll owner at a time.",
       "A wake during polling survives for the next poll.",
       "Frozen or completed work cannot restart.",
-      "A worker that stops looking for work sees work published before then, or is woken for it."
+      "A worker that stops looking for work sees queued work (deque, global or task queue) published before then, or is woken for it."
     ],
     "basis": "Lean legal traces; Rust state refinement; bounded races; production wake handshake under weakest publication",
     "confidence": "Strong local gate; scheduler partly covered",

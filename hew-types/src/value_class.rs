@@ -845,9 +845,10 @@ fn classify_uncached(
             args,
             ..
         } => match builtin {
-            // marker BitCopy today
-            BuiltinType::SupervisorPool
-            | BuiltinType::NodeId
+            // A pool view carries its owning supervisor's handle, so copying
+            // it shares that handle exactly as an actor value does.
+            BuiltinType::SupervisorPool => (ValueClass::PersistentShare, CloneKind::Retain),
+            BuiltinType::NodeId
             | BuiltinType::Location
             | BuiltinType::MonitorId
             | BuiltinType::DownTarget

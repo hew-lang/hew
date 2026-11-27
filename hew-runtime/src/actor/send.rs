@@ -62,15 +62,12 @@ pub unsafe extern "C" fn hew_actor_send_by_id(
     data: *mut c_void,
     size: usize,
 ) -> c_int {
-    // Use the liveness-pin protocol: under LIVE_ACTORS, validate the actor
-    // and increment its `send_pin_count`; release the lock; run the send;
-    // the RAII SendPinGuard decrements the pin on return.  The free path
-    // calls `untrack_actor` first (so no new pins can be taken after that
-    // point), then spins until `send_pin_count == 0` before finalizing.
-    // Because pin-increment and map-removal are both under LIVE_ACTORS, the
-    // two are mutually exclusive: this send either pins before the freer
-    // untracks (freer waits) or the freer untracks before this map lookup
-    // (lookup returns None, no pin, no UAF).
+    // Use the liveness-pin protocol: under the identity slot's lease, validate
+    // the actor and count one lifetime reference; run the send; the pin drops
+    // it on return. Every free first untracks the actor (so no new pins can
+    // be taken after that point) and frees only once the count drains, so
+    // this send either pins before the untrack (the free waits for it) or
+    // finds the actor gone (no pin, no UAF).
     //
     // The closure returns the actual `HewError` code from
     // `actor_send_result_internal` — NOT a collapsed bool. Every genuine

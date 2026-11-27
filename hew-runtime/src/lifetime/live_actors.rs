@@ -1,75 +1,217 @@
-//! Runtime-owned actor-liveness registry (`LiveActors`).
+//! Runtime-owned actor identity and liveness registry (`LiveActors`).
 //!
-//! All access to the actor liveness registry goes through the free functions
-//! exported here (`track_actor`, `untrack_actor`, `drain_all_for_cleanup`)
-//! or through the liveness-probe functions (`with_live_actor`,
-//! `with_live_actor_by_id`, `is_actor_live`). Those free functions resolve the
-//! registry off the current runtime ([`crate::runtime::rt_current`]); the
-//! [`LiveActors`] struct itself is owned by `RuntimeInner`.
+//! Every local actor incarnation owns one identity slot from spawn until it
+//! has retired and its last handle value is released. The slot is the single
+//! authority for three facts about that incarnation: whether its allocation is
+//! live (an atomic reader/writer lease over the actor pointer), how many
+//! handle values still name it (the direct token's references), and the
+//! terminal completion its observers read after the allocation is gone.
 //!
-//! # Lock-free 2-level paged slab + cold overflow shards
+//! The free functions here resolve the registry off the current runtime
+//! ([`crate::platform::executor::current_live_actors`]); [`LiveActors`] itself
+//! is owned by `RuntimeInner` (one process-wide instance on `wasm32`).
 //!
-//! Local actor IDs pack a 16-bit route slot and a 48-bit monotonic serial
-//! (`1..67_108_864` on the fast path). `LiveActorSlab` indexes directly by
-//! `serial` across a demand-paged 2-level radix tree (`256 * 256 * 1024`
-//! slots), giving each actor its own independent atomic reader-writer lease
-//! word (`LiveSlabSlot::state`) with **zero OS mutexes** on `pin_actor_by_id`,
-//! `with_actor_send_by_id`, `with_live_incarnation`, `track_actor`, and
-//! `untrack_actor`. Synthetic unit-test IDs outside the slab span or colliding
-//! on the masked serial transparently fall back to sharded overflow maps gated
-//! behind `overflow_count`.
+//! # Serials
+//!
+//! A local actor id packs a route slot over a serial (`pid.rs`), and the
+//! direct handle token is the same serial under the actor-token tag
+//! ([`HewLocalPidId::for_actor_serial`]). The serial names the identity slot
+//! and its generation:
+//!
+//! ```text
+//! first generation:  serial = index + 1
+//! generation g >= 2: serial = (class + 1) << PAYLOAD_BITS | (g - 1) << class | offset
+//! ```
+//!
+//! Slot index `i` lives in segment `class = floor(log2(i + 1))` at
+//! `offset = i + 1 - 2^class`. Segment `class` holds `2^class` slots and is
+//! allocated when its first slot is needed. Fresh slot indices come from one
+//! process-wide counter, so a slot's first incarnation takes the next small
+//! serial, as sequential spawns always have, and sequential and concurrent
+//! runtimes never share a serial. Retired slots are reused in FIFO order and
+//! every reuse advances the generation, so an id or token naming an earlier
+//! generation finds a different occupant and fails closed. Low slots, which a
+//! small program reuses most, carry the most generation bits, up to the 32 the
+//! slot's reference word records. A slot whose generations run out is set
+//! aside rather than wrapped, so no serial is issued twice in a process.
+//!
+//! Lookups take two loads and no lock. Scans visit only tracked slots,
+//! through a sharded index that tracking and untracking maintain. The slot
+//! table is bounded by the most identities alive at once, never by the number
+//! of spawns.
 
-use rustc_hash::FxHashMap;
 use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use crate::actor::HewActor;
+use crate::actor_native::NativeActorCompletion;
+use crate::lifetime::local_handles::HewLocalPidId;
 use crate::lifetime::poison_safe::PoisonSafe;
 
-/// Mask for the 48-bit serial portion of a packed actor ID (`pid.rs`).
-const SERIAL_MASK: u64 = (1u64 << 48) - 1;
+/// Serial geometry. `wasm32` handle tokens are one 32-bit word that also
+/// carries the actor-token tag, so its serials are 31 bits wide.
+mod layout {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) const SERIAL_BITS: u32 = 48;
+    #[cfg(target_arch = "wasm32")]
+    pub(super) const SERIAL_BITS: u32 = 31;
+    #[cfg(not(target_arch = "wasm32"))]
+    const CLASS_BITS: u32 = 6;
+    #[cfg(target_arch = "wasm32")]
+    const CLASS_BITS: u32 = 5;
+    const PAYLOAD_BITS: u32 = SERIAL_BITS - CLASS_BITS;
+    const PAYLOAD_MASK: u64 = (1 << PAYLOAD_BITS) - 1;
+    /// Segment classes, each keeping at least one generation bit.
+    pub(super) const CLASS_COUNT: usize = PAYLOAD_BITS as usize;
+    pub(super) const SERIAL_MASK: u64 = (1 << SERIAL_BITS) - 1;
 
-// 2-level lazy paged slab geometry: 256 * 256 * 1024 = 67,108,864 slots.
-const SLAB_L0_LEN: usize = 256;
-const SLAB_L1_LEN: usize = 256;
-const SLAB_PAGE_BITS: usize = 10;
-const SLAB_PAGE_LEN: usize = 1 << SLAB_PAGE_BITS; // 1024
-const SLAB_PAGE_MASK: usize = SLAB_PAGE_LEN - 1;
-const SLAB_L1_BITS: usize = 8;
-const SLAB_L1_MASK: usize = SLAB_L1_LEN - 1;
-const LIVE_SLAB_CAPACITY: usize = SLAB_L0_LEN * SLAB_L1_LEN * SLAB_PAGE_LEN;
+    // The field holds zero for a first generation or `class + 1` after it.
+    const _: () = assert!(CLASS_COUNT < 1 << CLASS_BITS);
 
-// Per-slot atomic state flags (portable across 32-bit wasm32 and 64-bit native).
+    /// Where one identity slot lives.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(super) struct Position {
+        pub(super) class: u32,
+        pub(super) offset: u64,
+    }
+
+    /// The dense slot index of `position`.
+    pub(super) fn index_of(position: Position) -> u64 {
+        (1 << position.class) - 1 + position.offset
+    }
+
+    /// The position of dense slot index `index`, or `None` past the last class.
+    pub(super) fn position_of_index(index: u64) -> Option<Position> {
+        let biased = index.checked_add(1)?;
+        let class = u64::BITS - 1 - biased.leading_zeros();
+        ((class as usize) < CLASS_COUNT).then(|| Position {
+            class,
+            offset: biased - (1 << class),
+        })
+    }
+
+    /// A slot's generations: what its serial field holds, capped so the
+    /// identity reference word (`refs_tag`) carries the whole generation.
+    pub(super) fn max_generation(class: u32) -> u64 {
+        (1 << (PAYLOAD_BITS - class)).min(u64::from(u32::MAX))
+    }
+
+    pub(super) fn encode(position: Position, generation: u64) -> u64 {
+        debug_assert!((1..=max_generation(position.class)).contains(&generation));
+        if generation == 1 {
+            // The dense index plus one: below every later generation.
+            return (1 << position.class) + position.offset;
+        }
+        (u64::from(position.class + 1) << PAYLOAD_BITS)
+            | ((generation - 1) << position.class)
+            | position.offset
+    }
+
+    /// Split a serial into its slot position and generation. Zero, an
+    /// out-of-range serial and a later-generation field of zero name no slot.
+    pub(super) fn decode(serial: u64) -> Option<(Position, u64)> {
+        if serial > SERIAL_MASK {
+            return None;
+        }
+        let payload = serial & PAYLOAD_MASK;
+        let field = u32::try_from(serial >> PAYLOAD_BITS).ok()?;
+        let Some(class) = field.checked_sub(1) else {
+            return Some((position_of_index(payload.checked_sub(1)?)?, 1));
+        };
+        if class as usize >= CLASS_COUNT {
+            return None;
+        }
+        let generation = payload >> class;
+        (generation != 0).then(|| {
+            (
+                Position {
+                    class,
+                    offset: payload & ((1 << class) - 1),
+                },
+                generation + 1,
+            )
+        })
+    }
+
+    /// The serial the slot issues next, or `None` once its generations are spent.
+    pub(super) fn successor(serial: u64) -> Option<u64> {
+        let (position, generation) = decode(serial)?;
+        (generation < max_generation(position.class)).then(|| encode(position, generation + 1))
+    }
+}
+
+use layout::{Position, CLASS_COUNT};
+
+/// The next never-issued slot index in this process. Fresh indices are shared
+/// by every runtime so a serial names one incarnation process-wide.
+static NEXT_FRESH_INDEX: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    /// One-shot replacement for the fresh-index counter, so a test can drive
+    /// the exhausted boundary without spending the process-wide counter.
+    static FRESH_INDEX_SEED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Make the next fresh slot index on this thread come from `index`. One-shot.
+#[cfg(test)]
+pub(crate) fn seed_next_fresh_index_for_test(index: u64) {
+    FRESH_INDEX_SEED.with(|slot| slot.set(Some(index)));
+}
+
+/// The first index past the last segment class.
+#[cfg(test)]
+pub(crate) fn exhausted_fresh_index_for_test() -> u64 {
+    (1 << CLASS_COUNT) - 1
+}
+
+fn take_fresh_position() -> Option<Position> {
+    #[cfg(test)]
+    if let Some(index) = FRESH_INDEX_SEED.with(std::cell::Cell::take) {
+        return layout::position_of_index(index);
+    }
+    // Stop at the first unrepresentable index instead of walking past it.
+    let index = NEXT_FRESH_INDEX
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |index| {
+            layout::position_of_index(index).map(|_| index + 1)
+        })
+        .ok()?;
+    layout::position_of_index(index)
+}
+
+/// The serial half of a packed actor id (`pid.rs` keeps the route slot above
+/// bit 48).
+#[inline]
+fn id_serial(actor_id: u64) -> u64 {
+    actor_id & ((1 << 48) - 1)
+}
+
+// Live-pointer lease word (portable across 32-bit wasm32 and 64-bit native).
 const SLOT_LIVE: usize = 1usize << (usize::BITS - 1);
 const SLOT_INIT: usize = 1usize << (usize::BITS - 2);
 const SLOT_WRITER: usize = 1usize << (usize::BITS - 3);
 const LEASE_MASK: usize = !(SLOT_LIVE | SLOT_INIT | SLOT_WRITER);
 
-/// Cold overflow shards for synthetic test IDs (`serial >= LIVE_SLAB_CAPACITY`
-/// or multi-node serial collisions in unit tests).
-const OVERFLOW_SHARDS: usize = 16;
+// Identity reference word: the generation tag binds the word to one
+// incarnation, so a stale token can neither retain nor release a successor.
+// `layout::max_generation` keeps every generation within the tag's 32 bits.
+const REFS_COUNT: u64 = (1 << 31) - 1;
+const REFS_RETIRED: u64 = 1 << 31;
+const REFS_TAG_SHIFT: u32 = 32;
 
 #[inline]
-fn overflow_shard_index(actor_id: u64) -> usize {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "shard index is masked to OVERFLOW_SHARDS - 1 (0..16)"
-    )]
-    {
-        (actor_id as usize) & (OVERFLOW_SHARDS - 1)
-    }
+fn refs_tag(generation: u64) -> u64 {
+    debug_assert!((1..=u64::from(u32::MAX)).contains(&generation));
+    generation << REFS_TAG_SHIFT
 }
 
 #[inline]
-fn slab_index_of(actor_id: u64) -> Option<usize> {
-    let serial = actor_id & SERIAL_MASK;
-    if serial == 0 {
-        return None;
-    }
-    let idx = usize::try_from(serial).ok()?;
-    (idx < LIVE_SLAB_CAPACITY).then_some(idx)
+fn refs_name(word: u64, tag: u64) -> bool {
+    (word >> REFS_TAG_SHIFT) << REFS_TAG_SHIFT == tag && word & REFS_COUNT != 0
 }
 
 /// Opaque wrapper around `*mut HewActor` that makes it `Send`.
@@ -77,104 +219,83 @@ fn slab_index_of(actor_id: u64) -> Option<usize> {
 /// # Safety
 ///
 /// Actor pointers are managed by the runtime and only freed under
-/// controlled conditions (shutdown or explicit free via `hew_actor_free`).
+/// controlled conditions (shutdown, explicit free, or runtime reclamation).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ActorPtr(pub(crate) *mut HewActor);
 
 // SAFETY: see doc on ActorPtr above.
+#[cfg(not(target_arch = "wasm32"))]
 unsafe impl Send for ActorPtr {}
 // SAFETY: `HewActor` is `Sync` and all reads under shared registry leases only
 // access synchronized/atomic actor fields.
+#[cfg(not(target_arch = "wasm32"))]
 unsafe impl Sync for ActorPtr {}
 
-struct LiveActor {
-    actor: ActorPtr,
+/// One actor incarnation's identity, liveness and terminal observation.
+#[repr(C)]
+struct IdentitySlot {
+    /// `SLOT_LIVE | SLOT_INIT | SLOT_WRITER | reader leases` over `actor`.
+    lease: AtomicUsize,
+    /// `tag << 32 | REFS_RETIRED | count`: one reference for the live route
+    /// until retirement plus one per handle value. Zero while vacant.
+    refs: AtomicU64,
+    /// Packed id of the occupying incarnation; written while the slot is
+    /// reserved and cleared when the identity is reclaimed.
+    id: AtomicU64,
+    /// The live allocation while `SLOT_LIVE` is set.
+    actor: AtomicPtr<HewActor>,
+    /// Terminal completion retained for observers (`Arc::into_raw`), so a
+    /// `stopped` issued after reclamation still reads the incarnation's result.
+    completion: AtomicPtr<NativeActorCompletion>,
+    /// Where this slot sits in its live-index shard while tracked; written
+    /// under that shard's lock.
+    live_index: AtomicUsize,
 }
 
-fn retire_actor_route(actor: *mut HewActor, actor_id: u64) {
-    // SAFETY: callers invoke this only after successful removal from the live
-    // registry and retain allocation ownership until finalization.
-    let token = unsafe { (*actor).local_pid_id };
-    if token == crate::lifetime::local_handles::HewLocalPidId::INVALID {
-        return;
-    }
-    // SAFETY: callers invoke this only after removal from the live registry while
-    // retaining allocation ownership until finalization.
-    let runtime = unsafe { (*actor).runtime };
-    // SAFETY: the owning runtime outlives tracked actor route retirement.
-    unsafe { crate::platform::executor::retire_tracked_actor_route(runtime, token, actor_id) };
+/// Shards of the live-slot index. A slot's shard is fixed by its dense index.
+const LIVE_SHARDS: usize = 16;
+
+fn live_shard(index: u64) -> usize {
+    // Only the low bits select the shard.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the modulus drops the truncated bits"
+    )]
+    let low = index as usize;
+    low % LIVE_SHARDS
 }
 
-/// One direct-indexed actor liveness slot (`32` bytes on 64-bit).
-#[repr(C, align(32))]
-struct LiveSlabSlot {
-    state: AtomicUsize,
-    actor_id: AtomicU64,
-    actor_ptr: AtomicPtr<HewActor>,
-}
-
-struct SlotLeaseGuard<'a>(&'a LiveSlabSlot);
+struct SlotLeaseGuard<'a>(&'a IdentitySlot);
 
 impl Drop for SlotLeaseGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.0.state.fetch_sub(1, Ordering::Release);
+        self.0.lease.fetch_sub(1, Ordering::Release);
     }
 }
 
-enum SlabLookup<'a> {
-    Empty,
-    Matched(*mut HewActor, SlotLeaseGuard<'a>),
-    Collision,
-}
-
-impl LiveSlabSlot {
+impl IdentitySlot {
+    /// Lease the live allocation if it is tracked under `expected_id`.
     #[inline]
-    fn try_lease_by_id(&self, expected_id: u64) -> SlabLookup<'_> {
-        let mut cur = self.state.load(Ordering::Acquire);
-        loop {
-            if (cur & (SLOT_INIT | SLOT_WRITER)) != 0 {
-                std::hint::spin_loop();
-                cur = self.state.load(Ordering::Acquire);
-                continue;
-            }
-            if (cur & SLOT_LIVE) == 0 {
-                return SlabLookup::Empty;
-            }
-            debug_assert!((cur & LEASE_MASK) < LEASE_MASK);
-            match self.state.compare_exchange_weak(
-                cur,
-                cur + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    let guard = SlotLeaseGuard(self);
-                    if self.actor_id.load(Ordering::Relaxed) == expected_id {
-                        let ptr = self.actor_ptr.load(Ordering::Relaxed);
-                        return SlabLookup::Matched(ptr, guard);
-                    }
-                    drop(guard);
-                    return SlabLookup::Collision;
-                }
-                Err(actual) => cur = actual,
-            }
-        }
+    fn lease_live(&self, expected_id: u64) -> Option<(*mut HewActor, SlotLeaseGuard<'_>)> {
+        let (id, actor, guard) = self.lease_any()?;
+        (id == expected_id).then_some((actor, guard))
     }
 
     #[inline]
-    fn try_lease_any(&self) -> Option<(u64, *mut HewActor, SlotLeaseGuard<'_>)> {
-        let mut cur = self.state.load(Ordering::Acquire);
+    fn lease_any(&self) -> Option<(u64, *mut HewActor, SlotLeaseGuard<'_>)> {
+        let mut cur = self.lease.load(Ordering::Acquire);
         loop {
             if (cur & (SLOT_INIT | SLOT_WRITER)) != 0 {
                 std::hint::spin_loop();
-                cur = self.state.load(Ordering::Acquire);
+                cur = self.lease.load(Ordering::Acquire);
                 continue;
             }
             if (cur & SLOT_LIVE) == 0 {
                 return None;
             }
             debug_assert!((cur & LEASE_MASK) < LEASE_MASK);
-            match self.state.compare_exchange_weak(
+            match self.lease.compare_exchange_weak(
                 cur,
                 cur + 1,
                 Ordering::AcqRel,
@@ -182,37 +303,38 @@ impl LiveSlabSlot {
             ) {
                 Ok(_) => {
                     let guard = SlotLeaseGuard(self);
-                    let id = self.actor_id.load(Ordering::Relaxed);
-                    let ptr = self.actor_ptr.load(Ordering::Relaxed);
-                    return Some((id, ptr, guard));
+                    // `id` and `actor` change only while the slot is not live.
+                    let id = self.id.load(Ordering::Relaxed);
+                    let actor = self.actor.load(Ordering::Relaxed);
+                    return Some((id, actor, guard));
                 }
                 Err(actual) => cur = actual,
             }
         }
     }
 
-    /// Acquire exclusive writer access (`SLOT_WRITER`) if this slot is live,
-    /// waiting for any in-flight reader leases on this slot to drain.
+    /// Acquire exclusive writer access if this slot is live, waiting for any
+    /// in-flight reader leases to drain.
     #[inline]
     fn acquire_writer(&self) -> bool {
-        let mut cur = self.state.load(Ordering::Acquire);
+        let mut cur = self.lease.load(Ordering::Acquire);
         loop {
             if (cur & (SLOT_INIT | SLOT_WRITER)) != 0 {
                 std::hint::spin_loop();
-                cur = self.state.load(Ordering::Acquire);
+                cur = self.lease.load(Ordering::Acquire);
                 continue;
             }
             if (cur & SLOT_LIVE) == 0 {
                 return false;
             }
-            match self.state.compare_exchange_weak(
+            match self.lease.compare_exchange_weak(
                 cur,
                 cur | SLOT_WRITER,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
                 Ok(_) => {
-                    while (self.state.load(Ordering::Acquire) & LEASE_MASK) != 0 {
+                    while (self.lease.load(Ordering::Acquire) & LEASE_MASK) != 0 {
                         std::hint::spin_loop();
                     }
                     return true;
@@ -224,215 +346,38 @@ impl LiveSlabSlot {
 
     #[inline]
     fn release_writer_keep_live(&self) {
-        self.state.fetch_and(!SLOT_WRITER, Ordering::Release);
+        self.lease.fetch_and(!SLOT_WRITER, Ordering::Release);
     }
 
+    /// End liveness under the writer lease. The identity stays until its
+    /// references are released.
     #[inline]
-    fn clear_writer_and_remove(&self) {
-        self.actor_ptr.store(ptr::null_mut(), Ordering::Relaxed);
-        self.actor_id.store(0, Ordering::Relaxed);
-        self.state.store(0, Ordering::Release);
+    fn clear_writer_and_untrack(&self) {
+        self.actor.store(ptr::null_mut(), Ordering::Relaxed);
+        self.lease.store(0, Ordering::Release);
     }
 }
 
-#[repr(C)]
-struct LiveSlabPage {
-    slots: [LiveSlabSlot; SLAB_PAGE_LEN],
+/// How one handle-value release ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IdentityRelease {
+    /// The token names no identity in this registry.
+    NotHeld,
+    /// One reference was released; the identity remains.
+    Released,
+    /// The last reference of a retired identity was released and its slot
+    /// recycled.
+    Reclaimed(u64),
 }
 
-#[repr(C)]
-struct LiveSlabL1 {
-    pages: [AtomicPtr<LiveSlabPage>; SLAB_L1_LEN],
-}
-
-struct LiveActorSlab {
-    l0: [AtomicPtr<LiveSlabL1>; SLAB_L0_LEN],
-    /// Highest slab index ever inserted in this runtime, bounding whole-slab scans.
-    max_index: AtomicUsize,
-}
-
-impl LiveActorSlab {
-    const fn new() -> Self {
-        Self {
-            l0: [const { AtomicPtr::new(ptr::null_mut()) }; SLAB_L0_LEN],
-            max_index: AtomicUsize::new(0),
-        }
-    }
-
-    #[expect(
-        clippy::cast_ptr_alignment,
-        reason = "alloc_zeroed receives Layout::new::<LiveSlabL1>() which guarantees LiveSlabL1 alignment"
-    )]
-    fn alloc_l1() -> *mut LiveSlabL1 {
-        let layout = Layout::new::<LiveSlabL1>();
-        // SAFETY: `LiveSlabL1` is an array of `AtomicPtr` valid when zero-initialized.
-        let raw = unsafe { alloc_zeroed(layout) }.cast::<LiveSlabL1>();
-        if raw.is_null() {
-            handle_alloc_error(layout);
-        }
-        raw
-    }
-
-    #[expect(
-        clippy::cast_ptr_alignment,
-        reason = "alloc_zeroed receives Layout::new::<LiveSlabPage>() which guarantees LiveSlabPage alignment"
-    )]
-    fn alloc_page() -> *mut LiveSlabPage {
-        let layout = Layout::new::<LiveSlabPage>();
-        // SAFETY: `LiveSlabPage` contains only zero-valid atomics (`0` = empty slot).
-        let raw = unsafe { alloc_zeroed(layout) }.cast::<LiveSlabPage>();
-        if raw.is_null() {
-            handle_alloc_error(layout);
-        }
-        raw
-    }
-
-    #[inline]
-    fn get_slot(&self, idx: usize) -> Option<&LiveSlabSlot> {
-        let l0_idx = idx >> (SLAB_PAGE_BITS + SLAB_L1_BITS);
-        let l1_idx = (idx >> SLAB_PAGE_BITS) & SLAB_L1_MASK;
-        let page_idx = idx & SLAB_PAGE_MASK;
-
-        let l1 = self.l0[l0_idx].load(Ordering::Acquire);
-        if l1.is_null() {
-            return None;
-        }
-        // SAFETY: non-null `l1` lives until `LiveActorSlab::drop`.
-        let page = unsafe { (*l1).pages[l1_idx].load(Ordering::Acquire) };
-        if page.is_null() {
-            return None;
-        }
-        // SAFETY: non-null `page` lives until `LiveActorSlab::drop`.
-        Some(unsafe { &(*page).slots[page_idx] })
-    }
-
-    #[inline]
-    fn ensure_slot(&self, idx: usize) -> &LiveSlabSlot {
-        let l0_idx = idx >> (SLAB_PAGE_BITS + SLAB_L1_BITS);
-        let l1_idx = (idx >> SLAB_PAGE_BITS) & SLAB_L1_MASK;
-        let page_idx = idx & SLAB_PAGE_MASK;
-
-        let mut l1 = self.l0[l0_idx].load(Ordering::Acquire);
-        if l1.is_null() {
-            let fresh = Self::alloc_l1();
-            match self.l0[l0_idx].compare_exchange(
-                ptr::null_mut(),
-                fresh,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => l1 = fresh,
-                Err(existing) => {
-                    // SAFETY: `fresh` was never published.
-                    unsafe { dealloc(fresh.cast::<u8>(), Layout::new::<LiveSlabL1>()) };
-                    l1 = existing;
-                }
-            }
-        }
-
-        // SAFETY: `l1` is non-null and valid for the lifetime of `self`.
-        let page_slot = unsafe { &(*l1).pages[l1_idx] };
-        let mut page = page_slot.load(Ordering::Acquire);
-        if page.is_null() {
-            let fresh = Self::alloc_page();
-            match page_slot.compare_exchange(
-                ptr::null_mut(),
-                fresh,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => page = fresh,
-                Err(existing) => {
-                    // SAFETY: `fresh` was never published.
-                    unsafe { dealloc(fresh.cast::<u8>(), Layout::new::<LiveSlabPage>()) };
-                    page = existing;
-                }
-            }
-        }
-
-        self.max_index.fetch_max(idx, Ordering::AcqRel);
-        // SAFETY: `page` is non-null and valid for the lifetime of `self`.
-        unsafe { &(*page).slots[page_idx] }
-    }
-
-    /// Visit every allocated slot up to `max_index`, stopping early when `visit`
-    /// returns `Some(R)`. Unallocated `L0`/`L1` subtrees are skipped in `O(1)`.
-    fn visit_allocated_slots<R>(
-        &self,
-        mut visit: impl FnMut(&LiveSlabSlot) -> Option<R>,
-    ) -> Option<R> {
-        let bound = self.max_index.load(Ordering::Acquire);
-        if bound == 0 {
-            return None;
-        }
-        let max_l0 = bound >> (SLAB_PAGE_BITS + SLAB_L1_BITS);
-        for l0_idx in 0..=max_l0.min(SLAB_L0_LEN - 1) {
-            let l1 = self.l0[l0_idx].load(Ordering::Acquire);
-            if l1.is_null() {
-                continue;
-            }
-            let max_l1 = if l0_idx == max_l0 {
-                (bound >> SLAB_PAGE_BITS) & SLAB_L1_MASK
-            } else {
-                SLAB_L1_LEN - 1
-            };
-            for l1_idx in 0..=max_l1 {
-                // SAFETY: `l1` is live until `LiveActorSlab::drop`.
-                let page = unsafe { (*l1).pages[l1_idx].load(Ordering::Acquire) };
-                if page.is_null() {
-                    continue;
-                }
-                let page_base =
-                    (l0_idx << (SLAB_PAGE_BITS + SLAB_L1_BITS)) | (l1_idx << SLAB_PAGE_BITS);
-                let max_slot = if page_base + SLAB_PAGE_LEN - 1 > bound {
-                    bound - page_base
-                } else {
-                    SLAB_PAGE_LEN - 1
-                };
-                for slot_idx in 0..=max_slot {
-                    // SAFETY: `page` is live until `LiveActorSlab::drop`.
-                    let slot = unsafe { &(*page).slots[slot_idx] };
-                    if let Some(out) = visit(slot) {
-                        return Some(out);
-                    }
-                }
-            }
-        }
-        None
-    }
-}
-
-impl Drop for LiveActorSlab {
-    fn drop(&mut self) {
-        for l0_entry in &mut self.l0 {
-            let l1 = *l0_entry.get_mut();
-            if l1.is_null() {
-                continue;
-            }
-            // SAFETY: exclusive `&mut self` during drop.
-            unsafe {
-                for page_entry in &mut (*l1).pages {
-                    let page = *page_entry.get_mut();
-                    if !page.is_null() {
-                        dealloc(page.cast::<u8>(), Layout::new::<LiveSlabPage>());
-                    }
-                }
-                dealloc(l1.cast::<u8>(), Layout::new::<LiveSlabL1>());
-            }
-        }
-    }
-}
-
-/// Cold overflow shard for out-of-range or colliding synthetic actor IDs.
-#[repr(align(64))]
-struct OverflowShard(PoisonSafe<Option<FxHashMap<u64, LiveActor>>>);
-
-/// Runtime-owned actor-liveness state.
+/// Runtime-owned actor identity and liveness state.
 pub(crate) struct LiveActors {
-    slab: LiveActorSlab,
-    overflow_count: AtomicUsize,
-    overflow: [OverflowShard; OVERFLOW_SHARDS],
-    /// Exact count of tracked actors across slab + overflow.
+    segments: [AtomicPtr<IdentitySlot>; CLASS_COUNT],
+    /// Recycled serials, oldest first.
+    free: PoisonSafe<VecDeque<u64>>,
+    /// Dense indices of the tracked slots.
+    live: [PoisonSafe<Vec<u64>>; LIVE_SHARDS],
+    /// Tracked (live) actors.
     len: AtomicUsize,
     /// Background teardown threads that hold raw actor/supervisor pointers.
     #[cfg(not(target_arch = "wasm32"))]
@@ -440,249 +385,524 @@ pub(crate) struct LiveActors {
 }
 
 impl LiveActors {
-    /// Construct an empty liveness registry for a runtime.
+    /// Construct an empty registry for a runtime.
     pub(crate) const fn new() -> Self {
         Self {
-            slab: LiveActorSlab::new(),
-            overflow_count: AtomicUsize::new(0),
-            overflow: [const { OverflowShard(PoisonSafe::new(None)) }; OVERFLOW_SHARDS],
+            segments: [const { AtomicPtr::new(ptr::null_mut()) }; CLASS_COUNT],
+            free: PoisonSafe::new(VecDeque::new()),
+            live: [const { PoisonSafe::new(Vec::new()) }; LIVE_SHARDS],
             len: AtomicUsize::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             deferred_teardown_threads: PoisonSafe::new(Vec::new()),
         }
     }
 
+    fn segment_layout(class: u32) -> Layout {
+        Layout::array::<IdentitySlot>(1 << class).expect("identity segment layout")
+    }
+
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "alloc_zeroed receives the IdentitySlot array layout"
+    )]
+    fn ensure_segment(&self, class: u32) {
+        let entry = &self.segments[class as usize];
+        if !entry.load(Ordering::Acquire).is_null() {
+            return;
+        }
+        let layout = Self::segment_layout(class);
+        // SAFETY: `IdentitySlot` is all atomics, valid when zeroed (vacant).
+        let fresh = unsafe { alloc_zeroed(layout) }.cast::<IdentitySlot>();
+        if fresh.is_null() {
+            handle_alloc_error(layout);
+        }
+        if entry
+            .compare_exchange(ptr::null_mut(), fresh, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            // SAFETY: `fresh` was never published.
+            unsafe { dealloc(fresh.cast(), layout) };
+        }
+    }
+
     #[inline]
-    fn has_overflow(&self) -> bool {
-        self.overflow_count.load(Ordering::Acquire) != 0
+    fn slot_at(&self, position: Position) -> Option<&IdentitySlot> {
+        let segment = self.segments[position.class as usize].load(Ordering::Acquire);
+        if segment.is_null() {
+            return None;
+        }
+        let offset = usize::try_from(position.offset).ok()?;
+        // SAFETY: a published segment holds `2^class` slots and lives until
+        // `LiveActors::drop`; `offset < 2^class` by construction of `decode`.
+        Some(unsafe { &*segment.add(offset) })
     }
-}
 
-enum SlabInsert {
-    Inserted,
-    DuplicateId,
-    NeedsOverflow,
-}
+    /// The slot a serial names, with its generation.
+    #[inline]
+    fn slot(&self, serial: u64) -> Option<(&IdentitySlot, u64)> {
+        let (position, generation) = layout::decode(serial)?;
+        Some((self.slot_at(position)?, generation))
+    }
 
-fn try_insert_slab(actors: &LiveActors, idx: usize, id: u64, actor: *mut HewActor) -> SlabInsert {
-    let slot = actors.slab.ensure_slot(idx);
-    let mut cur = slot.state.load(Ordering::Acquire);
-    loop {
-        if cur == 0 {
-            match slot.state.compare_exchange_weak(
-                0,
-                SLOT_INIT,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    slot.actor_id.store(id, Ordering::Relaxed);
-                    slot.actor_ptr.store(actor, Ordering::Relaxed);
-                    slot.state.store(SLOT_LIVE, Ordering::Release);
-                    actors.len.fetch_add(1, Ordering::AcqRel);
-                    return SlabInsert::Inserted;
+    /// Reserve a vacant slot for a new incarnation and return its serial.
+    /// `None` once no slot can issue another serial.
+    pub(crate) fn reserve(&self) -> Option<u64> {
+        if let Some(serial) = self.free.access(VecDeque::pop_front) {
+            return Some(serial);
+        }
+        let position = take_fresh_position()?;
+        self.ensure_segment(position.class);
+        Some(layout::encode(position, 1))
+    }
+
+    /// Return an unpublished reservation; the slot issues its next generation.
+    pub(crate) fn release_reservation(&self, serial: u64) {
+        self.recycle(serial);
+    }
+
+    fn recycle(&self, serial: u64) {
+        // A slot with no generation left is set aside: its serial space is spent.
+        if let Some(next) = layout::successor(serial) {
+            self.free.access(|free| free.push_back(next));
+        }
+    }
+
+    /// Publish the identity of a reserved slot and return its direct token.
+    ///
+    /// The identity starts with one reference, the live route, which
+    /// retirement drops.
+    pub(crate) fn register(
+        &self,
+        serial: u64,
+        actor_id: u64,
+        completion: Option<Arc<NativeActorCompletion>>,
+    ) -> HewLocalPidId {
+        let (slot, generation) = self.slot(serial).expect("registered serial was reserved");
+        debug_assert_eq!(id_serial(actor_id), serial);
+        debug_assert_eq!(slot.refs.load(Ordering::Acquire), 0);
+        slot.id.store(actor_id, Ordering::Relaxed);
+        slot.completion.store(
+            completion.map_or(ptr::null_mut(), |c| Arc::into_raw(c).cast_mut()),
+            Ordering::Relaxed,
+        );
+        slot.refs.store(refs_tag(generation) | 1, Ordering::Release);
+        HewLocalPidId::for_actor_serial(serial)
+    }
+
+    /// Publish a registered actor's allocation as live.
+    ///
+    /// # Safety
+    ///
+    /// `actor` is fully initialised and its id names an identity this
+    /// registry has registered and not yet retired.
+    unsafe fn track(&self, actor: *mut HewActor) -> bool {
+        // SAFETY: caller guarantees `actor` is valid and initialised.
+        let id = unsafe { (*actor).id };
+        let Some((position, generation)) = layout::decode(id_serial(id)) else {
+            return false;
+        };
+        let Some(slot) = self.slot_at(position) else {
+            return false;
+        };
+        let word = slot.refs.load(Ordering::Acquire);
+        if !refs_name(word, refs_tag(generation))
+            || word & REFS_RETIRED != 0
+            || slot.id.load(Ordering::Acquire) != id
+            || slot
+                .lease
+                .compare_exchange(0, SLOT_INIT, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return false;
+        }
+        slot.actor.store(actor, Ordering::Relaxed);
+        let index = layout::index_of(position);
+        self.live[live_shard(index)].access(|live| {
+            slot.live_index.store(live.len(), Ordering::Relaxed);
+            live.push(index);
+        });
+        slot.lease.store(SLOT_LIVE, Ordering::Release);
+        self.len.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+
+    /// Drop an untracked slot from the live index.
+    fn unindex_live(&self, position: Position, slot: &IdentitySlot) {
+        let index = layout::index_of(position);
+        self.live[live_shard(index)].access(|live| {
+            let at = slot.live_index.load(Ordering::Relaxed);
+            debug_assert_eq!(live.get(at), Some(&index));
+            live.swap_remove(at);
+            if let Some(&moved) = live.get(at) {
+                let moved = layout::position_of_index(moved).and_then(|moved| self.slot_at(moved));
+                if let Some(moved) = moved {
+                    moved.live_index.store(at, Ordering::Relaxed);
                 }
-                Err(actual) => {
-                    cur = actual;
-                    continue;
+            }
+        });
+    }
+
+    /// The dense indices of every tracked slot, copied shard by shard.
+    fn live_indices(&self) -> Vec<u64> {
+        let mut indices = Vec::with_capacity(self.len.load(Ordering::Acquire));
+        for shard in &self.live {
+            shard.access(|live| indices.extend_from_slice(live));
+        }
+        indices
+    }
+
+    /// End liveness for `actor_id` if it is tracked as `expected`, then drop
+    /// the identity's live route.
+    fn untrack(&self, actor_id: u64, expected: *mut HewActor) -> bool {
+        let serial = id_serial(actor_id);
+        let Some((position, generation)) = layout::decode(serial) else {
+            return false;
+        };
+        let Some(slot) = self.slot_at(position) else {
+            return false;
+        };
+        if !slot.acquire_writer() {
+            return false;
+        }
+        if slot.id.load(Ordering::Relaxed) != actor_id
+            || slot.actor.load(Ordering::Relaxed) != expected
+        {
+            slot.release_writer_keep_live();
+            return false;
+        }
+        slot.clear_writer_and_untrack();
+        self.unindex_live(position, slot);
+        self.len.fetch_sub(1, Ordering::AcqRel);
+        let _ = self.retire_identity(slot, serial, generation);
+        true
+    }
+
+    /// Drop the live route. The identity stays observable while handle values
+    /// name it and is reclaimed with the last of them. Returns whether no
+    /// handle value named it, so retirement reclaimed it at once.
+    fn retire_identity(&self, slot: &IdentitySlot, serial: u64, generation: u64) -> bool {
+        let tag = refs_tag(generation);
+        let previous = slot
+            .refs
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                (refs_name(word, tag) && word & REFS_RETIRED == 0)
+                    .then(|| (word - 1) | REFS_RETIRED)
+            });
+        let reclaimed = previous.is_ok_and(|word| word & REFS_COUNT == 1);
+        if reclaimed {
+            self.reclaim_identity(slot, serial);
+        }
+        reclaimed
+    }
+
+    /// Recycle a retired identity whose last reference was just released.
+    fn reclaim_identity(&self, slot: &IdentitySlot, serial: u64) -> u64 {
+        let actor_id = slot.id.load(Ordering::Relaxed);
+        let completion = slot.completion.swap(ptr::null_mut(), Ordering::AcqRel);
+        if !completion.is_null() {
+            // SAFETY: the slot owned one strong reference from `register`.
+            drop(unsafe { Arc::from_raw(completion) });
+        }
+        slot.id.store(0, Ordering::Relaxed);
+        slot.refs.store(0, Ordering::Release);
+        self.recycle(serial);
+        crate::monitor::forget_unreferenced_actor_terminal(actor_id);
+        actor_id
+    }
+
+    /// Add one handle-value reference to the identity `token` names.
+    pub(crate) fn retain_token(&self, token: HewLocalPidId) -> bool {
+        let Some((slot, generation)) = token.actor_serial().and_then(|s| self.slot(s)) else {
+            return false;
+        };
+        let tag = refs_tag(generation);
+        slot.refs
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |word| {
+                refs_name(word, tag).then(|| {
+                    assert!(
+                        word & REFS_COUNT < REFS_COUNT,
+                        "actor identity reference count overflow"
+                    );
+                    word + 1
+                })
+            })
+            .is_ok()
+    }
+
+    /// Release one handle-value reference to the identity `token` names.
+    pub(crate) fn release_token(&self, token: HewLocalPidId) -> IdentityRelease {
+        let Some(serial) = token.actor_serial() else {
+            return IdentityRelease::NotHeld;
+        };
+        let Some((slot, generation)) = self.slot(serial) else {
+            return IdentityRelease::NotHeld;
+        };
+        let tag = refs_tag(generation);
+        let previous = slot
+            .refs
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                refs_name(word, tag).then(|| {
+                    assert!(
+                        word & REFS_RETIRED != 0 || word & REFS_COUNT > 1,
+                        "unowned actor identity release"
+                    );
+                    word - 1
+                })
+            });
+        match previous {
+            Err(_) => IdentityRelease::NotHeld,
+            Ok(word) if word & REFS_RETIRED != 0 && word & REFS_COUNT == 1 => {
+                IdentityRelease::Reclaimed(self.reclaim_identity(slot, serial))
+            }
+            Ok(_) => IdentityRelease::Released,
+        }
+    }
+
+    /// The live actor id behind a direct token, or `None` once it retired.
+    pub(crate) fn resolve_token(&self, token: HewLocalPidId) -> Option<u64> {
+        self.token_id(token, false)
+    }
+
+    /// The actor id behind a direct token while any handle value names it,
+    /// including after retirement.
+    pub(crate) fn observe_token(&self, token: HewLocalPidId) -> Option<u64> {
+        self.token_id(token, true)
+    }
+
+    fn token_id(&self, token: HewLocalPidId, include_retired: bool) -> Option<u64> {
+        let serial = token.actor_serial()?;
+        let (slot, generation) = self.slot(serial)?;
+        let id = slot.id.load(Ordering::Acquire);
+        if id_serial(id) != serial {
+            return None;
+        }
+        let word = slot.refs.load(Ordering::Acquire);
+        (refs_name(word, refs_tag(generation)) && (include_retired || word & REFS_RETIRED == 0))
+            .then_some(id)
+    }
+
+    /// Whether `actor_id` still has an identity, live or retired.
+    pub(crate) fn has_identity(&self, actor_id: u64) -> bool {
+        self.slot(id_serial(actor_id))
+            .is_some_and(|(slot, generation)| {
+                slot.id.load(Ordering::Acquire) == actor_id
+                    && refs_name(slot.refs.load(Ordering::Acquire), refs_tag(generation))
+            })
+    }
+
+    /// The terminal completion and incarnation `token` names.
+    ///
+    /// The caller owns a reference to `token`, which keeps the identity, and
+    /// therefore the retained completion, from being reclaimed during the call.
+    pub(crate) fn token_completion(
+        &self,
+        token: HewLocalPidId,
+    ) -> Option<(Arc<NativeActorCompletion>, ActorIncarnation)> {
+        let actor_id = self.observe_token(token)?;
+        let (slot, _) = self.slot(token.actor_serial()?)?;
+        let completion = slot.completion.load(Ordering::Acquire);
+        if completion.is_null() {
+            return None;
+        }
+        // SAFETY: the slot retains one strong reference until reclamation,
+        // which the caller's own reference excludes.
+        let completion = unsafe {
+            Arc::increment_strong_count(completion);
+            Arc::from_raw(completion)
+        };
+        Some((completion, ActorIncarnation::from_id(actor_id)))
+    }
+
+    /// Visit every segment slot, stopping early when `visit` returns `Some`.
+    #[cfg(test)]
+    fn visit_slots<R>(&self, mut visit: impl FnMut(&IdentitySlot) -> Option<R>) -> Option<R> {
+        for (class, entry) in self.segments.iter().enumerate() {
+            let segment = entry.load(Ordering::Acquire);
+            if segment.is_null() {
+                continue;
+            }
+            for offset in 0..1usize << class {
+                // SAFETY: a published segment holds `2^class` slots.
+                if let Some(out) = visit(unsafe { &*segment.add(offset) }) {
+                    return Some(out);
                 }
             }
         }
-        if (cur & (SLOT_INIT | SLOT_WRITER)) != 0 {
-            std::hint::spin_loop();
-            cur = slot.state.load(Ordering::Acquire);
-            continue;
-        }
-        match slot.try_lease_by_id(id) {
-            SlabLookup::Matched(_, _guard) => return SlabInsert::DuplicateId,
-            SlabLookup::Collision => return SlabInsert::NeedsOverflow,
-            SlabLookup::Empty => {
-                cur = slot.state.load(Ordering::Acquire);
+        None
+    }
+
+    /// Register an identity for a fixed test actor id, bypassing reservation.
+    /// Only for a registry the test owns, where no spawn can reserve the slot.
+    #[cfg(test)]
+    pub(crate) fn register_exact_for_test(&self, actor_id: u64) -> HewLocalPidId {
+        let serial = id_serial(actor_id);
+        let (position, _) = layout::decode(serial).expect("test id names an identity slot");
+        self.ensure_segment(position.class);
+        self.register(serial, actor_id, None)
+    }
+
+    /// Retire an identity registered by [`Self::register_exact_for_test`].
+    #[cfg(test)]
+    pub(crate) fn retire_exact_for_test(&self, actor_id: u64) {
+        let serial = id_serial(actor_id);
+        let (slot, generation) = self.slot(serial).expect("registered test identity");
+        let _ = self.retire_identity(slot, serial, generation);
+    }
+
+    /// `(identities, live actors)` held by this registry.
+    #[cfg(test)]
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        let mut identities = 0;
+        let _ = self.visit_slots::<()>(|slot| {
+            identities += usize::from(slot.refs.load(Ordering::Acquire) & REFS_COUNT != 0);
+            None
+        });
+        (identities, self.len.load(Ordering::Acquire))
+    }
+
+    /// Serials waiting for reuse.
+    #[cfg(test)]
+    pub(crate) fn recycled_len(&self) -> usize {
+        self.free.access(|free| free.len())
+    }
+}
+
+impl Drop for LiveActors {
+    fn drop(&mut self) {
+        for (class, entry) in (0u32..).zip(self.segments.iter_mut()) {
+            let segment = *entry.get_mut();
+            if segment.is_null() {
+                continue;
             }
+            for offset in 0..1usize << class {
+                // SAFETY: exclusive `&mut self`; the segment holds `2^class` slots.
+                let completion = unsafe { *(*segment.add(offset)).completion.get_mut() };
+                if !completion.is_null() {
+                    // SAFETY: the slot owned one strong reference from `register`.
+                    drop(unsafe { Arc::from_raw(completion) });
+                }
+            }
+            // SAFETY: allocated in `ensure_segment` with this layout.
+            unsafe { dealloc(segment.cast(), Self::segment_layout(class)) };
         }
     }
 }
 
-fn try_remove_matching(actors: &LiveActors, actor_id: u64, expected: *mut HewActor) -> bool {
-    if let Some(idx) = slab_index_of(actor_id) {
-        if let Some(slot) = actors.slab.get_slot(idx) {
-            if slot.acquire_writer() {
-                let id_matches = slot.actor_id.load(Ordering::Relaxed) == actor_id;
-                let ptr_matches = slot.actor_ptr.load(Ordering::Relaxed) == expected;
-                if id_matches && ptr_matches {
-                    slot.clear_writer_and_remove();
-                    actors.len.fetch_sub(1, Ordering::AcqRel);
-                    return true;
-                }
-                slot.release_writer_keep_live();
-                if id_matches {
-                    return false;
-                }
-            }
-        }
-    }
-    if !actors.has_overflow() {
-        return false;
-    }
-    actors.overflow[overflow_shard_index(actor_id)]
-        .0
-        .access(|map| {
-            if let Some(m) = map.as_mut() {
-                if let std::collections::hash_map::Entry::Occupied(entry) = m.entry(actor_id) {
-                    if entry.get().actor.0 == expected {
-                        entry.remove();
-                        actors.overflow_count.fetch_sub(1, Ordering::AcqRel);
-                        actors.len.fetch_sub(1, Ordering::AcqRel);
-                        return true;
-                    }
-                }
-            }
-            false
-        })
+#[inline]
+fn current() -> Option<&'static LiveActors> {
+    crate::platform::executor::current_live_actors_opt()
 }
 
-/// Register an actor in the live tracking map.
+/// Reserve an identity serial in the current runtime.
+pub(crate) fn reserve_identity() -> Option<u64> {
+    crate::platform::executor::current_live_actors().reserve()
+}
+
+/// Publish a registered actor's allocation as live in the current runtime.
 ///
 /// # Safety
 ///
-/// `actor` must be a valid, fully initialised `HewActor` pointer whose
-/// `id` field is already set.
+/// `actor` must be a valid, fully initialised `HewActor` whose id names an
+/// identity registered in the current runtime.
 pub(crate) unsafe fn track_actor(actor: *mut HewActor) -> bool {
-    // SAFETY: caller guarantees `actor` is valid and initialised.
-    let id = unsafe { (*actor).id };
+    // SAFETY: forwarded caller contract.
+    unsafe { crate::platform::executor::current_live_actors().track(actor) }
+}
+
+/// Give a test-built actor a fresh identity in the current runtime and track it.
+///
+/// # Safety
+///
+/// `actor` must be a valid, fully initialised `HewActor` not already tracked.
+#[cfg(test)]
+pub(crate) unsafe fn track_test_actor(actor: *mut HewActor) -> bool {
     let actors = crate::platform::executor::current_live_actors();
-    if actors.has_overflow()
-        && actors.overflow[overflow_shard_index(id)]
-            .0
-            .access(|map| map.as_ref().is_some_and(|m| m.contains_key(&id)))
-    {
+    let Some(serial) = actors.reserve() else {
         return false;
+    };
+    // SAFETY: caller guarantees `actor` is valid and exclusively owned.
+    unsafe {
+        (*actor).id = crate::pid::next_actor_id(serial).expect("reserved serial is representable");
+        let completion = (*actor).native_completion.clone();
+        (*actor).local_pid_id = actors.register(serial, (*actor).id, completion);
+        actors.track(actor)
     }
-    if let Some(idx) = slab_index_of(id) {
-        match try_insert_slab(actors, idx, id, actor) {
-            SlabInsert::Inserted => return true,
-            SlabInsert::DuplicateId => return false,
-            SlabInsert::NeedsOverflow => {}
-        }
-    }
-    actors.overflow[overflow_shard_index(id)].0.access(|map| {
-        match map.get_or_insert_with(FxHashMap::default).entry(id) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(LiveActor {
-                    actor: ActorPtr(actor),
-                });
-                actors.overflow_count.fetch_add(1, Ordering::AcqRel);
-                actors.len.fetch_add(1, Ordering::AcqRel);
-                true
-            }
-            std::collections::hash_map::Entry::Occupied(_) => false,
-        }
-    })
+}
+
+/// Whether two actor ids name the same identity slot (in any generation).
+#[cfg(test)]
+pub(crate) fn shares_identity_slot_for_test(left: u64, right: u64) -> bool {
+    let position = |id| layout::decode(id_serial(id)).map(|(position, _)| position);
+    position(left).is_some() && position(left) == position(right)
 }
 
 #[cfg(test)]
 pub(crate) fn actor_count_for_test() -> usize {
-    crate::platform::executor::current_live_actors_opt()
-        .map_or(0, |actors| actors.len.load(Ordering::Acquire))
+    current().map_or(0, |actors| actors.len.load(Ordering::Acquire))
+}
+
+#[cfg(test)]
+pub(crate) fn identity_counts_for_test() -> (usize, usize) {
+    current().map_or((0, 0), LiveActors::counts)
 }
 
 /// Remove an actor from the live tracking map.
 pub(crate) fn untrack_actor(actor: *mut HewActor) -> bool {
     // SAFETY: caller guarantees `actor` is valid and not yet freed.
     let id = unsafe { (*actor).id };
-    let Some(actors) = crate::platform::executor::current_live_actors_opt() else {
-        return false;
-    };
-    let removed = try_remove_matching(actors, id, actor);
-    if removed {
-        retire_actor_route(actor, id);
-    }
-    removed
+    current().is_some_and(|actors| actors.untrack(id, actor))
 }
 
 /// Remove and return the actor tracked under `actor_id` if it still matches `expected`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn take_actor_by_id(actor_id: u64, expected: *mut HewActor) -> Option<*mut HewActor> {
-    let actors = crate::platform::executor::current_live_actors_opt()?;
-    if try_remove_matching(actors, actor_id, expected) {
-        retire_actor_route(expected, actor_id);
-        Some(expected)
-    } else {
-        None
-    }
+    current()
+        .is_some_and(|actors| actors.untrack(actor_id, expected))
+        .then_some(expected)
 }
 
-/// Check whether an actor pointer is still live without dereferencing `actor`
-/// until registry membership is confirmed.
-pub(crate) fn with_live_actor<R>(
-    actor: *mut HewActor,
-    f: impl FnOnce(&HewActor) -> R,
-) -> Option<R> {
-    let actors = crate::platform::executor::current_live_actors_opt()?;
-    let mut f = Some(f);
-    let found = actors.slab.visit_allocated_slots(|slot| {
-        let (_, ptr, _guard) = slot.try_lease_any()?;
-        if ptr == actor {
-            let func = f.take().expect("closure runs at most once");
-            // SAFETY: `_guard` holds the slot's reader lease across `func`.
-            Some(func(unsafe { &*actor }))
-        } else {
-            None
-        }
-    });
-    if found.is_some() {
-        return found;
-    }
-    if !actors.has_overflow() {
-        return None;
-    }
-    for shard in &actors.overflow {
-        let result = shard.0.access(|map| {
-            if map
-                .as_ref()
-                .is_some_and(|m| m.values().any(|ptr| ptr.actor.0 == actor))
-            {
-                let func = f.take().expect("closure runs at most once");
-                // SAFETY: `actor` is tracked under this overflow shard's lock.
-                Some(func(unsafe { &*actor }))
-            } else {
-                None
-            }
-        });
-        if result.is_some() {
-            return result;
-        }
-    }
-    None
+/// The live actor id behind a direct token in the current runtime.
+pub(crate) fn resolve_token(token: HewLocalPidId) -> Option<u64> {
+    current()?.resolve_token(token)
 }
 
-/// Swap `slot` to null under the owning actor's per-slot writer lock (or
-/// overflow shard lock), serializing against [`has_drain_blocking_suspended_actor`].
+/// The actor id behind a direct token while any handle value names it.
+pub(crate) fn observe_token(token: HewLocalPidId) -> Option<u64> {
+    current()?.observe_token(token)
+}
+
+/// Whether `actor_id` still has an identity in the current runtime.
+pub(crate) fn has_actor_identity(actor_id: u64) -> bool {
+    current().is_some_and(|actors| actors.has_identity(actor_id))
+}
+
+/// The terminal completion a direct token names in the current runtime.
+pub(crate) fn token_completion(
+    token: HewLocalPidId,
+) -> Option<(Arc<NativeActorCompletion>, ActorIncarnation)> {
+    current()?.token_completion(token)
+}
+
+/// Swap `slot` to null under the owning actor's slot writer lease, serializing
+/// against [`has_drain_blocking_suspended_actor`].
 pub(crate) fn swap_slot_under_registry_lock(
     actor_id: u64,
     slot: &AtomicPtr<c_void>,
 ) -> *mut c_void {
-    let Some(actors) = crate::platform::executor::current_live_actors_opt() else {
-        return slot.swap(ptr::null_mut(), Ordering::AcqRel);
-    };
-    if let Some(idx) = slab_index_of(actor_id) {
-        if let Some(slab_slot) = actors.slab.get_slot(idx) {
-            if slab_slot.acquire_writer() {
-                if slab_slot.actor_id.load(Ordering::Relaxed) == actor_id {
-                    let prev = slot.swap(ptr::null_mut(), Ordering::AcqRel);
-                    slab_slot.release_writer_keep_live();
-                    return prev;
-                }
-                slab_slot.release_writer_keep_live();
-            }
+    if let Some((identity, _)) = current().and_then(|actors| actors.slot(id_serial(actor_id))) {
+        if identity.acquire_writer() {
+            let prev = slot.swap(ptr::null_mut(), Ordering::AcqRel);
+            identity.release_writer_keep_live();
+            return prev;
         }
     }
-    if actors.has_overflow() {
-        return actors.overflow[overflow_shard_index(actor_id)]
-            .0
-            .access(|_| slot.swap(ptr::null_mut(), Ordering::AcqRel));
-    }
     slot.swap(ptr::null_mut(), Ordering::AcqRel)
+}
+
+#[inline]
+fn lease_live(actor_id: u64) -> Option<(*mut HewActor, SlotLeaseGuard<'static>)> {
+    let (slot, _) = current()?.slot(id_serial(actor_id))?;
+    slot.lease_live(actor_id)
 }
 
 /// Check whether an actor ID still maps to the expected live actor pointer.
@@ -691,79 +911,163 @@ pub(crate) fn with_live_actor_by_id<R>(
     expected: *mut HewActor,
     f: impl FnOnce(&HewActor) -> R,
 ) -> Option<R> {
-    let actors = crate::platform::executor::current_live_actors_opt()?;
-    if let Some(idx) = slab_index_of(actor_id) {
-        if let Some(slot) = actors.slab.get_slot(idx) {
-            match slot.try_lease_by_id(actor_id) {
-                SlabLookup::Matched(ptr, _guard) => {
-                    return (ptr == expected).then(|| {
-                        // SAFETY: `_guard` holds the slot lease across `f`.
-                        f(unsafe { &*expected })
-                    });
-                }
-                SlabLookup::Empty => {
-                    if !actors.has_overflow() {
-                        return None;
-                    }
-                }
-                SlabLookup::Collision => {}
-            }
-        } else if !actors.has_overflow() {
-            return None;
-        }
-    }
-    if !actors.has_overflow() {
-        return None;
-    }
-    actors.overflow[overflow_shard_index(actor_id)]
-        .0
-        .access(|map| {
-            if map
-                .as_ref()
-                .and_then(|m| m.get(&actor_id))
-                .is_some_and(|ptr| ptr.actor.0 == expected)
-            {
-                // SAFETY: `expected` is tracked under this overflow shard's lock.
-                Some(f(unsafe { &*expected }))
-            } else {
-                None
-            }
-        })
+    let (actor, _guard) = lease_live(actor_id)?;
+    // SAFETY: `_guard` holds the slot lease across `f`.
+    (actor == expected).then(|| f(unsafe { &*expected }))
 }
 
 /// Look up an actor by ID and return a copy of its raw pointer if live.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn get_actor_ptr_by_id(actor_id: u64) -> Option<*mut HewActor> {
-    let actors = crate::platform::executor::current_live_actors_opt()?;
-    if let Some(idx) = slab_index_of(actor_id) {
-        if let Some(slot) = actors.slab.get_slot(idx) {
-            match slot.try_lease_by_id(actor_id) {
-                SlabLookup::Matched(ptr, _guard) => {
-                    return (!ptr.is_null()).then_some(ptr);
-                }
-                SlabLookup::Empty => {
-                    if !actors.has_overflow() {
-                        return None;
-                    }
-                }
-                SlabLookup::Collision => {}
-            }
-        } else if !actors.has_overflow() {
-            return None;
-        }
-    }
-    if !actors.has_overflow() {
-        return None;
-    }
-    actors.overflow[overflow_shard_index(actor_id)]
-        .0
-        .access(|map| {
-            map.as_ref()
-                .and_then(|m| m.get(&actor_id).map(|ptr| ptr.actor.0))
-                .filter(|ptr| !ptr.is_null())
-        })
+    lease_live(actor_id).map(|(actor, _guard)| actor)
 }
 
-/// RAII guard that decrements `HewActor.send_pin_count` on drop.
+// ── Allocation lifetime word (`HewActor::send_pin_count`) ────────────────
+//
+// The low bits count the references that may still dereference an actor
+// allocation: by-id pins, scheduler queue entries and the activation running
+// it. The two high bits record who frees the allocation:
+//
+//   00  external: its holder frees it (raw spawn API, supervisor roster).
+//   01  runtime-owned: the runtime frees it once its terminal cleanup ends.
+//   11  retiring: terminal cleanup has claimed it and is ending its liveness.
+//   10  retired: untracked; the release that drops the last reference frees it.
+//
+// A retired word only loses references: no pin can find an untracked actor,
+// and a queue entry is retained only by a holder of another reference. The one
+// release that leaves the word exactly `LIFETIME_RETIRED` is therefore the
+// unique free point.
+
+/// Reference count bits of the lifetime word.
+pub(crate) const LIFETIME_REFS: u32 = (1 << 30) - 1;
+const LIFETIME_RUNTIME: u32 = 1 << 30;
+const LIFETIME_RETIRED: u32 = 1 << 31;
+const LIFETIME_OWNER: u32 = LIFETIME_RUNTIME | LIFETIME_RETIRED;
+
+/// Take one more lifetime reference.
+///
+/// # Safety
+///
+/// `actor` is live, and the caller already holds a reference to it or finds
+/// it tracked under a slot lease.
+#[inline]
+pub(crate) unsafe fn retain_lifetime_ref(actor: *mut HewActor) {
+    // SAFETY: caller guarantees a live allocation.
+    let previous = unsafe { (*actor).send_pin_count.fetch_add(1, Ordering::AcqRel) };
+    assert!(
+        previous & LIFETIME_REFS < LIFETIME_REFS,
+        "actor lifetime reference count overflow"
+    );
+}
+
+/// Drop one lifetime reference. Returns `true` when it was the last reference
+/// of a retired actor, which the caller must then free.
+///
+/// # Safety
+///
+/// The caller owns exactly one reference to the live `actor`.
+#[inline]
+#[must_use]
+pub(crate) unsafe fn release_lifetime_ref(actor: *mut HewActor) -> bool {
+    // AcqRel: the final release acquires every earlier holder's writes.
+    // SAFETY: the caller's reference keeps the allocation live.
+    let previous = unsafe { (*actor).send_pin_count.fetch_sub(1, Ordering::AcqRel) };
+    assert!(
+        previous & LIFETIME_REFS != 0,
+        "actor lifetime reference count underflow"
+    );
+    previous == LIFETIME_RETIRED | 1
+}
+
+/// Hand the last reference of a retired actor to a scheduler worker, which
+/// frees it when that reference is released after a no-op activation.
+///
+/// # Safety
+///
+/// `actor` is retired and the caller holds its only reference.
+unsafe fn hand_off_retired_actor(actor: *mut HewActor) {
+    crate::resume::sched_enqueue_owned(crate::activation::SchedulerQueueEntry { actor });
+}
+
+/// Mark a freshly built actor as freed by the runtime once it retires.
+pub(crate) fn mark_runtime_owned(actor: &HewActor) {
+    actor
+        .send_pin_count
+        .fetch_or(LIFETIME_RUNTIME, Ordering::AcqRel);
+}
+
+/// Take the allocation for an explicit owner: a supervisor adopting a child,
+/// or a free path. Succeeds for an external actor and for a runtime-owned one
+/// that has not begun retiring; once retirement claims it, the runtime alone
+/// frees it.
+pub(crate) fn claim_allocation(actor: &HewActor) -> bool {
+    actor
+        .send_pin_count
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+            match word & LIFETIME_OWNER {
+                0 => Some(word),
+                LIFETIME_RUNTIME => Some(word & !LIFETIME_RUNTIME),
+                _ => None,
+            }
+        })
+        .is_ok()
+}
+
+/// Adopt `actor` into a supervisor roster whose supervision edge the caller
+/// has already written. An actor that reached its terminal state first may
+/// have published its end to no supervisor, so it is refused; one that
+/// reaches it later reads the edge after its terminal transition (`fence`
+/// pairs with the terminal paths), so its end always reaches the roster.
+pub(crate) fn adopt_supervised_child(actor: &HewActor) -> bool {
+    std::sync::atomic::fence(Ordering::SeqCst);
+    let state = actor.actor_state.load(Ordering::Acquire);
+    if state == crate::internal::types::HewActorState::Stopped as i32
+        || state == crate::internal::types::HewActorState::Crashed as i32
+    {
+        return false;
+    }
+    claim_allocation(actor)
+}
+
+/// Claim a runtime-owned actor for retirement. Fails for an external actor,
+/// or one already retiring.
+pub(crate) fn begin_retirement(actor: &HewActor) -> bool {
+    actor
+        .send_pin_count
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+            (word & LIFETIME_OWNER == LIFETIME_RUNTIME).then_some(word | LIFETIME_RETIRED)
+        })
+        .is_ok()
+}
+
+/// Return a retiring actor that could not be untracked to runtime ownership.
+pub(crate) fn abandon_retirement(actor: &HewActor) {
+    actor
+        .send_pin_count
+        .fetch_and(!LIFETIME_RETIRED, Ordering::AcqRel);
+}
+
+/// Publish retirement once the actor is untracked. From here the last
+/// reference frees the allocation; with none left, a worker is handed one.
+///
+/// # Safety
+///
+/// `actor` is live, retiring and no longer tracked.
+pub(crate) unsafe fn finish_retirement(actor: *mut HewActor) {
+    // SAFETY: the caller keeps the retiring allocation live.
+    let word = unsafe { &(*actor).send_pin_count };
+    let previous = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+        debug_assert_eq!(word & LIFETIME_OWNER, LIFETIME_OWNER);
+        // With no reference left, keep one for the hand-off below.
+        Some((word & !LIFETIME_RUNTIME) + u32::from(word & LIFETIME_REFS == 0))
+    });
+    if previous.is_ok_and(|word| word & LIFETIME_REFS == 0) {
+        // SAFETY: the update above minted the only reference.
+        unsafe { hand_off_retired_actor(actor) };
+    }
+}
+
+/// RAII guard holding one lifetime reference to a pinned actor.
 pub(crate) struct ActorPin(*mut HewActor);
 
 // SAFETY: `HewActor` is `Send`; the guard only touches the atomic
@@ -773,9 +1077,17 @@ unsafe impl Send for ActorPin {}
 impl Drop for ActorPin {
     #[inline]
     fn drop(&mut self) {
-        // SAFETY: the pointer was validated-live when the pin was taken.
-        // The free path defers reclamation until `send_pin_count` reaches 0.
-        unsafe { (*self.0).send_pin_count.fetch_sub(1, Ordering::Release) };
+        // SAFETY: the pin owns one reference to the live allocation.
+        if unsafe { release_lifetime_ref(self.0) } {
+            // A pin can drop under any caller's locks, so the free runs on a
+            // worker instead. Nothing else can reach a retired actor with no
+            // references, so this thread may mint the worker's reference.
+            // SAFETY: this release left the actor retired and unreferenced.
+            unsafe {
+                retain_lifetime_ref(self.0);
+                hand_off_retired_actor(self.0);
+            }
+        }
     }
 }
 
@@ -797,51 +1109,15 @@ impl ActorPin {
     }
 }
 
-/// Resolve one `ActorId` and hold its liveness/send pin until drop (**lock-free**
-/// on the 67M-entry paged slab fast path).
+/// Resolve one `ActorId` and hold its liveness/send pin until drop.
 #[inline]
 pub(crate) fn pin_actor_by_id(actor_id: u64) -> Option<ActorPin> {
-    let actors = crate::platform::executor::current_live_actors_opt()?;
-    if let Some(idx) = slab_index_of(actor_id) {
-        if let Some(slot) = actors.slab.get_slot(idx) {
-            match slot.try_lease_by_id(actor_id) {
-                SlabLookup::Matched(ptr, guard) => {
-                    if ptr.is_null() {
-                        return None;
-                    }
-                    // SAFETY: `guard` holds the slot's reader lease, preventing
-                    // `untrack_actor` from completing before `send_pin_count`
-                    // is incremented.
-                    unsafe { (*ptr).send_pin_count.fetch_add(1, Ordering::AcqRel) };
-                    drop(guard);
-                    return Some(ActorPin(ptr));
-                }
-                SlabLookup::Empty => {
-                    if !actors.has_overflow() {
-                        return None;
-                    }
-                }
-                SlabLookup::Collision => {}
-            }
-        } else if !actors.has_overflow() {
-            return None;
-        }
-    }
-    if !actors.has_overflow() {
-        return None;
-    }
-    let ptr = actors.overflow[overflow_shard_index(actor_id)]
-        .0
-        .access(|map| {
-            let ptr = map
-                .as_ref()
-                .and_then(|m| m.get(&actor_id).map(|p| p.actor.0))
-                .filter(|p| !p.is_null())?;
-            // SAFETY: tracked under the overflow shard's lock.
-            unsafe { (*ptr).send_pin_count.fetch_add(1, Ordering::AcqRel) };
-            Some(ptr)
-        })?;
-    Some(ActorPin(ptr))
+    let (actor, guard) = lease_live(actor_id)?;
+    // SAFETY: `guard` holds the slot's reader lease, so `untrack_actor`
+    // cannot complete before the reference is counted.
+    unsafe { retain_lifetime_ref(actor) };
+    drop(guard);
+    Some(ActorPin(actor))
 }
 
 /// Look up an actor by ID and, if live, call `f` with its raw pointer while
@@ -855,34 +1131,23 @@ pub(crate) fn with_actor_send_by_id<R>(
     Some(f(pin.as_ptr()))
 }
 
-/// Like [`with_actor_send_by_id`], additionally verifying `spawn_serial`.
+/// Like [`with_actor_send_by_id`], lending the pin itself.
 #[inline]
-pub(crate) fn with_actor_send_by_identity<R>(
-    actor_id: u64,
-    expected_serial: u64,
-    f: impl FnOnce(&ActorPin) -> R,
-) -> Option<R> {
+pub(crate) fn with_actor_pin<R>(actor_id: u64, f: impl FnOnce(&ActorPin) -> R) -> Option<R> {
     let pin = pin_actor_by_id(actor_id)?;
-    if pin.actor().spawn_serial != expected_serial {
-        return None;
-    }
     Some(f(&pin))
 }
 
-/// The exact identity of one actor incarnation: the location-transparent `id`
-/// plus the never-reissued [`HewActor::spawn_serial`].
+/// The exact identity of one actor incarnation: its packed id, whose serial
+/// names one identity slot generation and is never issued twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ActorIncarnation {
     actor_id: u64,
-    spawn_serial: u64,
 }
 
 impl ActorIncarnation {
     /// No wake target.
-    pub(crate) const NONE: Self = Self {
-        actor_id: 0,
-        spawn_serial: 0,
-    };
+    pub(crate) const NONE: Self = Self { actor_id: 0 };
 
     /// Capture the incarnation of a live actor, or [`Self::NONE`] for null.
     ///
@@ -895,21 +1160,13 @@ impl ActorIncarnation {
             return Self::NONE;
         }
         // SAFETY: caller guarantees `actor` is live for this read.
-        unsafe {
-            Self {
-                actor_id: (*actor).id,
-                spawn_serial: (*actor).spawn_serial,
-            }
-        }
+        Self::from_id(unsafe { (*actor).id })
     }
 
-    /// Rebuild an incarnation from its two scalars (an ABI-boundary record).
+    /// Rebuild an incarnation from its packed id (an ABI-boundary record).
     #[inline]
-    pub(crate) const fn from_parts(actor_id: u64, spawn_serial: u64) -> Self {
-        Self {
-            actor_id,
-            spawn_serial,
-        }
+    pub(crate) const fn from_id(actor_id: u64) -> Self {
+        Self { actor_id }
     }
 
     /// Whether this records no target at all.
@@ -918,16 +1175,10 @@ impl ActorIncarnation {
         self.actor_id == 0
     }
 
-    /// The location-transparent actor id half of the pair.
+    /// The incarnation's packed actor id.
     #[inline]
     pub(crate) const fn actor_id(self) -> u64 {
         self.actor_id
-    }
-
-    /// The never-reissued serial half of the pair.
-    #[inline]
-    pub(crate) const fn spawn_serial(self) -> u64 {
-        self.spawn_serial
     }
 }
 
@@ -940,42 +1191,45 @@ pub(crate) fn with_live_incarnation<R>(
     if target.is_none() {
         return None;
     }
-    with_actor_send_by_identity(target.actor_id, target.spawn_serial, f)
-}
-
-/// Check whether an actor pointer is still live (tracked and not yet freed).
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "supervisor and actor tests rely on the liveness probe"
-    )
-)]
-pub(crate) fn is_actor_live(actor: *mut HewActor) -> bool {
-    with_live_actor(actor, |_| ()).is_some()
+    with_actor_pin(target.actor_id, f)
 }
 
 /// Check whether `actor_id` still maps to the expected live actor pointer.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "supervisor and actor tests rely on the liveness probe"
-    )
-)]
 pub(crate) fn is_actor_live_with_id(actor_id: u64, expected: *mut HewActor) -> bool {
     with_live_actor_by_id(actor_id, expected, |_| ()).is_some()
 }
 
+/// Lease every tracked slot in turn, stopping early when `visit` returns
+/// `Some`. A slot untracked after the index was copied is skipped.
+fn visit_live<R>(mut visit: impl FnMut(u64, *mut HewActor) -> Option<R>) -> Option<R> {
+    let actors = current()?;
+    actors
+        .live_indices()
+        .into_iter()
+        .filter_map(|index| actors.slot_at(layout::position_of_index(index)?))
+        .find_map(|slot| {
+            let (id, actor, _guard) = slot.lease_any()?;
+            visit(id, actor)
+        })
+}
+
+/// Assert that actor cleanup ended every live actor route in the current
+/// runtime. Spawn registers and tracks an identity under one publication
+/// lease, so an untracked registry holds no unretired route.
+pub(crate) fn assert_current_actor_routes_retired() {
+    let live = current().map_or(0, |actors| actors.len.load(Ordering::Acquire));
+    assert_eq!(live, 0, "live actor routes survived actor cleanup");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use super::{retire_actor_route, ActorPtr, FxHashMap, HewActor, Ordering};
+    use super::{current, visit_live, ActorPtr, HewActor, Ordering};
     use crate::runtime::{rt_current, rt_current_opt};
     use std::collections::HashMap;
 
     #[inline]
     unsafe fn is_actor_drain_blocking(actor: *mut HewActor) -> bool {
-        // SAFETY: caller holds either the slot reader lease or the overflow shard lock.
+        // SAFETY: caller holds the slot reader lease.
         let a = unsafe { &*actor };
         if a.actor_state.load(Ordering::Acquire)
             != crate::internal::types::HewActorState::Suspended as i32
@@ -990,7 +1244,7 @@ mod native {
             return true;
         }
         // SAFETY: `parked_ask_channel` is swapped to null under `SLOT_WRITER`
-        // (or the overflow shard lock) before releasing the retained channel.
+        // before releasing the retained channel.
         let cancelled = unsafe {
             (*gate.cast::<crate::reply_channel::HewReplyChannel>())
                 .cancelled
@@ -1000,132 +1254,48 @@ mod native {
     }
 
     pub(crate) fn has_drain_blocking_suspended_actor() -> bool {
-        let Some(actors) = crate::platform::executor::current_live_actors_opt() else {
-            return false;
-        };
-        if actors
-            .slab
-            .visit_allocated_slots(|slot| {
-                let (_, ptr, _guard) = slot.try_lease_any()?;
-                // SAFETY: `_guard` holds the slot reader lease across inspection,
-                // serializing against `swap_slot_under_registry_lock` and `untrack_actor`.
-                unsafe { is_actor_drain_blocking(ptr) }.then_some(true)
-            })
-            .is_some()
-        {
-            return true;
-        }
-        if !actors.has_overflow() {
-            return false;
-        }
-        for shard in &actors.overflow {
-            let blocked = shard.0.access(|map| {
-                map.as_ref().is_some_and(|entries| {
-                    entries
-                        .values()
-                        // SAFETY: overflow shard lock held across inspection.
-                        .any(|entry| unsafe { is_actor_drain_blocking(entry.actor.0) })
-                })
-            });
-            if blocked {
-                return true;
-            }
-        }
-        false
+        // SAFETY: the visit holds the slot reader lease across inspection,
+        // serializing against `swap_slot_under_registry_lock` and `untrack_actor`.
+        visit_live(|_, actor| unsafe { is_actor_drain_blocking(actor) }.then_some(())).is_some()
     }
 
     /// Safe to call only once worker threads are joined: the returned pointers
     /// are unpinned, so a concurrent free would dangle them.
     pub(crate) fn snapshot_live_actor_ptrs() -> Vec<*mut HewActor> {
-        let Some(actors) = crate::platform::executor::current_live_actors_opt() else {
-            return Vec::new();
-        };
         let mut ptrs = Vec::new();
-        let _ = actors.slab.visit_allocated_slots::<()>(|slot| {
-            if let Some((_, ptr, _guard)) = slot.try_lease_any() {
-                ptrs.push(ptr);
-            }
+        let _ = visit_live::<()>(|_, actor| {
+            ptrs.push(actor);
             None
         });
-        if actors.has_overflow() {
-            for shard in &actors.overflow {
-                shard.0.access(|map| {
-                    if let Some(m) = map.as_ref() {
-                        ptrs.extend(m.values().map(|entry| entry.actor.0));
-                    }
-                });
-            }
-        }
         ptrs
     }
 
     /// Copy identities while workers are live. Resolve each through a fresh pin
     /// before accessing its allocation; an actor may retire after this snapshot.
     pub(crate) fn snapshot_live_actor_ids() -> Vec<u64> {
-        let Some(actors) = crate::platform::executor::current_live_actors_opt() else {
-            return Vec::new();
-        };
         let mut ids = Vec::new();
-        let _ = actors.slab.visit_allocated_slots::<()>(|slot| {
-            if let Some((id, _, _guard)) = slot.try_lease_any() {
-                ids.push(id);
-            }
+        let _ = visit_live::<()>(|id, _| {
+            ids.push(id);
             None
         });
-        if actors.has_overflow() {
-            for shard in &actors.overflow {
-                shard.0.access(|map| {
-                    if let Some(m) = map.as_ref() {
-                        ids.extend(m.keys().copied());
-                    }
-                });
-            }
-        }
         ids
     }
 
-    /// Take all currently tracked actors out of the live registry.
+    /// Take every tracked actor out of the live registry, retiring each live
+    /// route.
     pub(crate) fn drain_all_for_cleanup() -> HashMap<u64, ActorPtr> {
-        let Some(actors) = crate::platform::executor::current_live_actors_opt() else {
+        let Some(actors) = current() else {
             return HashMap::new();
         };
-        let mut drained = HashMap::new();
-        let _ = actors.slab.visit_allocated_slots::<()>(|slot| {
-            if slot.acquire_writer() {
-                let actor_id = slot.actor_id.load(Ordering::Relaxed);
-                let ptr = slot.actor_ptr.load(Ordering::Relaxed);
-                slot.clear_writer_and_remove();
-                actors.len.fetch_sub(1, Ordering::AcqRel);
-                if !ptr.is_null() {
-                    retire_actor_route(ptr, actor_id);
-                }
-                drained.insert(actor_id, ActorPtr(ptr));
-            }
+        let mut live = Vec::new();
+        let _ = visit_live::<()>(|id, actor| {
+            live.push((id, actor));
             None
         });
-        if actors.has_overflow() {
-            for shard in &actors.overflow {
-                let taken = shard.0.access(|map| match map.as_mut() {
-                    Some(m) => {
-                        let entries = std::mem::take(m);
-                        let n = entries.len();
-                        if n != 0 {
-                            actors.overflow_count.fetch_sub(n, Ordering::AcqRel);
-                            actors.len.fetch_sub(n, Ordering::AcqRel);
-                        }
-                        entries
-                    }
-                    None => FxHashMap::default(),
-                });
-                for (actor_id, entry) in taken {
-                    if !entry.actor.0.is_null() {
-                        retire_actor_route(entry.actor.0, actor_id);
-                    }
-                    drained.insert(actor_id, entry.actor);
-                }
-            }
-        }
-        drained
+        live.into_iter()
+            .filter(|&(id, actor)| actors.untrack(id, actor))
+            .map(|(id, actor)| (id, ActorPtr(actor)))
+            .collect()
     }
 
     pub(crate) fn push_deferred_teardown_thread(handle: std::thread::JoinHandle<()>) {
@@ -1184,11 +1354,11 @@ pub(crate) use native::{
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_guest {
-    use super::{ActorIncarnation, HewActor, Ordering};
+    use super::{visit_live, ActorIncarnation, HewActor, Ordering};
 
     fn is_guest_actor_active(ptr: *mut HewActor) -> bool {
         use crate::internal::types::HewActorState;
-        // SAFETY: caller holds the slot lease or overflow shard lock.
+        // SAFETY: caller holds the slot lease.
         let actor = unsafe { &*ptr };
         let state = actor.actor_state.load(Ordering::Acquire);
         ![
@@ -1203,62 +1373,17 @@ mod wasm_guest {
 
     /// Retained guest snapshots require every actor turn and its cleanup to finish.
     pub(crate) fn has_active_guest_actor() -> bool {
-        let Some(actors) = crate::platform::executor::current_live_actors_opt() else {
-            return false;
-        };
-        if actors
-            .slab
-            .visit_allocated_slots(|slot| {
-                let (_, ptr, _guard) = slot.try_lease_any()?;
-                is_guest_actor_active(ptr).then_some(true)
-            })
-            .is_some()
-        {
-            return true;
-        }
-        if !actors.has_overflow() {
-            return false;
-        }
-        for shard in &actors.overflow {
-            let active = shard.0.access(|map| {
-                map.as_ref().is_some_and(|entries| {
-                    entries
-                        .values()
-                        .any(|entry| is_guest_actor_active(entry.actor.0))
-                })
-            });
-            if active {
-                return true;
-            }
-        }
-        false
+        visit_live(|_, actor| is_guest_actor_active(actor).then_some(())).is_some()
     }
 
     /// Copy exact incarnations before cooperative cleanup advances the driver.
     pub(crate) fn snapshot_live_incarnations() -> Vec<ActorIncarnation> {
-        let Some(actors) = crate::platform::executor::current_live_actors_opt() else {
-            return Vec::new();
-        };
         let mut incarnations = Vec::new();
-        let _ = actors.slab.visit_allocated_slots::<()>(|slot| {
-            if let Some((_, ptr, _guard)) = slot.try_lease_any() {
-                // SAFETY: `_guard` retains this tracked allocation.
-                incarnations.push(unsafe { ActorIncarnation::of(ptr) });
-            }
+        let _ = visit_live::<()>(|_, actor| {
+            // SAFETY: the visit's lease retains this tracked allocation.
+            incarnations.push(unsafe { ActorIncarnation::of(actor) });
             None
         });
-        if actors.has_overflow() {
-            for shard in &actors.overflow {
-                shard.0.access(|map| {
-                    if let Some(entries) = map.as_ref() {
-                        incarnations.extend(entries.values().map(|entry| {
-                            // SAFETY: overflow shard lock retains this tracked allocation.
-                            unsafe { ActorIncarnation::of(entry.actor.0) }
-                        }));
-                    }
-                });
-            }
-        }
         incarnations
     }
 }
@@ -1270,6 +1395,316 @@ pub(crate) use wasm_guest::{has_active_guest_actor, snapshot_live_incarnations};
 mod tests {
     use super::*;
 
+    /// Register a fresh identity in a standalone registry, as spawn does.
+    fn register(actors: &LiveActors) -> (u64, HewLocalPidId) {
+        let serial = actors.reserve().expect("identity slot");
+        let id = crate::pid::hew_pid_make(0, serial);
+        (id, actors.register(serial, id, None))
+    }
+
+    fn retire(actors: &LiveActors, id: u64) -> bool {
+        let (slot, generation) = actors.slot(id_serial(id)).expect("registered identity");
+        actors.retire_identity(slot, id_serial(id), generation)
+    }
+
+    #[test]
+    fn serial_layout_round_trips_every_class_boundary() {
+        for index in [0, 1, 2, 3, 6, 7, 1023, 1024, (1 << 20) - 2, (1 << 20) - 1] {
+            let position = layout::position_of_index(index).expect("representable index");
+            assert_eq!(
+                (1 << position.class) - 1 + position.offset,
+                index,
+                "a position addresses its dense index"
+            );
+            let serial = layout::encode(position, 1);
+            assert_eq!(
+                serial,
+                index + 1,
+                "a first incarnation takes the next small serial"
+            );
+            assert_eq!(layout::decode(serial), Some((position, 1)));
+            let next = layout::successor(serial).expect("a fresh slot has generations left");
+            assert_eq!(layout::decode(next), Some((position, 2)));
+            assert!(next > layout::encode(position, 1));
+            let third = layout::successor(next).expect("a fresh slot has generations left");
+            assert_eq!(layout::decode(third), Some((position, 3)));
+        }
+        assert_eq!(layout::decode(0), None, "zero is the invalid actor serial");
+        assert_eq!(
+            layout::position_of_index(exhausted_fresh_index_for_test()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_slot_whose_generations_run_out_is_set_aside_not_wrapped() {
+        // The last class keeps one later-generation bit: two incarnations.
+        let last = layout::position_of_index(exhausted_fresh_index_for_test() - 1)
+            .expect("last representable index");
+        let second = layout::successor(layout::encode(last, 1)).expect("second generation");
+        assert_eq!(layout::decode(second), Some((last, 2)));
+        assert_eq!(layout::successor(second), None);
+
+        // A low class has generations to spare and never steps backward.
+        let mut serial = layout::encode(layout::position_of_index(0).unwrap(), 1);
+        for _ in 0..64 {
+            let next = layout::successor(serial).unwrap();
+            assert!(next > serial, "generations never wrap toward an old serial");
+            serial = next;
+        }
+    }
+
+    #[test]
+    fn the_densest_slot_stops_where_its_reference_tag_ends() {
+        let first = layout::position_of_index(0).unwrap();
+        let generations = layout::max_generation(first.class);
+        assert_eq!(generations, u64::from(u32::MAX));
+        let last = layout::encode(first, generations);
+        assert_eq!(layout::decode(last), Some((first, generations)));
+        assert_eq!(layout::successor(last), None);
+
+        // The last generation's token owns its slot; the first generation's
+        // stale token, the farthest from it, can neither retain nor release it.
+        let actors = LiveActors::new();
+        actors.ensure_segment(first.class);
+        actors.free.access(|free| free.push_back(last));
+        let serial = actors.reserve().expect("the seeded generation");
+        assert_eq!(serial, last);
+        let id = crate::pid::hew_pid_make(0, serial);
+        let token = actors.register(serial, id, None);
+        let stale = HewLocalPidId::for_actor_serial(layout::encode(first, 1));
+        assert!(!actors.retain_token(stale));
+        assert_eq!(actors.release_token(stale), IdentityRelease::NotHeld);
+        assert_eq!(actors.observe_token(token), Some(id));
+
+        // Retiring the last generation sets the slot aside.
+        assert!(retire(&actors, id));
+        assert_eq!(actors.recycled_len(), 0);
+    }
+
+    #[test]
+    fn churn_recycles_one_slot_and_keeps_storage_bounded() {
+        let actors = LiveActors::new();
+        let mut serials = std::collections::HashSet::new();
+        let mut slots = std::collections::HashSet::new();
+        for _ in 0..10_000 {
+            let (id, token) = register(&actors);
+            assert!(serials.insert(id), "no serial is issued twice");
+            slots.insert(layout::decode(id_serial(id)).unwrap().0);
+            assert_eq!(actors.resolve_token(token), Some(id));
+            assert!(retire(&actors, id));
+            assert_eq!(actors.observe_token(token), None);
+        }
+        assert_eq!(slots.len(), 1, "sequential churn reuses one identity slot");
+        assert_eq!(actors.counts(), (0, 0));
+        assert_eq!(actors.recycled_len(), 1);
+    }
+
+    #[test]
+    fn stale_ids_and_tokens_fail_closed_after_their_slot_is_recycled() {
+        let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let mut first = Box::new(crate::test_actor::stub_actor());
+        let first_raw: *mut HewActor = &raw mut *first;
+        // SAFETY: the boxed stub stays live and untracked until this call.
+        assert!(unsafe { track_test_actor(first_raw) });
+        let (stale_id, stale_token) = (first.id, first.local_pid_id);
+        assert!(untrack_actor(first_raw));
+
+        let mut second = Box::new(crate::test_actor::stub_actor());
+        let second_raw: *mut HewActor = &raw mut *second;
+        // SAFETY: as above.
+        assert!(unsafe { track_test_actor(second_raw) });
+        assert_eq!(
+            layout::decode(id_serial(second.id)).unwrap().0,
+            layout::decode(id_serial(stale_id)).unwrap().0,
+            "the second incarnation reuses the first one's slot"
+        );
+        assert_ne!(second.id, stale_id);
+        assert_ne!(second.local_pid_id, stale_token);
+
+        // Every by-id and by-token authority refuses the dead incarnation.
+        assert!(pin_actor_by_id(stale_id).is_none());
+        assert_eq!(get_actor_ptr_by_id(stale_id), None);
+        assert!(!is_actor_live_with_id(stale_id, second_raw));
+        assert_eq!(take_actor_by_id(stale_id, second_raw), None);
+        assert_eq!(resolve_token(stale_token), None);
+        assert_eq!(observe_token(stale_token), None);
+        assert!(!has_actor_identity(stale_id));
+        let live = current().unwrap();
+        assert!(!live.retain_token(stale_token));
+        assert_eq!(live.release_token(stale_token), IdentityRelease::NotHeld);
+
+        // The live occupant is untouched by the stale operations.
+        assert_eq!(get_actor_ptr_by_id(second.id), Some(second_raw));
+        assert_eq!(resolve_token(second.local_pid_id), Some(second.id));
+        assert!(untrack_actor(second_raw));
+        assert_eq!(live.counts(), (0, 0));
+    }
+
+    #[test]
+    fn a_retired_identity_lives_until_its_last_handle_is_released() {
+        let actors = LiveActors::new();
+        let (id, token) = register(&actors);
+        assert!(actors.retain_token(token));
+        assert!(actors.retain_token(token));
+        assert!(!retire(&actors, id));
+        // Retirement is exact: a second retire changes nothing.
+        assert!(!retire(&actors, id));
+
+        assert_eq!(actors.resolve_token(token), None);
+        assert_eq!(actors.observe_token(token), Some(id));
+        assert!(actors.has_identity(id));
+        assert_eq!(actors.counts(), (1, 0));
+        assert_eq!(actors.release_token(token), IdentityRelease::Released);
+        assert_eq!(actors.observe_token(token), Some(id));
+        assert_eq!(actors.release_token(token), IdentityRelease::Reclaimed(id));
+        assert_eq!(actors.observe_token(token), None);
+        assert!(!actors.has_identity(id));
+        assert_eq!(actors.release_token(token), IdentityRelease::NotHeld);
+        assert_eq!(actors.counts(), (0, 0));
+
+        // Held handles keep exactly their own slot; churn around them recycles.
+        let (held_id, held) = register(&actors);
+        assert!(actors.retain_token(held));
+        assert!(!retire(&actors, held_id));
+        for _ in 0..2_000 {
+            let (other_id, other) = register(&actors);
+            assert_ne!(other, held);
+            assert!(retire(&actors, other_id));
+        }
+        assert_eq!(actors.counts(), (1, 0));
+        assert_eq!(actors.observe_token(held), Some(held_id));
+        assert_eq!(
+            actors.release_token(held),
+            IdentityRelease::Reclaimed(held_id)
+        );
+    }
+
+    #[test]
+    fn sequential_runtime_registries_never_reuse_process_identity() {
+        let first = LiveActors::new();
+        let (old_id, old) = register(&first);
+        assert!(retire(&first, old_id));
+        drop(first);
+
+        let second = LiveActors::new();
+        let (new_id, new) = register(&second);
+        assert_ne!(new, old);
+        assert_ne!(new_id, old_id);
+        assert_eq!(second.resolve_token(old), None);
+        assert_eq!(second.resolve_token(new), Some(new_id));
+
+        // A token from a concurrent registry never resolves in another one.
+        let third = LiveActors::new();
+        let (_, foreign) = register(&third);
+        assert_eq!(second.resolve_token(foreign), None);
+    }
+
+    #[test]
+    fn unpublished_reservations_return_with_a_new_generation() {
+        let actors = LiveActors::new();
+        let serial = actors.reserve().unwrap();
+        actors.release_reservation(serial);
+        let next = actors.reserve().unwrap();
+        assert_ne!(next, serial);
+        assert_eq!(
+            layout::decode(next).unwrap().0,
+            layout::decode(serial).unwrap().0
+        );
+    }
+
+    #[test]
+    fn concurrent_retain_resolve_release_and_retire() {
+        let actors = Arc::new(LiveActors::new());
+        let (id, token) = register(&actors);
+        let barrier = Arc::new(std::sync::Barrier::new(9));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let actors = Arc::clone(&actors);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    assert!(actors.retain_token(token));
+                    barrier.wait();
+                    for _ in 0..1_000 {
+                        assert!(actors.retain_token(token));
+                        let _ = actors.resolve_token(token);
+                        assert_eq!(actors.release_token(token), IdentityRelease::Released);
+                    }
+                    actors.release_token(token)
+                })
+            })
+            .collect();
+        barrier.wait();
+        let retire_reclaimed = retire(&actors, id);
+        let release_reclaimed = workers
+            .into_iter()
+            .map(|worker| worker.join().expect("identity worker"))
+            .filter(|release| *release == IdentityRelease::Reclaimed(id))
+            .count();
+        assert_eq!(
+            release_reclaimed + usize::from(retire_reclaimed),
+            1,
+            "exactly one of the final release and retirement reclaims the identity"
+        );
+        assert_eq!(actors.observe_token(token), None);
+        assert_eq!(actors.counts(), (0, 0));
+    }
+
+    #[test]
+    fn ownership_moves_once_between_runtime_external_and_retired() {
+        let actor = crate::test_actor::stub_actor();
+        let refs = |actor: &HewActor| actor.send_pin_count.load(Ordering::Acquire);
+        // External actors belong to their holder and never retire.
+        assert!(claim_allocation(&actor));
+        assert!(!begin_retirement(&actor));
+
+        // An adopter takes a runtime-owned actor before it retires.
+        mark_runtime_owned(&actor);
+        assert!(claim_allocation(&actor));
+        assert!(!begin_retirement(&actor));
+        assert_eq!(refs(&actor), 0);
+
+        // A retirement that cannot end liveness hands the actor back.
+        mark_runtime_owned(&actor);
+        assert!(begin_retirement(&actor));
+        abandon_retirement(&actor);
+        assert!(claim_allocation(&actor));
+
+        // Once retirement claims it, no adopter or free path can.
+        mark_runtime_owned(&actor);
+        assert!(begin_retirement(&actor));
+        assert!(!claim_allocation(&actor));
+        assert!(!begin_retirement(&actor));
+        let raw = std::ptr::from_ref(&actor).cast_mut();
+        // SAFETY: the stub stays live; one reference stands in for an activation.
+        unsafe {
+            retain_lifetime_ref(raw);
+            finish_retirement(raw);
+            assert!(!claim_allocation(&actor));
+            // The last release of a retired actor is the free point.
+            assert!(release_lifetime_ref(raw));
+        }
+        assert_eq!(refs(&actor), LIFETIME_RETIRED);
+    }
+
+    #[test]
+    fn a_supervisor_adopts_only_a_child_that_has_not_ended() {
+        use crate::internal::types::HewActorState;
+        for (state, adopted) in [
+            (HewActorState::Idle, true),
+            (HewActorState::Runnable, true),
+            (HewActorState::Stopped, false),
+            (HewActorState::Crashed, false),
+        ] {
+            let actor = crate::test_actor::stub_actor();
+            mark_runtime_owned(&actor);
+            actor.actor_state.store(state as i32, Ordering::Release);
+            assert_eq!(adopt_supervised_child(&actor), adopted, "{state:?}");
+            // A refused child stays the runtime's to retire and free.
+            assert_eq!(begin_retirement(&actor), !adopted, "{state:?}");
+        }
+    }
+
     #[test]
     fn liveness_reads_treat_missing_runtime_as_empty_registry() {
         let _lock = crate::scheduler::SchedTestLock::acquire();
@@ -1279,10 +1714,8 @@ mod tests {
         );
 
         let actor = std::ptr::dangling_mut::<HewActor>();
-        assert_eq!(with_live_actor(actor, |_| unreachable!()), None);
         assert_eq!(with_live_actor_by_id(42, actor, |_| unreachable!()), None);
         assert_eq!(get_actor_ptr_by_id(42), None);
-        assert!(!is_actor_live(actor));
         assert!(!is_actor_live_with_id(42, actor));
         assert!(drain_all_for_cleanup().is_empty());
         drain_deferred_teardown_threads();
@@ -1291,7 +1724,6 @@ mod tests {
     #[test]
     fn push_deferred_teardown_thread_reaps_already_finished_handles() {
         use std::sync::atomic::AtomicBool;
-        use std::sync::Arc;
 
         let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
 
@@ -1314,7 +1746,7 @@ mod tests {
         let release2 = Arc::clone(&release);
         push_deferred_teardown_thread(std::thread::spawn(move || {
             while !release2.load(Ordering::Acquire) {
-                std::thread::sleep(std::time::Duration::from_millis(2));
+                std::thread::yield_now();
             }
         }));
 
@@ -1331,8 +1763,58 @@ mod tests {
     }
 
     #[test]
-    fn paged_slab_and_overflow_concurrent_stress() {
-        use std::sync::{Arc, Barrier};
+    fn scans_visit_only_the_tracked_slots() {
+        let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let stubs: Vec<*mut HewActor> = (0..64)
+            .map(|_| Box::into_raw(Box::new(crate::test_actor::stub_actor())))
+            .collect();
+        for &raw in &stubs {
+            // SAFETY: each boxed stub is live and untracked.
+            assert!(unsafe { track_test_actor(raw) });
+        }
+        // Untracking from the front moves later entries within their shards.
+        for &raw in stubs.iter().step_by(2) {
+            assert!(untrack_actor(raw));
+        }
+        let mut live = snapshot_live_actor_ids();
+        live.sort_unstable();
+        let mut expected: Vec<u64> = stubs
+            .iter()
+            .skip(1)
+            .step_by(2)
+            // SAFETY: the stubs stay live until the end of the test.
+            .map(|&raw| unsafe { (*raw).id })
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(live, expected);
+        let actors = current().unwrap();
+        assert_eq!(actors.live_indices().len(), expected.len());
+        assert!(!has_drain_blocking_suspended_actor());
+
+        assert_eq!(drain_all_for_cleanup().len(), expected.len());
+        assert!(actors.live_indices().is_empty());
+        assert_current_actor_routes_retired();
+        for raw in stubs {
+            // SAFETY: every stub is untracked and owned by this test.
+            drop(unsafe { Box::from_raw(raw) });
+        }
+    }
+
+    #[test]
+    fn cleanup_refuses_a_surviving_live_route() {
+        let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let mut actor = Box::new(crate::test_actor::stub_actor());
+        let raw: *mut HewActor = &raw mut *actor;
+        // SAFETY: the boxed stub stays live and untracked until this call.
+        assert!(unsafe { track_test_actor(raw) });
+        assert!(std::panic::catch_unwind(assert_current_actor_routes_retired).is_err());
+        assert!(untrack_actor(raw));
+        assert_current_actor_routes_retired();
+    }
+
+    #[test]
+    fn concurrent_track_pin_and_untrack_stress() {
+        use std::sync::Barrier;
 
         const THREADS: usize = 8;
         const ACTORS_PER_THREAD: usize = 32;
@@ -1340,94 +1822,69 @@ mod tests {
         let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
         assert_eq!(actor_count_for_test(), 0);
 
-        let mut owned: Vec<Box<HewActor>> = Vec::with_capacity(THREADS * ACTORS_PER_THREAD + 2);
-        for idx in 0..(THREADS * ACTORS_PER_THREAD) {
-            let mut actor = Box::new(crate::test_actor::stub_actor());
-            actor.id = (idx as u64) + 1;
-            actor.spawn_serial = actor.id;
-            owned.push(actor);
-        }
-
-        let mut node_collision = Box::new(crate::test_actor::stub_actor());
-        node_collision.id = (3u64 << 48) | 1;
-        node_collision.spawn_serial = 999_999;
-        let collision_raw: *mut HewActor = &raw mut *node_collision;
-
-        let ptrs: Arc<Vec<usize>> = Arc::new(
-            owned
-                .iter_mut()
-                .map(|actor| (&raw mut **actor) as usize)
+        let owned: Arc<Vec<usize>> = Arc::new(
+            (0..THREADS * ACTORS_PER_THREAD)
+                .map(|_| Box::into_raw(Box::new(crate::test_actor::stub_actor())) as usize)
                 .collect(),
         );
         let start = Arc::new(Barrier::new(THREADS + 1));
+        let rt = std::ptr::from_ref(crate::runtime::rt_current()) as usize;
 
-        let mut workers = Vec::with_capacity(THREADS);
-        for tid in 0..THREADS {
-            let ptrs = Arc::clone(&ptrs);
-            let start = Arc::clone(&start);
-            workers.push(std::thread::spawn(move || {
-                let base = tid * ACTORS_PER_THREAD;
-                start.wait();
-                for offset in 0..ACTORS_PER_THREAD {
-                    let raw = ptrs[base + offset] as *mut HewActor;
-                    let id = (base + offset) as u64 + 1;
-                    // SAFETY: `owned` remains live until all threads join.
-                    assert!(unsafe { track_actor(raw) });
-                    // SAFETY: `owned` remains live until all threads join.
-                    assert!(!unsafe { track_actor(raw) });
-
-                    assert!(is_actor_live(raw));
-                    assert!(is_actor_live_with_id(id, raw));
-                    assert_eq!(get_actor_ptr_by_id(id), Some(raw));
-
-                    let pin = pin_actor_by_id(id).expect("tracked actor must pin");
-                    assert_eq!(pin.actor().id, id);
-                    drop(pin);
-
-                    // SAFETY: `raw` is live until threads join.
-                    let slot = unsafe { &(*raw).parked_ask_channel };
-                    let _ = swap_slot_under_registry_lock(id, slot);
-
-                    if offset % 2 == 0 {
-                        assert!(untrack_actor(raw));
-                        assert!(!is_actor_live_with_id(id, raw));
+        let workers: Vec<_> = (0..THREADS)
+            .map(|tid| {
+                let owned = Arc::clone(&owned);
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || {
+                    // SAFETY: the test runtime outlives every worker.
+                    let _enter = unsafe {
+                        crate::runtime::enter(&*(rt as *const crate::runtime::RuntimeInner))
+                    };
+                    start.wait();
+                    for offset in 0..ACTORS_PER_THREAD {
+                        let raw = owned[tid * ACTORS_PER_THREAD + offset] as *mut HewActor;
+                        // SAFETY: each worker owns its disjoint stub actors.
+                        assert!(unsafe { track_test_actor(raw) });
+                        // SAFETY: as above.
+                        let id = unsafe { (*raw).id };
+                        // SAFETY: as above; a tracked actor refuses a second track.
+                        assert!(!unsafe { track_actor(raw) });
+                        assert!(is_actor_live_with_id(id, raw));
+                        assert_eq!(get_actor_ptr_by_id(id), Some(raw));
+                        let pin = pin_actor_by_id(id).expect("tracked actor must pin");
+                        assert_eq!(pin.actor().id, id);
+                        drop(pin);
+                        // SAFETY: `raw` is live until the test frees it.
+                        let slot = unsafe { &(*raw).parked_ask_channel };
+                        let _ = swap_slot_under_registry_lock(id, slot);
+                        if offset % 2 == 0 {
+                            assert!(untrack_actor(raw));
+                            assert!(!is_actor_live_with_id(id, raw));
+                        }
                     }
-                }
-            }));
-        }
+                })
+            })
+            .collect();
 
         start.wait();
         for _ in 0..64 {
             let _ = has_drain_blocking_suspended_actor();
             let _ = snapshot_live_actor_ids();
         }
-
         for worker in workers {
             worker.join().expect("live_actors stress worker panicked");
         }
 
-        let raw_1 = ptrs[0] as *mut HewActor;
-        // SAFETY: `owned` and `collision_actor` remain live through cleanup.
-        assert!(unsafe { track_actor(raw_1) });
-        // SAFETY: `collision_actor` remains live through cleanup.
-        assert!(unsafe { track_actor(collision_raw) });
-        // SAFETY: `collision_actor` remains live through cleanup.
-        assert!(!unsafe { track_actor(collision_raw) });
-        assert_eq!(get_actor_ptr_by_id(1), Some(raw_1));
-        assert_eq!(get_actor_ptr_by_id((3u64 << 48) | 1), Some(collision_raw));
-        assert!(untrack_actor(raw_1));
-        // SAFETY: `collision_actor` remains live through cleanup.
-        assert!(!unsafe { track_actor(collision_raw) });
-        assert_eq!(get_actor_ptr_by_id((3u64 << 48) | 1), Some(collision_raw));
-        assert!(untrack_actor(collision_raw));
-
         let expected_remaining = (THREADS * ACTORS_PER_THREAD) / 2;
         assert_eq!(actor_count_for_test(), expected_remaining);
         assert_eq!(snapshot_live_actor_ptrs().len(), expected_remaining);
-
         let drained = drain_all_for_cleanup();
         assert_eq!(drained.len(), expected_remaining);
         assert_eq!(actor_count_for_test(), 0);
         assert!(snapshot_live_actor_ids().is_empty());
+        assert_eq!(identity_counts_for_test(), (0, 0));
+        for raw in owned.iter() {
+            // SAFETY: every stub is untracked and owned by this test.
+            drop(unsafe { Box::from_raw(*raw as *mut HewActor) });
+        }
     }
 }

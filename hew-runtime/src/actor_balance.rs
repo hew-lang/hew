@@ -41,13 +41,14 @@
 //! Accounting that silently stops counting — a moved call site, a bump sunk
 //! into a branch nothing takes — passes every assertion while proving nothing.
 //! [`leak_selftest_skips_free`] is the counterfactual: with
-//! `HEW_ACTOR_LEAK_SELFTEST=skip-free` the shutdown sweep omits the free of one
-//! actor it would otherwise reclaim, and the same program must then exit
+//! `HEW_ACTOR_LEAK_SELFTEST=skip-free` the first actor free that the runtime
+//! reclaims, whether at its last reference or in the shutdown sweep, is
+//! omitted, and the same program must then exit
 //! [`HEW_EXIT_ACTOR_LEAK`]. `scripts/tests/test_actor_leak_oracle_counterfactual.sh`
 //! (reached by `make test-leak-oracle-selftest`) drives that counterfactual
 //! end to end and fails if the deliberately leaked actor still exits cleanly.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Process exit status published when the actor-box balance check finds
 /// unreclaimed actors at runtime cleanup.
@@ -117,6 +118,15 @@ pub fn leak_selftest_skips_free() -> bool {
         return true;
     }
     leak_check_armed() && std::env::var(LEAK_SELFTEST_VAR).is_ok_and(|v| v == "skip-free")
+}
+
+/// Whether this process has spent its one self-test omission.
+static SELFTEST_FREE_OMITTED: AtomicBool = AtomicBool::new(false);
+
+/// Should the free about to run be the one the counterfactual omits? True at
+/// most once per process, and only while the self-test is armed.
+pub(crate) fn take_selftest_free_omission() -> bool {
+    leak_selftest_skips_free() && !SELFTEST_FREE_OMITTED.swap(true, Ordering::AcqRel)
 }
 
 /// Arm one real shutdown-sweep free omission for the allocation-oracle

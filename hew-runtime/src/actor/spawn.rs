@@ -208,35 +208,21 @@ unsafe fn release_rejected_native_state(
     }
 }
 
-/// A freshly allocated actor identity: the packed, location-transparent `id`
-/// (masked serial) plus the full un-masked `serial` used as the aliasing-proof
-/// incarnation discriminator (see [`HewActor::spawn_serial`]).
+/// A reserved actor identity: the packed, location-transparent `id` and the
+/// serial naming its identity slot and generation (see [`HewActor::spawn_serial`]).
 #[derive(Clone, Copy)]
 struct SpawnIdentity {
     id: u64,
     serial: u64,
 }
 
-/// Allocate the next spawn identity, or `None` when the serial space is
-/// exhausted.
-///
-/// Exhaustion is a hard refusal, not a wrap: the packed `id` masks the serial to
-/// 48 bits, so the allocation after `MAX_ACTOR_SERIAL` would mint PID `0` (the
-/// invalid-actor sentinel) and every one after that would alias an id already
-/// issued. The caller turns the `None` into a failed spawn.
-///
-/// The test override is checked FIRST and is deliberately not validated: its
-/// whole purpose is to fabricate the out-of-range serial that proves the
-/// downstream identity checks refuse an aliased `id` (`supervisor.rs`
-/// `role_ask_masked_id_alias_refuses_closed_never_enqueues`).
+/// Reserve the next spawn identity, or `None` when no identity slot can issue
+/// another serial. The caller turns the `None` into a failed spawn and returns
+/// any reservation it does not publish.
 fn next_spawn_actor_identity() -> Option<SpawnIdentity> {
-    #[cfg(test)]
-    if let Some((id, serial)) = NEXT_SPAWN_ACTOR_ID_OVERRIDE.with(Cell::take) {
-        return Some(SpawnIdentity { id, serial });
-    }
-    let serial = allocate_actor_serial()?;
+    let serial = live_actors::reserve_identity()?;
     Some(SpawnIdentity {
-        id: crate::pid::next_actor_id(serial)?,
+        id: crate::pid::next_actor_id(serial).expect("identity serials fit the packed id"),
         serial,
     })
 }
@@ -287,7 +273,6 @@ fn build_spawned_actor(
         runtime: crate::platform::executor::RuntimeHandle::current(),
         send_pin_count: AtomicU32::new(0),
         local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-        spawn_serial: identity.serial,
         sys_dispatch: config.sys_dispatch,
         state_drop_consumed: AtomicBool::new(false),
         state_drop_borrowed: AtomicBool::new(false),
@@ -300,9 +285,12 @@ fn build_spawned_actor(
     })
 }
 
-unsafe fn finalize_spawned_actor(raw: *mut HewActor, actor_id: u64) -> bool {
-    // SAFETY: caller guarantees `raw` is initialized with `runtime_id` and `runtime`.
-    let (runtime_id, runtime) = unsafe { ((*raw).runtime_id, (*raw).runtime) };
+/// Publish the reserved identity and liveness of a fully built actor, or
+/// return the reservation when publication is refused.
+unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) -> bool {
+    let actors = crate::platform::executor::current_live_actors();
+    // SAFETY: caller guarantees `raw` is initialized with `runtime`.
+    let runtime = unsafe { (*raw).runtime };
     // SAFETY: `runtime` points to the live owning runtime for the duration of spawn.
     let published = unsafe {
         crate::platform::executor::with_actor_runtime_handles(runtime, |handles| {
@@ -319,38 +307,32 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, actor_id: u64) -> bool {
                     return false;
                 }
             };
-            let token = match publication.register_actor(runtime_id, actor_id) {
-                Ok(token) => token,
-                Err(error) => {
-                    crate::set_last_error(format!(
-                        "hew_actor_spawn: local handle allocation failed: {error:?}"
-                    ));
-                    return false;
-                }
-            };
+            // The lease is fresh, so this registration is its first.
+            let token = publication
+                .register_actor(
+                    actors,
+                    identity.serial,
+                    identity.id,
+                    (*raw).native_completion.clone(),
+                )
+                .expect("a fresh publication lease registers one actor");
             // Initialise the complete semantic identity before publishing liveness.
             // SAFETY: raw is owned by this unpublished spawn and fully initialised.
             (*raw).local_pid_id = token;
             #[cfg(all(test, not(target_arch = "wasm32")))]
             run_spawn_publication_hook();
+            // The reserved slot belongs to this spawn, so tracking cannot collide.
             // SAFETY: caller guarantees raw is valid and fully initialised.
-            if !live_actors::track_actor(raw) {
-                let retired = publication.retire_actor(token, actor_id);
-                debug_assert_eq!(
-                    retired,
-                    crate::lifetime::local_handles::RetireActorResult::Retired
-                );
-                crate::set_last_error(format!(
-                    "hew_actor_spawn: actor identity collision: {actor_id}"
-                ));
-                return false;
-            }
+            let tracked = live_actors::track_actor(raw);
+            debug_assert!(tracked, "a reserved identity tracks its own actor");
             true
         })
     };
     if !published {
+        actors.release_reservation(identity.serial);
         return false;
     }
+    let actor_id = identity.id;
     #[cfg(feature = "profiler")]
     // SAFETY: `raw` was just allocated by `Box::into_raw` and is valid.
     unsafe {
@@ -390,9 +372,7 @@ unsafe fn spawn_actor_internal(config: ActorSpawnConfig) -> *mut HewActor {
     }
 
     let Some(identity) = next_spawn_actor_identity() else {
-        crate::set_last_error(
-            "hew_actor_spawn: actor serial space exhausted; refusing to mint an aliased actor id",
-        );
+        crate::set_last_error("hew_actor_spawn: actor identity space exhausted");
         // SAFETY: `config` still owns the transferred state/mailbox on this failure path.
         unsafe { cleanup_failed_spawn(&config, init_state) };
         return ptr::null_mut();
@@ -407,7 +387,7 @@ unsafe fn spawn_actor_internal(config: ActorSpawnConfig) -> *mut HewActor {
     // see a leaked actor).
     crate::actor_balance::record_actor_box_alloc();
     // SAFETY: `raw` comes from `Box::into_raw` and has not yet been tracked.
-    if !unsafe { finalize_spawned_actor(raw, identity.id) } {
+    if !unsafe { finalize_spawned_actor(raw, identity) } {
         // SAFETY: registration failed after liveness was rolled back; no caller
         // or scheduler can observe `raw`.
         unsafe {
@@ -864,6 +844,10 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         // SAFETY: construction owns its context and the new actor cannot dispatch.
         unsafe {
             let actor = &*raw_actor;
+            // Compiled programs hold the actor only through handle values, so
+            // the runtime frees it after its terminal cleanup unless a
+            // supervisor adopts it first.
+            live_actors::mark_runtime_owned(actor);
             if let Some(owner) = actor
                 .native_completion
                 .as_ref()

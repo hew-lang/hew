@@ -930,6 +930,7 @@ pub(crate) fn verify_clone_action(
                 CloneAction::StringRetain
                     | CloneAction::BytesRetain
                     | CloneAction::ActorRetain
+                    | CloneAction::PoolRetain
                     | CloneAction::RcRetain
                     | CloneAction::WeakRetain
             )
@@ -946,6 +947,7 @@ pub(crate) fn verify_clone_action(
                     | CloneAction::Set(_)
             )
     );
+    let owned_builtin = |builtin| ty.is_builtin(builtin) && own == OwnKind::Owned;
     let valid = clone_kind_matches
         && own == OwnKind::of_class(facts.class)
         && match action {
@@ -961,17 +963,10 @@ pub(crate) fn verify_clone_action(
             CloneAction::Bitwise => own == OwnKind::None,
             CloneAction::StringRetain => ty == &ResolvedTy::String && own == OwnKind::Owned,
             CloneAction::BytesRetain => ty == &ResolvedTy::Bytes && own == OwnKind::Owned,
-            CloneAction::ActorRetain => {
-                matches!(
-                    ty,
-                    ResolvedTy::Named {
-                        head: hew_types::TypeHead::Actor(_),
-                        ..
-                    }
-                ) && own == OwnKind::Owned
-            }
-            CloneAction::RcRetain => ty.is_builtin(BuiltinType::Rc) && own == OwnKind::Owned,
-            CloneAction::WeakRetain => ty.is_builtin(BuiltinType::Weak) && own == OwnKind::Owned,
+            CloneAction::ActorRetain => ty.is_actor() && own == OwnKind::Owned,
+            CloneAction::PoolRetain => owned_builtin(BuiltinType::SupervisorPool),
+            CloneAction::RcRetain => owned_builtin(BuiltinType::Rc),
+            CloneAction::WeakRetain => owned_builtin(BuiltinType::Weak),
             CloneAction::Aggregate(id) => {
                 let glue = aggregate_glue(module, id)?;
                 glue.ty == *ty
@@ -1059,6 +1054,9 @@ pub(crate) fn verify_destroy_action(
                         ..
                     }
                 ) && own == OwnKind::Owned
+            }
+            DestroyAction::PoolRelease => {
+                ty.is_builtin(BuiltinType::SupervisorPool) && own == OwnKind::Owned
             }
             DestroyAction::RcRelease(id) => {
                 let glue = shared_glue(module, id)?;

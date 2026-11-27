@@ -252,11 +252,11 @@ fn trace_http_cursors_are_independent_and_report_overflow_and_reset() {
     // SAFETY: target owns a live actor until it is explicitly dropped below.
     let target_id = unsafe { (*target.as_ptr()).id };
     // SAFETY: same live-actor ownership invariant as target_id.
-    let target_spawn_serial = unsafe { (*target.as_ptr()).spawn_serial };
+    let target_spawn_serial = unsafe { (*target.as_ptr()).spawn_serial() };
     // SAFETY: source owns a live actor until it is explicitly dropped below.
     let source_id = unsafe { (*source.as_ptr()).id };
     // SAFETY: same live-actor ownership invariant as source_id.
-    let source_spawn_serial = unsafe { (*source.as_ptr()).spawn_serial };
+    let source_spawn_serial = unsafe { (*source.as_ptr()).spawn_serial() };
     LOCAL_SEND_DONE.store(false, Ordering::Release);
     LOCAL_SEND_TARGET.store(target.as_ptr(), Ordering::Release);
     source.send_empty(1);

@@ -1153,19 +1153,17 @@ const LIVE_SLOT_CHUNK_COUNT: usize = 20;
 pub(super) struct LiveChildSnapshot {
     pub(super) actor_ptr: *mut HewActor,
     pub(super) actor_id: u64,
-    pub(super) spawn_serial: u64,
     pub(super) local_pid_id: usize,
 }
 
 /// One seqlock-protected slot mirroring `roster.children[index]`.
 ///
 /// All writers hold `HewSupervisor::roster`, so writers are mutually exclusive.
-/// Readers load `seq`, copy the four atomic fields, and re-verify `seq`.
+/// Readers load `seq`, copy the three atomic fields, and re-verify `seq`.
 struct LiveChildSlot {
     seq: std::sync::atomic::AtomicU64,
     actor_ptr: std::sync::atomic::AtomicPtr<HewActor>,
     actor_id: std::sync::atomic::AtomicU64,
-    spawn_serial: std::sync::atomic::AtomicU64,
     local_pid_id: std::sync::atomic::AtomicUsize,
 }
 
@@ -1175,7 +1173,6 @@ impl LiveChildSlot {
             seq: std::sync::atomic::AtomicU64::new(0),
             actor_ptr: std::sync::atomic::AtomicPtr::new(ptr::null_mut()),
             actor_id: std::sync::atomic::AtomicU64::new(0),
-            spawn_serial: std::sync::atomic::AtomicU64::new(0),
             local_pid_id: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -1187,23 +1184,15 @@ impl LiveChildSlot {
         if actor.is_null() {
             self.actor_ptr.store(ptr::null_mut(), Ordering::Relaxed);
             self.actor_id.store(0, Ordering::Relaxed);
-            self.spawn_serial.store(0, Ordering::Relaxed);
             self.local_pid_id.store(
                 usize::from(crate::lifetime::local_handles::HewLocalPidId::INVALID),
                 Ordering::Relaxed,
             );
         } else {
             // SAFETY: caller holds `roster`, which owns this live actor.
-            let (id, serial, local_pid) = unsafe {
-                (
-                    (*actor).id,
-                    (*actor).spawn_serial,
-                    usize::from((*actor).local_pid_id),
-                )
-            };
+            let (id, local_pid) = unsafe { ((*actor).id, usize::from((*actor).local_pid_id)) };
             self.actor_ptr.store(actor, Ordering::Relaxed);
             self.actor_id.store(id, Ordering::Relaxed);
-            self.spawn_serial.store(serial, Ordering::Relaxed);
             self.local_pid_id.store(local_pid, Ordering::Relaxed);
         }
         self.seq.store(seq.wrapping_add(2), Ordering::Release);
@@ -1217,7 +1206,6 @@ impl LiveChildSlot {
         }
         let actor_ptr = self.actor_ptr.load(Ordering::Relaxed);
         let actor_id = self.actor_id.load(Ordering::Relaxed);
-        let spawn_serial = self.spawn_serial.load(Ordering::Relaxed);
         let local_pid_id = self.local_pid_id.load(Ordering::Relaxed);
         std::sync::atomic::fence(Ordering::Acquire);
         let s2 = self.seq.load(Ordering::Relaxed);
@@ -1227,7 +1215,6 @@ impl LiveChildSlot {
         Some(LiveChildSnapshot {
             actor_ptr,
             actor_id,
-            spawn_serial,
             local_pid_id,
         })
     }
@@ -2988,7 +2975,6 @@ mod live_slot_loom_proofs {
         seq: AtomicUsize,
         actor_ptr: AtomicUsize,
         actor_id: AtomicU64,
-        spawn_serial: AtomicU64,
         local_pid_id: AtomicUsize,
     }
 
@@ -2998,65 +2984,52 @@ mod live_slot_loom_proofs {
                 seq: AtomicUsize::new(0),
                 actor_ptr: AtomicUsize::new(0),
                 actor_id: AtomicU64::new(0),
-                spawn_serial: AtomicU64::new(0),
                 local_pid_id: AtomicUsize::new(0),
             }
         }
 
-        fn publish(&self, ptr: usize, id: u64, serial: u64, pid: usize) {
+        fn publish(&self, ptr: usize, id: u64, pid: usize) {
             let seq = self.seq.load(Ordering::Relaxed);
             self.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
             fence(Ordering::Release);
             self.actor_ptr.store(ptr, Ordering::Relaxed);
             self.actor_id.store(id, Ordering::Relaxed);
-            self.spawn_serial.store(serial, Ordering::Relaxed);
             self.local_pid_id.store(pid, Ordering::Relaxed);
             self.seq.store(seq.wrapping_add(2), Ordering::Release);
         }
 
-        fn try_load(&self) -> Option<(usize, u64, u64, usize)> {
+        fn try_load(&self) -> Option<(usize, u64, usize)> {
             let s1 = self.seq.load(Ordering::Acquire);
             if s1 & 1 != 0 {
                 return None;
             }
             let ptr = self.actor_ptr.load(Ordering::Relaxed);
             let id = self.actor_id.load(Ordering::Relaxed);
-            let serial = self.spawn_serial.load(Ordering::Relaxed);
             let pid = self.local_pid_id.load(Ordering::Relaxed);
             fence(Ordering::Acquire);
             let s2 = self.seq.load(Ordering::Relaxed);
             if s1 != s2 || ptr == 0 {
                 return None;
             }
-            Some((ptr, id, serial, pid))
+            Some((ptr, id, pid))
         }
     }
 
     #[test]
     fn loom_live_slot_seqlock_never_observes_torn_incarnation() {
-        const INCARNATION_A: (usize, u64, u64, usize) = (0x1000, 11, 101, 1);
-        const INCARNATION_B: (usize, u64, u64, usize) = (0x2000, 22, 202, 2);
+        const INCARNATION_A: (usize, u64, usize) = (0x1000, 11, 1);
+        const INCARNATION_B: (usize, u64, usize) = (0x2000, 22, 2);
 
         let mut builder = loom::model::Builder::new();
         builder.preemption_bound = Some(2);
         builder.check(|| {
             let slot = Arc::new(LoomLiveSlot::new());
-            slot.publish(
-                INCARNATION_A.0,
-                INCARNATION_A.1,
-                INCARNATION_A.2,
-                INCARNATION_A.3,
-            );
+            slot.publish(INCARNATION_A.0, INCARNATION_A.1, INCARNATION_A.2);
 
             let writer_slot = Arc::clone(&slot);
             let writer = loom::thread::spawn(move || {
-                writer_slot.publish(0, 0, 0, 0);
-                writer_slot.publish(
-                    INCARNATION_B.0,
-                    INCARNATION_B.1,
-                    INCARNATION_B.2,
-                    INCARNATION_B.3,
-                );
+                writer_slot.publish(0, 0, 0);
+                writer_slot.publish(INCARNATION_B.0, INCARNATION_B.1, INCARNATION_B.2);
             });
 
             if let Some(snap) = slot.try_load() {
@@ -3073,8 +3046,8 @@ mod live_slot_loom_proofs {
 
     #[test]
     fn loom_remove_child_swap_and_count_linearizes_for_concurrent_reader() {
-        const CHILD_A: (usize, u64, u64, usize) = (0x1000, 11, 101, 1);
-        const CHILD_B: (usize, u64, u64, usize) = (0x2000, 22, 202, 2);
+        const CHILD_A: (usize, u64, usize) = (0x1000, 11, 1);
+        const CHILD_B: (usize, u64, usize) = (0x2000, 22, 2);
 
         let mut builder = loom::model::Builder::new();
         builder.preemption_bound = Some(2);
@@ -3082,8 +3055,8 @@ mod live_slot_loom_proofs {
             let slot0 = Arc::new(LoomLiveSlot::new());
             let slot1 = Arc::new(LoomLiveSlot::new());
             let count = Arc::new(AtomicUsize::new(2));
-            slot0.publish(CHILD_A.0, CHILD_A.1, CHILD_A.2, CHILD_A.3);
-            slot1.publish(CHILD_B.0, CHILD_B.1, CHILD_B.2, CHILD_B.3);
+            slot0.publish(CHILD_A.0, CHILD_A.1, CHILD_A.2);
+            slot1.publish(CHILD_B.0, CHILD_B.1, CHILD_B.2);
 
             let w_slot0 = Arc::clone(&slot0);
             let w_slot1 = Arc::clone(&slot1);
@@ -3091,8 +3064,8 @@ mod live_slot_loom_proofs {
             let writer = loom::thread::spawn(move || {
                 // Exact `hew_supervisor_remove_child(0)` publication order:
                 // publish swapped slot 0, clear old last slot 1, then shrink count.
-                w_slot0.publish(CHILD_B.0, CHILD_B.1, CHILD_B.2, CHILD_B.3);
-                w_slot1.publish(0, 0, 0, 0);
+                w_slot0.publish(CHILD_B.0, CHILD_B.1, CHILD_B.2);
+                w_slot1.publish(0, 0, 0);
                 w_count.store(1, Ordering::Release);
             });
 

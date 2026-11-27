@@ -287,6 +287,9 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
             ),
             completion.close_fault_payload().as_ref(),
         );
+        // Pairs with a concurrent adoption: past the terminal state, an
+        // adopter that did not refuse this actor has its edge visible here.
+        std::sync::atomic::fence(Ordering::SeqCst);
         if !actor.supervisor.is_null() {
             if let Ok(child_index) = u32::try_from(actor.supervisor_child_index) {
                 // SAFETY: the supervisor remains the child's parent through
@@ -308,6 +311,11 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
             }
         }
     }
+    // Observers hold the completion, not the allocation: an unsupervised
+    // actor is freed once its last reference is released. Its liveness ends
+    // before `stopped` can return, so no observer then reaches it.
+    // SAFETY: terminal cleanup is complete and the caller retains the actor.
+    unsafe { crate::actor::retire_terminal_runtime_actor(actor) };
     // A crash was reported when it happened and already counts toward the
     // exit status (or its supervisor's ruling). Only a distinct fault raised
     // by terminal cleanup passes through `stopped`.
@@ -331,10 +339,10 @@ pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
         return;
     }
     {
-        if let Some((id, serial)) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_identity(id, serial, |actor| {
-                // SAFETY: the identity pin protects the selected incarnation.
-                unsafe { crate::actor::hew_actor_request_stop(actor.as_ptr()) };
+        if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
+            live_actors::with_actor_send_by_id(id, |actor| {
+                // SAFETY: the guard pins the selected incarnation.
+                unsafe { crate::actor::hew_actor_request_stop(actor) };
             });
         }
     }
@@ -351,10 +359,10 @@ pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId
         return;
     }
     {
-        if let Some((id, serial)) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_identity(id, serial, |actor| {
-                // SAFETY: the identity pin protects the selected incarnation.
-                unsafe { crate::actor::hew_actor_terminate(actor.as_ptr()) };
+        if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
+            live_actors::with_actor_send_by_id(id, |actor| {
+                // SAFETY: the guard pins the selected incarnation.
+                unsafe { crate::actor::hew_actor_terminate(actor) };
             });
         }
     }
@@ -432,20 +440,12 @@ pub unsafe extern "C" fn hew_actor_wait_new(
             )
         };
     }
-    let target = local_handles::resolve_current_actor(token).and_then(|id| {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the send guard pins this exact actor during registration.
-            unsafe { &*actor }
-                .native_completion
-                .clone()
-                .map(|completion| NativeWaitTarget {
-                    completion,
-                    // SAFETY: the send guard keeps this actor live during capture.
-                    actor: unsafe { live_actors::ActorIncarnation::of(actor) },
-                    supervisor_token: None,
-                })
-        })
-        .flatten()
+    // The identity retains its completion after the actor allocation is
+    // reclaimed, so a late wait still reads the incarnation's own result.
+    let target = live_actors::token_completion(token).map(|(completion, actor)| NativeWaitTarget {
+        completion,
+        actor,
+        supervisor_token: None,
     });
     // A supervisor completion is retained by the shared local-PID control
     // table after its actor route has closed.

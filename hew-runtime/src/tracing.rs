@@ -1083,7 +1083,7 @@ pub(crate) fn record_rc_survivors(
         Some("actor"),
         Some(actor.id),
         Some(actor.id),
-        Some(actor.spawn_serial),
+        Some(actor.spawn_serial()),
         actor.dispatch.map_or(0, |dispatch| dispatch as usize),
         None,
         None,
@@ -1143,7 +1143,7 @@ pub(crate) fn record_delivery_refused(
         Some("actor"),
         Some(context.actor_id),
         Some(context.actor_id),
-        actor.map(|actor| actor.spawn_serial),
+        actor.map(crate::actor::HewActor::spawn_serial),
         actor
             .and_then(|actor| actor.dispatch)
             .map_or(0, |dispatch| dispatch as usize),
@@ -3443,7 +3443,6 @@ mod tests {
         let owner = crate::owned_value_budget::ValueOwner::new(Some(64));
         let mut actor = crate::test_actor::stub_actor();
         actor.id = 77;
-        actor.spawn_serial = 1;
         // SAFETY: `actor` is a valid initialized `HewActor` on this stack frame.
         unsafe { owner.bind_incarnation(&raw mut actor) };
         owner.heap_exceeded();

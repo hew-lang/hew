@@ -1378,6 +1378,17 @@ pub(crate) unsafe fn sched_enqueue_omitting_queue_ref_for_test(actor: *mut HewAc
     sched_try_wake();
 }
 
+/// Release the scheduler references a thread other than a worker published
+/// after the workers joined, such as a retired actor's final hand-off.
+///
+/// Called by actor cleanup once every such thread has stopped.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn release_late_global_queue_refs() {
+    if let Some(sched) = get_scheduler() {
+        release_abandoned_global_queue_refs(sched);
+    }
+}
+
 /// Release every scheduler reference still resident in the global injector.
 ///
 /// Called only after worker joins. Batch-steal may move extra entries into the
@@ -3516,8 +3527,7 @@ mod tests {
     fn blocked_sender_wake_refuses_reused_actor_address() {
         let _guard = crate::runtime_test_guard();
         let sched = NoWorkerSchedulerForTest::install();
-        let mut sender_stub = stub_actor();
-        sender_stub.spawn_serial = 1;
+        let sender_stub = stub_actor();
         let sender = TrackedTestActor::install(sender_stub);
         let sender_ptr = sender.ptr();
         let sender_id = sender.id;
@@ -4444,7 +4454,6 @@ mod tests {
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: std::sync::atomic::AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: 0,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),
@@ -4684,7 +4693,7 @@ mod tests {
         actor.id = GAP_ID.fetch_add(1, Ordering::Relaxed);
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(actor));
         // SAFETY: freshly-boxed, fully-initialised actor.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(actor_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // Freer thread: wait for the gap trap, then race `hew_actor_free` against
         // the worker's settle. `hew_actor_free` must block on `dispatch_active`.
@@ -5454,7 +5463,7 @@ mod tests {
         // the guard would free the box a second time.
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(stub));
         // SAFETY: `actor_ptr` is a freshly-boxed, fully-initialised actor.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(actor_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // A REAL blocking ask from another thread, split at the public
         // with-channel API so submission completion is an exact rendezvous.
@@ -6450,7 +6459,7 @@ mod tests {
             .store(HewActorState::Suspended as i32, Ordering::Release);
         let suspended_ptr = &raw mut suspended;
         // SAFETY: the stack actor remains live until it is untracked below.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(suspended_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(suspended_ptr) });
         assert!(
             !drain_is_idle(),
             "a parked handler must keep shutdown draining independently of wake source"
@@ -6486,7 +6495,7 @@ mod tests {
             .store(HewActorState::Suspended as i32, Ordering::Release);
         let suspended_ptr = &raw mut suspended;
         // SAFETY: the stack actor remains live until it is untracked below.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(suspended_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(suspended_ptr) });
         assert!(
             !drain_is_idle(),
             "a parked handler with no ask must keep shutdown draining"
@@ -6979,7 +6988,6 @@ mod tests {
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: std::sync::atomic::AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: 0,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),

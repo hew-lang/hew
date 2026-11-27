@@ -39,7 +39,6 @@ pub(crate) struct ActorWaitSlot {
     state: AtomicU8,
     flags: AtomicU8,
     primary_actor_id: AtomicU64,
-    primary_spawn_serial: AtomicU64,
     /// Cold overflow list populated only when a multi-arm `select` registers
     /// two or more actor targets. Single-target asks and waits never lock or
     /// allocate this field.
@@ -69,7 +68,6 @@ impl ActorWaitSlot {
             state: AtomicU8::new(STATE_DISARMED),
             flags: AtomicU8::new(0),
             primary_actor_id: AtomicU64::new(0),
-            primary_spawn_serial: AtomicU64::new(0),
             extra_targets: Mutex::new(None),
         }
     }
@@ -110,9 +108,8 @@ impl ActorWaitSlot {
             flags |= FLAG_HAS_EXTRA;
         }
 
-        let (pid, serial) = primary_target.map_or((0, 0), |t| (t.actor_id(), t.spawn_serial()));
+        let pid = primary_target.map_or(0, ActorIncarnation::actor_id);
         self.primary_actor_id.store(pid, Ordering::Relaxed);
-        self.primary_spawn_serial.store(serial, Ordering::Relaxed);
         self.flags.store(flags, Ordering::Relaxed);
 
         if (flags & FLAG_HAS_EXTRA) != 0 {
@@ -205,7 +202,6 @@ impl ActorWaitSlot {
             }
             let flags = self.flags.load(Ordering::Relaxed);
             let pid = self.primary_actor_id.load(Ordering::Relaxed);
-            let serial = self.primary_spawn_serial.load(Ordering::Relaxed);
             let extra_targets = if (flags & FLAG_HAS_EXTRA) != 0 {
                 self.extra_targets
                     .lock_or_recover()
@@ -222,7 +218,7 @@ impl ActorWaitSlot {
                 if self.state.load(Ordering::SeqCst) != STATE_PENDING {
                     return None;
                 }
-                let primary_target = (pid != 0).then(|| ActorIncarnation::from_parts(pid, serial));
+                let primary_target = (pid != 0).then(|| ActorIncarnation::from_id(pid));
                 let can_block = (flags & FLAG_CAN_BLOCK) != 0;
                 return Some(PendingNode {
                     primary_target,
@@ -237,7 +233,7 @@ impl ActorWaitSlot {
 
 /// Cold fallback registry used ONLY when an `ActorIncarnation` is not backed by
 /// a tracked `HewActor` in `live_actors` (for example, standalone unit tests
-/// constructing synthetic `ActorIncarnation::from_parts(900_001_001, 1)`).
+/// constructing synthetic `ActorIncarnation::from_id(900_001_001)`).
 /// `FALLBACK_COUNT` remains `0` across normal runtime execution so production
 /// hot paths never lock `FALLBACK_WAITS`.
 static FALLBACK_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -795,10 +791,10 @@ mod tests {
     #[test]
     fn select_requires_every_alternative_to_close_the_actor_knot() {
         for (external_progress, escaping_actor) in [(false, false), (true, false), (false, true)] {
-            let a = ActorIncarnation::from_parts(900_001_001, 1);
-            let b = ActorIncarnation::from_parts(900_001_002, 2);
-            let c = ActorIncarnation::from_parts(900_001_003, 3);
-            let outside = ActorIncarnation::from_parts(900_001_004, 4);
+            let a = ActorIncarnation::from_id(900_001_001);
+            let b = ActorIncarnation::from_id(900_001_002);
+            let c = ActorIncarnation::from_id(900_001_003);
+            let outside = ActorIncarnation::from_id(900_001_004);
             let select = select_alternatives(a, vec![b, c], external_progress);
             let first = HewActorWaitEdge::register(b, a, 0);
             let second = HewActorWaitEdge::register(c, if escaping_actor { outside } else { a }, 0);
@@ -824,8 +820,8 @@ mod tests {
 
     #[test]
     fn readiness_breaks_old_dependencies_before_actor_resumption() {
-        let a = ActorIncarnation::from_parts(900_000_001, 1);
-        let b = ActorIncarnation::from_parts(900_000_002, 2);
+        let a = ActorIncarnation::from_id(900_000_001);
+        let b = ActorIncarnation::from_id(900_000_002);
         let first = HewActorWaitEdge::register(a, b, 0);
         let second = HewActorWaitEdge::register(b, a, 2);
         // SAFETY: each pointer is an exclusively driven, live registration.
@@ -841,7 +837,8 @@ mod tests {
             crate::fault::hew_fault_drop(fault);
             hew_actor_wait_edge_free(first);
             hew_actor_wait_edge_free(second);
-            let replacement = ActorIncarnation::from_parts(a.actor_id(), 3);
+            // A later incarnation in `a`'s slot carries its own id.
+            let replacement = ActorIncarnation::from_id(900_000_003);
             let first = HewActorWaitEdge::register(a, b, 1);
             let second = HewActorWaitEdge::register(b, replacement, 1);
             hew_actor_wait_edge_prepare(first);

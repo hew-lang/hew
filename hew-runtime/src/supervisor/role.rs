@@ -239,21 +239,15 @@ pub(crate) fn actor_role_is_restarting(
 /// allocation outlives the submission, and a retirement that lands between
 /// the phases fails CLOSED instead of touching reclaimed storage.
 ///
-/// The returned pair is `(packed id, full spawn serial)`. The packed `id`
-/// masks the serial to 48 bits (`pid::hew_pid_make`), so two incarnations can in
-/// principle collide on `id`; phase two therefore matches the pinned actor's
-/// full serial against the resolved one
-/// (`live_actors::with_actor_send_by_identity`) so an aliased `id` refuses
-/// closed rather than delivering to the wrong actor. The spawn allocator refuses
-/// past `pid::MAX_ACTOR_SERIAL` rather than wrapping, so the collision is not
-/// reachable in production; the serial match is what keeps wrong-actor delivery
-/// unrepresentable at this seam regardless. Both scalars are copied out under
+/// The returned id names the exact incarnation the roster held; a restart
+/// between the phases gives the replacement a different id, so phase two
+/// refuses closed rather than delivering to it. The id is copied out under
 /// `roster`; no pointer crosses the lock boundary.
 pub(super) fn role_resolve_current_child_id(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
     record_ask_error: bool,
-) -> Result<(u64, u64), i32> {
+) -> Result<u64, i32> {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
         return Err(role_refuse(
             ChildSlotReason::SupervisorShutdown as u8,
@@ -301,7 +295,7 @@ pub(super) fn role_resolve_current_child_id(
                         record_ask_error,
                     ));
                 }
-                return Ok((snapshot.actor_id, snapshot.spawn_serial));
+                return Ok(snapshot.actor_id);
             }
         }
     }
@@ -354,18 +348,16 @@ pub(super) fn role_resolve_current_child_id(
     fire_role_ask_submit_gap_hook();
 
     // SAFETY: `child` is the slot's live incarnation and cannot be replaced or
-    // reclaimed while `roster` is held; only the scalar id + full serial
-    // are copied out — no pointer crosses the lock boundary. The full serial is
-    // the aliasing-proof discriminator phase two re-checks against the pinned
-    // actor (the packed id alone can alias after 2^48 allocations).
-    Ok(unsafe { ((*child).id, (*child).spawn_serial) })
+    // reclaimed while `roster` is held; only its id is copied out — no pointer
+    // crosses the lock boundary.
+    Ok(unsafe { (*child).id })
 }
 
-/// Resolve a stable actor role to its current exact incarnation. The caller
-/// must still pin and compare the full spawn serial before acting on it.
+/// Resolve a stable actor role to its current exact incarnation's id. The
+/// caller must still pin that id before acting on it.
 pub(crate) fn current_actor_role_identity(
     token: crate::lifetime::local_handles::HewLocalPidId,
-) -> Option<(u64, u64)> {
+) -> Option<u64> {
     let (owner, slot, kind) = crate::lifetime::local_handles::current_actor_role_owner_slot(token)?;
     if kind != crate::lifetime::local_handles::SupervisorRoleKind::Actor {
         return None;
@@ -427,7 +419,7 @@ fn role_ask_refuse_retired(token: crate::lifetime::local_handles::HewLocalPidId,
     set_last_error(format!(
         "stable-role ask refused: child slot {key} incarnation retired during submission"
     ));
-    // Nothing was admitted because `with_actor_send_by_identity` refused
+    // Nothing was admitted because `with_actor_pin` refused
     // before enqueueing, so classify restarting vs dead from the live slot.
     let restarting =
         crate::lifetime::local_handles::pin_current_supervisor(token).is_some_and(|pin| {
@@ -460,11 +452,11 @@ pub unsafe extern "C" fn hew_supervisor_role_send(
     data: *mut c_void,
     size: usize,
 ) -> i32 {
-    let (child_id, child_serial) = match role_resolve_current_child_id(token, key, false) {
-        Ok(ids) => ids,
+    let child_id = match role_resolve_current_child_id(token, key, false) {
+        Ok(id) => id,
         Err(code) => return code,
     };
-    crate::lifetime::live_actors::with_actor_send_by_identity(child_id, child_serial, |pin| {
+    crate::lifetime::live_actors::with_actor_pin(child_id, |pin| {
         // SAFETY: the identity pin keeps the resolved incarnation live and
         // the caller supplies the readable payload range.
         unsafe { crate::actor::actor_send_pinned(pin, msg_type, data, size) }
@@ -517,17 +509,17 @@ pub unsafe extern "C" fn hew_supervisor_role_ask_with_channel(
     size: usize,
     ch: *mut c_void,
 ) -> i32 {
-    let (child_id, child_serial) = match role_resolve_current_child_id(token, key, true) {
-        Ok(ids) => ids,
+    let child_id = match role_resolve_current_child_id(token, key, true) {
+        Ok(id) => id,
         Err(code) => return code,
     };
     #[cfg(test)]
     fire_role_ask_pinned_submit_hook();
-    crate::lifetime::live_actors::with_actor_send_by_identity(child_id, child_serial, |pin| {
+    crate::lifetime::live_actors::with_actor_pin(child_id, |pin| {
         // SAFETY: the send pin keeps `actor` live for the submission;
-        // `data`/`ch` follow this fn's contract. The identity-verified pin
-        // refuses closed (returns None) if the id aliased a different
-        // incarnation, so no wrong-actor enqueue can occur here.
+        // `data`/`ch` follow this fn's contract. The pin refuses closed
+        // (returns None) once the resolved incarnation retired, so no
+        // wrong-actor enqueue can occur here.
         unsafe { crate::actor::ask_with_channel_pinned(pin.as_ptr(), msg_type, data, size, ch) }
     })
     .unwrap_or_else(|| role_ask_refuse_retired(token, key))
@@ -564,18 +556,18 @@ pub unsafe extern "C" fn hew_supervisor_role_ask(
     data: *mut c_void,
     size: usize,
 ) -> *mut c_void {
-    let Ok((child_id, child_serial)) = role_resolve_current_child_id(token, key, true) else {
+    let Ok(child_id) = role_resolve_current_child_id(token, key, true) else {
         // `role_resolve_current_child_id` already classified the refusal in TLS
         // (`AskError::ActorRestarting` vs `AskError::ActorStopped`).
         return ptr::null_mut();
     };
     #[cfg(test)]
     fire_role_ask_pinned_submit_hook();
-    // SAFETY: the identity-verified by-ID ask pins the resolved actor for the
-    // submission and blocks on the reply channel; `data`/`size` follow this
-    // fn's contract. A serial mismatch (aliased id) fails closed to a null
-    // reply with `AskError::ActorStopped`, never a wrong-actor delivery.
-    unsafe { crate::actor::hew_actor_ask_by_identity(child_id, child_serial, msg_type, data, size) }
+    // SAFETY: the by-ID ask pins the resolved actor for the submission and
+    // blocks on the reply channel; `data`/`size` follow this fn's contract. A
+    // retired incarnation fails closed to a null reply with
+    // `AskError::ActorStopped`, never a wrong-actor delivery.
+    unsafe { crate::actor::hew_actor_ask_by_id(child_id, msg_type, data, size) }
 }
 
 /// Look up a nested child supervisor by its compile-time-assigned slot index.

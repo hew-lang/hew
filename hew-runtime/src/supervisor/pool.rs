@@ -606,24 +606,20 @@ pub(super) unsafe fn adopt_native_child(
     if role_kind != ROLE_KIND_ACTOR {
         return false;
     }
-    let actor = if token == crate::lifetime::local_handles::HewLocalPidId::INVALID {
-        ptr::null_mut()
-    } else {
-        crate::lifetime::local_handles::resolve_current_actor(token)
-            .and_then(crate::lifetime::live_actors::get_actor_ptr_by_id)
-            .unwrap_or(ptr::null_mut())
-    };
-    if actor.is_null() {
+    let Some(pin) = crate::lifetime::local_handles::resolve_current_actor(token)
+        .and_then(crate::lifetime::live_actors::pin_actor_by_id)
+    else {
         return false;
-    }
+    };
+    let actor = pin.as_ptr();
     // SAFETY: construction retains the parent throughout this publication.
     let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
     // SAFETY: Construction retains the parent; its roster lock serializes this child publication with cancellation.
     if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
         return false;
     }
-    // SAFETY: the adapter returned a live, published actor and this thread
-    // is the only writer of its supervision edge.
+    // SAFETY: the pinned actor is live and this thread is the only writer of
+    // its supervision edge.
     unsafe {
         (*actor).supervisor = sup.cast::<c_void>();
         #[expect(
@@ -635,6 +631,12 @@ pub(super) unsafe fn adopt_native_child(
             (*actor).supervisor_child_index = index as i32;
         }
     }
+    // Adoption is the commit point: the roster takes the allocation from the
+    // runtime, which would otherwise free it after its terminal cleanup. A
+    // child that already ended or began retiring is not published.
+    if !crate::lifetime::live_actors::adopt_supervised_child(pin.actor()) {
+        return false;
+    }
     roster.children[index] = actor;
     // SAFETY: `roster` is held and `sup` is live.
     unsafe { &(*sup).live_slots }.publish(index, actor);
@@ -642,6 +644,9 @@ pub(super) unsafe fn adopt_native_child(
 }
 
 /// Read the immutable extent of a native pool from its owning roster.
+///
+/// The view under construction holds `token`, the supervisor value its
+/// projection consumed. A refusal produces no view, so it releases that value.
 ///
 /// # Safety
 /// `fault` is writable and initially null.
@@ -661,6 +666,7 @@ pub unsafe extern "C" fn hew_supervisor_native_pool_count(
             return supervisor.child_count_atomic.load(Ordering::Acquire) as i64;
         }
     }
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
     if !fault.is_null() {
         // SAFETY: the caller provides a writable, empty fault slot.
         unsafe {
@@ -698,7 +704,8 @@ pub unsafe extern "C" fn hew_supervisor_native_child(
     }
 }
 
-/// Retain a stable nested owner path for another declared child projection.
+/// Project a declared child's stable role from a supervisor or nested role.
+/// Consumes the caller's `owner` value and returns an owned role value.
 #[no_mangle]
 pub extern "C" fn hew_supervisor_native_role_owner(
     owner: crate::lifetime::local_handles::HewLocalPidId,

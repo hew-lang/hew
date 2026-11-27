@@ -900,25 +900,6 @@ mod native_dispatch_test_hooks {
         })
     }
 
-    thread_local! {
-        pub(super) static NEXT_SPAWN_ACTOR_ID_OVERRIDE: Cell<Option<(u64, u64)>> =
-            const { Cell::new(None) };
-    }
-
-    /// Force the next spawn to adopt `actor_id` as its packed `id` while keeping the
-    /// full serial equal to it — the common case where aliasing is not under test.
-    pub(super) fn override_next_spawn_actor_id(actor_id: u64) {
-        NEXT_SPAWN_ACTOR_ID_OVERRIDE.with(|slot| slot.set(Some((actor_id, actor_id))));
-    }
-
-    /// Force the next spawn to adopt `actor_id` as its packed `id` but a DISTINCT
-    /// full `serial`. Fabricates the masked-`id` alias shape: two incarnations that
-    /// collide on `id` yet differ on the aliasing-proof discriminator. Used by the
-    /// supervisor role-ask alias tooth (`supervisor.rs`).
-    pub(crate) fn override_next_spawn_actor_identity(actor_id: u64, serial: u64) {
-        NEXT_SPAWN_ACTOR_ID_OVERRIDE.with(|slot| slot.set(Some((actor_id, serial))));
-    }
-
     type SpawnPublicationHook = Option<(
         std::sync::Arc<std::sync::Barrier>,
         std::sync::Arc<std::sync::Barrier>,
@@ -939,11 +920,9 @@ mod native_dispatch_test_hooks {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) use native_dispatch_test_hooks::override_next_spawn_actor_identity;
-#[cfg(all(test, not(target_arch = "wasm32")))]
 use native_dispatch_test_hooks::{
-    fail_actor_state_alloc_on_nth, override_next_spawn_actor_id, run_spawn_publication_hook,
-    should_fail_actor_state_alloc, NEXT_SPAWN_ACTOR_ID_OVERRIDE, SPAWN_PUBLICATION_HOOK,
+    fail_actor_state_alloc_on_nth, run_spawn_publication_hook, should_fail_actor_state_alloc,
+    SPAWN_PUBLICATION_HOOK,
 };
 
 /// Derive the current actor's ID from an execution context pointer.
@@ -1291,22 +1270,12 @@ pub struct HewActor {
     /// zero-sized.
     pub(crate) runtime: crate::platform::executor::RuntimeHandle,
 
-    /// Count of in-flight by-ID operations and scheduler queue entries
-    /// currently pinning this actor allocation.
-    ///
-    /// `with_actor_send_by_id` increments this field (atomically, under
-    /// `LIVE_ACTORS`) before releasing the registry lock, then decrements it
-    /// via a RAII guard when the operation completes. Scheduler producers take
-    /// another reference before making an actor Runnable, and the queue
-    /// consumer transfers that ownership to `dispatch_active` before releasing
-    /// it. The free path in `hew_actor_free_inner` calls `untrack_actor` first
-    /// (removing the actor from `LIVE_ACTORS` so no new registry pins can be
-    /// taken), then waits for both this count and `dispatch_active` before
-    /// finalizing.
-    ///
-    /// **Why not `dispatch_active`**: `dispatch_active` serialises the
-    /// scheduler worker's activation ownership; reusing it for external sends
-    /// would conflate two orthogonal notions of "in use".
+    /// The allocation's lifetime word (`live_actors`): a count of the by-id
+    /// pins, scheduler queue entries and running activation that may still
+    /// dereference this box, under two bits recording who frees it — its
+    /// holder, or the runtime once its terminal cleanup ends. A free waits for
+    /// the count to drain; for a runtime-owned actor the release that drops the
+    /// last reference is the free point.
     ///
     /// **ABI note**: appended at the end of `HewActor` after all previously
     /// appended fields (`prof_*`, `arena`, suspend/resume, `runtime_id`,
@@ -1318,27 +1287,6 @@ pub struct HewActor {
     /// codegen mirrors only the earlier `id` and `state` fields.
     pub local_pid_id: crate::lifetime::local_handles::HewLocalPidId,
 
-    /// Full, un-masked spawn serial — the aliasing-proof incarnation
-    /// discriminator.
-    ///
-    /// `id` packs only the low 48 bits of the serial (`pid::hew_pid_make`
-    /// masks with `SERIAL_MASK`), so two incarnations can in principle collide
-    /// on the masked `id`. The two-phase owner-scoped role ask copies this full
-    /// serial out under `children_lock`
-    /// (`supervisor::role_resolve_current_child_id`) and re-checks it against
-    /// the pinned actor before enqueue
-    /// (`live_actors::with_actor_send_by_identity`): an aliased `id` pins a
-    /// DIFFERENT incarnation whose serial differs, so the submission refuses
-    /// closed instead of delivering to the wrong actor.
-    ///
-    /// [`take_actor_serial`] refuses past `MAX_SPAWN_SERIAL` rather than
-    /// wrapping, so the collision is not reachable in production; this field is
-    /// what makes wrong-actor delivery unrepresentable at the seam regardless,
-    /// and the supervisor alias tooth fabricates the collision to prove it.
-    /// Runtime-internal; not mirrored by codegen. Appended at the struct tail so
-    /// no codegen-mirrored offset (`id` at 8, `state` at 16) moves.
-    pub spawn_serial: u64,
-
     /// Dispatch entry point for runtime lifecycle signals — the second,
     /// disjoint channel. Reached only by nodes dequeued with
     /// [`crate::mailbox_header::Origin::Sys`], so no application `msg_type`
@@ -1349,8 +1297,8 @@ pub struct HewActor {
     /// and are not supervisors: an arriving system signal is then freed with
     /// a diagnostic instead of being routed anywhere (fail-closed).
     ///
-    /// **ABI note**: appended at the struct tail, after `spawn_serial`, so no
-    /// previously-mirrored offset moves. Registered post-spawn via
+    /// **ABI note**: appended at the struct tail, so no previously-mirrored
+    /// offset moves. Registered post-spawn via
     /// [`hew_actor_set_sys_dispatch`], never through the spawn arg list.
     pub sys_dispatch: Option<HewSysDispatchFn>,
 
@@ -1540,6 +1488,15 @@ pub const HEW_ACTOR_OFFSET_ID: usize = std::mem::offset_of!(HewActor, id);
 pub const HEW_ACTOR_OFFSET_STATE: usize = std::mem::offset_of!(HewActor, state);
 
 impl HewActor {
+    /// The serial naming this incarnation's identity slot and generation
+    /// (`live_actors`): the serial half of `id`, never issued twice in a
+    /// process.
+    #[inline]
+    #[must_use]
+    pub fn spawn_serial(&self) -> u64 {
+        crate::pid::hew_pid_serial(self.id)
+    }
+
     /// Inline lock-free outgoing wait-graph slot for this actor incarnation.
     #[inline]
     pub(crate) fn active_wait_edge(&self) -> &crate::actor_native::wait_graph::ActorWaitSlot {
@@ -1559,72 +1516,12 @@ impl std::fmt::Debug for HewActor {
 
 // ── Spawn options ───────────────────────────────────────────────────────
 
-/// Monotonically increasing actor serial counter.
-static NEXT_ACTOR_SERIAL: AtomicU64 = AtomicU64::new(1);
-
-/// The largest serial the spawn allocator will issue.
-///
-/// Native packs the serial into the low 48 bits of the actor id
-/// (`pid::hew_pid_make`), so `pid::MAX_ACTOR_SERIAL` is the last value that
-/// survives the pack. WASM stores the raw serial as the id — nothing is packed,
-/// so the only unrepresentable value is `0` (the invalid-actor sentinel) and the
-/// bound is the last serial short of the `u64` wrap that would reach it.
-const MAX_SPAWN_SERIAL: u64 = crate::pid::MAX_ACTOR_SERIAL;
-
-/// Take the next representable actor serial from `counter`, or `None` once the
-/// serial space is exhausted.
-///
-/// The counter STOPS at `MAX_SPAWN_SERIAL + 1` instead of running on: past that
-/// point every value it could hand out is unrepresentable, so continuing to
-/// increment would only walk toward a `u64` wrap that re-enters the valid range
-/// and re-issues ids already live. Refusing is the only outcome that cannot
-/// alias.
-fn take_actor_serial(counter: &AtomicU64) -> Option<u64> {
-    counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |serial| {
-            (serial <= MAX_SPAWN_SERIAL).then_some(serial + 1)
-        })
-        .ok()
-}
-
-// Thread-local one-shot seed for the allocator's counter, mirroring
-// `FAIL_ARENA_ALLOC_NEXT`.
-//
-// WHY: the exhaustion boundary is 2^48 allocations away; a test cannot reach it
-// by spawning. Seeding a private counter drives the real `take_actor_serial` at
-// the real boundary without mutating the process-global one (which would race
-// sibling tests under threaded execution).
-// WHEN OBSOLETE: when actor identity stops being a packed 48-bit alias (the
-// Stage 3b compiler aggregate migration named in `pid.rs`), the boundary and
-// this seam both disappear.
-// WHAT THE REAL SOLUTION LOOKS LIKE: a per-runtime serial counter a test can
-// construct directly, instead of one process-global static.
-#[cfg(test)]
-thread_local! {
-    static NEXT_ACTOR_SERIAL_SEED: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-/// Seed the next actor-serial allocation on this thread. One-shot.
-#[cfg(test)]
-fn seed_next_actor_serial(serial: u64) {
-    NEXT_ACTOR_SERIAL_SEED.with(|slot| slot.set(Some(serial)));
-}
-
 /// The runtime this process spawns into.
 ///
 /// wasm32 has exactly one, so every actor carries the default id; natively the
 /// installed runtime names itself.
 fn owning_runtime_id() -> crate::runtime_id::RuntimeId {
     crate::platform::executor::current_runtime_id_or_default()
-}
-
-/// Allocate the next actor serial, or `None` when the serial space is exhausted.
-fn allocate_actor_serial() -> Option<u64> {
-    #[cfg(test)]
-    if let Some(seed) = NEXT_ACTOR_SERIAL_SEED.with(Cell::take) {
-        return take_actor_serial(&AtomicU64::new(seed));
-    }
-    take_actor_serial(&NEXT_ACTOR_SERIAL)
 }
 
 // PID is now unified with id — actors use location-transparent IDs everywhere.
@@ -1658,18 +1555,6 @@ pub(crate) fn with_live_actor_by_id<R>(
     f: impl FnOnce(&HewActor) -> R,
 ) -> Option<R> {
     live_actors::with_live_actor_by_id(actor_id, expected, f)
-}
-
-/// Check whether an actor pointer is still live (tracked and not yet freed).
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "supervisor and actor tests rely on the liveness probe"
-    )
-)]
-pub(crate) fn is_actor_live(actor: *mut HewActor) -> bool {
-    live_actors::is_actor_live(actor)
 }
 
 /// ABA-proof liveness probe: matches both the actor id and the pointer.

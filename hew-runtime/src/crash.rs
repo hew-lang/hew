@@ -179,7 +179,7 @@ pub(crate) fn describe_current_actor(record: &mut FailureRecord) {
     let (id, serial, dispatch) = unsafe {
         (
             (*actor).id,
-            (*actor).spawn_serial,
+            (*actor).spawn_serial(),
             (*actor).dispatch.map_or(0, |dispatch| dispatch as usize),
         )
     };

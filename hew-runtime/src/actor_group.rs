@@ -439,7 +439,6 @@ mod tests {
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: std::sync::atomic::AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: id,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),
@@ -463,7 +462,7 @@ mod tests {
         fn install(actor: HewActor) -> Self {
             let ptr = Box::into_raw(Box::new(actor));
             // SAFETY: `ptr` is a freshly-boxed, fully-initialised actor.
-            assert!(unsafe { crate::lifetime::live_actors::track_actor(ptr) });
+            assert!(unsafe { crate::lifetime::live_actors::track_test_actor(ptr) });
             Self { ptr }
         }
 
@@ -672,7 +671,9 @@ mod tests {
         // Verify LIVE_ACTORS is NOT held by the background thread: call
         // is_actor_live from the main thread — this must return immediately,
         // not deadlock.
-        let live = crate::lifetime::live_actors::is_actor_live(actor.ptr());
+        // SAFETY: the actor stays tracked until the mailbox closes below.
+        let actor_id = unsafe { (*actor.ptr()).id };
+        let live = crate::lifetime::live_actors::is_actor_live_with_id(actor_id, actor.ptr());
         assert!(live, "actor must still be live while bg thread is sending");
 
         // Close the mailbox → Block condvar wakes with Closed.

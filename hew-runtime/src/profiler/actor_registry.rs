@@ -198,7 +198,7 @@ pub fn lookup_dispatch_for_actor_id(actor_id: u64) -> Option<usize> {
 pub(crate) fn actor_identity(actor: &HewActor) -> hew_observe_protocol::ActorIdentity {
     hew_observe_protocol::ActorIdentity {
         actor_id: actor.id,
-        spawn_serial: Some(actor.spawn_serial),
+        spawn_serial: Some(actor.spawn_serial()),
         actor_type: lookup_registered_dispatch_type_by_ptr_owned(
             actor.dispatch.map_or(0, |dispatch| dispatch as usize),
         ),

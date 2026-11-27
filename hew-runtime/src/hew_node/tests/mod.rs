@@ -231,6 +231,28 @@ fn spawn_bounded_test_actor(
     dispatch: crate::internal::types::HewDispatchFn,
     capacity: i32,
 ) -> *mut crate::actor::HewActor {
+    let token = spawn_native_test_actor(dispatch, capacity);
+    let actor = crate::lifetime::local_handles::resolve_current_actor(token)
+        .and_then(crate::lifetime::live_actors::get_actor_ptr_by_id)
+        .unwrap_or(ptr::null_mut());
+    if !actor.is_null() {
+        // The caller drives and frees the actor through its raw pointer, so it
+        // takes the allocation from the runtime's terminal reclamation.
+        // SAFETY: the actor was just published and nothing has stopped it.
+        assert!(crate::lifetime::live_actors::claim_allocation(unsafe {
+            &*actor
+        }));
+    }
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    actor
+}
+
+/// Construct and publish a native test actor as compiled code does, returning
+/// the caller's owned handle value. The runtime frees it once it stops.
+fn spawn_native_test_actor(
+    dispatch: crate::internal::types::HewDispatchFn,
+    capacity: i32,
+) -> crate::lifetime::local_handles::HewLocalPidId {
     unsafe extern "C" fn release_state(_state: *mut c_void) {}
     unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
         crate::mem::buf_alloc(1)
@@ -282,11 +304,7 @@ fn spawn_bounded_test_actor(
         crate::coro_state::hew_coro_state_free(construction);
     }
     assert!(fault.is_null(), "test actor spawn faulted");
-    let actor = crate::lifetime::local_handles::resolve_current_actor(token)
-        .and_then(crate::lifetime::live_actors::get_actor_ptr_by_id)
-        .unwrap_or(ptr::null_mut());
-    crate::lifetime::local_handles::hew_actor_handle_release(token);
-    actor
+    token
 }
 
 /// One `u32` request the test codec encodes.

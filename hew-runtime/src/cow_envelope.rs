@@ -53,7 +53,6 @@ pub struct HewMsgEnvelope {
     pub release_start: Option<hew_cabi::value::HewValueReleaseStart>,
     /// Exact receiver owning an admitted native payload, zero before admission.
     pub release_actor: u64,
-    pub release_serial: u64,
     /// Queued ask sender reference retired after its payload finishes cleanup.
     pub release_reply: *mut c_void,
     /// One-shot start/loss claim, attached only after the timer releases its payload.
@@ -189,7 +188,6 @@ pub unsafe fn new(
         (*env).drop_glue = drop_glue;
         (*env).release_start = None;
         (*env).release_actor = 0;
-        (*env).release_serial = 0;
         (*env).release_reply = ptr::null_mut();
         ptr::write(&raw mut (*env).timer, None);
         (*env).ingress_drop = None;
@@ -603,10 +601,8 @@ pub unsafe fn release(env: *mut HewMsgEnvelope) {
                         },
                     );
                 }
-                let target = crate::lifetime::live_actors::ActorIncarnation::from_parts(
-                    (*env).release_actor,
-                    (*env).release_serial,
-                );
+                let target =
+                    crate::lifetime::live_actors::ActorIncarnation::from_id((*env).release_actor);
                 if target.is_none() {
                     std::process::abort();
                 }
@@ -720,7 +716,6 @@ pub(crate) unsafe fn bind_receiver(
             return false;
         }
         (*env).release_actor = actor.id;
-        (*env).release_serial = actor.spawn_serial;
         true
     }
 }
@@ -736,7 +731,6 @@ pub(crate) unsafe fn unbind_receiver(env: *mut HewMsgEnvelope, actor: &crate::ac
         }
         assert_eq!((*env).release_actor, actor.id);
         (*env).release_actor = 0;
-        (*env).release_serial = 0;
         actor
             .native_completion
             .as_ref()

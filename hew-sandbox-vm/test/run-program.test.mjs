@@ -651,7 +651,7 @@ test("actor-owned supervised restart releases the old incarnation before fresh c
   const result = await runProgram(source, "");
   assert.equal(
     result.stdout,
-    "fresh account after cleanup\n",
+    "incarnation 0 kept its limit\nincarnation 1 kept its limit\nfresh account under the same limit after each restart\n",
     JSON.stringify(result),
   );
   assert.equal(result.exit_code, 0, JSON.stringify(result));

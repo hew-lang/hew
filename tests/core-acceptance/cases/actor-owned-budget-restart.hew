@@ -1,5 +1,6 @@
-// Each incarnation starts with a fresh account after terminal cleanup. The
-// stable supervisor role must not retain the failed incarnation's Vec charge.
+// Each incarnation starts with a fresh account after terminal cleanup, under
+// the same `#[max_heap]` limit. The stable supervisor role must not retain the
+// failed incarnation's Vec charge, and a restart must not drop the limit.
 #[max_heap(48)]
 actor Buffer {
     var values: Vec<i64> = Vec.new();
@@ -14,27 +15,38 @@ actor Buffer {
     receive fn exceed() {
         values.push(4);
     }
+
     receive fn retained() -> i64 {
         values.len()
     }
 }
 
 supervisor Group {
-    intensity: 1 within 60s;
+    intensity: 2 within 60s;
     child buffer: Buffer;
+}
+
+fn heap_exceeded(result: Result<(), ActorError>) -> bool {
+    match result {
+        .Err(.Trapped(info)) => match info.kind {
+            .HeapExceeded => true,
+            _ => false,
+        }
+        _ => false,
+    }
 }
 
 fn main() {
     let group = spawn Group;
-    assert(group.buffer.fill().expect("first incarnation") == 4);
-    match group.buffer.exceed() {
-        .Err(.Trapped(_)) => {}
-        _ => panic("expected heap limit"),
+    for incarnation in 0..2 {
+        assert(group.buffer.retained().expect("fresh state") == 0);
+        assert(group.buffer.fill().expect("fresh account") == 4);
+        assert(heap_exceeded(group.buffer.exceed()));
+        restarted(group.buffer);
+        println(f"incarnation {incarnation} kept its limit");
     }
-    restarted(group.buffer);
-    assert(group.buffer.retained().expect("fresh state") == 0);
-    assert(group.buffer.fill().expect("fresh account") == 4);
+    assert(group.buffer.fill().expect("third account") == 4);
     stop(group);
     stopped(group);
-    println("fresh account after cleanup");
+    println("fresh account under the same limit after each restart");
 }

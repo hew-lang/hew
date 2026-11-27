@@ -60,6 +60,7 @@ fn main() {
         );
     }
     generate_ffi_ownership_table(&contracts, &out_dir);
+    generate_runtime_call_effects_table(&contracts, &out_dir);
 }
 
 fn toml_ownership_contracts(path: &Path) -> BTreeMap<String, ContractRow> {
@@ -73,7 +74,7 @@ fn generate_ffi_ownership_table(contracts: &BTreeMap<String, ContractRow>, out_d
          // Edit the owning .hew declaration or the remaining TOML contract row.\n\
          pub static FFI_OWNERSHIP_CONTRACTS: &[(&str, ExternOwnershipContract)] = &[\n",
     );
-    for (symbol, row) in contracts {
+    for (symbol, row) in contracts.iter().filter(|(_, row)| row.has_ownership()) {
         let params = row
             .params
             .iter()
@@ -128,6 +129,34 @@ fn generate_ffi_ownership_table(contracts: &BTreeMap<String, ContractRow>, out_d
     generated.push_str("];\n");
     fs::write(out_dir.join("ffi_ownership_contracts.rs"), generated)
         .expect("write generated FFI ownership table");
+}
+
+/// Project each row's call effects for codegen. A fresh result is the row's
+/// own ownership answer, so it is read here rather than restated.
+fn generate_runtime_call_effects_table(contracts: &BTreeMap<String, ContractRow>, out_dir: &Path) {
+    let mut generated = String::from(
+        "// Generated from the call-effects rows of the FFI classification TOML.\n\
+         // Edit the symbol's row in scripts/runtime-export-classification.toml.\n\
+         pub static RUNTIME_CALL_EFFECTS: &[(&str, RuntimeCallEffects)] = &[\n",
+    );
+    for (symbol, row) in contracts {
+        let effect = match row.call_effects.as_str() {
+            "" => continue,
+            "unwind-free" => "RuntimeCallEffect::UnwindFree",
+            "returns" => "RuntimeCallEffect::Returns",
+            "reads" => "RuntimeCallEffect::Reads",
+            other => panic!("unmapped call effects: {other}"),
+        };
+        writeln!(
+            generated,
+            "    (\"{symbol}\", RuntimeCallEffects {{ effect: {effect}, fresh_result: {} }}),",
+            row.result == "fresh"
+        )
+        .expect("write generated call-effects row");
+    }
+    generated.push_str("];\n");
+    fs::write(out_dir.join("runtime_call_effects.rs"), generated)
+        .expect("write generated runtime call-effects table");
 }
 
 fn read_source(module: &'static str, path: &Path) -> AuthoritySource<'static> {

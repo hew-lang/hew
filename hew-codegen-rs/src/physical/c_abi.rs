@@ -168,109 +168,10 @@ pub(super) fn get_or_declare_external_widened<'ctx>(
     Ok(function)
 }
 
-/// What a runtime body promises about every call to it.
-///
-/// Every runtime symbol with a row is `extern "C"`: a panic aborts at its
-/// boundary, so no call unwinds and each gets `nounwind`. Each row holds only
-/// while the body it names keeps the promise; a body that changes moves to
-/// the row it now satisfies.
-#[derive(Clone, Copy, Debug)]
-struct Effects {
-    /// `willreturn`: the body finishes in bounded steps without waiting on
-    /// another thread or running code it does not own, such as value drop
-    /// thunks, terminate functions and callbacks.
-    returns: bool,
-    /// Return `noalias`: the result is storage the body allocated and has not
-    /// published to any other owner.
-    fresh: bool,
-    /// `nosync`, `nofree`, a `readonly` first argument and
-    /// [`READS_ARGUMENT_AND_REACHABLE`]: the body only reads, through its first
-    /// argument and the memory that argument reaches.
-    reads: bool,
-}
-
-/// May wait on another thread or run code the body does not own.
-const UNWIND_FREE: Effects = Effects {
-    returns: false,
-    fresh: false,
-    reads: false,
-};
-const RETURNS: Effects = Effects {
-    returns: true,
-    ..UNWIND_FREE
-};
-const FRESH: Effects = Effects {
-    fresh: true,
-    ..UNWIND_FREE
-};
-const FRESH_RETURNS: Effects = Effects {
-    returns: true,
-    fresh: true,
-    reads: false,
-};
-const READS: Effects = Effects {
-    returns: true,
-    fresh: false,
-    reads: true,
-};
-
 /// `memory(argmem: read, other: read)` in LLVM's `MemoryEffects` encoding:
 /// two bits per location with `Ref` as 1, argument memory at location 0 and
 /// other memory at location 3.
 const READS_ARGUMENT_AND_REACHABLE: u64 = 1 | 1 << 6;
-
-fn runtime_effects(symbol: &str) -> Option<Effects> {
-    Some(match symbol {
-        // Reads the primary diagnostic code behind the fault's `Arc`.
-        "hew_fault_code" => READS,
-        // Allocate unpublished storage, or return null on refusal.
-        "hew_actor_payload_try_alloc"
-        | "hew_cont_frame_alloc"
-        | "hew_actor_send_wait_new"
-        | "hew_actor_send_wait_new_inline" => FRESH_RETURNS,
-        // Capture a failure origin or acquire a code lease while allocating.
-        "hew_vec_new_with_elem_layout" | "hew_fault_new" | "hew_fault_new_bounds" => FRESH,
-        // Plain reads, stamps, frees and stores into caller storage. A null
-        // vector records a C-ABI guard error, so its length is no pure read.
-        "hew_vec_len"
-        | "hew_coro_state_waker"
-        | "hew_coro_state_request_deadline"
-        | "hew_coro_state_token"
-        | "hew_stack_check"
-        | "hew_coro_state_sender"
-        | "hew_local_sender"
-        | "hew_coro_safepoint_budget"
-        | "hew_actor_payload_free"
-        | "hew_cont_frame_free" => RETURNS,
-        // Cancel expired tokens, fire timers, take locks, publish objects,
-        // drop payloads or free actors.
-        "hew_coro_state_is_cancelled"
-        | "hew_coro_state_cancel_code"
-        | "hew_actor_call_failure"
-        | "hew_fault_set_site_in_image"
-        | "hew_coro_safepoint"
-        | "hew_actor_wait_edge_prepare"
-        | "hew_actor_wait_edge_pending"
-        | "hew_actor_wait_edge_free"
-        | "hew_actor_wait_edge_new_for_call"
-        | "hew_actor_timer_new"
-        | "hew_actor_timer_new_inline"
-        | "hew_actor_call_init_in_place"
-        | "hew_actor_call_init_inline"
-        | "hew_actor_call_resume_in_place"
-        | "hew_actor_submit_init_in_place"
-        | "hew_actor_submit_init_inline"
-        | "hew_actor_call_poll"
-        | "hew_actor_call_free"
-        | "hew_actor_submit_native"
-        | "hew_actor_submit_native_inline"
-        | "hew_actor_submit_native_terminal"
-        | "hew_actor_submit_native_terminal_inline"
-        | "hew_actor_handle_retain"
-        | "hew_actor_handle_release" => UNWIND_FREE,
-        _ => return None,
-    })
-}
 
 fn enum_attribute(function: FunctionValue<'_>, name: &str, value: u64) -> Attribute {
     function
@@ -279,16 +180,24 @@ fn enum_attribute(function: FunctionValue<'_>, name: &str, value: u64) -> Attrib
         .create_enum_attribute(Attribute::get_named_enum_kind_id(name), value)
 }
 
-/// Attach the [`Effects`] of a runtime declaration.
+/// Attach the call effects the runtime classification states for `symbol`.
+///
+/// Every stated row is `nounwind`. `Returns` adds `willreturn`. `Reads` adds
+/// `willreturn`, `nosync`, `nofree`, a `readonly` first argument and
+/// [`READS_ARGUMENT_AND_REACHABLE`]. A fresh result is `noalias`.
 fn annotate_runtime_attributes(symbol: &str, function: FunctionValue<'_>) {
-    let Some(effects) = runtime_effects(symbol) else {
+    use hew_types::ffi_contracts::{runtime_call_effects, RuntimeCallEffect};
+    let Some(effects) = runtime_call_effects(symbol) else {
         return;
     };
     let mut on_function = vec![("nounwind", 0)];
-    if effects.returns {
+    if matches!(
+        effects.effect,
+        RuntimeCallEffect::Returns | RuntimeCallEffect::Reads
+    ) {
         on_function.push(("willreturn", 0));
     }
-    if effects.reads {
+    if effects.effect == RuntimeCallEffect::Reads {
         on_function.extend([
             ("nosync", 0),
             ("nofree", 0),
@@ -305,7 +214,7 @@ fn annotate_runtime_attributes(symbol: &str, function: FunctionValue<'_>) {
             enum_attribute(function, name, value),
         );
     }
-    if effects.fresh {
+    if effects.fresh_result {
         function.add_attribute(AttributeLoc::Return, enum_attribute(function, "noalias", 0));
     }
 }

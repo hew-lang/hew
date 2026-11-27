@@ -10,16 +10,17 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hew_observe_protocol::{
-    ActorInfo, ClusterMember, ConnectionInfo, CrashEntry, Envelope, HistoryEntry, Memory, Metrics,
-    RoutingSnapshot, SupervisorRow, TraceBatch, OBSERVE_SCHEMA_VERSION,
+    ActorIdentity, ActorInfo, ClusterMember, ConnectionInfo, CrashEntry, Envelope, HistoryEntry,
+    Memory, Metrics, RoutingSnapshot, SupervisorRow, TraceBatch, OBSERVE_SCHEMA_VERSION,
 };
 const FIXTURE_COUNTER_INCREMENTS: u64 = 7;
 const EXPECTED_COUNTER_MESSAGES: u64 = FIXTURE_COUNTER_INCREMENTS + 1;
 const EXPECTED_PINGER_MESSAGES: u64 = 1;
-// The stopped LocalCycle handle remains live until the fixture exits.
-const EXPECTED_ACTORS_LIVE: u64 = 3;
+const EXPECTED_ACTORS_SPAWNED: u64 = 3;
+// The stopped LocalCycle is freed once its terminal cleanup ends.
+const EXPECTED_ACTORS_LIVE: u64 = EXPECTED_ACTORS_SPAWNED - 1;
 const EXPECTED_ACTOR_TURNS: u64 = EXPECTED_COUNTER_MESSAGES + EXPECTED_PINGER_MESSAGES + 1;
-const EXPECTED_TASKS_SPAWNED: u64 = EXPECTED_ACTORS_LIVE;
+const EXPECTED_TASKS_SPAWNED: u64 = EXPECTED_ACTORS_SPAWNED;
 
 #[derive(Debug, Default)]
 struct Snapshot {
@@ -250,9 +251,10 @@ fn restarts_by_child_counts_each_child_separately() {
                 scrape = text;
                 if a == Some(1) && b == Some(3) {
                     match validate_supervisor_drill_down(&client, &base_url) {
-                        Ok(()) => {
+                        Ok(lossy) => {
                             wait_for_node_shutdown(&client, &base_url);
                             wait_for_supervisor_stop(&client, &base_url);
+                            wait_for_actor_freed(&client, &base_url, &lossy);
                             return;
                         }
                         Err(error) => last_error = error,
@@ -323,12 +325,6 @@ fn wait_for_supervisor_stop(client: &reqwest::blocking::Client, base_url: &str) 
         let tree: Vec<SupervisorRow> = fetch_json(client, base_url, "/api/supervisors")
             .expect("supervisor snapshots remain valid during stop");
         if tree.is_empty() {
-            let actors: Vec<ActorInfo> = fetch_json(client, base_url, "/api/actors")
-                .expect("Observe remains live after supervisor stop");
-            assert!(
-                actors.iter().any(|actor| actor.actor_type == "Lossy"),
-                "the retained mailbox incarnation remains observable"
-            );
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -336,10 +332,44 @@ fn wait_for_supervisor_stop(client: &reqwest::blocking::Client, base_url: &str) 
     panic!("stopped supervisor remained in the live tree");
 }
 
+/// A stopped actor is freed once its terminal cleanup ends, and its actor row
+/// and mailbox loss series go with the allocation.
+fn wait_for_actor_freed(
+    client: &reqwest::blocking::Client,
+    base_url: &str,
+    identity: &ActorIdentity,
+) {
+    let serial = identity.spawn_serial.expect("observed actor has a serial");
+    let label = format!(
+        "{{actor=\"{}\",spawn_serial=\"{serial}\"}}",
+        identity.actor_id
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let actors: Vec<ActorInfo> = fetch_json(client, base_url, "/api/actors")
+            .expect("Observe remains live after the actor stops");
+        let scrape = fetch_text(client, base_url, "/api/observe/scrape")
+            .expect("scrape remains live after the actor stops");
+        let listed = actors.iter().any(|actor| {
+            actor.origin.as_ref().is_some_and(|origin| {
+                origin.identity.actor_id == identity.actor_id
+                    && origin.identity.spawn_serial == identity.spawn_serial
+            })
+        });
+        if !listed && !scrape.contains(&label) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("stopped actor {identity:?} remained observable");
+}
+
+/// Validate the drill-down and return the identity of the live `Lossy` actor
+/// whose declared loss it observed.
 fn validate_supervisor_drill_down(
     client: &reqwest::blocking::Client,
     base_url: &str,
-) -> Result<(), String> {
+) -> Result<ActorIdentity, String> {
     let rows: Vec<SupervisorRow> = fetch_json(client, base_url, "/api/supervisors")?;
     let actors: Vec<ActorInfo> = fetch_json(client, base_url, "/api/actors")?;
     let traces: TraceBatch = fetch_json(client, base_url, "/api/traces")?;
@@ -397,18 +427,25 @@ fn validate_supervisor_drill_down(
             ));
         }
     }
-    let mailbox = actors
+    let lossy = actors
         .iter()
         .find(|actor| actor.actor_type == "Lossy")
-        .and_then(|actor| actor.mailbox.as_ref())
-        .ok_or("missing mailbox details")?;
-    if mailbox.dropped_new != 1
-        || mailbox.dropped_on_stop != 1
+        .ok_or("missing live Lossy actor")?;
+    let mailbox = lossy.mailbox.as_ref().ok_or("missing mailbox details")?;
+    if mailbox.capacity != 1
+        || mailbox.policy != "drop_new"
+        || mailbox.dropped_new != 1
+        || mailbox.dropped_on_stop != 0
         || mailbox.dropped_old != 0
         || mailbox.coalesced != 0
     {
         return Err(format!("incorrect committed mailbox losses: {mailbox:?}"));
     }
+    let identity = lossy
+        .origin
+        .as_ref()
+        .map(|origin| origin.identity.clone())
+        .ok_or("missing Lossy identity")?;
     let metrics: Metrics = fetch_json(client, base_url, "/api/metrics")?;
     let series = metrics.runtime_series.ok_or("missing runtime series")?;
     for name in [
@@ -426,7 +463,7 @@ fn validate_supervisor_drill_down(
             return Err(format!("missing useful node metric {name}: {series:?}"));
         }
     }
-    Ok(())
+    Ok(identity)
 }
 
 #[test]

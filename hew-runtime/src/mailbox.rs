@@ -4666,6 +4666,82 @@ mod tests {
         }
     }
 
+    /// The hot tier counts a declared loss when it happens and a queued
+    /// message when terminal reclaim retires it, on the incarnation's own
+    /// mailbox; with the tier off neither is counted.
+    #[cfg(feature = "profiler")]
+    #[test]
+    fn hot_tier_counts_declared_and_terminal_losses() {
+        struct HotTier;
+        impl Drop for HotTier {
+            fn drop(&mut self) {
+                crate::observe::set_hot_tier_enabled(false);
+            }
+        }
+
+        // SAFETY: the caller owns `mb` and no activation consumes it.
+        unsafe fn fill_then_reclaim(
+            mb: *mut HewMailbox,
+        ) -> (
+            hew_observe_protocol::MailboxStats,
+            hew_observe_protocol::MailboxStats,
+        ) {
+            let payload: i32 = 1;
+            let send = || {
+                // SAFETY: the stack payload outlives this synchronous send.
+                unsafe {
+                    send_with_overflow(
+                        &*mb,
+                        7,
+                        (&raw const payload).cast(),
+                        size_of::<i32>(),
+                        false,
+                        ptr::null_mut(),
+                        crate::actor_caller::local_sender(),
+                    )
+                }
+            };
+            assert!(matches!(send(), SendOutcome::Enqueued));
+            assert!(matches!(send(), SendOutcome::Dropped));
+            // SAFETY: the caller keeps `mb` live.
+            let live = unsafe { (*mb).stats() };
+            // SAFETY: nothing else consumes this mailbox.
+            unsafe { mailbox_reclaim_queued_terminal(mb) };
+            // SAFETY: the caller keeps `mb` live.
+            (live, unsafe { (*mb).stats() })
+        }
+
+        let _guard = crate::runtime_test_guard();
+        let _hot = HotTier;
+        // SAFETY: the test owns each mailbox until it frees it.
+        unsafe {
+            crate::observe::set_hot_tier_enabled(false);
+            let mb = hew_mailbox_new_bounded(1);
+            let (live, stopped) = fill_then_reclaim(mb);
+            assert_eq!((live.dropped_new, stopped.dropped_on_stop), (0, 0));
+            hew_mailbox_free(mb);
+
+            crate::observe::set_hot_tier_enabled(true);
+            let mb = hew_mailbox_new_bounded(1);
+            let (live, stopped) = fill_then_reclaim(mb);
+            assert_eq!((live.capacity, live.policy.as_str()), (1, "drop_new"));
+            assert_eq!((live.dropped_new, live.dropped_on_stop), (1, 0));
+            assert_eq!(
+                (
+                    stopped.dropped_new,
+                    stopped.dropped_old,
+                    stopped.coalesced,
+                    stopped.dropped_on_stop
+                ),
+                (1, 0, 0, 1)
+            );
+            // A later terminal pass finds nothing left to retire.
+            mailbox_reclaim_queued_terminal(mb);
+            assert_eq!((*mb).stats().dropped_on_stop, 1);
+            hew_mailbox_free(mb);
+        }
+    }
+
     #[test]
     fn raw_ingress_allocation_failures_preserve_sender_fields() {
         let _guard = crate::runtime_test_guard();

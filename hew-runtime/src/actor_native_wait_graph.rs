@@ -37,6 +37,10 @@ pub(crate) struct ActorWaitSlot {
     seq: AtomicU64,
     /// `STATE_DISARMED` (0), `STATE_ARMED` (1), or `STATE_PENDING` (2).
     state: AtomicU8,
+    /// Entries into `STATE_PENDING`, counted before each one. The same count
+    /// read around a pending state proves the slot stayed pending in between,
+    /// which a disarm and re-pend under one registration would otherwise hide.
+    pending_epoch: AtomicU64,
     flags: AtomicU8,
     primary_actor_id: AtomicU64,
     primary_spawn_serial: AtomicU64,
@@ -48,6 +52,9 @@ pub(crate) struct ActorWaitSlot {
 
 #[derive(Clone)]
 struct PendingNode {
+    /// Registration and pending period this snapshot was read in.
+    seq: u64,
+    epoch: u64,
     primary_target: Option<ActorIncarnation>,
     extra_targets: Box<[ActorIncarnation]>,
     can_block: bool,
@@ -67,6 +74,7 @@ impl ActorWaitSlot {
         Self {
             seq: AtomicU64::new(0),
             state: AtomicU8::new(STATE_DISARMED),
+            pending_epoch: AtomicU64::new(0),
             flags: AtomicU8::new(0),
             primary_actor_id: AtomicU64::new(0),
             primary_spawn_serial: AtomicU64::new(0),
@@ -153,6 +161,9 @@ impl ActorWaitSlot {
         if self.seq.load(Ordering::Acquire) != reg_seq {
             return false;
         }
+        // Count the period before it begins, so a validator holding the
+        // previous count sees this new pending period as a change.
+        self.pending_epoch.fetch_add(1, Ordering::SeqCst);
         if self
             .state
             .compare_exchange(
@@ -177,10 +188,26 @@ impl ActorWaitSlot {
         self.state.load(Ordering::SeqCst) == STATE_PENDING
     }
 
+    /// Whether this slot has stayed pending since `node` was read from it.
     #[inline]
-    fn is_pending_for(&self, reg_seq: u64) -> bool {
+    fn pending_since(&self, node: &PendingNode) -> bool {
+        self.state.load(Ordering::SeqCst) == STATE_PENDING
+            && self.pending_epoch.load(Ordering::SeqCst) == node.epoch
+    }
+
+    /// Disarm `reg_seq` while it is still pending; false when a wake won.
+    #[inline]
+    fn claim_pending(&self, reg_seq: u64) -> bool {
         self.seq.load(Ordering::Acquire) == reg_seq
-            && self.state.load(Ordering::SeqCst) == STATE_PENDING
+            && self
+                .state
+                .compare_exchange(
+                    STATE_PENDING,
+                    STATE_DISARMED,
+                    Ordering::SeqCst,
+                    Ordering::Acquire,
+                )
+                .is_ok()
     }
 
     #[inline]
@@ -207,6 +234,8 @@ impl ActorWaitSlot {
             if seq1 == 0 || (seq1 & 1) != 0 {
                 return None;
             }
+            // Epoch before state: `pending_since` reads them in reverse.
+            let epoch = self.pending_epoch.load(Ordering::SeqCst);
             if self.state.load(Ordering::SeqCst) != STATE_PENDING {
                 return None;
             }
@@ -232,6 +261,8 @@ impl ActorWaitSlot {
                 let primary_target = (pid != 0).then(|| ActorIncarnation::from_parts(pid, serial));
                 let can_block = (flags & FLAG_CAN_BLOCK) != 0;
                 return Some(PendingNode {
+                    seq: seq1,
+                    epoch,
                     primary_target,
                     extra_targets,
                     can_block,
@@ -311,6 +342,13 @@ fn snapshot_pending_actor(owner: ActorIncarnation) -> Option<PendingNode> {
     .flatten()
 }
 
+fn still_pending(owner: ActorIncarnation, node: &PendingNode) -> bool {
+    live_actors::with_live_incarnation(owner, |pin| {
+        pin.actor().active_wait_edge().pending_since(node)
+    })
+    .unwrap_or(false)
+}
+
 impl HewActorWaitEdge {
     fn alloc_pooled(value: Self) -> *const Self {
         let mut slot = Some(value);
@@ -365,20 +403,6 @@ impl HewActorWaitEdge {
             reg_seq,
             diagnostic: OnceLock::new(),
         })
-    }
-
-    #[inline]
-    fn disarm_self(&self) {
-        let _ = with_actor_wait_slot(self.owner, |slot| {
-            if slot.seq.load(Ordering::Acquire) == self.reg_seq {
-                slot.disarm();
-            }
-        });
-    }
-
-    #[inline]
-    fn is_still_pending(&self) -> bool {
-        with_actor_wait_slot(self.owner, |slot| slot.is_pending_for(self.reg_seq)).unwrap_or(false)
     }
 }
 
@@ -534,14 +558,21 @@ pub unsafe extern "C" fn hew_actor_wait_edge_pending(edge: *const HewActorWaitEd
 #[cold]
 #[inline(never)]
 fn detect_cycle_slow(edge: &HewActorWaitEdge) -> i32 {
+    detect_cycle(edge, snapshot_pending_actor)
+}
+
+/// `read` snapshots one actor's pending registration. The walk reads each
+/// actor once, so an actor can be woken and move on between two reads; a
+/// knot is reported only after every member is shown to have stayed pending.
+fn detect_cycle(
+    edge: &HewActorWaitEdge,
+    mut read: impl FnMut(ActorIncarnation) -> Option<PendingNode>,
+) -> i32 {
     let _cycle_guard = CYCLE_CHECK_LOCK.lock_or_recover();
-    if !edge.is_still_pending() {
-        return 0;
-    }
 
     // Walk only the subgraph reachable from `edge.owner` through `live_actors`
-    // rather than scanning a global table. A turn is proven blocked only when every alternative is
-    // another proven blocked turn.
+    // rather than scanning a global table. A turn is proven blocked only when
+    // every alternative is another proven blocked turn.
     let mut active: FxHashMap<ActorIncarnation, PendingNode> = FxHashMap::default();
     let mut queue: VecDeque<ActorIncarnation> = VecDeque::new();
     let mut enqueued: FxHashSet<ActorIncarnation> = FxHashSet::default();
@@ -550,7 +581,7 @@ fn detect_cycle_slow(edge: &HewActorWaitEdge) -> i32 {
     enqueued.insert(edge.owner);
 
     while let Some(curr) = queue.pop_front() {
-        let Some(node) = snapshot_pending_actor(curr) else {
+        let Some(node) = read(curr) else {
             continue;
         };
         if !node.can_block {
@@ -562,6 +593,12 @@ fn detect_cycle_slow(edge: &HewActorWaitEdge) -> i32 {
             }
         }
         active.insert(curr, node);
+    }
+    if active
+        .get(&edge.owner)
+        .is_none_or(|owner| owner.seq != edge.reg_seq)
+    {
+        return 0;
     }
 
     let mut blocked: FxHashSet<ActorIncarnation> = active.keys().copied().collect();
@@ -585,6 +622,18 @@ fn detect_cycle_slow(edge: &HewActorWaitEdge) -> i32 {
     if !blocked.contains(&edge.owner) {
         return 0;
     }
+    // Every member was read before any is validated here, so members that
+    // stayed pending from their read to this check were all pending at once:
+    // a closed knot. A member that moved on refutes it; if it blocks again,
+    // its own pending poll walks the graph again. The owner cannot re-arm
+    // while it runs this check, so claiming its registration below proves it
+    // stayed pending too.
+    if blocked
+        .iter()
+        .any(|member| *member != edge.owner && !still_pending(*member, &active[member]))
+    {
+        return 0;
+    }
 
     let mut path = Vec::new();
     let mut next = edge.owner;
@@ -605,10 +654,12 @@ fn detect_cycle_slow(edge: &HewActorWaitEdge) -> i32 {
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join(" -> ");
+    if !with_actor_wait_slot(edge.owner, |slot| slot.claim_pending(edge.reg_seq)).unwrap_or(false) {
+        return 0;
+    }
     let _ = edge
         .diagnostic
         .set(format!("local actor wait cycle at {operation}: {path}"));
-    edge.disarm_self();
     1
 }
 
@@ -759,6 +810,135 @@ mod tests {
             assert_eq!(hew_actor_wait_edge_pending(second), 0);
             hew_actor_wait_edge_free(first);
             hew_actor_wait_edge_free(second);
+        }
+    }
+
+    /// Arm and confirm a registration as its owner's pending poll does,
+    /// without the cycle walk.
+    unsafe fn mark_pending(edge: *const HewActorWaitEdge) {
+        // SAFETY: the caller drives this live registration.
+        let edge = unsafe { &*edge };
+        assert!(with_actor_wait_slot(edge.owner, |slot| {
+            slot.prepare(edge.reg_seq);
+            slot.try_mark_pending(edge.reg_seq)
+        })
+        .unwrap());
+    }
+
+    #[test]
+    fn stable_knot_is_reported_with_its_path() {
+        let actors = Actors::install(3);
+        let (x, y, z) = (
+            actors.incarnation(0),
+            actors.incarnation(1),
+            actors.incarnation(2),
+        );
+        // SAFETY: the fixture exclusively drives each live registration.
+        unsafe {
+            let y_on_z = HewActorWaitEdge::register(y, z, 0);
+            mark_pending(y_on_z);
+            let z_on_x = HewActorWaitEdge::register(z, x, 0);
+            mark_pending(z_on_x);
+            let x_on_y = HewActorWaitEdge::register(x, y, 0);
+            hew_actor_wait_edge_prepare(x_on_y);
+            assert_eq!(hew_actor_wait_edge_pending(x_on_y), 1);
+            let ids = [x, y, z, x].map(|actor| actor.actor_id().to_string());
+            assert_eq!(
+                (*x_on_y).diagnostic.get().unwrap(),
+                &format!("local actor wait cycle at ask: {}", ids.join(" -> "))
+            );
+            for edge in [x_on_y, y_on_z, z_on_x] {
+                hew_actor_wait_edge_free(edge);
+            }
+        }
+    }
+
+    #[test]
+    fn owner_woken_during_the_walk_is_not_faulted() {
+        let actors = Actors::install(3);
+        let (x, y, w) = (
+            actors.incarnation(0),
+            actors.incarnation(1),
+            actors.incarnation(2),
+        );
+        // SAFETY: the fixture exclusively drives each live registration.
+        unsafe {
+            let y_on_w = HewActorWaitEdge::register(y, w, 0);
+            mark_pending(y_on_w);
+            let x_on_y = HewActorWaitEdge::register(x, y, 0);
+            mark_pending(x_on_y);
+            let mut y_on_x: *const HewActorWaitEdge = ptr::null();
+            let cycle = detect_cycle(&*x_on_y, |curr| {
+                if curr == y && y_on_x.is_null() {
+                    // W replies to Y, Y's handler finishes and replies to X,
+                    // and Y's next handler asks X.
+                    ready(y);
+                    hew_actor_wait_edge_free(y_on_w);
+                    ready(x);
+                    y_on_x = HewActorWaitEdge::register(y, x, 0);
+                    mark_pending(y_on_x);
+                }
+                snapshot_pending_actor(curr)
+            });
+            assert_eq!(cycle, 0, "a satisfied ask closed no cycle");
+            assert!((*x_on_y).diagnostic.get().is_none());
+            hew_actor_wait_edge_free(x_on_y);
+            hew_actor_wait_edge_free(y_on_x);
+        }
+    }
+
+    #[test]
+    fn actor_woken_after_its_read_is_not_part_of_a_later_knot() {
+        let actors = Actors::install(3);
+        let (x, y, z) = (
+            actors.incarnation(0),
+            actors.incarnation(1),
+            actors.incarnation(2),
+        );
+        // SAFETY: the fixture exclusively drives each live registration.
+        unsafe {
+            let y_on_z = HewActorWaitEdge::register(y, z, 0);
+            mark_pending(y_on_z);
+            let x_on_y = HewActorWaitEdge::register(x, y, 0);
+            mark_pending(x_on_y);
+            let mut z_on_x: *const HewActorWaitEdge = ptr::null();
+            let cycle = detect_cycle(&*x_on_y, |curr| {
+                if curr == z && z_on_x.is_null() {
+                    // Z replies to Y after Y was read; Y's handler finishes
+                    // and Y runs on while Z's next handler asks X.
+                    ready(y);
+                    hew_actor_wait_edge_free(y_on_z);
+                    z_on_x = HewActorWaitEdge::register(z, x, 0);
+                    mark_pending(z_on_x);
+                }
+                snapshot_pending_actor(curr)
+            });
+            assert_eq!(cycle, 0, "Y was runnable when Z closed the loop");
+            assert!(with_actor_wait_slot(x, ActorWaitSlot::is_pending).unwrap());
+            hew_actor_wait_edge_free(x_on_y);
+            hew_actor_wait_edge_free(z_on_x);
+        }
+    }
+
+    #[test]
+    fn re_pended_registration_was_not_pending_throughout() {
+        let actors = Actors::install(2);
+        let (a, b) = (actors.incarnation(0), actors.incarnation(1));
+        // SAFETY: the fixture exclusively drives this live registration.
+        unsafe {
+            let edge = HewActorWaitEdge::register(a, b, 1);
+            mark_pending(edge);
+            let first = snapshot_pending_actor(a).expect("pending");
+            assert!(still_pending(a, &first));
+            // A capacity wake that loses the race re-pends the same wait.
+            ready(a);
+            mark_pending(edge);
+            let second = snapshot_pending_actor(a).expect("pending again");
+            assert_eq!(second.seq, first.seq);
+            assert_eq!(second.primary_target, first.primary_target);
+            assert!(!still_pending(a, &first));
+            assert!(still_pending(a, &second));
+            hew_actor_wait_edge_free(edge);
         }
     }
 

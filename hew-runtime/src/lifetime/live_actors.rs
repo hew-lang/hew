@@ -1156,6 +1156,14 @@ fn visit_live<R>(mut visit: impl FnMut(u64, *mut HewActor) -> Option<R>) -> Opti
     })
 }
 
+/// Assert that actor cleanup ended every live actor route in the current
+/// runtime. Spawn registers and tracks an identity under one publication
+/// lease, so an untracked registry holds no unretired route.
+pub(crate) fn assert_current_actor_routes_retired() {
+    let live = current().map_or(0, |actors| actors.len.load(Ordering::Acquire));
+    assert_eq!(live, 0, "live actor routes survived actor cleanup");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::{current, visit_live, ActorPtr, HewActor, Ordering};
@@ -1677,6 +1685,18 @@ mod tests {
         release.store(true, Ordering::Release);
         drain_deferred_teardown_threads();
         assert_eq!(deferred_teardown_thread_count(), 0);
+    }
+
+    #[test]
+    fn cleanup_refuses_a_surviving_live_route() {
+        let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let mut actor = Box::new(crate::test_actor::stub_actor());
+        let raw: *mut HewActor = &raw mut *actor;
+        // SAFETY: the boxed stub stays live and untracked until this call.
+        assert!(unsafe { track_test_actor(raw) });
+        assert!(std::panic::catch_unwind(assert_current_actor_routes_retired).is_err());
+        assert!(untrack_actor(raw));
+        assert_current_actor_routes_retired();
     }
 
     #[test]

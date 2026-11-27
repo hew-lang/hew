@@ -250,6 +250,7 @@ pub(crate) fn drain_to_quiescence() -> i32 {
     ) {
         return 1;
     }
+    crate::lifetime::live_actors::assert_current_actor_routes_retired();
     crate::lifetime::local_handles::assert_current_supervisors_empty();
     0
 }

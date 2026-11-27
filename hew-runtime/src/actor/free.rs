@@ -564,6 +564,9 @@ pub(crate) unsafe fn cleanup_all_actors() {
         // out of Idle, or already terminal), and all send pins have drained.
         unsafe { finalize_quiescent_actor_cleanup(actor, finalize_state) };
     }
+    // Handles that outlive the runtime may still name retired identities; no
+    // live route may survive.
+    live_actors::assert_current_actor_routes_retired();
 }
 
 /// Free an actor's resources without untracking.

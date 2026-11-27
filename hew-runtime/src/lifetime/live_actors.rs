@@ -1777,17 +1777,29 @@ mod tests {
 
     #[test]
     fn scans_visit_only_the_tracked_slots() {
+        use crate::internal::types::HewActorState;
         let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
         let stubs: Vec<*mut HewActor> = (0..64)
-            .map(|_| Box::into_raw(Box::new(crate::test_actor::stub_actor())))
+            .map(|_| {
+                let stub = crate::test_actor::stub_actor();
+                stub.actor_state
+                    .store(HewActorState::Idle as i32, Ordering::Relaxed);
+                Box::into_raw(Box::new(stub))
+            })
             .collect();
         for &raw in &stubs {
             // SAFETY: each boxed stub is live and untracked.
             assert!(unsafe { track_test_actor(raw) });
         }
         // Untracking from the front moves later entries within their shards.
+        // Each untracked stub is then suspended, so a scan that still reached
+        // one would report a drain-blocking actor.
         for &raw in stubs.iter().step_by(2) {
             assert!(untrack_actor(raw));
+            // SAFETY: the stub stays live and owned by this test.
+            unsafe { &*raw }
+                .actor_state
+                .store(HewActorState::Suspended as i32, Ordering::Relaxed);
         }
         let mut live = snapshot_live_actor_ids();
         live.sort_unstable();

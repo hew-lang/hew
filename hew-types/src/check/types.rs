@@ -814,13 +814,6 @@ pub struct TypeCheckOutput {
     /// slices (A.1/A.2/A.3) progressively suppress false positives by adding
     /// escape predicates. Hint accuracy is not a stable contract until A.4.
     pub stack_hints: Vec<StackHint>,
-    /// Per-actor owned managed-payload budget in bytes, populated from
-    /// `#[max_heap(N)]` annotations.
-    ///
-    /// Keyed by actor type name. Only actors that carry a `#[max_heap]` attribute
-    /// appear in this map; actors without the annotation are absent (unbounded).
-    /// A budget of `0` admits no managed payload.
-    pub actor_max_heap: HashMap<String, u64>,
     /// Compile-time slot assignment for supervisor child accesses.
     ///
     /// Keyed by the `SpanKey` of the field-access expression (e.g. the span of
@@ -3622,10 +3615,6 @@ pub struct Checker {
     /// Receive-handler actor-state guard policy produced by checker.
     /// Mirrors [`TypeCheckOutput::actor_handler_state_guards`].
     pub(super) actor_handler_state_guards: HashMap<SpanKey, ActorStateGuard>,
-    /// Per-actor owned managed-payload budget in bytes, from `#[max_heap(N)]`.
-    /// Mirrors [`TypeCheckOutput::actor_max_heap`]; populated in
-    /// `check_actor` and moved out at the end of `check_program`.
-    pub(super) actor_max_heap: HashMap<String, u64>,
     /// Qualified method names (e.g. `"Sink::drain"`) whose dispatch should
     /// mark the receiver moved and propagate `consumes_receiver` into the
     /// per-call-site side table. Tests may insert names directly to exercise
@@ -4721,7 +4710,6 @@ impl Checker {
             current_module_direct_imports: BTreeSet::new(),
             current_module_direct_import_bindings: Vec::new(),
             actor_handler_state_guards: HashMap::new(),
-            actor_max_heap: HashMap::new(),
             consume_receiver_methods: HashSet::new(),
             pending_lowering_facts: BTreeMap::new(),
             deferred_hashmap_admission: BTreeMap::new(),

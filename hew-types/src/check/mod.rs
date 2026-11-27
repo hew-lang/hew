@@ -3091,7 +3091,6 @@ impl Checker {
                 .current_module_direct_import_bindings
                 .clone(),
             actor_handler_state_guards: self.actor_handler_state_guards.clone(),
-            actor_max_heap: self.actor_max_heap.clone(),
             consume_receiver_methods: self.consume_receiver_methods.clone(),
             pending_lowering_facts: self.pending_lowering_facts.clone(),
             deferred_hashmap_admission: self.deferred_hashmap_admission.clone(),
@@ -4241,7 +4240,6 @@ impl Checker {
             ),
             opaque_resource_candidates,
             actor_handler_state_guards: std::mem::take(&mut self.actor_handler_state_guards),
-            actor_max_heap: std::mem::take(&mut self.actor_max_heap),
             supervisor_child_slots: std::mem::take(&mut self.supervisor_child_slots),
             pool_accessor_sites: std::mem::take(&mut self.pool_accessor_sites),
             lowering_facts: resolved_lowering_facts,

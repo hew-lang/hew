@@ -645,6 +645,9 @@ pub(super) unsafe fn adopt_native_child(
 
 /// Read the immutable extent of a native pool from its owning roster.
 ///
+/// The view under construction holds `token`, the supervisor value its
+/// projection consumed. A refusal produces no view, so it releases that value.
+///
 /// # Safety
 /// `fault` is writable and initially null.
 #[no_mangle]
@@ -663,6 +666,7 @@ pub unsafe extern "C" fn hew_supervisor_native_pool_count(
             return supervisor.child_count_atomic.load(Ordering::Acquire) as i64;
         }
     }
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
     if !fault.is_null() {
         // SAFETY: the caller provides a writable, empty fault slot.
         unsafe {

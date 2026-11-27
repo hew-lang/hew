@@ -977,6 +977,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_refused_pool_view_releases_the_supervisor_value_it_consumed() {
+        let _runtime = crate::runtime_test_guard();
+        let baseline = local_handles::current_supervisor_identity_counts_for_test();
+        let mut fault = ptr::null_mut();
+        // SAFETY: an empty supervisor needs no descriptors or config.
+        let token = unsafe {
+            native_spawn_for_test(
+                STRATEGY_ONE_FOR_ONE,
+                3,
+                5,
+                ptr::null_mut(),
+                None,
+                ptr::null(),
+                0,
+                0,
+                &raw mut fault,
+            )
+        };
+        assert!(fault.is_null());
+        let supervisor = local_handles::pin_current_supervisor(token)
+            .expect("a constructed supervisor is live")
+            .supervisor();
+        // SAFETY: the program's handle value keeps this test's access.
+        unsafe { hew_supervisor_stop(supervisor) };
+        // A view projected from the stopped supervisor consumes one value and
+        // is refused.
+        let view_value = local_handles::hew_actor_handle_retain(token);
+        let mut fault = ptr::null_mut();
+        // SAFETY: the fault slot is writable and empty.
+        let count = unsafe { pool::hew_supervisor_native_pool_count(view_value, &raw mut fault) };
+        assert_eq!(count, 0);
+        assert!(!fault.is_null());
+        // SAFETY: the refusal transferred this diagnostic to the caller.
+        unsafe { crate::fault::hew_fault_drop(fault) };
+        local_handles::hew_actor_handle_release(token);
+        assert_eq!(
+            local_handles::current_supervisor_identity_counts_for_test(),
+            baseline,
+            "the refused view held no reference to the stopped supervisor"
+        );
+    }
+
     struct Config {
         destroyed: Arc<AtomicUsize>,
         dropped: Arc<AtomicUsize>,

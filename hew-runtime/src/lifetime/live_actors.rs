@@ -836,6 +836,15 @@ pub(crate) fn shares_identity_slot_for_test(left: u64, right: u64) -> bool {
     position(left).is_some() && position(left) == position(right)
 }
 
+/// The id `actor_id`'s identity slot carries in its next generation: an
+/// incarnation of the same slot that is not live.
+#[cfg(test)]
+pub(crate) fn successor_id_for_test(actor_id: u64) -> u64 {
+    let serial = id_serial(actor_id);
+    let successor = layout::successor(serial).expect("the slot has a later generation");
+    actor_id - serial + successor
+}
+
 #[cfg(test)]
 pub(crate) fn actor_count_for_test() -> usize {
     current().map_or(0, |actors| actors.len.load(Ordering::Acquire))

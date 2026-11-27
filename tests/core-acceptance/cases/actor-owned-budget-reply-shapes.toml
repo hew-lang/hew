@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-owned-budget-reply-shapes"
+intent = "A budgeted actor receives unit, Option and tuple replies, directly and through a forked task, each charged through its handler's reply descriptor."
+source = "cases/actor-owned-budget-reply-shapes.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "2"
+
+[case.expected]
+stdout = "12\n"
+exit = 0

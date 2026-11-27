@@ -580,12 +580,12 @@ pub(crate) struct ActorStateLock {
 
 impl ActorStateLock {
     #[inline]
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             fast_owner: AtomicU64::new(STATE_LOCK_UNLOCKED),
             waiters: Mutex::new(0),
             available: Condvar::new(),
-            active_wait_edge: crate::actor_native::wait_graph::ActorWaitSlot::new(),
+            active_wait_edge: crate::actor_native::wait_graph::ActorWaitSlot::default(),
         }
     }
 }

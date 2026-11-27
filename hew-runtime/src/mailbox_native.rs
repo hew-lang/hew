@@ -737,6 +737,7 @@ mod tests {
 
     #[test]
     fn sealed_request_detach_resume_and_drop_preserve_one_owner() {
+        let _runtime = crate::runtime_test_guard();
         for resubmit in [false, true] {
             let (ready, waker) = Readiness::new();
             let drops = Arc::new(AtomicUsize::new(0));

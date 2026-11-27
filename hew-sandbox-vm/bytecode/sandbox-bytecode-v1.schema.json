@@ -163,6 +163,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "reply": {
+          "description": "Managed descriptor of the handler's reply, which a budgeted asker\nholds while the reply is delivered.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
+        },
         "result_shape": {
           "format": "uint32",
           "maximum": 4294967295,

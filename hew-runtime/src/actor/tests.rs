@@ -4865,7 +4865,7 @@ fn native_ask_send_oom_releases_reply_channel() {
     let _guard = crate::runtime_test_guard();
     let runtime = NativeSchedulerGuard::new();
 
-    assert_eq!(reply_channel::active_channel_count(), 0);
+    let baseline = reply_channel::active_channel_count();
     // SAFETY: null state + valid dispatch are valid spawn args.
     let actor = unsafe { hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch)) };
     assert!(!actor.is_null());
@@ -4883,7 +4883,7 @@ fn native_ask_send_oom_releases_reply_channel() {
     );
     assert_eq!(
         reply_channel::active_channel_count(),
-        0,
+        baseline,
         "failed ask send must release both reply-channel references"
     );
 
@@ -5379,15 +5379,14 @@ fn native_submission_delivers_by_reference_and_releases_once() {
     DROP_COUNT.store(0, Ordering::SeqCst);
 
     let (actor, mailbox, token) = track_native_submit_actor(HewActorState::Running);
-    // SAFETY: actor/mailbox are valid for the test; the envelope carries
-    // one refcount that transfers on admission.
+    // SAFETY: actor/mailbox are valid for the test; the envelope transfers
+    // on admission.
     unsafe {
         let size = 5usize;
         let payload = crate::mem::buf_try_alloc(size);
         assert!(!payload.is_null());
         libc::memcpy(payload, b"alive".as_ptr().cast(), size);
         let env = crate::mailbox::hew_msg_envelope_new(payload, size, Some(count_drop_glue));
-        assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
 
         assert!(matches!(
             try_submit_native_envelope(token, 4, env, crate::actor_caller::local_sender()),
@@ -5489,8 +5488,7 @@ fn terminal_actor_copy_send_paths_reject_without_enqueue() {
 
 /// Terminal-state send gate, native submission path. The gate rejects
 /// before the mailbox sees the message, so nothing undeliverable is
-/// enqueued and the sender keeps its one envelope refcount to release or
-/// readdress. Both terminal states, mailbox left OPEN to model the trap's
+/// enqueued and the sender keeps its envelope to release or readdress. Both terminal states, mailbox left OPEN to model the trap's
 /// terminal-CAS-before-close window.
 #[test]
 fn terminal_actor_native_submission_refuses_without_enqueue() {
@@ -5522,7 +5520,6 @@ fn terminal_actor_native_submission_refuses_without_enqueue() {
             assert!(!payload.is_null());
             libc::memcpy(payload, b"alias".as_ptr().cast(), size);
             let env = crate::mailbox::hew_msg_envelope_new(payload, size, Some(count_drop_glue));
-            assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
 
             assert!(
                 matches!(
@@ -5558,7 +5555,7 @@ fn terminal_actor_native_submission_refuses_without_enqueue() {
 /// from a second thread CONCURRENTLY with `hew_actor_trap`'s terminal
 /// transition, looped so it lands across the whole pre-CAS / in-window /
 /// post-close spectrum. The invariants the gate must hold on EVERY
-/// interleaving: (1) the envelope refcount is released exactly once per
+/// interleaving: (1) the envelope is released exactly once per
 /// submission — admitted, the drain releases it; refused, the sender does
 /// (no leak, no double-free); (2) the crash notify is never lost — the
 /// actor reaches the `Crashed` terminal state. Run under ASan/LSan this
@@ -5593,8 +5590,8 @@ fn racing_native_submission_during_trap_releases_once_and_crash_notifies() {
         let sender_start = start.clone();
 
         let sender = std::thread::spawn(move || {
-            // SAFETY: the envelope carries one refcount that transfers only
-            // on admission; a refusal leaves it with this thread.
+            // SAFETY: the envelope transfers only on admission; a refusal
+            // leaves it with this thread.
             unsafe {
                 let size = 5usize;
                 let payload = crate::mem::buf_try_alloc(size);

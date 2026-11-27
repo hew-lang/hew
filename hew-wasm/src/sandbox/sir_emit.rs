@@ -912,6 +912,7 @@ impl<'m> Walker<'m> {
                                     .module
                                     .variant_shape_for_type(&handler.return_ty)
                                     .map(|shape| shape.id.0),
+                                reply: self.managed_ids.get(&handler.return_ty).copied(),
                             })
                         })
                         .collect::<Result<Vec<_>, EmitError>>()?,

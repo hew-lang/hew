@@ -1,6 +1,6 @@
 //! Checked reply publication retains its payload while destination providers pause.
 
-use super::{release_gate, HewReplyChannel};
+use super::{release_gate, HewReplyChannel, NativeReplyOwner};
 use crate::coro_state::{CoroStatus, HewCoroState};
 use crate::owned_value_budget::{transfer::ValueTransfer, ValueOwner};
 use crate::release_walker::{HewReleaseCursor, ReleaseItem};
@@ -67,6 +67,56 @@ pub struct HewNativeReply {
     terminal: bool,
     taken: bool,
     code: crate::code_owner::CodeRoot,
+}
+
+impl HewNativeReply {
+    /// Move an inline reply into its own allocation. A budgeted receiver's
+    /// transfer walk charges only that allocation, so an inline reply would
+    /// reach it uncharged. False when the allocation fails.
+    unsafe fn materialize_inline(&mut self) -> bool {
+        if !self.is_inline {
+            return true;
+        }
+        // SAFETY: the operation retains its immutable reply layout.
+        let size = unsafe { (*self.payload.layout).size };
+        // SAFETY: a fresh sized-block allocation of the reply's exact size.
+        let value = unsafe { super::super::alloc_reply_buffer(size) };
+        if value.is_null() {
+            return false;
+        }
+        // SAFETY: `inline_value` holds `size` initialized plain bytes.
+        unsafe { ptr::copy_nonoverlapping(self.inline_value.as_ptr(), value.cast::<u8>(), size) };
+        self.payload.value = value;
+        self.is_inline = false;
+        true
+    }
+
+    /// Hand the reply to the receiver under the channel's publication lock.
+    /// An inline reply implies an unbudgeted receiver, so its bytes need no
+    /// ownership record.
+    unsafe fn publish(&mut self, channel: *mut HewReplyChannel, native: &mut NativeReplyOwner) {
+        // SAFETY: the caller holds `native`, the channel's publication lock,
+        // and the sender reference that keeps `channel` live.
+        unsafe {
+            let size = (*self.payload.layout).size;
+            if self.is_inline {
+                ptr::copy_nonoverlapping(
+                    self.inline_value.as_ptr(),
+                    (*channel).inline_value.as_mut_ptr(),
+                    size,
+                );
+                (*channel).value = ptr::null_mut();
+                (*channel).value_is_inline = true;
+            } else {
+                (*channel).value = ptr::replace(&raw mut self.payload.value, ptr::null_mut());
+                native.payload_owned = true;
+                (*channel).payload_owned.store(true, Ordering::Release);
+            }
+            (*channel).value_size = size;
+            (*channel).ready.store(true, Ordering::Release);
+        }
+        self.taken = true;
+    }
 }
 
 /// Reserve the reply wrapper before consuming the handler's initialized result.
@@ -136,21 +186,19 @@ pub unsafe extern "C" fn hew_actor_reply_start_native(
         if !copied.is_null() {
             ptr::copy_nonoverlapping(value.cast::<u8>(), copied.cast::<u8>(), size);
         }
-        let operation = NATIVE_REPLY_POOL.with(|pool| {
-            pool.alloc(HewNativeReply {
-                payload: ReplyPayload {
-                    value: copied,
-                    layout,
-                },
-                inline_value,
-                is_inline: can_inline,
-                owner: owner.clone(),
-                channel: ptr::null_mut(),
-                transfer: None,
-                terminal: false,
-                taken: false,
-                code: crate::code_owner::CodeRoot::acquire((*layout).code_owner),
-            })
+        let operation = alloc_reply(HewNativeReply {
+            payload: ReplyPayload {
+                value: copied,
+                layout,
+            },
+            inline_value,
+            is_inline: can_inline,
+            owner: owner.clone(),
+            channel: ptr::null_mut(),
+            transfer: None,
+            terminal: false,
+            taken: false,
+            code: crate::code_owner::CodeRoot::acquire((*layout).code_owner),
         });
         if let Some(reservation) = reservation {
             if let Err(failure) = reservation
@@ -159,7 +207,7 @@ pub unsafe extern "C" fn hew_actor_reply_start_native(
                 crate::mem::buf_free(copied);
                 (*operation).payload.value = ptr::null_mut();
                 (*operation).taken = true;
-                NATIVE_REPLY_POOL.with(|pool| pool.free(operation));
+                free_reply(operation);
                 out_status.write(failure);
                 return ptr::null_mut();
             }
@@ -256,45 +304,10 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
                     operation.payload.layout,
                 )
             {
-                let wake = if (*channel).cancelled.load(Ordering::Acquire) {
-                    owner.waker.take()
-                } else {
-                    let size = (*operation.payload.layout).size;
-                    if operation.is_inline && owner.value_owner.is_none() {
-                        ptr::copy_nonoverlapping(
-                            operation.inline_value.as_ptr(),
-                            (*channel).inline_value.as_mut_ptr(),
-                            size,
-                        );
-                        (*channel).value = ptr::null_mut();
-                        (*channel).value_is_inline = true;
-                        (*channel).value_size = size;
-                    } else {
-                        let val = if operation.is_inline {
-                            let buf = super::super::alloc_reply_buffer(size);
-                            if buf.is_null() {
-                                super::super::hew_reply_channel_mark_allocation_failed(channel);
-                                ptr::null_mut()
-                            } else {
-                                ptr::copy_nonoverlapping(
-                                    operation.inline_value.as_ptr(),
-                                    buf.cast::<u8>(),
-                                    size,
-                                );
-                                buf
-                            }
-                        } else {
-                            ptr::replace(&raw mut operation.payload.value, ptr::null_mut())
-                        };
-                        (*channel).value = val;
-                        (*channel).value_size = size;
-                        owner.payload_owned = true;
-                        (*channel).payload_owned.store(true, Ordering::Release);
-                    }
-                    (*channel).ready.store(true, Ordering::Release);
-                    operation.taken = true;
-                    owner.waker.take()
-                };
+                if !(*channel).cancelled.load(Ordering::Acquire) {
+                    operation.publish(channel, &mut owner);
+                }
+                let wake = owner.waker.take();
                 drop(owner);
                 operation.terminal = true;
                 if let Some(wake) = wake {
@@ -316,6 +329,25 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
                 operation.payload.layout,
             );
         if operation.transfer.is_none() && !inert {
+            if !operation.materialize_inline() {
+                // The inline bytes own nothing, so the failure publishes no
+                // payload and leaves nothing for cleanup.
+                let wake = {
+                    let mut owner = (*channel).native.lock_or_recover();
+                    if !(*channel).cancelled.load(Ordering::Acquire) {
+                        super::super::hew_reply_channel_mark_allocation_failed(channel);
+                        (*channel).ready.store(true, Ordering::Release);
+                    }
+                    operation.taken = true;
+                    owner.waker.take()
+                };
+                release_gate(channel, identity);
+                operation.terminal = true;
+                if let Some(wake) = wake {
+                    wake.wake();
+                }
+                return CoroStatus::Complete as i32;
+            }
             let mut transfer = ValueTransfer::begin(
                 operation.owner.clone(),
                 destination.clone(),
@@ -351,29 +383,7 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
         let wake = {
             let mut owner = (*channel).native.lock_or_recover();
             if !(*channel).cancelled.load(Ordering::Acquire) {
-                let size = (*operation.payload.layout).size;
-                let val = if operation.is_inline {
-                    let buf = super::super::alloc_reply_buffer(size);
-                    if buf.is_null() {
-                        super::super::hew_reply_channel_mark_allocation_failed(channel);
-                        ptr::null_mut()
-                    } else {
-                        ptr::copy_nonoverlapping(
-                            operation.inline_value.as_ptr(),
-                            buf.cast::<u8>(),
-                            size,
-                        );
-                        buf
-                    }
-                } else {
-                    ptr::replace(&raw mut operation.payload.value, ptr::null_mut())
-                };
-                (*channel).value = val;
-                (*channel).value_size = size;
-                owner.payload_owned = true;
-                (*channel).payload_owned.store(true, Ordering::Release);
-                (*channel).ready.store(true, Ordering::Release);
-                operation.taken = true;
+                operation.publish(channel, &mut owner);
             }
             owner.waker.take()
         };
@@ -457,6 +467,29 @@ std::thread_local! {
         const { crate::util::TlsBoxPool::new() };
 }
 
+/// Pool a reply operation, or box it once this thread's pool is destroyed.
+fn alloc_reply(reply: HewNativeReply) -> *mut HewNativeReply {
+    let mut reply = Some(reply);
+    NATIVE_REPLY_POOL
+        .try_with(|pool| pool.alloc(reply.take().expect("reply present")))
+        .unwrap_or_else(|_| Box::into_raw(Box::new(reply.take().expect("reply present"))))
+}
+
+/// Release a pooled or boxed reply operation.
+/// # Safety
+/// `operation` came from [`alloc_reply`] and is uniquely owned.
+unsafe fn free_reply(operation: *mut HewNativeReply) {
+    let pooled = NATIVE_REPLY_POOL.try_with(|pool| {
+        // SAFETY: the caller transfers a unique operation, and the pool
+        // accepts its own blocks and boxes alike.
+        unsafe { pool.free(operation) }
+    });
+    if pooled.is_err() {
+        // SAFETY: this thread's pool is gone; free the box directly.
+        drop(unsafe { Box::from_raw(operation) });
+    }
+}
+
 /// Release a terminal operation after taking its remaining cleanup obligations.
 /// # Safety
 /// The caller owns this operation and has stopped polling it.
@@ -473,7 +506,7 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_free_native(operation: *mut HewN
             std::process::abort();
         }
         let channel = std::mem::replace(&mut op.channel, ptr::null_mut());
-        NATIVE_REPLY_POOL.with(|pool| pool.free(operation));
+        free_reply(operation);
         if !channel.is_null() {
             super::super::hew_reply_channel_free(channel);
         }
@@ -519,6 +552,7 @@ mod tests {
 
     #[test]
     fn publication_waits_for_receiver_transfer_and_uses_its_new_account() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(8));
         let original = ValueOwner::new(Some(8));
@@ -591,7 +625,126 @@ mod tests {
     }
 
     #[test]
+    fn inline_reply_is_charged_to_a_budgeted_receiver() {
+        let _runtime = crate::runtime_test_guard();
+        for limit in [8, 7] {
+            let (_ready, wake) = Readiness::new();
+            let destination = ValueOwner::new(Some(limit));
+            // SAFETY: the fixture owns both channel references and the reply.
+            unsafe {
+                let channel =
+                    crate::owned_value_budget::with_value_owner(&Some(destination.clone()), || {
+                        super::super::hew_reply_channel_new_native(
+                            wake.descriptor(),
+                            None,
+                            None,
+                            &raw const SCALAR,
+                        )
+                    });
+                super::super::super::hew_reply_channel_retain(channel);
+                let _context = TestExecutionContext::install(HewExecutionContext {
+                    reply_channel: channel.cast(),
+                    ..HewExecutionContext::default()
+                });
+                let parent =
+                    crate::coro_state::hew_coro_state_new(wake.descriptor(), ptr::null_mut());
+                let mut value = 42_u64;
+                let mut status = -1;
+                // An unbudgeted replier keeps a small plain reply inline.
+                let operation = hew_actor_reply_start_native(
+                    (&raw mut value).cast(),
+                    &raw const SCALAR,
+                    parent,
+                    &raw mut status,
+                );
+                assert_eq!(status, 0);
+                assert!((*operation).is_inline);
+                assert_eq!(
+                    hew_actor_reply_poll_native(operation, parent),
+                    CoroStatus::Complete as i32
+                );
+                let cleanup = hew_actor_reply_take_cleanup_native(operation);
+                if limit == 8 {
+                    assert!(cleanup.is_null());
+                    assert_eq!(destination.live_bytes(), 8);
+                    let mut output = 0_u64;
+                    assert_eq!(
+                        super::super::hew_reply_channel_poll_native(
+                            channel,
+                            8,
+                            (&raw mut output).cast()
+                        ),
+                        0
+                    );
+                    assert_eq!(output, 42);
+                } else {
+                    // The refused reply stays with its replier for cleanup.
+                    assert!(!cleanup.is_null());
+                    crate::release_walker::hew_release_sync(cleanup);
+                    assert_eq!(
+                        super::super::hew_reply_channel_status_native(channel, 8),
+                        -1
+                    );
+                }
+                assert_eq!(destination.live_bytes(), 0);
+                hew_actor_reply_free_native(operation);
+                super::super::super::hew_reply_channel_free(channel);
+                crate::coro_state::hew_coro_state_free(parent);
+            }
+        }
+    }
+
+    #[test]
+    fn inline_reply_that_cannot_move_publishes_an_allocation_failure() {
+        let _runtime = crate::runtime_test_guard();
+        let (_ready, wake) = Readiness::new();
+        let destination = ValueOwner::new(Some(8));
+        // SAFETY: the fixture owns both channel references and the reply.
+        unsafe {
+            let channel =
+                crate::owned_value_budget::with_value_owner(&Some(destination.clone()), || {
+                    super::super::hew_reply_channel_new_native(
+                        wake.descriptor(),
+                        None,
+                        None,
+                        &raw const SCALAR,
+                    )
+                });
+            super::super::super::hew_reply_channel_retain(channel);
+            let _context = TestExecutionContext::install(HewExecutionContext {
+                reply_channel: channel.cast(),
+                ..HewExecutionContext::default()
+            });
+            let parent = crate::coro_state::hew_coro_state_new(wake.descriptor(), ptr::null_mut());
+            let mut value = 42_u64;
+            let mut status = -1;
+            let operation = hew_actor_reply_start_native(
+                (&raw mut value).cast(),
+                &raw const SCALAR,
+                parent,
+                &raw mut status,
+            );
+            assert!((*operation).is_inline);
+            super::super::super::FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.set(true));
+            assert_eq!(
+                hew_actor_reply_poll_native(operation, parent),
+                CoroStatus::Complete as i32
+            );
+            assert_eq!(
+                super::super::hew_reply_channel_status_native(channel, 8),
+                crate::internal::types::AskError::SendFailed as i32
+            );
+            assert_eq!(destination.live_bytes(), 0);
+            assert!(hew_actor_reply_take_cleanup_native(operation).is_null());
+            hew_actor_reply_free_native(operation);
+            super::super::super::hew_reply_channel_free(channel);
+            crate::coro_state::hew_coro_state_free(parent);
+        }
+    }
+
+    #[test]
     fn refused_reply_wrapper_preserves_the_initialized_handler_value() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(7));
         // SAFETY: the fixture retains the input and invocation through refusal.
@@ -618,6 +771,7 @@ mod tests {
 
     #[test]
     fn cancelled_publisher_stops_waiting_for_receiver_transfer() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(8));
         let destination = ValueOwner::new(Some(8));
@@ -683,6 +837,7 @@ mod tests {
 
     #[test]
     fn recipient_refusal_keeps_the_reply_charged_until_sender_cleanup() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(8));
         let destination = ValueOwner::new(Some(0));
@@ -772,6 +927,7 @@ mod tests {
             drop_fn: Some(close),
             ..SCALAR
         };
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         let source = ValueOwner::new(Some(16));
         let destination = ValueOwner::new(Some(16));
@@ -869,6 +1025,7 @@ mod tests {
 
     #[test]
     fn poll_with_null_parent_completes_terminal_failure_without_aborting_cleanup() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();
         // SAFETY: fixture owns channel, parent coro state, value, and operation cleanly.
         unsafe {

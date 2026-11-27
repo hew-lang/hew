@@ -127,6 +127,14 @@ const schema19 = {
           minimum: 0,
           type: "integer",
         },
+        reply: {
+          description:
+            "Managed descriptor of the handler's reply, which a budgeted asker\nholds while the reply is delivered.",
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: ["integer", "null"],
+        },
         result_shape: {
           format: "uint32",
           maximum: 4294967295,
@@ -7101,6 +7109,14 @@ const schema24 = {
       minimum: 0,
       type: "integer",
     },
+    reply: {
+      description:
+        "Managed descriptor of the handler's reply, which a budgeted asker\nholds while the reply is delivered.",
+      format: "uint32",
+      maximum: 4294967295,
+      minimum: 0,
+      type: ["integer", "null"],
+    },
     result_shape: {
       format: "uint32",
       maximum: 4294967295,
@@ -7387,8 +7403,8 @@ function validate60(
                     var valid0 = true;
                   }
                   if (valid0) {
-                    if (data.result_shape !== undefined) {
-                      let data6 = data.result_shape;
+                    if (data.reply !== undefined) {
+                      let data6 = data.reply;
                       const _errs13 = errors;
                       if (
                         !(
@@ -7401,12 +7417,10 @@ function validate60(
                       ) {
                         validate60.errors = [
                           {
-                            instancePath: instancePath + "/result_shape",
-                            schemaPath: "#/properties/result_shape/type",
+                            instancePath: instancePath + "/reply",
+                            schemaPath: "#/properties/reply/type",
                             keyword: "type",
-                            params: {
-                              type: schema24.properties.result_shape.type,
-                            },
+                            params: { type: schema24.properties.reply.type },
                             message: "must be integer,null",
                           },
                         ];
@@ -7417,8 +7431,8 @@ function validate60(
                           if (data6 > 4294967295 || isNaN(data6)) {
                             validate60.errors = [
                               {
-                                instancePath: instancePath + "/result_shape",
-                                schemaPath: "#/properties/result_shape/maximum",
+                                instancePath: instancePath + "/reply",
+                                schemaPath: "#/properties/reply/maximum",
                                 keyword: "maximum",
                                 params: { comparison: "<=", limit: 4294967295 },
                                 message: "must be <= 4294967295",
@@ -7429,9 +7443,8 @@ function validate60(
                             if (data6 < 0 || isNaN(data6)) {
                               validate60.errors = [
                                 {
-                                  instancePath: instancePath + "/result_shape",
-                                  schemaPath:
-                                    "#/properties/result_shape/minimum",
+                                  instancePath: instancePath + "/reply",
+                                  schemaPath: "#/properties/reply/minimum",
                                   keyword: "minimum",
                                   params: { comparison: ">=", limit: 0 },
                                   message: "must be >= 0",
@@ -7447,23 +7460,89 @@ function validate60(
                       var valid0 = true;
                     }
                     if (valid0) {
-                      if (data.streams !== undefined) {
+                      if (data.result_shape !== undefined) {
+                        let data7 = data.result_shape;
                         const _errs15 = errors;
-                        if (typeof data.streams !== "boolean") {
+                        if (
+                          !(
+                            typeof data7 == "number" &&
+                            !(data7 % 1) &&
+                            !isNaN(data7) &&
+                            isFinite(data7)
+                          ) &&
+                          data7 !== null
+                        ) {
                           validate60.errors = [
                             {
-                              instancePath: instancePath + "/streams",
-                              schemaPath: "#/properties/streams/type",
+                              instancePath: instancePath + "/result_shape",
+                              schemaPath: "#/properties/result_shape/type",
                               keyword: "type",
-                              params: { type: "boolean" },
-                              message: "must be boolean",
+                              params: {
+                                type: schema24.properties.result_shape.type,
+                              },
+                              message: "must be integer,null",
                             },
                           ];
                           return false;
                         }
+                        if (errors === _errs15) {
+                          if (typeof data7 == "number" && isFinite(data7)) {
+                            if (data7 > 4294967295 || isNaN(data7)) {
+                              validate60.errors = [
+                                {
+                                  instancePath: instancePath + "/result_shape",
+                                  schemaPath:
+                                    "#/properties/result_shape/maximum",
+                                  keyword: "maximum",
+                                  params: {
+                                    comparison: "<=",
+                                    limit: 4294967295,
+                                  },
+                                  message: "must be <= 4294967295",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data7 < 0 || isNaN(data7)) {
+                                validate60.errors = [
+                                  {
+                                    instancePath:
+                                      instancePath + "/result_shape",
+                                    schemaPath:
+                                      "#/properties/result_shape/minimum",
+                                    keyword: "minimum",
+                                    params: { comparison: ">=", limit: 0 },
+                                    message: "must be >= 0",
+                                  },
+                                ];
+                                return false;
+                              }
+                            }
+                          }
+                        }
                         var valid0 = _errs15 === errors;
                       } else {
                         var valid0 = true;
+                      }
+                      if (valid0) {
+                        if (data.streams !== undefined) {
+                          const _errs17 = errors;
+                          if (typeof data.streams !== "boolean") {
+                            validate60.errors = [
+                              {
+                                instancePath: instancePath + "/streams",
+                                schemaPath: "#/properties/streams/type",
+                                keyword: "type",
+                                params: { type: "boolean" },
+                                message: "must be boolean",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid0 = _errs17 === errors;
+                        } else {
+                          var valid0 = true;
+                        }
                       }
                     }
                   }
@@ -7497,6 +7576,7 @@ validate60.evaluated = {
     message_id: true,
     name: true,
     params: true,
+    reply: true,
     result_shape: true,
     streams: true,
   },

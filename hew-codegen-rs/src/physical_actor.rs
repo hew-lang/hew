@@ -194,9 +194,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         frame: Option<&coro::Frame<'ctx>>,
     ) -> CodegenResult<()> {
         // A void handler replies too: its completion is the unit reply a
-        // completion call waits for. `hew_actor_reply_native` discards the
-        // reply when the message arrived through a one-way mailbox view and
-        // carries no channel.
+        // completion call waits for. The publication completes with no
+        // receiver when the message arrived through a one-way mailbox view
+        // and carries no channel.
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let complete = self.ctx.append_basic_block(function, "reply.complete");
         let publish = self.ctx.append_basic_block(function, "reply.publish");

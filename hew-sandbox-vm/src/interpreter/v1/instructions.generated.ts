@@ -9,6 +9,11 @@ export type ActorHandler = {
   streams: boolean;
   fallible: boolean;
   result_shape: number | null;
+  /**
+   * Managed descriptor of the handler's reply, which a budgeted asker
+   * holds while the reply is delivered.
+   */
+  reply?: number | null;
 };
 export type ActorOperation =
   | { op: "identity" }

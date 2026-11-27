@@ -9,7 +9,7 @@ use crate::internal::types::AskError;
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::mailbox::native::{poll_request_admission, request_wait_resume, HewNativeAsk};
-use crate::mailbox::{hew_msg_envelope_new, HewMsgEnvelope, HewMsgEnvelopeDropFn};
+use crate::mailbox::{HewMsgEnvelope, HewMsgEnvelopeDropFn};
 use crate::release_walker::{HewReleaseCursor, ReleaseDriver};
 use crate::reply_channel::native::{
     hew_reply_channel_new_native, hew_reply_channel_poll_native, hew_reply_channel_status_native,
@@ -423,150 +423,18 @@ impl Drop for HewActorCall {
     }
 }
 
-/// Transfer fresh request fields and start admission without parking the caller.
-/// `policy` is zero for Wait and one for Reject. `deadline_ns` is a local
-/// monotonic expiry, or -1 for no request deadline.
-///
-/// # Safety
-/// `caller` points to a live stamp copied before this function returns.
-/// `payload` is null or an owned malloc wrapper with matching size/destructor.
-/// The reply descriptor and retained waker obey their native contracts.
-#[no_mangle]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "compiler-private typed operation ABI"
-)]
-pub unsafe extern "C" fn hew_actor_call_new(
-    token: HewLocalPidId,
-    message: i32,
-    payload: *mut c_void,
-    size: usize,
-    drop_payload: HewMsgEnvelopeDropFn,
-    reply_size: usize,
-    drop_reply: Option<HewReplyDropFn>,
-    waker: *const HewWaker,
-    deadline_ns: i64,
-    policy: i32,
-    payload_release: Option<HewValueReleaseStart>,
-    reply_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
-    dispatch: *const c_void,
-    payload_layout: *const hew_cabi::value::HewValueLayout,
-    reply_layout: *const hew_cabi::value::HewValueLayout,
-    out_status: *mut i32,
-) -> *mut HewActorCall {
-    // SAFETY: the caller retains initialized source fields until checked sealing succeeds.
-    unsafe {
-        out_status.write(0);
-        let envelope = match crate::cow_envelope::seal_checked(
-            payload,
-            size,
-            drop_payload,
-            payload_release,
-            payload_layout,
-            waker,
-        ) {
-            Ok(envelope) => envelope,
-            Err(status) => {
-                out_status.write(status);
-                return ptr::null_mut();
-            }
-        };
-        actor_call_resume(
-            token,
-            message,
-            envelope,
-            reply_size,
-            drop_reply,
-            waker,
-            deadline_ns,
-            if policy == 0 {
-                RequestKind::CallWait
-            } else {
-                RequestKind::CallReject
-            },
-            reply_release,
-            *caller,
-            dispatch,
-            crate::platform::host_io::RemoteAdmissionSlot::NONE,
-            reply_layout,
-        )
-    }
-}
-
-/// Inline-SBO variant of [`hew_actor_call_new`].
-///
-/// # Safety
-/// `src` points to `size` initialized wrapper bytes live for this call.
-#[no_mangle]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "compiler-private typed operation ABI"
-)]
-pub unsafe extern "C" fn hew_actor_call_new_inline(
-    token: HewLocalPidId,
-    message: i32,
-    src: *const c_void,
-    size: usize,
-    drop_payload: HewMsgEnvelopeDropFn,
-    reply_size: usize,
-    drop_reply: Option<HewReplyDropFn>,
-    waker: *const HewWaker,
-    deadline_ns: i64,
-    policy: i32,
-    payload_release: Option<HewValueReleaseStart>,
-    reply_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
-    dispatch: *const c_void,
-    payload_layout: *const hew_cabi::value::HewValueLayout,
-    reply_layout: *const hew_cabi::value::HewValueLayout,
-    out_status: *mut i32,
-) -> *mut HewActorCall {
-    // SAFETY: caller lends `src` until checked sealing commits.
-    unsafe {
-        out_status.write(0);
-        let envelope = match crate::cow_envelope::seal_checked_inline(
-            src,
-            size,
-            drop_payload,
-            payload_release,
-            payload_layout,
-            waker,
-        ) {
-            Ok(envelope) => envelope,
-            Err(status) => {
-                out_status.write(status);
-                return ptr::null_mut();
-            }
-        };
-        actor_call_resume(
-            token,
-            message,
-            envelope,
-            reply_size,
-            drop_reply,
-            waker,
-            deadline_ns,
-            if policy == 0 {
-                RequestKind::CallWait
-            } else {
-                RequestKind::CallReject
-            },
-            reply_release,
-            *caller,
-            dispatch,
-            crate::platform::host_io::RemoteAdmissionSlot::NONE,
-            reply_layout,
-        )
-    }
-}
-
-/// In-place variant of [`hew_actor_call_new`] initializing [`HewActorCall`]
-/// directly inside caller coroutine frame storage `slot` (`256B`, `align 16`).
+/// Transfer fresh request fields and start admission without parking the
+/// caller, initializing [`HewActorCall`] directly inside caller coroutine
+/// frame storage `slot` (`256B`, `align 16`). `policy` is zero for Wait and
+/// one for Reject. `deadline_ns` is a local monotonic expiry, or -1 for no
+/// request deadline.
 ///
 /// # Safety
 /// `slot` points to writable 16-byte-aligned storage of at least
 /// [`HEW_ACTOR_CALL_SLOT_BYTES`] bytes live until [`hew_actor_call_free`].
+/// `caller` points to a live stamp copied before this function returns.
+/// `payload` is null or an owned malloc wrapper with matching size/destructor.
+/// The reply descriptor and retained waker obey their native contracts.
 #[no_mangle]
 #[allow(
     clippy::too_many_arguments,
@@ -703,6 +571,8 @@ pub unsafe extern "C" fn hew_actor_call_init_inline(
     }
 }
 
+/// Start a pooled call for a remote inbound request.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::too_many_arguments,
     reason = "the checked request and reply carry one complete admission contract"
@@ -731,7 +601,8 @@ pub(crate) unsafe fn actor_call_new(
         ptr::null_mut()
     } else {
         // SAFETY: this call owns the fresh payload on every outcome.
-        let envelope = unsafe { hew_msg_envelope_new(payload, size, Some(drop_payload)) };
+        let envelope =
+            unsafe { crate::mailbox::hew_msg_envelope_new(payload, size, Some(drop_payload)) };
         if envelope.is_null() {
             // SAFETY: no envelope accepted the transferred fields.
             unsafe {
@@ -754,7 +625,8 @@ pub(crate) unsafe fn actor_call_new(
     };
     // SAFETY: the sealed constructor takes this envelope and the same protocol.
     unsafe {
-        let operation = actor_call_resume(
+        let operation = actor_call_resume_into(
+            None,
             token,
             message,
             envelope,
@@ -774,60 +646,14 @@ pub(crate) unsafe fn actor_call_new(
     }
 }
 
-/// Start the same operation using a sealed request, preserving its identity.
+/// Start the same operation using a sealed request, preserving its identity,
+/// and initialize it directly in `slot`.
 ///
 /// # Safety
-/// `caller` points to a live stamp copied before this function returns.
-/// `envelope` is null or uniquely owns the checked target's request protocol.
-/// The reply descriptor and retained waker obey their native contracts.
-#[no_mangle]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "compiler-private typed operation ABI"
-)]
-pub unsafe extern "C" fn hew_actor_call_resume(
-    token: HewLocalPidId,
-    message: i32,
-    envelope: *mut HewMsgEnvelope,
-    reply_size: usize,
-    drop_reply: Option<HewReplyDropFn>,
-    waker: *const HewWaker,
-    deadline_ns: i64,
-    policy: i32,
-    reply_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
-    dispatch: *const c_void,
-    reply_layout: *const hew_cabi::value::HewValueLayout,
-) -> *mut HewActorCall {
-    // SAFETY: forwards the owned request and captures its local sender.
-    unsafe {
-        actor_call_resume(
-            token,
-            message,
-            envelope,
-            reply_size,
-            drop_reply,
-            waker,
-            deadline_ns,
-            if policy == 0 {
-                RequestKind::CallWait
-            } else {
-                RequestKind::CallReject
-            },
-            reply_release,
-            *caller,
-            dispatch,
-            crate::platform::host_io::RemoteAdmissionSlot::NONE,
-            reply_layout,
-        )
-    }
-}
-
-/// In-place variant of [`hew_actor_call_resume`] initializing `slot` directly.
-///
-/// # Safety
-/// `slot` satisfies [`hew_actor_call_init_in_place`]; `envelope` satisfies
-/// [`hew_actor_call_resume`].
+/// `slot` satisfies [`hew_actor_call_init_in_place`]. `caller` points to a
+/// live stamp copied before this function returns. `envelope` is null or
+/// uniquely owns the checked target's request protocol. The reply descriptor
+/// and retained waker obey their native contracts.
 #[no_mangle]
 #[allow(
     clippy::too_many_arguments,
@@ -873,46 +699,6 @@ pub unsafe extern "C" fn hew_actor_call_resume_in_place(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the checked request and reply carry one complete admission contract"
-)]
-pub(crate) unsafe fn actor_call_resume(
-    token: HewLocalPidId,
-    message: i32,
-    envelope: *mut HewMsgEnvelope,
-    reply_size: usize,
-    drop_reply: Option<HewReplyDropFn>,
-    waker: *const HewWaker,
-    deadline_ns: i64,
-    kind: RequestKind,
-    reply_release: Option<HewValueReleaseStart>,
-    caller: crate::actor_caller::HewCallerStamp,
-    dispatch: *const c_void,
-    remote_admission: crate::platform::host_io::RemoteAdmissionSlot,
-    reply_layout: *const hew_cabi::value::HewValueLayout,
-) -> *mut HewActorCall {
-    // SAFETY: pool-backed wrapper around `actor_call_resume_into`.
-    unsafe {
-        actor_call_resume_into(
-            None,
-            token,
-            message,
-            envelope,
-            reply_size,
-            drop_reply,
-            waker,
-            deadline_ns,
-            kind,
-            reply_release,
-            caller,
-            dispatch,
-            remote_admission,
-            reply_layout,
-        )
-    }
-}
-
 #[inline]
 unsafe fn write_or_pool_call(
     slot: Option<*mut HewActorCall>,
@@ -930,7 +716,11 @@ unsafe fn write_or_pool_call(
         slot_ptr
     } else {
         value.backing = CallBacking::Pooled;
-        ACTOR_CALL_POOL.with(|pool| pool.alloc(value))
+        // After this thread's pool is destroyed, box the call directly.
+        let mut value = Some(value);
+        ACTOR_CALL_POOL
+            .try_with(|pool| pool.alloc(value.take().expect("call value present")))
+            .unwrap_or_else(|_| Box::into_raw(Box::new(value.take().expect("call value present"))))
     }
 }
 
@@ -1063,106 +853,12 @@ unsafe fn actor_call_resume_into(
 }
 
 /// Seal a mailbox message before transferring its fields and optional actor
-/// descriptor. A null result leaves those fields with the caller.
+/// descriptor, initializing the submission directly in `slot`. A null result
+/// leaves those fields with the caller.
 /// # Safety
-/// The wrapper shallowly references the caller's uniquely owned message fields;
-/// all descriptors match the selected handler and remain live through this call.
-#[no_mangle]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "compiler-private typed submission ABI"
-)]
-pub unsafe extern "C" fn hew_actor_submit_new(
-    token: HewLocalPidId,
-    message: i32,
-    payload: *mut c_void,
-    size: usize,
-    drop_payload: HewMsgEnvelopeDropFn,
-    waker: *const HewWaker,
-    deadline_ns: i64,
-    kind: u8,
-    payload_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
-    dispatch: *const c_void,
-    owns_target: bool,
-    payload_layout: *const hew_cabi::value::HewValueLayout,
-    out_status: *mut i32,
-) -> *mut HewActorCall {
-    // SAFETY: forwards to pool-backed submission initializer.
-    unsafe {
-        submit_init(
-            None,
-            token,
-            message,
-            payload,
-            false,
-            size,
-            drop_payload,
-            waker,
-            deadline_ns,
-            kind,
-            payload_release,
-            caller,
-            dispatch,
-            owns_target,
-            payload_layout,
-            out_status,
-        )
-    }
-}
-
-/// Inline-SBO variant of [`hew_actor_submit_new`].
-///
-/// # Safety
-/// `src` points to `size` initialized wrapper bytes live for this call.
-#[no_mangle]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "compiler-private typed submission ABI"
-)]
-pub unsafe extern "C" fn hew_actor_submit_new_inline(
-    token: HewLocalPidId,
-    message: i32,
-    src: *const c_void,
-    size: usize,
-    drop_payload: HewMsgEnvelopeDropFn,
-    waker: *const HewWaker,
-    deadline_ns: i64,
-    kind: u8,
-    payload_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
-    dispatch: *const c_void,
-    owns_target: bool,
-    payload_layout: *const hew_cabi::value::HewValueLayout,
-    out_status: *mut i32,
-) -> *mut HewActorCall {
-    // SAFETY: forwards to pool-backed inline submission initializer.
-    unsafe {
-        submit_init(
-            None,
-            token,
-            message,
-            src.cast_mut(),
-            true,
-            size,
-            drop_payload,
-            waker,
-            deadline_ns,
-            kind,
-            payload_release,
-            caller,
-            dispatch,
-            owns_target,
-            payload_layout,
-            out_status,
-        )
-    }
-}
-
-/// In-place variant of [`hew_actor_submit_new`] initializing `slot` directly.
-///
-/// # Safety
-/// `slot` satisfies [`hew_actor_call_init_in_place`].
+/// `slot` satisfies [`hew_actor_call_init_in_place`]. The wrapper shallowly
+/// references the caller's uniquely owned message fields; all descriptors
+/// match the selected handler and remain live through this call.
 #[no_mangle]
 #[allow(
     clippy::too_many_arguments,
@@ -1469,18 +1165,6 @@ std::thread_local! {
         const { crate::util::TlsBoxPool::new() };
 }
 
-/// Drop an in-place [`HewActorCall`] slot without freeing frame memory.
-///
-/// # Safety
-/// `operation` is null or an initialized in-place [`HewActorCall`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_actor_call_drop_in_place(operation: *mut HewActorCall) {
-    if !operation.is_null() {
-        // SAFETY: caller exclusively owns the initialized in-place slot.
-        unsafe { ptr::drop_in_place(operation) };
-    }
-}
-
 /// Release an owned call, withdrawing a queued loser or tombstoning a late reply.
 /// Dispatches automatically between pool-backed and in-place coroutine-frame slots.
 ///
@@ -1492,10 +1176,15 @@ pub unsafe extern "C" fn hew_actor_call_free(operation: *mut HewActorCall) {
         // SAFETY: the caller transfers its one operation owner.
         match unsafe { (*operation).backing } {
             CallBacking::Pooled => {
-                ACTOR_CALL_POOL.with(|pool| {
-                    // SAFETY: `operation` was allocated from `ACTOR_CALL_POOL` and is uniquely owned.
+                let pooled = ACTOR_CALL_POOL.try_with(|pool| {
+                    // SAFETY: `operation` came from `ACTOR_CALL_POOL` or a box
+                    // and is uniquely owned; the pool accepts both.
                     unsafe { pool.free(operation) }
                 });
+                if pooled.is_err() {
+                    // SAFETY: this thread's pool is gone; free the box directly.
+                    drop(unsafe { Box::from_raw(operation) });
+                }
             }
             CallBacking::InPlace => {
                 // SAFETY: `operation` was initialized in-place in a live caller slot and is uniquely owned.
@@ -1524,6 +1213,27 @@ mod tests {
         reply_drops: Arc<AtomicUsize>,
     }
 
+    unsafe extern "C-unwind" fn drop_counted_reply(slot: *mut c_void) {
+        // SAFETY: the reply slot owns the same raw Arc as a request payload.
+        unsafe { drop_counted(slot) };
+    }
+
+    static COUNTED_REPLY_MANAGED: hew_cabi::managed::HewManagedValueDescriptor =
+        hew_cabi::managed::HewManagedValueDescriptor {
+            slot_bytes: size_of::<*const AtomicUsize>() as u64,
+            visit: None,
+        };
+    static COUNTED_REPLY: hew_cabi::value::HewValueLayout = hew_cabi::value::HewValueLayout {
+        size: size_of::<*const AtomicUsize>(),
+        align: align_of::<*const AtomicUsize>(),
+        ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Plain,
+        clone_fn: None,
+        drop_fn: Some(drop_counted_reply),
+        release_start: None,
+        managed: &raw const COUNTED_REPLY_MANAGED,
+        code_owner: ptr::null(),
+    };
+
     unsafe extern "C-unwind" fn dispatch_late_reply(
         _: *mut crate::execution_context::HewExecutionContext,
         state: *mut c_void,
@@ -1533,19 +1243,35 @@ mod tests {
         _: i32,
     ) -> *mut c_void {
         // SAFETY: activation owns this fixture state. Abandon after the dispatch
-        // claim, then publish an owned reply through the real scheduler context.
+        // claim, then publish an owned reply through the generated publication
+        // sequence on the real scheduler context.
         unsafe {
             let state = &mut *state.cast::<DispatchState>();
             state.calls += 1;
             hew_actor_call_free(state.operation);
             state.operation = ptr::null_mut();
+            let (_ready, waker) = Readiness::new();
+            let parent = crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
             let mut reply = Arc::into_raw(state.reply_drops.clone());
-            crate::reply_channel::native::hew_actor_reply_native(
+            let mut status = -1;
+            let publication = crate::reply_channel::native::hew_actor_reply_start_native(
                 (&raw mut reply).cast(),
-                size_of_val(&reply),
-                Some(drop_counted),
-                None,
+                &raw const COUNTED_REPLY,
+                parent,
+                &raw mut status,
             );
+            assert_eq!(status, 0);
+            assert_eq!(
+                crate::reply_channel::native::hew_actor_reply_poll_native(publication, parent),
+                crate::coro_state::CoroStatus::Complete as i32
+            );
+            // The abandoned call refused the reply, so it returns for cleanup.
+            let cleanup =
+                crate::reply_channel::native::hew_actor_reply_take_cleanup_native(publication);
+            assert!(!cleanup.is_null());
+            crate::release_walker::hew_release_sync(cleanup);
+            crate::reply_channel::native::hew_actor_reply_free_native(publication);
+            crate::coro_state::hew_coro_state_free(parent);
         }
         ptr::null_mut()
     }
@@ -1596,7 +1322,7 @@ mod tests {
                 let payload = crate::mem::buf_try_alloc(size_of::<*const AtomicUsize>())
                     .cast::<*const AtomicUsize>();
                 payload.write(Arc::into_raw(request_drops.clone()));
-                let envelope = hew_msg_envelope_new(
+                let envelope = crate::mailbox::hew_msg_envelope_new(
                     payload.cast(),
                     size_of::<*const AtomicUsize>(),
                     Some(drop_counted),
@@ -1650,6 +1376,7 @@ mod tests {
 
     #[test]
     fn ready_owned_reply_is_observed_repeatedly_and_transferred_only_by_take() {
+        let _runtime = crate::runtime_test_guard();
         let (ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: the call has one receiver and one sender; the typed Arc is

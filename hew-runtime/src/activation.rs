@@ -921,14 +921,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 }
 
                 // Every producer publishes one owned envelope. The generated
-                // adapter takes each field and clears its typed owner bit;
-                // an aliased envelope cannot satisfy that exclusive contract.
-                // SAFETY: this dequeued node owns one live envelope reference.
+                // adapter takes each field and clears its typed owner bit.
+                // SAFETY: this dequeued node owns its live envelope.
                 let envelope = unsafe { &*msg_ref.envelope };
-                if envelope.refcount.load(Ordering::Acquire) != 1 {
-                    eprintln!("fatal: actor dispatch lacks unique envelope ownership");
-                    std::process::abort();
-                }
                 let (dispatch_data, dispatch_size) = (envelope.payload, envelope.payload_size);
 
                 let link_target = match dispatch {

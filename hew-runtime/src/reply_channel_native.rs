@@ -510,102 +510,20 @@ pub(crate) unsafe fn cancel_take_release(channel: *mut HewReplyChannel) -> *mut 
     }
 }
 
-/// Transfer a completed reply or return its undelivered owners for cleanup.
-/// # Safety
-/// The result slot remains live until the returned cursor is fully consumed.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn hew_actor_reply_native(
-    value: *mut c_void,
-    size: usize,
-    drop_reply: Option<HewReplyDropFn>,
-    reply_release: Option<HewValueReleaseStart>,
-) -> *mut HewReleaseCursor {
-    let channel = crate::execution_context::hew_get_reply_channel().cast::<HewReplyChannel>();
-    let mut delivered = false;
-    // SAFETY: this activation owns the sender reference and the live result slot.
-    unsafe {
-        if !channel.is_null() {
-            crate::execution_context::mark_current_reply_channel_consumed(channel.cast());
-            let mut guard = (*channel).native.lock_or_recover();
-            if !(*channel).cancelled.load(Ordering::Acquire) {
-                let can_inline = size > 0
-                    && size <= 16
-                    && !value.is_null()
-                    && drop_reply.is_none()
-                    && reply_release.is_none()
-                    && (*channel).native_reply_release.is_none()
-                    && (*channel).native_layout.as_ref().is_none_or(|layout| {
-                        layout.ownership_kind == hew_cabi::value::HewTypeOwnershipKind::Plain
-                            && layout.drop_fn.is_none()
-                            && layout.release_start.is_none()
-                    });
-                if can_inline {
-                    ptr::copy_nonoverlapping(
-                        value.cast::<u8>(),
-                        (*channel).inline_value.as_mut_ptr(),
-                        size,
-                    );
-                    (*channel).value = ptr::null_mut();
-                    (*channel).value_is_inline = true;
-                    (*channel).value_size = size;
-                    delivered = true;
-                } else {
-                    let copied = if size == 0 {
-                        ptr::null_mut()
-                    } else if value.is_null() {
-                        super::hew_reply_channel_mark_allocation_failed(channel);
-                        ptr::null_mut()
-                    } else {
-                        super::alloc_reply_buffer(size)
-                    };
-                    if size == 0 || !copied.is_null() {
-                        if size != 0 {
-                            ptr::copy_nonoverlapping(value.cast::<u8>(), copied.cast::<u8>(), size);
-                        }
-                        (*channel).value = copied;
-                        (*channel).value_size = size;
-                        delivered = true;
-                    } else if !value.is_null() {
-                        super::hew_reply_channel_mark_allocation_failed(channel);
-                    }
-                }
-                (*channel).ready.store(true, Ordering::Release);
-            }
-            let waker = guard.waker.take();
-            drop(guard);
-            if let Some(waker) = waker {
-                waker.wake();
-            }
-            super::hew_reply_channel_free(channel);
-        }
-        if delivered {
-            ptr::null_mut()
-        } else if let Some(start) = reply_release {
-            HewReleaseCursor::payload(value, size, start, false)
-        } else {
-            if let Some(drop) = drop_reply {
-                drop(value);
-            }
-            ptr::null_mut()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution_context::TestExecutionContext;
     use crate::reply_channel::{
         hew_reply, hew_reply_channel_cancel, hew_reply_channel_publish_crash_fallback,
         hew_reply_channel_retire_orphaned_ask_sender_ref,
     };
     use crate::wake::blocking::Readiness;
-    use crate::HewExecutionContext;
     use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
 
     #[test]
     fn reply_gate_keeps_one_waiter_inline_and_wakes_spilled_waiters() {
+        let _runtime = crate::runtime_test_guard();
         let (first_ready, first) = Readiness::new();
         let (second_ready, second) = Readiness::new();
         let channel = hew_reply_channel_new();
@@ -663,6 +581,7 @@ mod tests {
 
     #[test]
     fn native_ask_reply_wakes_after_creator_release_and_transfers_owned_value() {
+        let _runtime = crate::runtime_test_guard();
         let (ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: descriptor and typed destructor meet the channel contract.
@@ -715,6 +634,7 @@ mod tests {
 
     #[test]
     fn native_ask_cancel_detaches_waker_and_drops_late_owned_reply() {
+        let _runtime = crate::runtime_test_guard();
         let (ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: the sender retains the channel after its receiver abandons it.
@@ -743,6 +663,7 @@ mod tests {
 
     #[test]
     fn native_ask_rejected_payload_size_keeps_reply_with_channel_cleanup() {
+        let _runtime = crate::runtime_test_guard();
         let (ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: the expected size is deliberately wrong but output is never read.
@@ -772,6 +693,7 @@ mod tests {
 
     #[test]
     fn native_ask_failed_admission_consumes_request_without_orphaning_receiver() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: the unpublished malloc wrapper holds one initialized Reply.
@@ -806,6 +728,7 @@ mod tests {
     #[test]
     fn native_ask_full_mailbox_preserves_request_and_reply_sender_reference() {
         use crate::mailbox::{self, OverflowPolicy, SendOutcome};
+        let _runtime = crate::runtime_test_guard();
         for policy in [OverflowPolicy::Fail, OverflowPolicy::Block] {
             let (ready, waker) = Readiness::new();
             let drops = Arc::new(AtomicUsize::new(0));
@@ -870,6 +793,7 @@ mod tests {
 
     #[test]
     fn native_ask_receiver_trap_and_orphan_are_distinct_terminal_outcomes() {
+        let _runtime = crate::runtime_test_guard();
         let (_ready, waker) = Readiness::new();
         // SAFETY: each branch retains exactly one sender reference for publication.
         unsafe {
@@ -901,6 +825,7 @@ mod tests {
         unsafe extern "C" fn drop_payload(_p: *mut c_void) {
             DROPS.fetch_add(1, Ordering::SeqCst);
         }
+        let _runtime = crate::runtime_test_guard();
 
         // SAFETY: every entry point rejects null safely; allocated payload is freed on failure.
         unsafe {
@@ -949,20 +874,6 @@ mod tests {
                 AskError::SendFailed as i32
             );
             assert_eq!(DROPS.load(Ordering::SeqCst), 1);
-
-            // hew_actor_reply_native with null payload and non-zero size fails safely without UB.
-            let ch2 = hew_reply_channel_new_native(waker.descriptor(), None, None, ptr::null());
-            hew_reply_channel_retain(ch2);
-            let _ctx = TestExecutionContext::install(HewExecutionContext {
-                reply_channel: ch2.cast(),
-                ..HewExecutionContext::default()
-            });
-            assert!(hew_actor_reply_native(ptr::null_mut(), 16, None, None).is_null());
-            assert_eq!(
-                hew_reply_channel_poll_native(ch2, 0, ptr::null_mut()),
-                AskError::SendFailed as i32
-            );
-            hew_reply_channel_free(ch2);
 
             // Null `payload` to hew_actor_ask_submit_native skips `drop_payload` on null channel
             // and fails closed on non-zero size.

@@ -26,7 +26,11 @@ pub mod native;
 #[cfg(test)]
 static ACTIVE_CHANNELS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
-static FORCE_REPLY_ALLOC_FAILURE: AtomicBool = AtomicBool::new(false);
+std::thread_local! {
+    /// Fail this thread's next reply-buffer allocation.
+    static FORCE_REPLY_ALLOC_FAILURE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 /// Typed destructor for a delivered-but-never-consumed reply payload.
 ///
@@ -143,6 +147,14 @@ std::thread_local! {
         const { crate::util::TlsBoxPool::new() };
 }
 
+/// Pool a channel, or box it once this thread's pool is destroyed.
+fn alloc_channel(channel: HewReplyChannel) -> *mut HewReplyChannel {
+    let mut channel = Some(channel);
+    REPLY_CHANNEL_POOL
+        .try_with(|pool| pool.alloc(channel.take().expect("channel present")))
+        .unwrap_or_else(|_| Box::into_raw(Box::new(channel.take().expect("channel present"))))
+}
+
 /// Create a new reply channel.
 ///
 /// # Safety
@@ -152,33 +164,31 @@ std::thread_local! {
 pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    REPLY_CHANNEL_POOL.with(|pool| {
-        pool.alloc(HewReplyChannel {
-            refs: AtomicUsize::new(1),
-            ready: AtomicBool::new(false),
-            cancelled: AtomicBool::new(false),
-            orphaned: AtomicBool::new(false),
-            value: ptr::null_mut(),
-            inline_value: [0; 16],
-            value_is_inline: false,
-            value_size: 0,
-            reply_drop_fn: Mutex::new(None),
-            native_reply_release: None,
-            allocation_failed: AtomicBool::new(false),
-            fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
-            failure: Mutex::new(None),
-            caller_actor_id: AtomicU64::new(0),
-            lock: Mutex::new(()),
-            cond: Condvar::new(),
-            await_cancel: AtomicPtr::new(ptr::null_mut()),
-            has_native_waker: AtomicBool::new(false),
-            payload_owned: AtomicBool::new(false),
-            native: Mutex::new(native::NativeReplyOwner::default()),
-            inline_dispatch: std::sync::atomic::AtomicU8::new(1),
-            native_request: None,
-            native_layout: ptr::null(),
-            native_code: None,
-        })
+    alloc_channel(HewReplyChannel {
+        refs: AtomicUsize::new(1),
+        ready: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+        orphaned: AtomicBool::new(false),
+        value: ptr::null_mut(),
+        inline_value: [0; 16],
+        value_is_inline: false,
+        value_size: 0,
+        reply_drop_fn: Mutex::new(None),
+        native_reply_release: None,
+        allocation_failed: AtomicBool::new(false),
+        fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
+        failure: Mutex::new(None),
+        caller_actor_id: AtomicU64::new(0),
+        lock: Mutex::new(()),
+        cond: Condvar::new(),
+        await_cancel: AtomicPtr::new(ptr::null_mut()),
+        has_native_waker: AtomicBool::new(false),
+        payload_owned: AtomicBool::new(false),
+        native: Mutex::new(native::NativeReplyOwner::default()),
+        inline_dispatch: std::sync::atomic::AtomicU8::new(1),
+        native_request: None,
+        native_layout: ptr::null(),
+        native_code: None,
     })
 }
 
@@ -193,33 +203,31 @@ fn new_native_channel(
 ) -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    REPLY_CHANNEL_POOL.with(|pool| {
-        pool.alloc(HewReplyChannel {
-            refs: AtomicUsize::new(1),
-            ready: AtomicBool::new(false),
-            cancelled: AtomicBool::new(false),
-            orphaned: AtomicBool::new(false),
-            value: ptr::null_mut(),
-            inline_value: [0; 16],
-            value_is_inline: false,
-            value_size: 0,
-            reply_drop_fn: Mutex::new(drop_reply),
-            native_reply_release,
-            allocation_failed: AtomicBool::new(false),
-            fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
-            failure: Mutex::new(None),
-            caller_actor_id: AtomicU64::new(0),
-            lock: Mutex::new(()),
-            cond: Condvar::new(),
-            await_cancel: AtomicPtr::new(ptr::null_mut()),
-            has_native_waker: AtomicBool::new(true),
-            payload_owned: AtomicBool::new(false),
-            native: Mutex::new(native_owner),
-            inline_dispatch: std::sync::atomic::AtomicU8::new(1),
-            native_request: None,
-            native_layout,
-            native_code,
-        })
+    alloc_channel(HewReplyChannel {
+        refs: AtomicUsize::new(1),
+        ready: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+        orphaned: AtomicBool::new(false),
+        value: ptr::null_mut(),
+        inline_value: [0; 16],
+        value_is_inline: false,
+        value_size: 0,
+        reply_drop_fn: Mutex::new(drop_reply),
+        native_reply_release,
+        allocation_failed: AtomicBool::new(false),
+        fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
+        failure: Mutex::new(None),
+        caller_actor_id: AtomicU64::new(0),
+        lock: Mutex::new(()),
+        cond: Condvar::new(),
+        await_cancel: AtomicPtr::new(ptr::null_mut()),
+        has_native_waker: AtomicBool::new(true),
+        payload_owned: AtomicBool::new(false),
+        native: Mutex::new(native_owner),
+        inline_dispatch: std::sync::atomic::AtomicU8::new(1),
+        native_request: None,
+        native_layout,
+        native_code,
     })
 }
 
@@ -413,7 +421,7 @@ pub unsafe extern "C" fn hew_reply_channel_cancel_cleanup(source: *mut c_void, _
 
 unsafe fn alloc_reply_buffer(size: usize) -> *mut c_void {
     #[cfg(test)]
-    if FORCE_REPLY_ALLOC_FAILURE.swap(false, Ordering::AcqRel) {
+    if FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.replace(false)) {
         return ptr::null_mut();
     }
     crate::mem::buf_try_alloc(size) // ALLOCATOR-PAIRING: GlobalAlloc
@@ -1071,7 +1079,11 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_free(ch: *mut HewReplyChannel)
         }
         #[cfg(test)]
         ACTIVE_CHANNELS.fetch_sub(1, Ordering::Relaxed);
-        REPLY_CHANNEL_POOL.with(|pool| pool.free(ch));
+        // The pool accepts its own blocks and boxes alike.
+        if REPLY_CHANNEL_POOL.try_with(|pool| pool.free(ch)).is_err() {
+            // This thread's pool is gone; free the box directly.
+            drop(Box::from_raw(ch));
+        }
     }
 }
 
@@ -1364,6 +1376,46 @@ mod tests {
     // — so holding it here excludes all other allocating tests across
     // every module.  The only exempt test is
     // `select_first_null_returns_negative_one`, which never allocates.
+
+    /// A destructor that runs after its thread's runtime pools are gone,
+    /// as an `atexit` or later thread-local drop does, still allocates and
+    /// frees channels and envelopes through the global allocator.
+    #[test]
+    fn pooled_objects_outlive_their_threads_pools() {
+        struct LateRelease;
+        impl Drop for LateRelease {
+            fn drop(&mut self) {
+                // SAFETY: each object is created and released exactly once here.
+                unsafe {
+                    hew_reply_channel_free(hew_reply_channel_new());
+                    crate::cow_envelope::release(crate::mailbox::hew_msg_envelope_new(
+                        ptr::null_mut(),
+                        0,
+                        None,
+                    ));
+                }
+            }
+        }
+        std::thread_local! {
+            static LATE: LateRelease = const { LateRelease };
+        }
+        let _guard = crate::runtime_test_guard();
+        std::thread::spawn(|| {
+            // Registered first, so dropped after the pools first used below.
+            LATE.with(|_| {});
+            // SAFETY: as above.
+            unsafe {
+                hew_reply_channel_free(hew_reply_channel_new());
+                crate::cow_envelope::release(crate::mailbox::hew_msg_envelope_new(
+                    ptr::null_mut(),
+                    0,
+                    None,
+                ));
+            }
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn cancel_then_owner_release_leaves_sender_reference_for_late_reply() {
@@ -2060,7 +2112,7 @@ mod tests {
         // SAFETY: test exercises the forced-allocation-failure path on a live channel.
         unsafe {
             hew_reply_channel_retain(ch);
-            FORCE_REPLY_ALLOC_FAILURE.store(true, Ordering::Release);
+            FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.set(true));
             let delivered = hew_reply(
                 ch,
                 (&raw const payload).cast_mut().cast(),
@@ -2212,7 +2264,7 @@ mod tests {
             assert!(!cloned.is_null(), "strdup must succeed");
 
             hew_reply_channel_retain(ch);
-            FORCE_REPLY_ALLOC_FAILURE.store(true, Ordering::Release);
+            FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.set(true));
 
             let mut cloned_ptr: *mut libc::c_char = cloned;
             let delivered = hew_reply(
@@ -2481,7 +2533,7 @@ mod tests {
             let embedded: *mut libc::c_char = crate::cabi::cstr_strdup(original.as_ptr());
             assert!(!embedded.is_null(), "strdup must succeed");
 
-            FORCE_REPLY_ALLOC_FAILURE.store(true, Ordering::Release);
+            FORCE_REPLY_ALLOC_FAILURE.with(|forced| forced.set(true));
 
             let mut reply_value: *mut libc::c_char = embedded;
             let delivered = hew_reply(
@@ -2678,6 +2730,7 @@ mod tests {
 
     #[test]
     fn crash_reply_retains_the_failure_after_sender_release() {
+        let _runtime = crate::runtime_test_guard();
         let failure = Arc::new(crate::failure_snapshot::FailureSnapshot {
             code: 212,
             message: Some("broken".into()),
@@ -2711,6 +2764,7 @@ mod tests {
         use crate::internal::types::{
             HEW_REPLY_FAIL_ACTOR_STOPPED, HEW_REPLY_FAIL_HANDLER_TRAPPED,
         };
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: the channel is created, used, and freed within this test.
         unsafe {
             let ch = hew_reply_channel_new();
@@ -2744,6 +2798,7 @@ mod tests {
         use crate::internal::types::{
             HEW_REPLY_FAIL_ACTOR_STOPPED, HEW_REPLY_FAIL_CANCELLED, HEW_REPLY_FAIL_NONE,
         };
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: each channel is created, used, and freed within this test.
         unsafe {
             let clean = hew_reply_channel_new();
@@ -2777,6 +2832,7 @@ mod tests {
     #[test]
     fn join_branch_failed_names_the_classified_cause() {
         use crate::internal::types::HEW_REPLY_FAIL_HANDLER_TRAPPED;
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: the channel is created, used, and freed within this test.
         unsafe {
             let ch = hew_reply_channel_new();
@@ -2801,6 +2857,7 @@ mod tests {
     #[test]
     fn hew_reply_null_value_with_nonzero_size_fails_closed() {
         use crate::internal::types::HEW_REPLY_FAIL_PAYLOAD_ALLOC_FAILED;
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: channel owns one waiter and one sender reference.
         unsafe {
             let ch = hew_reply_channel_new();
@@ -2821,6 +2878,7 @@ mod tests {
     #[test]
     fn reply_channel_await_cancel_replacement_and_concurrent_publish_is_sound() {
         use crate::send_ptr::SendPtr;
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: both arbiter registrations and channel live through join/free.
         unsafe {
             for round in 0..4 {
@@ -2871,6 +2929,7 @@ mod tests {
         unsafe extern "C" fn count_drop(_val: *mut c_void) {
             DROP_CALLS.fetch_add(1, Ordering::SeqCst);
         }
+        let _runtime = crate::runtime_test_guard();
 
         // 1. Cancelled-before-reply invokes drop_fn once on producer payload.
         DROP_CALLS.store(0, Ordering::SeqCst);

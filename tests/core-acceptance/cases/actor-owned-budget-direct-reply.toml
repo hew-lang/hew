@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-owned-budget-direct-reply"
+intent = "A direct ask charges the asker for the replying handler's whole envelope, including a declared-failure result and a string's backing, and a one-byte shortfall refuses the reply without harming the replier."
+source = "cases/actor-owned-budget-direct-reply.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "2"
+
+[case.expected]
+stdout = "7\n5\n3\n"
+exit = 1

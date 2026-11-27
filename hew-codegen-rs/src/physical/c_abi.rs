@@ -215,14 +215,9 @@ fn annotate_runtime_attributes(symbol: &str, function: FunctionValue<'_>) {
         "hew_actor_submit_native_terminal" => add_nocapture_params(&[6, 7]),
         "hew_actor_submit_native_terminal_inline" => add_nocapture_params(&[2, 6, 7]),
         "hew_actor_timer_new_inline" => add_nocapture_params(&[2]),
-        "hew_actor_call_new" => add_nocapture_params(&[12, 16]),
-        "hew_actor_call_new_inline" => add_nocapture_params(&[2, 12, 16]),
         "hew_actor_call_init_in_place" => add_nocapture_params(&[13, 17]),
         "hew_actor_call_init_inline" => add_nocapture_params(&[3, 13, 17]),
-        "hew_actor_call_resume" => add_nocapture_params(&[9]),
         "hew_actor_call_resume_in_place" => add_nocapture_params(&[10]),
-        "hew_actor_submit_new" => add_nocapture_params(&[9, 13]),
-        "hew_actor_submit_new_inline" => add_nocapture_params(&[2, 9, 13]),
         "hew_actor_submit_init_in_place" => add_nocapture_params(&[10, 14]),
         "hew_actor_submit_init_inline" => add_nocapture_params(&[3, 10, 14]),
         "hew_actor_call_take" | "hew_actor_submit_take" => add_nocapture_params(&[1, 2]),
@@ -285,10 +280,6 @@ fn annotate_runtime_attributes(symbol: &str, function: FunctionValue<'_>) {
             | "hew_cont_frame_alloc"
             | "hew_msg_envelope_new"
             | "hew_msg_envelope_new_inline"
-            | "hew_actor_call_new"
-            | "hew_actor_call_new_inline"
-            | "hew_actor_submit_new"
-            | "hew_actor_submit_new_inline"
             | "hew_actor_send_wait_new"
             | "hew_actor_send_wait_new_inline"
             | "hew_actor_timer_new"
@@ -326,13 +317,11 @@ fn annotate_runtime_attributes(symbol: &str, function: FunctionValue<'_>) {
             | "hew_actor_wait_edge_free"
             | "hew_actor_call_init_in_place"
             | "hew_actor_call_init_inline"
-            | "hew_actor_call_resume"
             | "hew_actor_call_resume_in_place"
             | "hew_actor_submit_init_in_place"
             | "hew_actor_submit_init_inline"
             | "hew_actor_call_poll"
             | "hew_actor_call_free"
-            | "hew_actor_call_drop_in_place"
             | "hew_actor_submit_native"
             | "hew_actor_submit_native_inline"
             | "hew_actor_submit_native_terminal"

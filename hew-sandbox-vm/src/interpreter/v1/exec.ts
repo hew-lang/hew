@@ -235,6 +235,12 @@ interface ActorMessage {
   ): void;
 }
 
+/** A handler's actual reply envelope and the handler whose descriptor types it. */
+interface DeliveredReply {
+  value: VmValue;
+  handler: ActorShape["handlers"][number];
+}
+
 interface ActorInstance {
   budget?: ManagedBudget;
   stateLease?: ManagedLease;
@@ -4112,7 +4118,14 @@ class ExecutorV1 {
         const cancelRequest = this.ask(
           protocol,
           inputs,
-          (value, error, closeFault, _envelope, actorFault) => {
+          (value, error, closeFault, reply, actorFault) => {
+            if (!closeFault && !this.replyFits(act.context.actor, reply)) {
+              const fault: Fault = { kind: "trap", trap: "heap_exceeded" };
+              this.captureFault(act, fault);
+              wake(UNIT, fault);
+              this.failActorBudget(act.context.actor!, fault);
+              return false;
+            }
             act.fault ??= closeFault ?? null;
             return wake(
               this.completion(
@@ -5157,7 +5170,7 @@ class ExecutorV1 {
     task: TaskEntry,
     value: VmValue | null,
     error: string | null,
-    envelope?: VmValue,
+    reply?: DeliveredReply,
   ): { value: VmValue; reply: ManagedRoot } | undefined {
     if (
       task.managedType == null ||
@@ -5176,12 +5189,36 @@ class ExecutorV1 {
     const failure = this.managed.row(result.cases[err]![0]!);
     if (failure.kind !== "variant")
       throw new Error("actor completion has no canonical error cases");
-    if (!envelope)
+    if (!reply)
       throw new Error("actor completion lost its actual handler envelope");
     return {
       value: this.completion(result.shape, failure.shape, value, error),
-      reply: { value: envelope, type: provider.reply },
+      reply: this.replyRoot(reply),
     };
+  }
+
+  /** The replying handler's compiler descriptor types its reply envelope. */
+  private replyRoot(reply: DeliveredReply): ManagedRoot {
+    if (reply.handler.reply == null)
+      throw new Error("actor handler lacks its reply descriptor");
+    return { value: reply.value, type: reply.handler.reply };
+  }
+
+  /** A budgeted asker holds the reply's slot and descendants while it is
+   * delivered, as a native reply buffer is charged before the asker takes it. */
+  private replyFits(
+    actor: ActorInstance | null,
+    reply: DeliveredReply | undefined,
+  ): boolean {
+    if (!actor?.budget || !reply) return true;
+    const root = this.replyRoot(reply);
+    try {
+      actor.budget.checkPayload(this.managed.width(root.type), [root]);
+      return true;
+    } catch (failure) {
+      if (!(failure instanceof HeapExceeded)) throw failure;
+      return false;
+    }
   }
 
   private invokeFrame(
@@ -5884,25 +5921,21 @@ class ExecutorV1 {
         const cancelRequest = this.ask(
           operation.protocol,
           args,
-          (value, error, closeFault, envelope, actorFault) => {
+          (value, error, closeFault, root, actorFault) => {
             task.actorFault = actorFault;
-            const reply = this.managedCompletion(task, value, error, envelope);
-            if (reply && !closeFault && act.context.actor?.budget) {
-              try {
-                act.context.actor.budget.checkPayload(
-                  this.managed.width(reply.reply.type),
-                  [reply.reply],
-                );
-              } catch (failure) {
-                if (!(failure instanceof HeapExceeded)) throw failure;
-                const fault: Fault = { kind: "trap", trap: "heap_exceeded" };
-                this.captureFault(act, fault);
-                task.actorError = "Trapped";
-                task.actorFault = fault;
-                this.settleTask(task, UNIT, fault);
-                this.failActorBudget(act.context.actor, fault);
-                return false;
-              }
+            const reply = this.managedCompletion(task, value, error, root);
+            if (
+              reply &&
+              !closeFault &&
+              !this.replyFits(act.context.actor, root)
+            ) {
+              const fault: Fault = { kind: "trap", trap: "heap_exceeded" };
+              this.captureFault(act, fault);
+              task.actorError = "Trapped";
+              task.actorFault = fault;
+              this.settleTask(task, UNIT, fault);
+              this.failActorBudget(act.context.actor!, fault);
+              return false;
             }
             task.managedResult = reply?.value;
             task.managedReply = reply?.reply.value;
@@ -6368,7 +6401,7 @@ class ExecutorV1 {
       value: VmValue | null,
       error: string | null,
       closeFault?: Fault | null,
-      envelope?: VmValue,
+      reply?: DeliveredReply,
       actorFault?: Fault,
     ) => boolean,
     shapes?: RequestShapes | null,
@@ -6397,9 +6430,13 @@ class ExecutorV1 {
       const alreadySettled = settled;
       settled = true;
       cancelTimer?.();
+      const reply =
+        envelope && message
+          ? { value: envelope, handler: message.handler }
+          : undefined;
       if (
         alreadySettled ||
-        complete(value, error, undefined, envelope, actorFault) === false
+        complete(value, error, undefined, reply, actorFault) === false
       ) {
         // The finishing receiver still owns a reply that its caller no
         // longer accepts. Its next turn must wait for this release.

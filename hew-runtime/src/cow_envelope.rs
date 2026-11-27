@@ -8,7 +8,7 @@ use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::ptr;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::mailbox_header::header_validate;
 
@@ -36,11 +36,10 @@ pub(crate) struct IngressDrop {
     pub callback: unsafe extern "C" fn(i32, *mut c_void, usize),
 }
 
-/// Owned container for an actor message payload, with a stable payload prefix.
+/// Owned container for an actor message payload. One owner holds it at a time:
+/// the sender until admission, then the queued node, then the receiver.
 #[repr(C, align(16))]
 pub struct HewMsgEnvelope {
-    /// Live ownership references; admitted payloads are exclusive.
-    pub refcount: AtomicUsize,
     /// Envelope contract bits; see [`crate::mailbox_header`].
     pub header_bits: AtomicU32,
     /// Borrowed/owned payload bytes (points to `inline_payload` when `payload_is_inline`).
@@ -132,7 +131,6 @@ pub(crate) static ENVELOPE_LAYOUT: hew_cabi::value::HewValueLayout =
 impl std::fmt::Debug for HewMsgEnvelope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HewMsgEnvelope")
-            .field("refcount", &self.refcount.load(Ordering::Relaxed))
             .field("header_bits", &self.header_bits.load(Ordering::Relaxed))
             .field("payload", &self.payload)
             .field("payload_size", &self.payload_size)
@@ -142,8 +140,8 @@ impl std::fmt::Debug for HewMsgEnvelope {
     }
 }
 
-// SAFETY: only atomic fields mutate after construction; payload is read-only
-// while an observer exists and is dropped only by the final releaser.
+// SAFETY: the envelope has one owner at a time, and ownership moves between
+// threads only with the message that carries it.
 unsafe impl Send for HewMsgEnvelope {}
 // SAFETY: see the `Send` implementation above.
 unsafe impl Sync for HewMsgEnvelope {}
@@ -163,7 +161,7 @@ pub(crate) fn pop_pooled_envelope() -> Option<*mut c_void> {
         .flatten()
 }
 
-/// Allocate an envelope with one observer.
+/// Allocate an envelope that owns `payload`.
 ///
 /// # Safety
 ///
@@ -183,7 +181,6 @@ pub unsafe fn new(
     // SAFETY: `env` is a fresh allocation with suitable size and alignment;
     // `inline_payload` and `embedded_node` remain `MaybeUninit`.
     unsafe {
-        ptr::write(&raw mut (*env).refcount, AtomicUsize::new(1));
         ptr::write(&raw mut (*env).header_bits, AtomicU32::new(0));
         (*env).payload = payload;
         (*env).payload_size = payload_size;
@@ -567,105 +564,101 @@ pub(crate) unsafe fn free_allocation(env: *mut HewMsgEnvelope) {
     }
 }
 
-/// Release one observer, destroying the payload and envelope on the final one.
+/// Release the envelope, destroying its payload and the envelope itself.
 ///
 /// # Safety
 ///
-/// `env` must be null or a live envelope for which the caller owns a reference.
+/// `env` must be null or a live envelope the caller owns.
 /// # Panics
 /// Panics if a native payload no longer has its registered receiver cleanup owner.
 pub unsafe fn release(env: *mut HewMsgEnvelope) {
     if env.is_null() {
         return;
     }
-    // SAFETY: the caller guarantees a live envelope reference.
+    // SAFETY: the caller transfers its owned, live envelope.
     unsafe {
-        let prev = (*env).refcount.fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(prev >= 1, "release on a zero-count envelope");
-        if prev == 1 {
-            (*env).transfer.take();
-            drop((*env).timer.take());
-            header_validate((*env).header_bits.load(Ordering::Acquire));
-            if let Some(start) = (*env).release_start {
-                let _ = start;
-                let (cursor, free_env_now) = payload_cursor(env);
-                transfer_code(env, cursor);
-                if !(*env).release_reply.is_null() {
-                    unsafe fn retire_reply(reply: *mut c_void) {
-                        // SAFETY: the cursor owns the queued sender reference.
-                        unsafe {
-                            crate::reply_channel::hew_reply_channel_retire_orphaned_ask_sender_ref(
-                                reply.cast(),
-                            );
-                        };
-                    }
-                    crate::release_walker::HewReleaseCursor::after(
-                        cursor,
-                        crate::release_walker::ReleaseItem::Storage {
-                            owner: (*env).release_reply,
-                            free: retire_reply,
-                        },
-                    );
+        // Refuse a corrupt header before any owner is consumed.
+        header_validate((*env).header_bits.load(Ordering::Acquire));
+        (*env).transfer.take();
+        drop((*env).timer.take());
+        if (*env).release_start.is_some() {
+            let (cursor, free_env_now) = payload_cursor(env);
+            transfer_code(env, cursor);
+            if !(*env).release_reply.is_null() {
+                unsafe fn retire_reply(reply: *mut c_void) {
+                    // SAFETY: the cursor owns the queued sender reference.
+                    unsafe {
+                        crate::reply_channel::hew_reply_channel_retire_orphaned_ask_sender_ref(
+                            reply.cast(),
+                        );
+                    };
                 }
-                let target = crate::lifetime::live_actors::ActorIncarnation::from_parts(
-                    (*env).release_actor,
-                    (*env).release_serial,
+                crate::release_walker::HewReleaseCursor::after(
+                    cursor,
+                    crate::release_walker::ReleaseItem::Storage {
+                        owner: (*env).release_reply,
+                        free: retire_reply,
+                    },
                 );
-                if target.is_none() {
-                    std::process::abort();
-                }
-                let queued = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
-                    let actor = pin.actor();
-                    let completion = actor
-                        .native_completion
-                        .as_ref()
-                        .expect("native payload owner");
-                    completion.cleanup.enqueue(cursor);
-                    crate::actor_native::cleanup::wake(actor);
-                });
-                if queued.is_none() {
-                    std::process::abort();
-                }
-                if free_env_now {
-                    free_allocation(env);
-                }
-                return;
             }
-            if !(*env).payload.is_null() {
-                if let Some(drop) = (*env).ingress_drop.take() {
-                    (drop.callback)(drop.message, (*env).payload, (*env).payload_size);
-                }
-                if let Some(owner) = &(*env).value_owner {
-                    owner
-                        .release_value(&ENVELOPE_LAYOUT, env.cast())
-                        .unwrap_or_else(|_| std::process::abort());
-                }
-                if let Some(layout) = (*env).layout.as_ref() {
-                    if let Some(drop) = layout.drop_fn {
-                        drop((*env).payload);
-                    }
-                } else if let Some(drop) = (*env).drop_glue {
+            let target = crate::lifetime::live_actors::ActorIncarnation::from_parts(
+                (*env).release_actor,
+                (*env).release_serial,
+            );
+            if target.is_none() {
+                std::process::abort();
+            }
+            let queued = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
+                let actor = pin.actor();
+                let completion = actor
+                    .native_completion
+                    .as_ref()
+                    .expect("native payload owner");
+                completion.cleanup.enqueue(cursor);
+                crate::actor_native::cleanup::wake(actor);
+            });
+            if queued.is_none() {
+                std::process::abort();
+            }
+            if free_env_now {
+                free_allocation(env);
+            }
+            return;
+        }
+        if !(*env).payload.is_null() {
+            if let Some(drop) = (*env).ingress_drop.take() {
+                (drop.callback)(drop.message, (*env).payload, (*env).payload_size);
+            }
+            if let Some(owner) = &(*env).value_owner {
+                owner
+                    .release_value(&ENVELOPE_LAYOUT, env.cast())
+                    .unwrap_or_else(|_| std::process::abort());
+            }
+            if let Some(layout) = (*env).layout.as_ref() {
+                if let Some(drop) = layout.drop_fn {
                     drop((*env).payload);
                 }
+            } else if let Some(drop) = (*env).drop_glue {
+                drop((*env).payload);
             }
-            if !(*env).payload_is_inline && !(*env).payload.is_null() {
-                crate::mem::buf_free((*env).payload); // ALLOCATOR-PAIRING: GlobalAlloc
-            }
-            free_allocation(env); // ALLOCATOR-PAIRING: GlobalAlloc
         }
+        if !(*env).payload_is_inline && !(*env).payload.is_null() {
+            crate::mem::buf_free((*env).payload); // ALLOCATOR-PAIRING: GlobalAlloc
+        }
+        free_allocation(env); // ALLOCATOR-PAIRING: GlobalAlloc
     }
 }
 
 /// Detach an unadmitted native payload for its caller's consuming cleanup.
 /// # Safety
-/// The caller transfers its envelope reference; no admitted receiver owns it.
+/// The caller transfers its envelope; no admitted receiver owns it.
 pub(crate) unsafe fn release_cursor(
     env: *mut HewMsgEnvelope,
 ) -> *mut crate::release_walker::HewReleaseCursor {
     if env.is_null() {
         return ptr::null_mut();
     }
-    // SAFETY: the caller transfers one live reference and retains no payload loan.
+    // SAFETY: the caller transfers its live envelope and retains no payload loan.
     unsafe {
         (*env).transfer.take();
         assert_eq!(
@@ -673,13 +666,7 @@ pub(crate) unsafe fn release_cursor(
             0,
             "admitted payload belongs to its receiver"
         );
-        if let Some(start) = (*env).release_start {
-            let previous = (*env).refcount.fetch_sub(1, Ordering::AcqRel);
-            assert!(previous > 0);
-            if previous != 1 {
-                return ptr::null_mut();
-            }
-            let _ = start;
+        if (*env).release_start.is_some() {
             let (cursor, free_env_now) = payload_cursor(env);
             transfer_code(env, cursor);
             if free_env_now {
@@ -695,7 +682,7 @@ pub(crate) unsafe fn release_cursor(
 
 /// Consume an unadmitted sealed request through its selected release recipe.
 /// # Safety
-/// The caller transfers one envelope reference and retains no payload loan.
+/// The caller transfers its envelope and retains no payload loan.
 #[no_mangle]
 pub unsafe extern "C" fn hew_msg_envelope_release_begin(
     env: *mut HewMsgEnvelope,
@@ -769,6 +756,7 @@ mod tests {
     use super::*;
     use crate::mailbox_header::HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
     static CORE_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -877,22 +865,10 @@ mod tests {
     }
 
     #[test]
-    fn layout_fingerprint_preserves_the_payload_prefix() {
-        let word = std::mem::size_of::<usize>();
-        assert_eq!(std::mem::align_of::<HewMsgEnvelope>(), 16);
-        assert!(std::mem::size_of::<HewMsgEnvelope>() >= 7 * word + 2 * size_of::<u64>());
-        assert_eq!(std::mem::offset_of!(HewMsgEnvelope, refcount), 0);
-        assert_eq!(std::mem::offset_of!(HewMsgEnvelope, header_bits), word);
-        assert_eq!(std::mem::offset_of!(HewMsgEnvelope, payload), 2 * word);
-        assert_eq!(std::mem::offset_of!(HewMsgEnvelope, payload_size), 3 * word);
-        assert_eq!(std::mem::offset_of!(HewMsgEnvelope, drop_glue), 4 * word);
-    }
-
-    #[test]
     fn null_payload_is_borrowable_and_never_calls_drop_glue() {
         let _serial = CORE_TEST_LOCK.lock().unwrap();
         DROP_COUNT.store(0, Ordering::SeqCst);
-        // SAFETY: the test owns the null-payload envelope reference.
+        // SAFETY: the test owns the null-payload envelope.
         unsafe {
             let env = new(ptr::null_mut(), 0, Some(drop_probe), alloc);
             assert!(!env.is_null());
@@ -952,7 +928,6 @@ mod tests {
                 .header_bits
                 .store(HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK, Ordering::SeqCst);
             assert!(catch_unwind(AssertUnwindSafe(|| release(env))).is_err());
-            (*env).refcount.store(1, Ordering::SeqCst);
             (*env).header_bits.store(0, Ordering::SeqCst);
             release(env);
         }

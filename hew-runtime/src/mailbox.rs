@@ -616,15 +616,15 @@ pub unsafe extern "C" fn hew_msg_envelope_new_inline(
     unsafe { crate::cow_envelope::new_inline(src, payload_size, drop_glue, mailbox_envelope_alloc) }
 }
 
-/// Release one live envelope ownership reference.
+/// Release an owned envelope and its payload.
 ///
 /// # Safety
 ///
-/// `env` must be live and the caller must own exactly one reference.
+/// `env` must be live and owned by the caller.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_msg_envelope_release(env: *mut HewMsgEnvelope) {
     cabi_guard!(env.is_null());
-    // SAFETY: the C ABI contract requires a live envelope reference.
+    // SAFETY: the C ABI contract transfers a live, owned envelope.
     unsafe { crate::cow_envelope::release(env) }
 }
 
@@ -4475,8 +4475,8 @@ mod tests {
                     producers.push(thread::spawn(move || {
                         let mb_send = mb_send;
                         let payload = alloc_test_payload(&[u8::try_from(producer).unwrap_or(0)]);
-                        // SAFETY: this producer transfers its one refcount to
-                        // the send state machine exactly once.
+                        // SAFETY: this producer transfers its envelope to the
+                        // send state machine exactly once.
                         let env = hew_msg_envelope_new(payload, 1, Some(envelope_test_drop_glue));
                         assert!(!env.is_null());
                         start.wait();
@@ -5861,8 +5861,8 @@ mod tests {
     }
 
     /// A refusing declaration - `fail`, `block` - hands the message back intact
-    /// so its sender may park, retry or readdress it. The sender keeps the one
-    /// refcount, so nothing is released until it says so.
+    /// so its sender may park, retry or readdress it. The sender keeps the
+    /// envelope, so nothing is released until it says so.
     #[test]
     fn a_refusing_declaration_preserves_the_rejected_message() {
         let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
@@ -5898,7 +5898,6 @@ mod tests {
                 ));
                 assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
                 assert_eq!((*envelope).payload, payload);
-                assert_eq!((*envelope).refcount.load(Ordering::SeqCst), 1);
                 assert!(matches!(
                     try_admit_native_request(
                         &*backup,
@@ -6154,25 +6153,6 @@ mod tests {
     }
 
     #[test]
-    fn envelope_new_starts_at_refcount_one_no_alias() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
-        ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
-        // SAFETY: standard envelope-new + release contract.
-        unsafe {
-            let payload = alloc_test_payload(b"hello envelope");
-            let env = hew_msg_envelope_new(payload, 14, Some(envelope_test_drop_glue));
-            assert!(!env.is_null());
-            assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
-            assert_eq!((*env).header_bits.load(Ordering::SeqCst), 0);
-            assert_eq!((*env).payload_size, 14);
-
-            // Final release: drop glue fires once, payload + envelope freed.
-            hew_msg_envelope_release(env);
-            assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 1);
-        }
-    }
-
-    #[test]
     fn envelope_payload_ptr_is_borrow_only() {
         // SAFETY: standard envelope contract.
         unsafe {
@@ -6189,7 +6169,7 @@ mod tests {
 
     /// A token that names no live actor has no destination to submit to, so
     /// the submission reports a closed destination and hands the message back
-    /// intact. Its sender keeps the one refcount and decides what happens next.
+    /// intact. Its sender keeps the envelope and decides what happens next.
     #[test]
     fn an_unresolvable_destination_refuses_and_preserves_the_message() {
         let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
@@ -6211,32 +6191,28 @@ mod tests {
             ));
             assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
             assert_eq!((*env).payload, payload);
-            assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
             hew_msg_envelope_release(env);
             assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 1);
         }
     }
 
     /// Pins the envelope-release invariant every refusing exit relies on:
-    /// releasing the caller's transferred refcount (the only refcount on a
-    /// freshly-`new`'d envelope) drops the envelope, frees the buffer
+    /// releasing a freshly-`new`'d envelope drops it, frees the buffer
     /// container, and fires `drop_glue` exactly once.
     #[test]
     fn envelope_release_after_new_drops_payload_exactly_once() {
         let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
-        // SAFETY: standard envelope-new contract; we hold the only
-        // refcount, so a single release is the final release.
+        // SAFETY: standard envelope-new contract; this test owns the envelope.
         unsafe {
             let payload = alloc_test_payload(b"release-once");
             let env = hew_msg_envelope_new(payload, 12, Some(envelope_test_drop_glue));
             assert!(!env.is_null());
-            assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
             hew_msg_envelope_release(env);
             assert_eq!(
                 ENVELOPE_DROP_COUNT.load(Ordering::SeqCst),
                 1,
-                "single-refcount release must fire drop_glue exactly once"
+                "release must fire drop_glue exactly once"
             );
         }
     }
@@ -6288,18 +6264,17 @@ mod tests {
 
     /// An admitted submission delivers its payload by reference: the queued
     /// node aliases the sender's envelope rather than copying its buffer, and
-    /// the node free is the one release of that refcount.
+    /// the node free is the envelope's one release.
     #[test]
     fn envelope_admission_delivers_by_reference_and_releases_once() {
         let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: test owns the mailbox exclusively; standard envelope
-        // contract; the single refcount transfers into the send.
+        // contract; the envelope transfers into the send.
         unsafe {
             let mb = hew_mailbox_new();
             let payload = alloc_test_payload(b"aliased-delivery");
             let env = hew_msg_envelope_new(payload, 16, Some(envelope_test_drop_glue));
-            assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
 
             assert!(matches!(
                 try_admit_native_request(
@@ -6313,7 +6288,7 @@ mod tests {
                 SendOutcome::Enqueued
             ));
             assert_eq!(hew_mailbox_has_messages(mb), 1);
-            // Still no release — the queued node holds the single refcount.
+            // Still no release — the queued node owns the envelope.
             assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
 
             let node = hew_mailbox_try_recv(mb);
@@ -6347,8 +6322,8 @@ mod tests {
     }
 
     /// An actor handle inside a payload struct is reachable through the payload's
-    /// drop glue, which the envelope runs exactly once on the
-    /// transition to refcount==0. We model that with a plain
+    /// drop glue, which the envelope runs exactly once on its release.
+    /// We model that with a plain
     /// `Arc<()>` here: dropping the envelope must release exactly one
     /// strong reference, never zero (leak) and never two (double-free).
     #[test]
@@ -6450,7 +6425,6 @@ mod tests {
                 );
                 drop(reservation);
                 assert_eq!(hew_mailbox_len(mailbox), 0);
-                assert_eq!((*envelope).refcount.load(Ordering::Acquire), 1);
                 hew_msg_envelope_release(envelope);
                 hew_mailbox_free(mailbox);
             }
@@ -6495,7 +6469,6 @@ mod tests {
                     hew_mailbox_try_recv(mailbox).is_null(),
                     "reserved victim remains pinned"
                 );
-                assert_eq!((*queued).refcount.load(Ordering::Acquire), 1);
                 drop(reservation);
                 let original = hew_mailbox_try_recv(mailbox);
                 assert_eq!((*original).envelope, queued);

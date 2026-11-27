@@ -101,6 +101,12 @@ impl ActorWaitSlot {
             }
         };
         let reg_seq = odd + 1;
+        // The odd sequence must be visible before any field store below. The
+        // CAS's release half orders only earlier writes, so without this fence
+        // a weakly ordered core can publish a new field while readers still see
+        // the old even sequence on both sides of their copy, and accept a torn
+        // target.
+        fence(Ordering::Release);
 
         let mut flags = 0u8;
         if !external_progress && primary_target.is_some() {

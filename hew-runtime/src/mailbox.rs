@@ -512,8 +512,11 @@ fn should_fail_mailbox_alloc() -> bool {
     })
 }
 
+const MSG_NODE_STORAGE: std::alloc::Layout = std::alloc::Layout::new::<HewMsgNode>();
+
 std::thread_local! {
-    static MSG_NODE_POOL: crate::util::TlsBufPool = const { crate::util::TlsBufPool::new() };
+    static MSG_NODE_POOL: crate::util::TlsPool =
+        const { crate::util::TlsPool::new(MSG_NODE_STORAGE, crate::util::TLS_POOL_CAP) };
 }
 
 fn mailbox_malloc(size: usize) -> *mut c_void {
@@ -535,28 +538,22 @@ fn alloc_msg_node_raw() -> *mut HewMsgNode {
             return ptr::null_mut();
         }
     }
-    if let Some(ptr) = MSG_NODE_POOL.with(crate::util::TlsBufPool::pop) {
-        return ptr.cast::<HewMsgNode>();
-    }
-    crate::mem::buf_try_alloc(std::mem::size_of::<HewMsgNode>()).cast::<HewMsgNode>()
+    crate::util::alloc_block(&MSG_NODE_POOL, |pool| pool, MSG_NODE_STORAGE).cast()
 }
 
 unsafe fn free_msg_node_raw(node: *mut HewMsgNode) {
-    // SAFETY: `node` is a uniquely owned `HewMsgNode` block from `buf_try_alloc`.
-    MSG_NODE_POOL.with(|pool| unsafe { pool.push(node.cast()) });
+    // SAFETY: `node` is a uniquely owned block from `alloc_msg_node_raw`.
+    unsafe { crate::util::free_block(&MSG_NODE_POOL, |pool| pool, node.cast(), MSG_NODE_STORAGE) };
 }
 
-fn mailbox_envelope_alloc(size: usize) -> *mut c_void {
+fn mailbox_envelope_alloc() -> *mut HewMsgEnvelope {
     #[cfg(test)]
     {
         if should_fail_mailbox_alloc() {
             return ptr::null_mut();
         }
     }
-    if let Some(ptr) = crate::cow_envelope::pop_pooled_envelope() {
-        return ptr;
-    }
-    crate::mem::buf_try_alloc(size)
+    crate::cow_envelope::allocate_storage()
 }
 
 // ── Message node ────────────────────────────────────────────────────────
@@ -600,7 +597,7 @@ pub struct HewMsgNode {
     /// Cross-node serialisation of this field is deferred to a future lane.
     pub cancel_token_handle: u64,
     /// True when this node lives inside `(*envelope).embedded_node` rather
-    /// than a standalone `MSG_NODE_POOL` / sized-block allocation.
+    /// than a standalone `MSG_NODE_POOL` block.
     pub is_embedded: bool,
 }
 
@@ -1194,16 +1191,15 @@ where
 ///
 /// # Safety
 ///
-/// `node` must have been allocated by [`msg_node_alloc`],
-/// [`msg_node_alloc_owned`], or the sized-block allocator with the same
-/// layout and must not be used after this call.
+/// `node` must have been allocated by [`msg_node_alloc`] or
+/// [`msg_node_alloc_owned`] and must not be used after this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_msg_node_free(node: *mut HewMsgNode) {
     cabi_guard!(node.is_null());
     #[cfg(test)]
     untrack_ask_node_for_test(node);
     // SAFETY: caller exclusively owns `node` (either embedded inside `(*node).envelope`
-    // or allocated from `MSG_NODE_POOL` / sized-block allocator). Extract all fields
+    // or allocated from `MSG_NODE_POOL`). Extract all fields
     // from `node` BEFORE releasing `env`, because releasing `env` frees embedded nodes.
     unsafe {
         let is_embedded = (*node).is_embedded;
@@ -1270,8 +1266,7 @@ const MPSC_STUB_MSG_TYPE: i32 = i32::MIN;
 /// empty/non-empty transitions of the Vyukov algorithm. It is never returned to
 /// a consumer, so it carries no payload: null data and [`MPSC_STUB_MSG_TYPE`].
 fn alloc_stub_node() -> *mut HewMsgNode {
-    // SAFETY: malloc(sizeof HewMsgNode) — POD-like struct, no drop glue.
-    let node = mailbox_malloc(std::mem::size_of::<HewMsgNode>()).cast::<HewMsgNode>();
+    let node = alloc_msg_node_raw();
     if node.is_null() {
         return ptr::null_mut();
     }

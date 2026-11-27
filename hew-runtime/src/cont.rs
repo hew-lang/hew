@@ -45,82 +45,34 @@ const FRAME_CLASSES: usize = 16;
 /// Cached blocks retained per class; a release beyond this frees the block.
 const FRAME_CLASS_DEPTH: u32 = 32;
 
-/// Cached blocks are linked through their first word. Each block's header is
-/// rewritten on reuse, so a cached block carries no other state.
-struct FramePool {
-    heads: [Cell<*mut u8>; FRAME_CLASSES],
-    counts: [Cell<u32>; FRAME_CLASSES],
-}
-
-impl FramePool {
-    /// Pop a cached block of `class`, or null when the class is empty.
-    #[expect(
-        clippy::cast_ptr_alignment,
-        reason = "cached blocks keep the frame alignment, which exceeds a pointer's"
-    )]
-    fn take(&self, class: usize) -> *mut u8 {
-        let head = self.heads[class].get();
-        if !head.is_null() {
-            // SAFETY: a cached block is a live, exclusively owned allocation
-            // whose first word links the next cached block of its class.
-            self.heads[class].set(unsafe { head.cast::<*mut u8>().read() });
-            self.counts[class].set(self.counts[class].get() - 1);
-        }
-        head
-    }
-
-    /// Cache `base` unless its class is full; returns whether it was retained.
-    #[expect(
-        clippy::cast_ptr_alignment,
-        reason = "cached blocks keep the frame alignment, which exceeds a pointer's"
-    )]
-    fn give(&self, class: usize, base: *mut u8) -> bool {
-        if self.counts[class].get() >= FRAME_CLASS_DEPTH {
-            return false;
-        }
-        // SAFETY: the released block is at least one class long and aligned
-        // for a pointer; the cache now owns it exclusively.
-        unsafe { base.cast::<*mut u8>().write(self.heads[class].get()) };
-        self.heads[class].set(base);
-        self.counts[class].set(self.counts[class].get() + 1);
-        true
-    }
-}
-
-impl Drop for FramePool {
-    fn drop(&mut self) {
-        for class in 0..FRAME_CLASSES {
-            loop {
-                let base = self.take(class);
-                if base.is_null() {
-                    break;
-                }
-                // SAFETY: every cached block was allocated with its class layout.
-                unsafe { dealloc(base, frame_class_layout(class)) }; // ALLOCATOR-PAIRING: GlobalAlloc
-            }
-        }
-    }
-}
-
-/// Cache class for a block of `total` bytes, or `None` beyond the cached range.
-/// Sanitizer builds cache nothing, so a use of a released frame still faults.
+/// Size class for a block of `total` bytes, or `None` beyond the cached range.
+/// Sanitizer builds allocate every frame at its exact size, so an access past
+/// the request still faults rather than landing in a class's slack.
 fn frame_class(total: usize) -> Option<usize> {
     let class = total.div_ceil(FRAME_CLASS_BYTES).checked_sub(1)?;
     (class < FRAME_CLASSES && !cfg!(hew_sanitized)).then_some(class)
 }
 
-fn frame_class_layout(class: usize) -> Layout {
+const fn frame_class_layout(class: usize) -> Layout {
     // SAFETY: class sizes are small non-zero multiples of the frame alignment.
     unsafe { Layout::from_size_align_unchecked((class + 1) * FRAME_CLASS_BYTES, FRAME_ALIGN) }
 }
 
+const fn frame_class_layouts() -> [Layout; FRAME_CLASSES] {
+    let mut layouts = [frame_class_layout(0); FRAME_CLASSES];
+    let mut class = 1;
+    while class < FRAME_CLASSES {
+        layouts[class] = frame_class_layout(class);
+        class += 1;
+    }
+    layouts
+}
+
 thread_local! {
-    static FRAME_POOL: FramePool = const {
-        FramePool {
-            heads: [const { Cell::new(ptr::null_mut()) }; FRAME_CLASSES],
-            counts: [const { Cell::new(0) }; FRAME_CLASSES],
-        }
-    };
+    /// Released frame blocks, header included, by size class. Each block's
+    /// header is rewritten on reuse.
+    static FRAME_POOL: [crate::util::TlsPool; FRAME_CLASSES] =
+        const { crate::util::TlsPool::for_layouts(frame_class_layouts(), FRAME_CLASS_DEPTH) };
 }
 
 /// `hew_cont_crash_cleanup_arm` result indicating malformed relocation input
@@ -442,27 +394,20 @@ pub unsafe extern "C" fn hew_cont_frame_alloc(size: u64) -> *mut c_void {
         // allocation; fail closed rather than wrap.
         return ptr::null_mut();
     };
-    let (layout, cached) = if let Some(class) = frame_class(total) {
-        let cached = FRAME_POOL
-            .try_with(|pool| pool.take(class))
-            .unwrap_or(ptr::null_mut());
-        (frame_class_layout(class), cached)
+    let (layout, base) = if let Some(class) = frame_class(total) {
+        let layout = frame_class_layout(class);
+        let base = crate::util::alloc_block(&FRAME_POOL, |pools| &pools[class], layout);
+        (layout, base)
     } else {
         let Ok(layout) = Layout::from_size_align(total, FRAME_ALIGN) else {
             return ptr::null_mut();
         };
-        (layout, ptr::null_mut())
-    };
-    let base = if cached.is_null() {
         // SAFETY: the validated layout includes a nonempty aligned frame header.
-        let base = unsafe { alloc(layout) }; // ALLOCATOR-PAIRING: GlobalAlloc
-        if base.is_null() {
-            handle_alloc_error(layout);
-        }
-        base
-    } else {
-        cached
+        (layout, unsafe { alloc(layout) }) // ALLOCATOR-PAIRING: GlobalAlloc
     };
+    if base.is_null() {
+        handle_alloc_error(layout);
+    }
     // SAFETY: the fresh allocation is aligned for and contains this header.
     unsafe { base.cast::<FrameHeader>().write(FrameHeader { layout }) };
     // A cached block may exceed the request; account its usable bytes so the
@@ -500,16 +445,12 @@ pub unsafe extern "C" fn hew_cont_frame_free(frame: *mut c_void) {
     let layout = unsafe { base.cast::<FrameHeader>().read().layout };
     crate::observe::record_coroutine_frame_free((layout.size() - FRAME_HEADER) as u64);
     if let Some(class) = frame_class(layout.size()) {
-        // A thread past its local teardown frees the block below instead.
-        if FRAME_POOL
-            .try_with(|pool| pool.give(class, base))
-            .unwrap_or(false)
-        {
-            return;
-        }
+        // SAFETY: a class-sized block came from `alloc_block` with this layout.
+        unsafe { crate::util::free_block(&FRAME_POOL, |pools| &pools[class], base, layout) };
+    } else {
+        // SAFETY: this is the exact allocation base and its original layout.
+        unsafe { dealloc(base, layout) }; // ALLOCATOR-PAIRING: GlobalAlloc
     }
-    // SAFETY: this is the exact allocation base and its original layout.
-    unsafe { dealloc(base, layout) }; // ALLOCATOR-PAIRING: GlobalAlloc
 }
 
 #[cfg(test)]
@@ -2757,8 +2698,8 @@ mod tests {
                 hew_cont_frame_free(*frame);
             }
             let class = frame_class(100 + FRAME_HEADER).unwrap();
-            FRAME_POOL.with(|pool| {
-                assert_eq!(pool.counts[class].get(), FRAME_CLASS_DEPTH);
+            FRAME_POOL.with(|pools| {
+                assert_eq!(pools[class].cached(), FRAME_CLASS_DEPTH);
             });
 
             // Beyond the cached range, blocks bypass the cache.

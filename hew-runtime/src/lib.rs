@@ -507,6 +507,9 @@ pub mod profiler {
             }
         }
 
+        /// No allocation counters exist to report a pooled block's reuse to.
+        pub(crate) fn record_reuse(_size: usize) {}
+
         /// No-op allocator pass-through when profiler is disabled.
         #[derive(Debug)]
         pub struct ProfilingAllocator;

@@ -136,21 +136,19 @@ pub unsafe extern "C" fn hew_actor_reply_start_native(
         if !copied.is_null() {
             ptr::copy_nonoverlapping(value.cast::<u8>(), copied.cast::<u8>(), size);
         }
-        let operation = NATIVE_REPLY_POOL.with(|pool| {
-            pool.alloc(HewNativeReply {
-                payload: ReplyPayload {
-                    value: copied,
-                    layout,
-                },
-                inline_value,
-                is_inline: can_inline,
-                owner: owner.clone(),
-                channel: ptr::null_mut(),
-                transfer: None,
-                terminal: false,
-                taken: false,
-                code: crate::code_owner::CodeRoot::acquire((*layout).code_owner),
-            })
+        let operation = NATIVE_REPLY_POOL.alloc(HewNativeReply {
+            payload: ReplyPayload {
+                value: copied,
+                layout,
+            },
+            inline_value,
+            is_inline: can_inline,
+            owner: owner.clone(),
+            channel: ptr::null_mut(),
+            transfer: None,
+            terminal: false,
+            taken: false,
+            code: crate::code_owner::CodeRoot::acquire((*layout).code_owner),
         });
         if let Some(reservation) = reservation {
             if let Err(failure) = reservation
@@ -159,7 +157,7 @@ pub unsafe extern "C" fn hew_actor_reply_start_native(
                 crate::mem::buf_free(copied);
                 (*operation).payload.value = ptr::null_mut();
                 (*operation).taken = true;
-                NATIVE_REPLY_POOL.with(|pool| pool.free(operation));
+                NATIVE_REPLY_POOL.free(operation);
                 out_status.write(failure);
                 return ptr::null_mut();
             }
@@ -452,6 +450,8 @@ pub(super) unsafe fn release_payload(
     }
 }
 
+use crate::util::TlsBoxPoolKey as _;
+
 std::thread_local! {
     static NATIVE_REPLY_POOL: crate::util::TlsBoxPool<HewNativeReply> =
         const { crate::util::TlsBoxPool::new() };
@@ -473,7 +473,7 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_free_native(operation: *mut HewN
             std::process::abort();
         }
         let channel = std::mem::replace(&mut op.channel, ptr::null_mut());
-        NATIVE_REPLY_POOL.with(|pool| pool.free(operation));
+        NATIVE_REPLY_POOL.free(operation);
         if !channel.is_null() {
             super::super::hew_reply_channel_free(channel);
         }

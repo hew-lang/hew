@@ -930,7 +930,7 @@ unsafe fn write_or_pool_call(
         slot_ptr
     } else {
         value.backing = CallBacking::Pooled;
-        ACTOR_CALL_POOL.with(|pool| pool.alloc(value))
+        ACTOR_CALL_POOL.alloc(value)
     }
 }
 
@@ -1464,6 +1464,8 @@ pub unsafe extern "C" fn hew_actor_call_cleanup_fault(
         .map_or(ptr::null_mut(), |driver| driver.take_fault())
 }
 
+use crate::util::TlsBoxPoolKey as _;
+
 std::thread_local! {
     static ACTOR_CALL_POOL: crate::util::TlsBoxPool<HewActorCall> =
         const { crate::util::TlsBoxPool::new() };
@@ -1492,10 +1494,8 @@ pub unsafe extern "C" fn hew_actor_call_free(operation: *mut HewActorCall) {
         // SAFETY: the caller transfers its one operation owner.
         match unsafe { (*operation).backing } {
             CallBacking::Pooled => {
-                ACTOR_CALL_POOL.with(|pool| {
-                    // SAFETY: `operation` was allocated from `ACTOR_CALL_POOL` and is uniquely owned.
-                    unsafe { pool.free(operation) }
-                });
+                // SAFETY: `operation` was allocated from `ACTOR_CALL_POOL` and is uniquely owned.
+                unsafe { ACTOR_CALL_POOL.free(operation) };
             }
             CallBacking::InPlace => {
                 // SAFETY: `operation` was initialized in-place in a live caller slot and is uniquely owned.

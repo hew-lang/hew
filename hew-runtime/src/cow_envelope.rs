@@ -157,7 +157,10 @@ std::thread_local! {
 }
 
 pub(crate) fn pop_pooled_envelope() -> Option<*mut c_void> {
-    ENVELOPE_POOL.with(crate::util::TlsBufPool::pop)
+    ENVELOPE_POOL
+        .try_with(crate::util::TlsBufPool::pop)
+        .ok()
+        .flatten()
 }
 
 /// Allocate an envelope with one observer.
@@ -553,7 +556,14 @@ pub(crate) unsafe fn free_allocation(env: *mut HewMsgEnvelope) {
             state.withdraw();
         }
         ptr::drop_in_place(env);
-        ENVELOPE_POOL.with(|pool| pool.push(env.cast()));
+        // The block came from `buf_try_alloc`; once this thread's pool is
+        // destroyed it goes straight back to the allocator.
+        if ENVELOPE_POOL
+            .try_with(|pool| pool.push(env.cast()))
+            .is_err()
+        {
+            crate::mem::buf_free(env.cast());
+        }
     }
 }
 

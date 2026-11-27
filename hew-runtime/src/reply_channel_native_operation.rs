@@ -186,21 +186,19 @@ pub unsafe extern "C" fn hew_actor_reply_start_native(
         if !copied.is_null() {
             ptr::copy_nonoverlapping(value.cast::<u8>(), copied.cast::<u8>(), size);
         }
-        let operation = NATIVE_REPLY_POOL.with(|pool| {
-            pool.alloc(HewNativeReply {
-                payload: ReplyPayload {
-                    value: copied,
-                    layout,
-                },
-                inline_value,
-                is_inline: can_inline,
-                owner: owner.clone(),
-                channel: ptr::null_mut(),
-                transfer: None,
-                terminal: false,
-                taken: false,
-                code: crate::code_owner::CodeRoot::acquire((*layout).code_owner),
-            })
+        let operation = alloc_reply(HewNativeReply {
+            payload: ReplyPayload {
+                value: copied,
+                layout,
+            },
+            inline_value,
+            is_inline: can_inline,
+            owner: owner.clone(),
+            channel: ptr::null_mut(),
+            transfer: None,
+            terminal: false,
+            taken: false,
+            code: crate::code_owner::CodeRoot::acquire((*layout).code_owner),
         });
         if let Some(reservation) = reservation {
             if let Err(failure) = reservation
@@ -209,7 +207,7 @@ pub unsafe extern "C" fn hew_actor_reply_start_native(
                 crate::mem::buf_free(copied);
                 (*operation).payload.value = ptr::null_mut();
                 (*operation).taken = true;
-                NATIVE_REPLY_POOL.with(|pool| pool.free(operation));
+                free_reply(operation);
                 out_status.write(failure);
                 return ptr::null_mut();
             }
@@ -469,6 +467,29 @@ std::thread_local! {
         const { crate::util::TlsBoxPool::new() };
 }
 
+/// Pool a reply operation, or box it once this thread's pool is destroyed.
+fn alloc_reply(reply: HewNativeReply) -> *mut HewNativeReply {
+    let mut reply = Some(reply);
+    NATIVE_REPLY_POOL
+        .try_with(|pool| pool.alloc(reply.take().expect("reply present")))
+        .unwrap_or_else(|_| Box::into_raw(Box::new(reply.take().expect("reply present"))))
+}
+
+/// Release a pooled or boxed reply operation.
+/// # Safety
+/// `operation` came from [`alloc_reply`] and is uniquely owned.
+unsafe fn free_reply(operation: *mut HewNativeReply) {
+    let pooled = NATIVE_REPLY_POOL.try_with(|pool| {
+        // SAFETY: the caller transfers a unique operation, and the pool
+        // accepts its own blocks and boxes alike.
+        unsafe { pool.free(operation) }
+    });
+    if pooled.is_err() {
+        // SAFETY: this thread's pool is gone; free the box directly.
+        drop(unsafe { Box::from_raw(operation) });
+    }
+}
+
 /// Release a terminal operation after taking its remaining cleanup obligations.
 /// # Safety
 /// The caller owns this operation and has stopped polling it.
@@ -485,7 +506,7 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_free_native(operation: *mut HewN
             std::process::abort();
         }
         let channel = std::mem::replace(&mut op.channel, ptr::null_mut());
-        NATIVE_REPLY_POOL.with(|pool| pool.free(operation));
+        free_reply(operation);
         if !channel.is_null() {
             super::super::hew_reply_channel_free(channel);
         }

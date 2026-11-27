@@ -514,7 +514,6 @@ pub(crate) unsafe fn cleanup_all_actors() {
         // out of Idle, or already terminal), and all send pins have drained.
         unsafe { finalize_quiescent_actor_cleanup(actor, finalize_state) };
     }
-    crate::lifetime::local_handles::assert_current_actor_routes_empty();
 }
 
 /// Free an actor's resources without untracking.

@@ -1684,7 +1684,7 @@ mod tests {
         let mut actor = caller_actor(0x00C0_FFEE);
         let actor_ptr: *mut HewActor = &raw mut *actor;
         // SAFETY: `actor` outlives the registry tracking (untracked before drop).
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(actor_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // ── Case 1: the reply LOSES the arbiter (timer already won). ──────────
         // SAFETY: this test owns the channel + registration for the whole case.

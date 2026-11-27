@@ -1070,7 +1070,7 @@ mod tests {
             crate::execution_context::set_current_context(previous),
             &raw mut context
         );
-        actor.reincarnate_parked_reusing_id();
+        actor.reincarnate_parked();
         operation.wake();
         crate::test_actor::assert_not_woken(&scheduler, &actor, "checked handler");
     }

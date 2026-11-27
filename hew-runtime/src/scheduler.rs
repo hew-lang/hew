@@ -4684,7 +4684,7 @@ mod tests {
         actor.id = GAP_ID.fetch_add(1, Ordering::Relaxed);
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(actor));
         // SAFETY: freshly-boxed, fully-initialised actor.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(actor_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // Freer thread: wait for the gap trap, then race `hew_actor_free` against
         // the worker's settle. `hew_actor_free` must block on `dispatch_active`.
@@ -5454,7 +5454,7 @@ mod tests {
         // the guard would free the box a second time.
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(stub));
         // SAFETY: `actor_ptr` is a freshly-boxed, fully-initialised actor.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(actor_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // A REAL blocking ask from another thread, split at the public
         // with-channel API so submission completion is an exact rendezvous.
@@ -6450,7 +6450,7 @@ mod tests {
             .store(HewActorState::Suspended as i32, Ordering::Release);
         let suspended_ptr = &raw mut suspended;
         // SAFETY: the stack actor remains live until it is untracked below.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(suspended_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(suspended_ptr) });
         assert!(
             !drain_is_idle(),
             "a parked handler must keep shutdown draining independently of wake source"
@@ -6486,7 +6486,7 @@ mod tests {
             .store(HewActorState::Suspended as i32, Ordering::Release);
         let suspended_ptr = &raw mut suspended;
         // SAFETY: the stack actor remains live until it is untracked below.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(suspended_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(suspended_ptr) });
         assert!(
             !drain_is_idle(),
             "a parked handler with no ask must keep shutdown draining"

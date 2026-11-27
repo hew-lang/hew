@@ -58,11 +58,8 @@ pub(crate) struct TerminalMonitorReason {
 /// shard before checking the identity so a concurrent terminal publication
 /// cannot recreate a cause after the final value has released it.
 pub(crate) fn forget_unreferenced_actor_terminal(actor_id: u64) {
-    if let (Some(state), Some(handles)) = (
-        monitor_state_opt(),
-        crate::lifetime::local_handles::current_handles(),
-    ) {
-        state.forget_unreferenced_actor_terminal(actor_id, handles);
+    if let Some(state) = monitor_state_opt() {
+        state.forget_unreferenced_actor_terminal(actor_id);
     }
 }
 
@@ -127,13 +124,9 @@ struct ObservationEntry {
 }
 
 impl MonitorState {
-    pub(crate) fn forget_unreferenced_actor_terminal(
-        &self,
-        actor_id: u64,
-        handles: &crate::lifetime::local_handles::LocalHandles,
-    ) {
+    pub(crate) fn forget_unreferenced_actor_terminal(&self, actor_id: u64) {
         self.table[get_shard_index(actor_id)].access(|shard| {
-            if !handles.has_actor_identity(actor_id) {
+            if !crate::lifetime::live_actors::has_actor_identity(actor_id) {
                 shard.terminal_reasons.remove(&actor_id);
             }
         });
@@ -1770,9 +1763,7 @@ pub(crate) fn notify_monitors_on_end(
     // Take all monitors for this actor ID.
     let (monitors, remote_watchers) = state.table[shard_index].access(|shard| {
         let monitors = shard.monitors.remove(&actor_id).unwrap_or_default();
-        if crate::lifetime::local_handles::current_handles()
-            .is_some_and(|handles| handles.has_actor_identity(actor_id))
-        {
+        if crate::lifetime::live_actors::has_actor_identity(actor_id) {
             shard.terminal_reasons.insert(
                 actor_id,
                 TerminalMonitorReason {
@@ -2794,14 +2785,8 @@ mod tests {
         let rt_b = Box::new(crate::runtime::RuntimeInner::new(
             crate::scheduler::worker_less_scheduler(),
         ));
-        let identity_a = rt_a
-            .local_handles
-            .register_actor(crate::runtime_id::RuntimeId::DEFAULT, 60_200)
-            .unwrap();
-        let identity_b = rt_b
-            .local_handles
-            .register_actor(crate::runtime_id::RuntimeId::DEFAULT, 60_200)
-            .unwrap();
+        rt_a.live_actors.register_exact_for_test(60_200);
+        rt_b.live_actors.register_exact_for_test(60_200);
 
         let mut watcher_a = create_test_actor(60_100);
         let mut target_a = create_test_actor(60_200);
@@ -2854,8 +2839,8 @@ mod tests {
                 "runtime B must not inherit runtime A's terminal reason"
             );
         });
-        rt_a.local_handles.retire_actor(identity_a, 60_200);
-        rt_b.local_handles.retire_actor(identity_b, 60_200);
+        rt_a.live_actors.retire_exact_for_test(60_200);
+        rt_b.live_actors.retire_exact_for_test(60_200);
     }
 
     /// Death-path monitor reads must tolerate a missing runtime, exactly as the
@@ -2889,10 +2874,7 @@ mod tests {
         ));
         // SAFETY: rt lives for the whole entered scope.
         let _enter = unsafe { crate::runtime::enter(&rt) };
-        let identity = rt
-            .local_handles
-            .register_actor(crate::runtime_id::RuntimeId::DEFAULT, 71_200)
-            .unwrap();
+        rt.live_actors.register_exact_for_test(71_200);
 
         notify_monitors_on_death(71_200, HewActorState::Crashed as i32, 0);
 
@@ -2907,7 +2889,7 @@ mod tests {
                 "the installed runtime's monitor table must record the terminal sweep"
             );
         });
-        rt.local_handles.retire_actor(identity, 71_200);
+        rt.live_actors.retire_exact_for_test(71_200);
     }
 
     #[test]

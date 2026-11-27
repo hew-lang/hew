@@ -2462,10 +2462,13 @@ pub(crate) unsafe fn enqueue_resume_pinned(actor: *mut HewActor, cont: *mut c_vo
         return;
     }
 
-    // Raw-pointer entry point (used by scheduler unit tests). `with_live_actor`
-    // proves the address is tracked and holds the shard lock across the wake.
-    let enqueued = crate::lifetime::live_actors::with_live_actor(actor, |a| {
-        // SAFETY: `with_live_actor` holds registry authority for this actor.
+    // Raw-pointer entry point (used by scheduler unit tests, which keep the
+    // actor allocated). The id-keyed lease proves it is still tracked and
+    // holds registry authority across the wake.
+    // SAFETY: the test caller keeps `actor` allocated for the call.
+    let actor_id = unsafe { (*actor).id };
+    let enqueued = crate::lifetime::live_actors::with_live_actor_by_id(actor_id, actor, |a| {
+        // SAFETY: the lease holds registry authority for this actor.
         unsafe { enqueue_resume_live(a, actor, cont) }
     });
 

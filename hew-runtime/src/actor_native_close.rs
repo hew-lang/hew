@@ -432,20 +432,12 @@ pub unsafe extern "C" fn hew_actor_wait_new(
             )
         };
     }
-    let target = local_handles::resolve_current_actor(token).and_then(|id| {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the send guard pins this exact actor during registration.
-            unsafe { &*actor }
-                .native_completion
-                .clone()
-                .map(|completion| NativeWaitTarget {
-                    completion,
-                    // SAFETY: the send guard keeps this actor live during capture.
-                    actor: unsafe { live_actors::ActorIncarnation::of(actor) },
-                    supervisor_token: None,
-                })
-        })
-        .flatten()
+    // The identity retains its completion after the actor allocation is
+    // reclaimed, so a late wait still reads the incarnation's own result.
+    let target = live_actors::token_completion(token).map(|(completion, actor)| NativeWaitTarget {
+        completion,
+        actor,
+        supervisor_token: None,
     });
     // A supervisor completion is retained by the shared local-PID control
     // table after its actor route has closed.

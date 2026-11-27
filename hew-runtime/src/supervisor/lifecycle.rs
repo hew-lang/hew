@@ -3780,23 +3780,14 @@ mod tests {
         }
     }
 
-    /// TOOTH for the masked-`id` reuse finding: after 2^48 allocations a fresh
-    /// actor can carry a retired incarnation's packed `id` (the serial is masked
-    /// to 48 bits). If phase two pinned by `id` alone it would submit to that
-    /// DIFFERENT actor — the exact wrong-actor delivery the identity check
-    /// exists to make impossible.
-    ///
-    /// This fabricates the alias at the resolve→submit seam: the hook retires
-    /// the resolved incarnation A, then spawns a genuine actor B tracked under
-    /// A's identical packed `id` but a DISTINCT full serial (a 2^48 wrap). A
-    /// naive by-`id` pin would find B and enqueue to it; the identity-verified
-    /// pin must instead refuse CLOSED (the pinned actor's full serial differs
-    /// from the resolved one) and never enqueue. Covers both entry points; run
-    /// 20× to shake out any ordering dependence.
-    /// Build a resolve→submit-seam hook that fabricates the masked-`id` alias:
-    /// it retires + frees the resolved incarnation A, then spawns a genuine
-    /// actor B tracked under A's identical packed `id` but a DISTINCT full
-    /// serial (a 2^48 wrap), publishing B's pointer through `alias_out`.
+    /// TOOTH for identity-slot reuse at the resolve→submit seam: the hook
+    /// retires the resolved incarnation A, then spawns a genuine actor B that
+    /// recycles A's identity slot under the next generation. A pin that
+    /// matched the slot alone would find B and enqueue to it; the
+    /// generation-checked pin must instead refuse CLOSED and never enqueue.
+    /// Covers both entry points; run 20× to shake out any ordering dependence.
+    /// Build the hook: retire and free the resolved incarnation A, then spawn
+    /// B into A's recycled slot, publishing B's pointer through `alias_out`.
     ///
     /// # Safety
     ///
@@ -3812,40 +3803,36 @@ mod tests {
             // SAFETY: the caller owns `sup` for the hook's lifetime; the retired
             // incarnation is exclusively owned once pulled from the slot.
             unsafe {
-                // Retire the resolved incarnation A and free it, so its masked
-                // `id` is vacant in LIVE_ACTORS for reuse.
+                // Retire the resolved incarnation A and free it, so its
+                // identity slot is recycled.
                 let retired = take_child_slot(&raw mut *sup, 0);
                 assert!(!retired.is_null(), "hook must find the live incarnation");
                 let a_id = (*retired).id;
-                let a_serial = (*retired).spawn_serial;
                 (*retired)
                     .actor_state
                     .store(HewActorState::Stopped as i32, Ordering::Release);
                 assert_eq!(actor::hew_actor_free(retired), 0);
 
-                // Spawn a genuine actor B that ALIASES A's packed `id` (a 2^48
-                // serial wrap) but carries a distinct full serial — precisely
-                // the shape a real id-reuse produces.
-                actor::override_next_spawn_actor_identity(a_id, a_serial.wrapping_add(1u64 << 48));
+                // Spawn a genuine actor B. A's slot is the only recycled one,
+                // so B occupies it under the next generation.
                 let b = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch));
                 assert!(!b.is_null(), "alias actor B must spawn");
-                assert_eq!((*b).id, a_id, "B must reuse A's masked packed id");
-                assert_ne!(
-                    (*b).spawn_serial,
-                    a_serial,
-                    "B must carry a distinct full serial"
+                assert!(
+                    crate::lifetime::live_actors::shares_identity_slot_for_test((*b).id, a_id),
+                    "B must recycle A's identity slot"
                 );
+                assert_ne!((*b).id, a_id, "B must carry the slot's next generation");
                 alias_out.store(b as usize, Ordering::Release);
             }
         })
     }
 
     #[test]
-    fn role_ask_masked_id_alias_refuses_closed_never_enqueues() {
+    fn role_ask_recycled_identity_slot_refuses_closed_never_enqueues() {
         for _ in 0..20 {
             let _rt = crate::runtime_test_guard();
             // SAFETY: the test owns the tree; the hook retires the resolved
-            // incarnation and installs a masked-`id`-aliasing replacement at the
+            // incarnation and installs a slot-recycling replacement at the
             // exact resolve→submit seam, then the test reclaims both.
             unsafe {
                 let (sup, _child, _self_actor) = make_supervisor_with_child();
@@ -3873,7 +3860,7 @@ mod tests {
                 assert_eq!(
                     status,
                     crate::internal::types::HewError::ErrActorStopped as i32,
-                    "an aliased id must refuse closed, never submit to the wrong actor"
+                    "a recycled slot must refuse closed, never submit to the wrong actor"
                 );
                 let err = crate::hew_last_error();
                 assert!(!err.is_null());

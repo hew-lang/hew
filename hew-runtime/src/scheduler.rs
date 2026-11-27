@@ -61,6 +61,11 @@ const WORKERS_JOINED: u8 = 3;
 #[cfg(test)]
 static WORKER_PRE_PARK_HOOK: PoisonSafe<Option<fn()>> = PoisonSafe::new(None);
 
+/// Fires inside [`drain_is_idle`] after its opening claim-epoch read, where a
+/// test moves work as a worker would mid-scan.
+#[cfg(test)]
+static DRAIN_SCAN_HOOK: PoisonSafe<Option<fn()>> = PoisonSafe::new(None);
+
 #[cfg(test)]
 struct WorkerShutdownGate {
     worker_id: usize,
@@ -263,53 +268,61 @@ fn get_scheduler() -> Option<&'static Scheduler> {
     runtime::rt_default().map(|rt| &rt.scheduler)
 }
 
-/// Per-worker cache-line-aligned slot tracking whether worker `id` holds a
-/// pop-to-activation handoff.
+/// Per-worker state that other threads read, on the worker's own cache line.
 ///
-/// `crate::activation::ACTIVE_ACTIVATIONS` alone cannot answer "is the scheduler idle?": a worker pops
-/// an actor and only increments that counter later, inside
-/// `activate_queued_actor`. In the gap the actor is on no queue and in no
-/// activation, so an observer sees empty queues and zero active workers while a
-/// dispatch — possibly a CRASHING one — is about to run. Shutdown read that as
-/// idle and joined the workers.
-///
-/// A worker CLAIMS its own slot before it looks for work and releases after
-/// the activation returns, so anything that leaves a queue does so while its
-/// slot is `true`. Because each worker writes only its own cache line and
-/// `activation_handoff_in_flight` only scans during shutdown, the hot path
-/// incurs zero cross-core cache-line contention.
-#[repr(align(64))]
-struct WorkerHandoffSlot(AtomicBool);
+/// `epoch` versions the worker's pop-to-activation claim: it is odd while the
+/// worker holds the claim and grows on every claim and release. A worker
+/// claims before it looks for work and releases after the activation returns,
+/// so anything that leaves a queue does so inside a claim. A popped actor is
+/// on no queue and not yet in `crate::activation::ACTIVE_ACTIVATIONS`; the
+/// odd epoch is what keeps shutdown from reading that gap as idle.
+#[cfg_attr(target_arch = "aarch64", repr(align(128)))]
+#[cfg_attr(not(target_arch = "aarch64"), repr(align(64)))]
+struct WorkerShared {
+    epoch: AtomicU64,
+}
 
-static WORKER_HANDOFFS: [WorkerHandoffSlot; crate::actor::HEW_MAX_WORKERS] =
-    [const { WorkerHandoffSlot(AtomicBool::new(false)) }; crate::actor::HEW_MAX_WORKERS];
-
-/// RAII claim over the pop-to-activation handoff. See [`WORKER_HANDOFFS`].
-struct ActivationClaim(usize);
-
-impl ActivationClaim {
-    #[inline]
-    fn new(worker_id: usize) -> Self {
-        WORKER_HANDOFFS[worker_id].0.store(true, Ordering::SeqCst);
-        Self(worker_id)
+impl WorkerShared {
+    const fn new() -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+        }
     }
 }
 
-impl Drop for ActivationClaim {
+/// RAII claim over the pop-to-activation handoff. See [`WorkerShared`].
+struct ActivationClaim<'a>(&'a AtomicU64);
+
+impl<'a> ActivationClaim<'a> {
+    /// Claim `epoch`, which only the calling worker writes. The `SeqCst`
+    /// store orders the claim before the queue reads that follow it.
+    #[inline]
+    fn new(epoch: &'a AtomicU64) -> Self {
+        epoch.store(epoch.load(Ordering::Relaxed) + 1, Ordering::SeqCst);
+        Self(epoch)
+    }
+}
+
+impl Drop for ActivationClaim<'_> {
     #[inline]
     fn drop(&mut self) {
-        WORKER_HANDOFFS[self.0].0.store(false, Ordering::Release);
+        self.0
+            .store(self.0.load(Ordering::Relaxed) + 1, Ordering::Release);
     }
 }
 
-/// Whether any worker holds the pop-to-activation handoff.
-fn activation_handoff_in_flight() -> bool {
-    let limit = get_scheduler()
-        .map_or(WORKER_HANDOFFS.len(), |sched| sched.worker_count)
-        .min(WORKER_HANDOFFS.len());
-    WORKER_HANDOFFS[..limit]
-        .iter()
-        .any(|slot| slot.0.load(Ordering::Acquire))
+/// The sum of every worker's claim epoch, or `None` while any worker holds
+/// its claim. Epochs only grow, so an unchanged sum means no worker claimed.
+fn settled_claim_epochs(sched: &Scheduler) -> Option<u64> {
+    let mut sum = 0u64;
+    for worker in &sched.workers {
+        let epoch = worker.epoch.load(Ordering::SeqCst);
+        if epoch % 2 == 1 {
+            return None;
+        }
+        sum = sum.wrapping_add(epoch);
+    }
+    Some(sum)
 }
 
 /// Whether another activation or continuation can use a yielded worker.
@@ -329,38 +342,35 @@ pub(crate) fn has_runnable_work() -> bool {
 ///
 /// This is used by graceful shutdown to stop waiting once the runtime is
 /// already idle, rather than always sleeping until the full wall-clock drain
-/// timeout expires. Idle means no queued work AND no dispatch in flight,
-/// including the pop-to-activation handoff — see [`WORKER_HANDOFFS`].
+/// timeout expires. Idle means no queued work and no dispatch in flight,
+/// including the pop-to-activation handoff.
+///
+/// The answer is one consistent snapshot. Workers move work only inside a
+/// claim, so claim epochs that are even and unchanged across the scan prove
+/// no worker moved any during it. Threads off the pool only feed queues, so
+/// the scan reads their sources before the queues they feed.
 pub(crate) fn drain_is_idle() -> bool {
     let Some(sched) = get_scheduler() else {
         return true;
     };
-
-    if !crate::shutdown::external_work_is_idle()
-        || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
-        || activation_handoff_in_flight()
-    {
+    let Some(opening) = settled_claim_epochs(sched) else {
         return false;
+    };
+    #[cfg(test)]
+    if let Some(hook) = DRAIN_SCAN_HOOK.access(|hook| *hook) {
+        hook();
     }
-    if !sched.global_queue.is_empty()
-        || crate::driver::has_queued_work()
-        || sched.pending_tasks.load(Ordering::Acquire) != 0
-        || crate::task_scope::checked::TaskExecution::has_live_tasks()
-    {
-        return false;
-    }
-    if sched.stealers.iter().any(|stealer| !stealer.is_empty()) {
-        return false;
-    }
-    if crate::lifetime::live_actors::has_drain_blocking_suspended_actor() {
-        return false;
-    }
-
-    // Trailing sample, paired with the leading one above: an activation that
-    // started inside this window is visible to one of the two reads.
-    crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) == 0
-        && !activation_handoff_in_flight()
-        && crate::shutdown::external_work_is_idle()
+    let idle = crate::shutdown::external_work_is_idle()
+        && !crate::lifetime::live_actors::has_drain_blocking_suspended_actor()
+        && !crate::task_scope::checked::TaskExecution::has_live_tasks()
+        // The single-thread driver activates outside any claim; on its one
+        // thread this count is exact. Under workers it only repeats the claim.
+        && crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) == 0
+        && sched.global_queue.is_empty()
+        && sched.pending_tasks.load(Ordering::Acquire) == 0
+        && !crate::driver::has_queued_work()
+        && sched.stealers.iter().all(WorkStealer::is_empty);
+    idle && settled_claim_epochs(sched) == Some(opening)
 }
 
 /// The scheduler owns the shared global queue, per-worker stealers,
@@ -380,6 +390,8 @@ pub(crate) struct Scheduler {
     /// touching the injector's head/tail when no tasks are pending.
     pending_tasks: crate::util::CachePadded<AtomicUsize>,
     stealers: Vec<WorkStealer>,
+    /// Per-worker state other threads read, indexed by worker id.
+    workers: Vec<WorkerShared>,
     shutdown: AtomicBool,
     /// Number of workers that published their parker state before the final
     /// under-lock queue probe. Keeps the busy enqueue path from scanning every
@@ -399,6 +411,31 @@ pub(crate) struct Scheduler {
     /// worker while one spins: the spinner either takes the work or stops
     /// spinning before its final under-lock probe, which then observes it.
     spinning_workers: crate::util::CachePadded<AtomicU64>,
+}
+
+impl Scheduler {
+    /// A scheduler with one worker per parker, stealing from `stealers`.
+    fn new(parkers: Vec<Parker>, stealers: Vec<WorkStealer>, spin_limit: u32) -> Self {
+        let worker_count = parkers.len();
+        Self {
+            worker_handles: PoisonSafe::new(Vec::new()),
+            worker_join_state: AtomicU8::new(WORKERS_LIVE),
+            shutdown_finalized: AtomicBool::new(false),
+            // SAFETY: the queue stores only scheduler-owned actor pointers.
+            global_queue: unsafe { GlobalQueue::new() },
+            task_queue: crossbeam_deque::Injector::new(),
+            pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
+            stealers,
+            workers: (0..worker_count).map(|_| WorkerShared::new()).collect(),
+            shutdown: AtomicBool::new(false),
+            parked_workers: crate::util::CachePadded(AtomicU64::new(0)),
+            parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
+            parkers,
+            worker_count,
+            spin_limit,
+            spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -435,6 +472,16 @@ struct Parker {
 }
 
 impl Parker {
+    fn new() -> Self {
+        Self {
+            mutex: Mutex::new(()),
+            cond: Condvar::new(),
+            parked: AtomicBool::new(false),
+            #[cfg(test)]
+            work_notifications: AtomicU64::new(0),
+        }
+    }
+
     /// Notify one waiter while participating in the waiter's mutex protocol.
     ///
     /// The worker probes queues again while holding this mutex. A notifier that
@@ -588,38 +635,12 @@ pub extern "C" fn hew_sched_init() -> c_int {
         stealers.push(stealer);
     }
 
-    // SAFETY: Same validity guarantee as above.
-    let global_queue = unsafe { GlobalQueue::new() };
-
-    let parkers: Vec<Parker> = (0..worker_count)
-        .map(|_| Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            #[cfg(test)]
-            work_notifications: AtomicU64::new(0),
-        })
-        .collect();
-
-    let scheduler = Box::new(Scheduler {
-        worker_handles: PoisonSafe::new(Vec::new()),
-        worker_join_state: AtomicU8::new(WORKERS_LIVE),
-        shutdown_finalized: AtomicBool::new(false),
-        global_queue,
-        task_queue: crossbeam_deque::Injector::new(),
-        pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
-        stealers,
-        shutdown: AtomicBool::new(false),
-        parked_workers: crate::util::CachePadded(AtomicU64::new(0)),
-        parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
-        parkers,
+    let parkers: Vec<Parker> = (0..worker_count).map(|_| Parker::new()).collect();
+    let spin_limit = spin::configured_spin_limit(
         worker_count,
-        spin_limit: spin::configured_spin_limit(
-            worker_count,
-            thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
-        ),
-        spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
-    });
+        thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+    );
+    let scheduler = Scheduler::new(parkers, stealers, spin_limit);
 
     // Install via CAS; second calls are harmless no-ops.
     // NOTE: The runtime is visible to concurrent callers from this point,
@@ -627,7 +648,7 @@ pub extern "C" fn hew_sched_init() -> c_int {
     // return 0 (no-op) even if this thread later fails to spawn workers and
     // tears down. This is acceptable because init is expected to run once
     // from the main thread before any actor work begins.
-    if !runtime::install_default(Box::new(RuntimeInner::new(*scheduler))) {
+    if !runtime::install_default(Box::new(RuntimeInner::new(scheduler))) {
         // Another thread beat us — `install_default` already dropped ours.
         return 0;
     }
@@ -1662,7 +1683,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
         // entered an activation. Dropped on every exit from this block,
         // including the `continue`s.
         {
-            let _handoff = ActivationClaim::new(id);
+            let _handoff = ActivationClaim::new(&sched.workers[id].epoch);
             if let Some(work) = next_work(sched, id, local, &mut rng, &mut pick) {
                 if let Some(spent) = spun.take() {
                     spin_budget.hit(spent, sched.spin_limit);
@@ -2309,28 +2330,7 @@ impl Drop for SchedTestLock {
 /// (`rt_current`) has a runtime to read.
 #[cfg(test)]
 pub(crate) fn worker_less_scheduler() -> Scheduler {
-    Scheduler {
-        worker_count: 1,
-        parkers: vec![Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            work_notifications: AtomicU64::new(0),
-        }],
-        stealers: Vec::new(),
-        worker_handles: PoisonSafe::new(Vec::new()),
-        worker_join_state: AtomicU8::new(WORKERS_LIVE),
-        shutdown_finalized: AtomicBool::new(false),
-        // SAFETY: single-threaded test setup with scheduler-owned queue state.
-        global_queue: unsafe { crate::deque::GlobalQueue::new() },
-        task_queue: crossbeam_deque::Injector::new(),
-        pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
-        shutdown: AtomicBool::new(false),
-        parked_workers: crate::util::CachePadded(AtomicU64::new(0)),
-        parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
-        spin_limit: 0,
-        spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
-    }
+    Scheduler::new(vec![Parker::new()], Vec::new(), 0)
 }
 
 /// Box a fresh worker-less default `RuntimeInner` for the runtime test guard.
@@ -3110,36 +3110,9 @@ mod tests {
     /// one id (rather than broadcasting) pins the no-thundering-herd contract.
     #[test]
     fn wake_scan_skips_busy_target_for_parked_peer() {
-        let sched = Scheduler {
-            worker_count: 2,
-            parkers: vec![
-                Parker {
-                    mutex: Mutex::new(()),
-                    cond: Condvar::new(),
-                    parked: AtomicBool::new(true),
-                    work_notifications: AtomicU64::new(0),
-                },
-                Parker {
-                    mutex: Mutex::new(()),
-                    cond: Condvar::new(),
-                    parked: AtomicBool::new(false),
-                    work_notifications: AtomicU64::new(0),
-                },
-            ],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: no values are stored in this local scheduler queue.
-            global_queue: unsafe { GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
-            shutdown: AtomicBool::new(false),
-            parked_workers: crate::util::CachePadded(AtomicU64::new(1)),
-            parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
-            spin_limit: 0,
-            spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
-        };
+        let sched = Scheduler::new(vec![Parker::new(), Parker::new()], Vec::new(), 0);
+        sched.parkers[0].parked.store(true, Ordering::SeqCst);
+        sched.parked_workers.store(1, Ordering::SeqCst);
 
         assert!(
             !sched.parkers[1].notify_one_if_parked(),
@@ -3162,33 +3135,18 @@ mod tests {
         // Serialize with tests that install the global pre-park hook or read
         // the process-wide wake counter.
         let _sched_lock = SchedTestLock::acquire();
-        let parker = |parked: bool| Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(parked),
-            work_notifications: AtomicU64::new(0),
-        };
         // SAFETY: stealer handles only; nothing is pushed to these deques.
         let (local, own_stealer) = unsafe { WorkDeque::new() };
         // SAFETY: as above.
         let (_peer, peer_stealer) = unsafe { WorkDeque::new() };
-        let sched = Scheduler {
-            worker_count: 2,
-            parkers: vec![parker(false), parker(true)],
-            stealers: vec![own_stealer, peer_stealer],
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: the queued pointer is a sentinel that is never dereferenced.
-            global_queue: unsafe { GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
-            shutdown: AtomicBool::new(false),
-            parked_workers: crate::util::CachePadded(AtomicU64::new(1)),
-            parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
-            spin_limit: spin::DEFAULT_SPIN_LIMIT,
-            spinning_workers: crate::util::CachePadded(AtomicU64::new(1)),
-        };
+        let sched = Scheduler::new(
+            vec![Parker::new(), Parker::new()],
+            vec![own_stealer, peer_stealer],
+            spin::DEFAULT_SPIN_LIMIT,
+        );
+        sched.parkers[1].parked.store(true, Ordering::SeqCst);
+        sched.parked_workers.store(1, Ordering::SeqCst);
+        sched.spinning_workers.store(1, Ordering::SeqCst);
         let sentinel = ptr::NonNull::<()>::dangling().as_ptr();
 
         // Worker 0 spins; work arrives and the notifier skips waking peer 1.
@@ -5846,28 +5804,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![Parker {
-                mutex: Mutex::new(()),
-                cond: Condvar::new(),
-                parked: AtomicBool::new(false),
-                work_notifications: AtomicU64::new(0),
-            }],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: single-threaded test setup with scheduler-owned queue state.
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
-            shutdown: AtomicBool::new(false),
-            parked_workers: crate::util::CachePadded(AtomicU64::new(0)),
-            parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
-            spin_limit: 0,
-            spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], Vec::new(), 0);
         let _rt_ptr = install_scheduler_for_test(sched);
 
         let exited = Arc::new(AtomicBool::new(false));
@@ -5947,29 +5884,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let parker = Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            work_notifications: AtomicU64::new(0),
-        };
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![parker],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: no preconditions for GlobalQueue::new().
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
-            shutdown: AtomicBool::new(false),
-            parked_workers: crate::util::CachePadded(AtomicU64::new(0)),
-            parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
-            spin_limit: 0,
-            spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], Vec::new(), 0);
         let _rt_ptr = install_scheduler_for_test(sched);
 
         let barrier = Arc::new(std::sync::Barrier::new(2));
@@ -6020,28 +5935,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![Parker {
-                mutex: Mutex::new(()),
-                cond: Condvar::new(),
-                parked: AtomicBool::new(false),
-                work_notifications: AtomicU64::new(0),
-            }],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: single-threaded test setup with scheduler-owned queue state.
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
-            shutdown: AtomicBool::new(false),
-            parked_workers: crate::util::CachePadded(AtomicU64::new(0)),
-            parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
-            spin_limit: 0,
-            spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], Vec::new(), 0);
         let rt_ptr = install_scheduler_for_test(sched);
         // Stable borrow of the installed scheduler for this test's field reads;
         // valid until `take_default_runtime_for_test` frees the runtime below.
@@ -6446,31 +6340,9 @@ mod tests {
         let _g = SCHED_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let parker = Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            work_notifications: AtomicU64::new(0),
-        };
         // SAFETY: single-threaded test setup; the deque lives for the whole test.
         let (queued_work, queued_stealer) = unsafe { crate::deque::WorkDeque::new() };
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![parker],
-            stealers: vec![queued_stealer],
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: single-threaded test setup with scheduler-owned queue state.
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
-            shutdown: AtomicBool::new(false),
-            parked_workers: crate::util::CachePadded(AtomicU64::new(0)),
-            parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
-            spin_limit: 0,
-            spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], vec![queued_stealer], 0);
         let rt_ptr = install_scheduler_for_test(sched);
         // Stable borrow of the installed scheduler; valid until teardown below.
         // SAFETY: `rt_ptr` is live for the whole test (held under SCHED_TEST_MUTEX).
@@ -6541,6 +6413,37 @@ mod tests {
 
         take_default_runtime_for_test();
         crate::activation::ACTIVE_ACTIVATIONS.store(0, Ordering::Release);
+    }
+
+    /// A worker that claims, moves work and releases while the idle scan is
+    /// between its reads leaves every queue looking empty; the changed claim
+    /// epoch is what refuses idle. Without the closing epoch read the scan
+    /// reports idle here.
+    #[test]
+    fn a_claim_opened_and_closed_during_the_idle_scan_is_not_idle() {
+        fn claim_and_release_worker_zero() {
+            let sched = get_scheduler().expect("worker-less scheduler installed");
+            drop(ActivationClaim::new(&sched.workers[0].epoch));
+        }
+        struct HookGuard;
+        impl Drop for HookGuard {
+            fn drop(&mut self) {
+                DRAIN_SCAN_HOOK.access(|hook| *hook = None);
+            }
+        }
+
+        let _sched = NoWorkerSchedulerForTest::install();
+        crate::activation::ACTIVE_ACTIVATIONS.store(0, Ordering::Release);
+        assert!(drain_is_idle(), "an empty scheduler is idle");
+
+        let hook = HookGuard;
+        DRAIN_SCAN_HOOK.access(|slot| *slot = Some(claim_and_release_worker_zero));
+        assert!(
+            !drain_is_idle(),
+            "a claim inside the scan may have moved work past it"
+        );
+        drop(hook);
+        assert!(drain_is_idle(), "with no claim during the scan it is idle");
     }
 
     /// The suspended-actor drain rule (the ask-abandonment table):
@@ -6858,8 +6761,8 @@ mod tests {
         entered.wait();
         let mut release_guard = ReleaseOnDrop(Some(release));
         assert!(
-            activation_handoff_in_flight(),
-            "a worker holding a popped actor must be counted in flight"
+            settled_claim_epochs(get_scheduler().expect("real scheduler installed")).is_none(),
+            "a worker holding a popped actor must hold its claim"
         );
         assert!(
             !drain_is_idle(),
@@ -6979,29 +6882,7 @@ mod tests {
         let _hook = ActivatePreReenqueueHookGuard::install(assert_pending_work_still_counts_active);
         HOOK_SEEN.store(false, Ordering::Release);
 
-        let parker = Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            work_notifications: AtomicU64::new(0),
-        };
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![parker],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: single-threaded test setup with scheduler-owned queue state.
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
-            shutdown: AtomicBool::new(false),
-            parked_workers: crate::util::CachePadded(AtomicU64::new(0)),
-            parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
-            spin_limit: 0,
-            spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], Vec::new(), 0);
         let rt_ptr = install_scheduler_for_test(sched);
         // Stable borrow of the installed scheduler; valid until teardown below.
         // SAFETY: `rt_ptr` is live for the whole test (held under SCHED_TEST_MUTEX).

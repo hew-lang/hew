@@ -16,7 +16,7 @@ use std::cell::{Cell, UnsafeCell};
 use std::ffi::{c_char, c_void};
 use std::ops::{Deref, DerefMut};
 use std::ptr;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Header preceding the user data in an Rc allocation.
@@ -52,8 +52,9 @@ struct HewRcInner {
 /// Intrusive doubly-linked list of live `HewRcInner` headers owned by an actor.
 ///
 /// Preserves FIFO insertion order without allocating or resizing a `Vec`.
-/// Each detach starts a new generation, so removal can prove a header is a
-/// member of this list rather than of a wave detached from it.
+/// Every list and every detach takes a generation no other list holds, so
+/// removal proves a header is a member of this list rather than of another
+/// actor's list or a wave detached from either.
 #[derive(Debug)]
 struct IntrusiveRcList {
     head: *mut HewRcInner,
@@ -67,13 +68,21 @@ impl Default for IntrusiveRcList {
     }
 }
 
+/// The next list generation in this process. Zero marks a header that is in
+/// no list, so generations start at one.
+static NEXT_LIST_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_list_generation() -> u64 {
+    NEXT_LIST_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
 impl IntrusiveRcList {
     #[inline]
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             head: ptr::null_mut(),
             tail: ptr::null_mut(),
-            generation: 1,
+            generation: next_list_generation(),
         }
     }
 
@@ -153,7 +162,7 @@ impl IntrusiveRcList {
     #[inline]
     fn take_all(&mut self) -> *mut HewRcInner {
         self.tail = ptr::null_mut();
-        self.generation += 1;
+        self.generation = next_list_generation();
         std::mem::replace(&mut self.head, ptr::null_mut())
     }
 }
@@ -239,7 +248,7 @@ impl Drop for AllocationsGuard<'_> {
 }
 
 impl FastAllocationsLock {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             state: AtomicU8::new(ALLOC_UNLOCKED),
             data: UnsafeCell::new(Allocations {
@@ -2094,6 +2103,7 @@ mod tests {
             let middle = header_from_data(values[1]);
             {
                 let mut allocations = registry.inner.lock_or_recover();
+                let generation = allocations.blocks.generation;
                 let head = allocations.blocks.take_all();
                 assert_eq!(head, header_from_data(values[0]));
                 let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2101,7 +2111,7 @@ mod tests {
                 }));
                 assert!(refused.is_err(), "a detached header is not removable");
                 assert_eq!((*head).next.get(), middle, "the refused wave stays intact");
-                allocations.blocks.generation -= 1;
+                allocations.blocks.generation = generation;
                 allocations.blocks.head = head;
                 allocations.blocks.tail = header_from_data(values[2]);
             }
@@ -2109,6 +2119,50 @@ mod tests {
                 hew_rc_drop(value);
             }
             assert!(registry.is_empty());
+        }
+    }
+
+    /// Another actor's list refuses a member it does not hold, even under its
+    /// own lock and with the member's neighbours agreeing.
+    #[test]
+    fn rc_list_removal_refuses_another_lists_member() {
+        let owner = Arc::new(RcAllocations::default());
+        let other = Arc::new(RcAllocations::default());
+        let v = 10_i32;
+        // SAFETY: each test allocation is registered once in `owner` and
+        // dropped once, after the refused removal left every link in place.
+        unsafe {
+            let values: Vec<_> = (0..3)
+                .map(|_| {
+                    let value = new_for_test(
+                        (&raw const v).cast(),
+                        size_of::<i32>(),
+                        align_of::<i32>(),
+                        None,
+                    );
+                    owner.register(header_from_data(value));
+                    value
+                })
+                .collect();
+            let middle = header_from_data(values[1]);
+            {
+                let mut allocations = other.inner.lock_or_recover();
+                let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    allocations.blocks.remove(middle);
+                }));
+                assert!(refused.is_err(), "another list's member is not removable");
+                assert!(allocations.blocks.is_empty());
+            }
+            assert_eq!(
+                (*header_from_data(values[0])).next.get(),
+                middle,
+                "the owning list stays intact"
+            );
+            for value in values {
+                hew_rc_drop(value);
+            }
+            assert!(owner.is_empty());
+            assert!(other.is_empty());
         }
     }
 

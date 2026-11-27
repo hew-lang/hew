@@ -7089,6 +7089,35 @@ mod tests {
         assert!(drain_is_idle(), "with no claim during the scan it is idle");
     }
 
+    /// An off-pool wake makes its actor runnable before it pushes the queue
+    /// entry. In that gap the actor is on no queue and no worker holds it;
+    /// its runnable state is what keeps the drain waiting.
+    #[test]
+    fn runnable_actor_between_its_wake_and_queue_push_is_not_idle() {
+        let _sched = NoWorkerSchedulerForTest::install();
+        crate::activation::ACTIVE_ACTIVATIONS.store(0, Ordering::Release);
+        let mut woken = stub_actor();
+        woken.id = 0xD2A1_0004;
+        woken
+            .actor_state
+            .store(HewActorState::Runnable as i32, Ordering::Release);
+        let woken_ptr = &raw mut woken;
+        // SAFETY: the stack actor remains live until it is untracked below.
+        assert!(unsafe { crate::lifetime::live_actors::track_actor(woken_ptr) });
+        assert!(
+            !drain_is_idle(),
+            "a runnable actor not yet queued is work still to drain"
+        );
+        woken
+            .actor_state
+            .store(HewActorState::Idle as i32, Ordering::Release);
+        assert!(
+            drain_is_idle(),
+            "an idle tracked actor leaves the drain idle"
+        );
+        assert!(crate::lifetime::live_actors::untrack_actor(woken_ptr));
+    }
+
     /// The suspended-actor drain rule (the ask-abandonment table):
     /// suspended without an ask → blocks the drain; suspended with a LIVE ask
     /// → blocks; suspended with a CANCELLED ask → does NOT block. An abandoned

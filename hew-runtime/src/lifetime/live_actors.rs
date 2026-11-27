@@ -977,9 +977,13 @@ mod native {
     unsafe fn is_actor_drain_blocking(actor: *mut HewActor) -> bool {
         // SAFETY: caller holds either the slot reader lease or the overflow shard lock.
         let a = unsafe { &*actor };
-        if a.actor_state.load(Ordering::Acquire)
-            != crate::internal::types::HewActorState::Suspended as i32
-        {
+        let state = a.actor_state.load(Ordering::Acquire);
+        // A runnable actor is queued, held by a worker, or between the wake
+        // that made it runnable and that wake's queue push: work to drain.
+        if state == crate::internal::types::HewActorState::Runnable as i32 {
+            return true;
+        }
+        if state != crate::internal::types::HewActorState::Suspended as i32 {
             return false;
         }
         if !a.checked_invocation.load(Ordering::Acquire).is_null() {

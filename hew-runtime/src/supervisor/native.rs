@@ -92,7 +92,7 @@ impl NativeInvocation {
         // SAFETY: This execution owner serializes the live invocation frame, state, result and fault slots through final cleanup.
         unsafe {
             // Each resume may run on another worker or the teardown owner.
-            // The invocation facts stay explicit; no actor/arena pointer is
+            // The invocation facts stay explicit; no actor pointer is
             // borrowed from the supervisor turn across suspension.
             let execution = (*self.state).execution();
             let previous = crate::execution_context::current_context();

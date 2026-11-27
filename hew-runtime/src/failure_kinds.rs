@@ -8,7 +8,7 @@ pub const FAILURE_TEXT_LIMIT: usize = 4096;
 /// Suffix included inside the maximum when a message is truncated.
 pub const FAILURE_TRUNCATED_SUFFIX: &str = " [truncated]";
 
-/// An actor's per-dispatch arena cap was exceeded.
+/// An actor exceeded its `#[max_heap]` owned-value budget.
 pub const HEW_TRAP_HEAP_EXCEEDED: i32 = 200;
 /// Checked integer arithmetic overflowed.
 pub const HEW_TRAP_INTEGER_OVERFLOW: i32 = 201;

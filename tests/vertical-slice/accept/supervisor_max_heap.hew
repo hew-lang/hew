@@ -1,12 +1,12 @@
-// Proves `#[max_heap(N)]` propagates into `HewChildSpec.arena_cap_bytes`
-// for supervisor-managed children.
+// Proves `#[max_heap(N)]` propagates into the supervisor child layout for
+// supervisor-managed children.
 //
 // Observation mechanism: two assertions back-to-back.
 //   1. `hew tool compile --dump-mir physical` emits `max_heap_bytes: Some(131072)` under
 //      the SupervisorChildLayout for `w1`. This proves the MIR post-loop pass
 //      mirrors the cap from ActorLayout into SupervisorChildLayout.
-//   2. The compiled binary exits 42. This proves codegen emitted the cap into
-//      the `HewChildSpec` literal without breaking supervisor bootstrap.
+//   2. The compiled binary exits 42. This proves codegen emitted the budget
+//      without breaking supervisor bootstrap.
 //
 // Runtime crash + restart-with-cap observability is deferred to cluster-runtime.
 #[max_heap(128 kb)]

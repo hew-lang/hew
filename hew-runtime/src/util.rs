@@ -1,15 +1,17 @@
-//! Shared helpers for poison-recovery on `std::sync` primitives and
-//! zero-overhead word-0 intrusive thread-local freelists.
+//! Shared helpers for poison-recovery on `std::sync` primitives and the
+//! thread-local block pools behind runtime object recycling.
 //!
 //! The Hew runtime recovers from poisoned locks rather than panicking,
 //! because a panicked thread should not cascade-crash independent actors.
 
+use std::alloc::Layout;
 use std::cell::Cell;
 use std::io::Write as _;
 use std::marker::PhantomData;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::LocalKey;
 use std::time::Duration;
 
 /// Aligns `T` to a cache line (128 bytes on aarch64/Apple Silicon where the L2
@@ -238,198 +240,193 @@ impl ShardedGauge {
     }
 }
 
-/// Maximum recycled allocations retained per thread in a hot-path TLS pool.
-const TLS_POOL_CAP: usize = 128;
+/// Released blocks a runtime object pool retains per thread.
+pub(crate) const TLS_POOL_CAP: u32 = 128;
 
-#[inline]
-#[expect(
-    clippy::cast_ptr_alignment,
-    reason = "pooled blocks satisfy size_of >= size_of::<*mut u8>() and align_of >= align_of::<*mut u8>()"
-)]
-unsafe fn read_word0_link(block: *mut u8) -> *mut u8 {
-    // SAFETY: caller guarantees `block` is aligned for `*mut u8` and owns word 0.
-    unsafe { block.cast::<*mut u8>().read() }
-}
-
-#[inline]
-#[expect(
-    clippy::cast_ptr_alignment,
-    reason = "pooled blocks satisfy size_of >= size_of::<*mut u8>() and align_of >= align_of::<*mut u8>()"
-)]
-unsafe fn write_word0_link(block: *mut u8, next: *mut u8) {
-    // SAFETY: caller guarantees `block` is aligned for `*mut u8` and owns word 0.
-    unsafe { block.cast::<*mut u8>().write(next) };
-}
-
-/// Intrusive word-0 thread-local freelist for `Box`-backed runtime objects
-/// (`HewReplyChannel`, `HewActorCall`, `HewNativeReply`, `HewActorWaitEdge`).
+/// One thread's cache of released blocks of a single layout, linked through
+/// each block's first word.
 ///
-/// `free` runs `ptr::drop_in_place` immediately so pooled slots never retain
-/// references, then links the raw allocation through word 0 via `Cell<*mut u8>`
-/// (eliminating `RefCell` borrow flags and heap `Vec` storage). Remaining slots
-/// are deallocated cleanly when the thread exits; sanitizer builds bypass
-/// caching so use-after-free bugs fault immediately.
-pub(crate) struct TlsBoxPool<T> {
+/// Every runtime object pool is a `TlsPool` in a `thread_local!`, reached only
+/// through [`alloc_block`] and [`free_block`] (or [`TlsBoxPoolKey`] for a
+/// typed pool). Those use the global allocator instead once the thread's
+/// storage is torn down, and on every call in a sanitizer build, so a use
+/// after free or double free still reaches the sanitizer. A reused block is
+/// reported to allocator accounting as the free deferred when the pool kept
+/// it and the allocation that takes it again, so the totals match a run
+/// without pools.
+pub(crate) struct TlsPool {
     head: Cell<*mut u8>,
-    count: Cell<usize>,
-    _marker: PhantomData<*mut T>,
+    count: Cell<u32>,
+    cap: u32,
+    layout: Layout,
 }
 
-impl<T> TlsBoxPool<T> {
-    const LAYOUT_OK: () = {
-        assert!(
-            std::mem::size_of::<T>() >= std::mem::size_of::<*mut u8>(),
-            "TlsBoxPool<T> requires size_of::<T>() >= size_of::<*mut u8>()"
-        );
-        assert!(
-            std::mem::align_of::<T>() >= std::mem::align_of::<*mut u8>(),
-            "TlsBoxPool<T> requires align_of::<T>() >= align_of::<*mut u8>()"
-        );
-    };
-
-    pub(crate) const fn new() -> Self {
-        Self {
+impl TlsPool {
+    /// A pool of `layout` blocks retaining at most `cap` of them.
+    pub(crate) const fn new(layout: Layout, cap: u32) -> Self {
+        let mut pool = Self {
             head: Cell::new(ptr::null_mut()),
             count: Cell::new(0),
-            _marker: PhantomData,
-        }
+            cap,
+            layout: Layout::new::<*mut u8>(),
+        };
+        pool.hold(layout);
+        pool
     }
 
-    #[inline]
-    pub(crate) fn alloc(&self, val: T) -> *mut T {
-        let () = Self::LAYOUT_OK;
-        let head = self.head.get();
-        if !head.is_null() {
-            // SAFETY: `head` is an uninitialized `Layout::new::<T>()` allocation
-            // whose first word links the next cached block.
-            let next = unsafe { read_word0_link(head) };
-            self.head.set(next);
-            self.count.set(self.count.get() - 1);
-            let typed = head.cast::<T>();
-            // SAFETY: `typed` is valid, properly aligned, and uniquely owned.
-            unsafe { ptr::write(typed, val) };
-            return typed;
+    /// One pool per layout, each retaining at most `cap` blocks.
+    pub(crate) const fn for_layouts<const N: usize>(layouts: [Layout; N], cap: u32) -> [Self; N] {
+        let mut pools = [const { Self::new(Layout::new::<*mut u8>(), 0) }; N];
+        let mut index = 0;
+        while index < N {
+            pools[index].hold(layouts[index]);
+            pools[index].cap = cap;
+            index += 1;
         }
-        Box::into_raw(Box::new(val))
+        pools
     }
 
-    /// Destroy the value at `ptr` and return its raw backing allocation to the
-    /// thread-local pool (or global allocator if full or sanitized).
-    ///
-    /// # Safety
-    ///
-    /// `ptr` must be a valid, uniquely owned pointer allocated by `Self::alloc`
-    /// (or `Box::into_raw(Box::new(_))`).
-    #[inline]
-    pub(crate) unsafe fn free(&self, ptr: *mut T) {
-        let () = Self::LAYOUT_OK;
-        // SAFETY: caller transfers unique ownership of the initialized `T`.
-        // Dropping before touching `head`/`count` makes re-entrant `alloc`/`free`
-        // inside `T::drop` completely safe without `RefCell` borrow flags.
-        unsafe { ptr::drop_in_place(ptr) };
-        let raw = ptr.cast::<u8>();
-        if !cfg!(hew_sanitized) && self.count.get() < TLS_POOL_CAP {
-            // SAFETY: `raw` owns a dropped `Layout::new::<T>()` allocation with
-            // size and alignment >= `*mut u8`.
-            unsafe { write_word0_link(raw, self.head.get()) };
-            self.head.set(raw);
-            self.count.set(self.count.get() + 1);
-            return;
-        }
-        // SAFETY: `raw` was allocated with `Layout::new::<T>()` via GlobalAlloc
-        // and its value has already been dropped above.
-        unsafe { std::alloc::dealloc(raw, std::alloc::Layout::new::<T>()) };
-    }
-}
-
-impl<T> Drop for TlsBoxPool<T> {
-    fn drop(&mut self) {
-        let () = Self::LAYOUT_OK;
-        let layout = std::alloc::Layout::new::<T>();
-        let mut cur = self.head.replace(ptr::null_mut());
-        self.count.set(0);
-        while !cur.is_null() {
-            // SAFETY: each pooled block was dropped in `Self::free`, stores the
-            // next pointer in word 0, and owns one `Layout::new::<T>()` block.
-            let next = unsafe { read_word0_link(cur) };
-            // SAFETY: `cur` was allocated with `layout` via GlobalAlloc.
-            unsafe { std::alloc::dealloc(cur, layout) };
-            cur = next;
-        }
-    }
-}
-
-/// Intrusive word-0 thread-local freelist for `crate::mem::buf_try_alloc`
-/// fixed-size blocks (`HewMsgNode`, `HewMsgEnvelope`).
-///
-/// Links cached blocks through word 0 of the 16-byte-aligned payload region
-/// (`ptr = base + HEADER`), leaving the preceding size header intact for
-/// `crate::mem::buf_free` on eviction or thread exit.
-pub(crate) struct TlsBufPool {
-    head: Cell<*mut u8>,
-    count: Cell<usize>,
-}
-
-impl TlsBufPool {
-    pub(crate) const fn new() -> Self {
-        Self {
-            head: Cell::new(ptr::null_mut()),
-            count: Cell::new(0),
-        }
+    /// Hold blocks of `layout`, which must have room for the link.
+    const fn hold(&mut self, layout: Layout) {
+        assert!(
+            layout.size() >= size_of::<*mut u8>() && layout.align() >= align_of::<*mut u8>(),
+            "a pooled block holds its link in its first word"
+        );
+        self.layout = layout;
     }
 
-    #[inline]
-    pub(crate) fn pop(&self) -> Option<*mut std::ffi::c_void> {
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "every pooled layout is aligned for a pointer"
+    )]
+    fn pop(&self) -> Option<*mut u8> {
         let head = self.head.get();
         if head.is_null() {
             return None;
         }
-        // SAFETY: every cached block came from `crate::mem::buf_try_alloc`
-        // (16-byte aligned, this pool's fixed size of at least one pointer)
-        // and stores the next cached payload pointer in word 0.
-        let next = unsafe { read_word0_link(head) };
-        self.head.set(next);
+        // SAFETY: a cached block is exclusively owned by this pool and links
+        // the next cached block through its first word.
+        self.head.set(unsafe { head.cast::<*mut u8>().read() });
         self.count.set(self.count.get() - 1);
-        Some(head.cast::<std::ffi::c_void>())
+        Some(head)
     }
 
-    /// Return a `buf_try_alloc` block to the thread-local pool (or free it).
-    ///
-    /// # Safety
-    ///
-    /// `ptr` must be a uniquely owned pointer from `crate::mem::buf_try_alloc`
-    /// matching this pool's block size (at least `size_of::<*mut u8>()` bytes),
-    /// with any contained Rust values already dropped.
-    #[inline]
-    pub(crate) unsafe fn push(&self, ptr: *mut std::ffi::c_void) {
-        if ptr.is_null() {
-            return;
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "every pooled layout is aligned for a pointer"
+    )]
+    fn push(&self, block: *mut u8) -> bool {
+        if self.count.get() >= self.cap {
+            return false;
         }
-        if !cfg!(hew_sanitized) && self.count.get() < TLS_POOL_CAP {
-            let raw = ptr.cast::<u8>();
-            // SAFETY: `raw` is a uniquely owned `buf_try_alloc` payload region
-            // aligned to `BUF_ALIGN` (16 >= align_of::<*mut u8>()).
-            unsafe { write_word0_link(raw, self.head.get()) };
-            self.head.set(raw);
-            self.count.set(self.count.get() + 1);
-            return;
-        }
-        // SAFETY: `ptr` came from `crate::mem::buf_try_alloc`.
-        unsafe { crate::mem::buf_free(ptr) };
+        // SAFETY: the caller hands over an exclusively owned block of this
+        // pool's layout, which holds at least one pointer.
+        unsafe { block.cast::<*mut u8>().write(self.head.get()) };
+        self.head.set(block);
+        self.count.set(self.count.get() + 1);
+        true
+    }
+
+    /// Blocks this pool currently retains.
+    #[cfg(test)]
+    pub(crate) fn cached(&self) -> u32 {
+        self.count.get()
     }
 }
 
-impl Drop for TlsBufPool {
+impl Drop for TlsPool {
     fn drop(&mut self) {
-        let mut cur = self.head.replace(ptr::null_mut());
-        self.count.set(0);
-        while !cur.is_null() {
-            // SAFETY: read the word-0 link before `buf_free` reclaims `cur`.
-            let next = unsafe { read_word0_link(cur) };
-            // SAFETY: each pooled block came from `crate::mem::buf_try_alloc`.
-            unsafe { crate::mem::buf_free(cur.cast::<std::ffi::c_void>()) };
-            cur = next;
+        while let Some(block) = self.pop() {
+            // SAFETY: every cached block came from the global allocator with
+            // this pool's layout and its contents were already dropped.
+            unsafe { std::alloc::dealloc(block, self.layout) }; // ALLOCATOR-PAIRING: GlobalAlloc
         }
+    }
+}
+
+/// Allocate a `layout` block, reusing one the pool `select` picks from this
+/// thread's `key` retains. Null when the allocator refuses.
+pub(crate) fn alloc_block<K>(
+    key: &'static LocalKey<K>,
+    select: impl FnOnce(&K) -> &TlsPool,
+    layout: Layout,
+) -> *mut u8 {
+    if !cfg!(hew_sanitized) {
+        if let Some(block) = key.try_with(|pools| select(pools).pop()).ok().flatten() {
+            crate::profiler::allocator::record_reuse(layout.size());
+            return block;
+        }
+    }
+    // SAFETY: every pooled layout holds at least one pointer.
+    unsafe { std::alloc::alloc(layout) } // ALLOCATOR-PAIRING: GlobalAlloc
+}
+
+/// Release a block from [`alloc_block`] whose contents are already dropped,
+/// to the pool `select` picks from this thread's `key` or to the allocator.
+///
+/// # Safety
+/// `block` is exclusively owned, came from [`alloc_block`] with this `layout`
+/// (or the global allocator with it), and is not used again.
+pub(crate) unsafe fn free_block<K>(
+    key: &'static LocalKey<K>,
+    select: impl FnOnce(&K) -> &TlsPool,
+    block: *mut u8,
+    layout: Layout,
+) {
+    if !cfg!(hew_sanitized) && key.try_with(|pools| select(pools).push(block)) == Ok(true) {
+        return;
+    }
+    // SAFETY: the caller hands over a live `layout` block from the allocator.
+    unsafe { std::alloc::dealloc(block, layout) }; // ALLOCATOR-PAIRING: GlobalAlloc
+}
+
+/// A thread's pool of released `T` allocations, used through [`TlsBoxPoolKey`].
+pub(crate) struct TlsBoxPool<T> {
+    pool: TlsPool,
+    _marker: PhantomData<*mut T>,
+}
+
+impl<T> TlsBoxPool<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            pool: TlsPool::new(Layout::new::<T>(), TLS_POOL_CAP),
+            _marker: PhantomData,
+        }
+    }
+}
+
+/// Allocation of `T` values through a thread's [`TlsBoxPool`].
+pub(crate) trait TlsBoxPoolKey<T> {
+    /// Move `value` into a reused or fresh allocation, aborting when the
+    /// allocator refuses, as `Box::new` does.
+    fn alloc(&'static self, value: T) -> *mut T;
+
+    /// Drop the value and release its allocation.
+    ///
+    /// # Safety
+    /// `ptr` is an exclusively owned value from [`TlsBoxPoolKey::alloc`] or
+    /// `Box::into_raw`, and is not used again.
+    unsafe fn free(&'static self, ptr: *mut T);
+}
+
+impl<T: 'static> TlsBoxPoolKey<T> for LocalKey<TlsBoxPool<T>> {
+    fn alloc(&'static self, value: T) -> *mut T {
+        let layout = Layout::new::<T>();
+        let block = alloc_block(self, |pools| &pools.pool, layout).cast::<T>();
+        if block.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        // SAFETY: `block` is a fresh exclusively owned `T` allocation.
+        unsafe { block.write(value) };
+        block
+    }
+
+    unsafe fn free(&'static self, ptr: *mut T) {
+        // SAFETY: the caller hands over the value. Dropping it before the pool
+        // is touched lets `T::drop` release nested values into this pool.
+        unsafe { ptr::drop_in_place(ptr) };
+        // SAFETY: the allocation has `T`'s layout and its value is dropped.
+        unsafe { free_block(self, |pools| &pools.pool, ptr.cast(), Layout::new::<T>()) };
     }
 }
 
@@ -679,93 +676,100 @@ mod tests {
             fn drop(&mut self) {
                 DROPS.fetch_add(1, Ordering::Relaxed);
                 if let Some(child) = self.nested.take() {
-                    // Re-enter the same TLS pool from inside `T::drop`.
-                    POOL.with(|pool| {
-                        // SAFETY: `child` was uniquely allocated from `POOL`.
-                        unsafe { pool.free(child) };
-                    });
+                    // SAFETY: `child` was uniquely allocated from `POOL`; this
+                    // re-enters the pool from inside `T::drop`.
+                    unsafe { POOL.free(child) };
                 }
             }
         }
 
+        let cached = || POOL.with(|pool| pool.pool.cached());
         DROPS.store(0, Ordering::Relaxed);
-        POOL.with(|pool| {
-            let leaf = pool.alloc(Item {
-                word0: 0xDEAD_BEEF,
+        let leaf = POOL.alloc(Item {
+            word0: 0xDEAD_BEEF,
+            nested: None,
+        });
+        let root = POOL.alloc(Item {
+            word0: 0xCAFE_BABE,
+            nested: Some(leaf),
+        });
+        // SAFETY: `root` owns `leaf` and both came from `POOL.alloc`.
+        unsafe { POOL.free(root) };
+        assert_eq!(DROPS.load(Ordering::Relaxed), 2);
+
+        if !cfg!(hew_sanitized) {
+            assert_eq!(cached(), 2);
+            // `free(root)` runs `root.drop()` first (caching `leaf`), then
+            // caches `root`, so LIFO reuse returns `root` and then `leaf`.
+            let reused_root = POOL.alloc(Item {
+                word0: 42,
                 nested: None,
             });
-            let root = pool.alloc(Item {
-                word0: 0xCAFE_BABE,
-                nested: Some(leaf),
+            assert_eq!(reused_root, root);
+            let reused_leaf = POOL.alloc(Item {
+                word0: 43,
+                nested: None,
             });
-            // SAFETY: `root` owns `leaf` and both came from `pool.alloc`.
-            unsafe { pool.free(root) };
-            assert_eq!(DROPS.load(Ordering::Relaxed), 2);
+            assert_eq!(reused_leaf, leaf);
+            // SAFETY: both values are uniquely owned and freed once.
+            unsafe {
+                assert_eq!((*reused_root).word0, 42);
+                POOL.free(reused_leaf);
+                POOL.free(reused_root);
+            }
+        }
 
-            if !cfg!(hew_sanitized) {
-                assert_eq!(pool.count.get(), 2);
-                // `free(root)` runs `root.drop()` first (pushing `leaf`), then pushes
-                // `root`, so LIFO order returns `root` first and `leaf` second.
-                let reused_root = pool.alloc(Item {
-                    word0: 42,
+        // Releases beyond the cap return to the allocator.
+        let cap = TLS_POOL_CAP as usize;
+        let items: Vec<_> = (0..cap + 16)
+            .map(|word0| {
+                POOL.alloc(Item {
+                    word0,
                     nested: None,
-                });
-                assert_eq!(reused_root, root);
-                let reused_leaf = pool.alloc(Item {
-                    word0: 43,
-                    nested: None,
-                });
-                assert_eq!(reused_leaf, leaf);
-                // SAFETY: `reused_root` and `reused_leaf` are uniquely owned.
-                unsafe {
-                    (*reused_root).word0 = 99;
-                    assert_eq!((*reused_root).word0, 99);
-                    pool.free(reused_leaf);
-                    pool.free(reused_root);
-                }
-            }
-
-            // Overflow beyond TLS_POOL_CAP deallocates cleanly.
-            let mut ptrs = Vec::with_capacity(TLS_POOL_CAP + 16);
-            for i in 0..(TLS_POOL_CAP + 16) {
-                ptrs.push(pool.alloc(Item {
-                    word0: i,
-                    nested: None,
-                }));
-            }
-            for p in ptrs {
-                // SAFETY: each pointer came from `pool.alloc`.
-                unsafe { pool.free(p) };
-            }
-            if !cfg!(hew_sanitized) {
-                assert_eq!(pool.count.get(), TLS_POOL_CAP);
-            }
-        });
+                })
+            })
+            .collect();
+        for item in items {
+            // SAFETY: each pointer came from `POOL.alloc` and is freed once.
+            unsafe { POOL.free(item) };
+        }
+        assert_eq!(cached(), if cfg!(hew_sanitized) { 0 } else { TLS_POOL_CAP });
     }
 
+    /// A release after the thread's pool is torn down, from a thread-local
+    /// destructor that runs later, goes to the allocator instead of aborting.
     #[test]
-    fn tls_buf_pool_recycles_and_preserves_header_for_drop() {
-        let pool = TlsBufPool::new();
-        let mut blocks = Vec::with_capacity(TLS_POOL_CAP + 8);
-        for _ in 0..(TLS_POOL_CAP + 8) {
-            let ptr = crate::mem::buf_try_alloc(128);
-            assert!(!ptr.is_null());
-            blocks.push(ptr);
+    #[cfg(target_os = "linux")]
+    fn a_release_after_pool_teardown_uses_the_allocator() {
+        static RELEASED_AFTER_TEARDOWN: AtomicUsize = AtomicUsize::new(0);
+
+        std::thread_local! {
+            static POOL: TlsBoxPool<[usize; 4]> = const { TlsBoxPool::new() };
+            static HOLDER: Holder = const { Holder(Cell::new(ptr::null_mut())) };
         }
-        for ptr in blocks {
-            // SAFETY: each `ptr` is a uniquely owned 128B `buf_try_alloc` block.
-            unsafe { pool.push(ptr) };
-        }
-        if !cfg!(hew_sanitized) {
-            assert_eq!(pool.count.get(), TLS_POOL_CAP);
-            let popped = pool.pop().expect("pooled block");
-            // SAFETY: `popped` owns 128 writable bytes and is returned once.
-            unsafe {
-                popped.cast::<usize>().write(0x1234_5678);
-                assert_eq!(popped.cast::<usize>().read(), 0x1234_5678);
-                crate::mem::buf_free(popped);
+
+        struct Holder(Cell<*mut [usize; 4]>);
+
+        impl Drop for Holder {
+            fn drop(&mut self) {
+                if POOL.try_with(|_| ()).is_err() {
+                    RELEASED_AFTER_TEARDOWN.fetch_add(1, Ordering::Relaxed);
+                }
+                // SAFETY: the holder owns this one value from `POOL.alloc`.
+                unsafe { POOL.free(self.0.get()) };
             }
         }
-        drop(pool);
+
+        std::thread::spawn(|| {
+            // Register the holder's destructor first, then the pool's: thread
+            // locals are destroyed in reverse order, so the pool goes first.
+            HOLDER.with(|holder| holder.0.set(POOL.alloc([1, 2, 3, 4])));
+            let warm = POOL.alloc([0; 4]);
+            // SAFETY: `warm` came from `POOL.alloc` and is freed once.
+            unsafe { POOL.free(warm) };
+        })
+        .join()
+        .expect("thread exits after releasing into a torn-down pool");
+        assert_eq!(RELEASED_AFTER_TEARDOWN.load(Ordering::Relaxed), 1);
     }
 }

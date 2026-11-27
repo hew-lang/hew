@@ -1401,11 +1401,9 @@ impl Checker {
                 .collect(),
         );
 
-        // Record the per-actor arena cap from `#[max_heap(N)]` if present.
-        // The parser already converted suffixes (kb, mb) to bytes; we record
-        // `None`-absent as "no annotation" (unbounded) and `Some(cap)` as the
-        // caller-supplied cap. Codegen reads `actor_max_heap` to decide between
-        // `hew_arena_new` (unbounded) and `hew_arena_new_with_cap(cap)` (bounded).
+        // Record the per-actor `#[max_heap(N)]` budget if present. The parser
+        // already converted suffixes (kb, mb) to bytes; an actor without the
+        // annotation stays absent (unbounded).
         if let Some(cap) = ad.max_heap_bytes {
             self.actor_max_heap.insert(identity.clone(), cap);
         }

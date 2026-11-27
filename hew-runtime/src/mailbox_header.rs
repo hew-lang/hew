@@ -10,22 +10,16 @@ use crate::internal::types::HewOverflowPolicy;
 pub const HEW_MSG_ENVELOPE_ALIAS_ACTIVE: u32 = 1 << 0;
 /// Header bit: payload is `Frozen`; never forks.
 pub const HEW_MSG_ENVELOPE_SHARED_FROZEN: u32 = 1 << 1;
-/// Header bit: payload was bumped from a per-dispatch arena.
-pub const HEW_MSG_ENVELOPE_ARENA_BACKED: u32 = 1 << 2;
 /// Header bit: a fork-on-write has fired.
-pub const HEW_MSG_ENVELOPE_FORKED: u32 = 1 << 3;
+pub const HEW_MSG_ENVELOPE_FORKED: u32 = 1 << 2;
 /// Header bit: payload is a capability transfer; aliasing is forbidden.
-pub const HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER: u32 = 1 << 4;
+pub const HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER: u32 = 1 << 3;
 /// Reserved for captured payloads shared by multiple task-scope children.
-pub const HEW_MSG_ENVELOPE_RESERVED_GAMMA_A: u32 = 1 << 5;
+pub const HEW_MSG_ENVELOPE_RESERVED_GAMMA_A: u32 = 1 << 4;
 /// Reserved for an additional shared-task payload contract.
-pub const HEW_MSG_ENVELOPE_RESERVED_GAMMA_B: u32 = 1 << 6;
-/// Reserved for an arena-backed payload contract.
-pub const HEW_MSG_ENVELOPE_RESERVED_DELTA_A: u32 = 1 << 7;
-/// Reserved for an additional arena-backed payload contract.
-pub const HEW_MSG_ENVELOPE_RESERVED_DELTA_B: u32 = 1 << 8;
-/// All bits at or above bit 9 must read zero on every header load.
-pub const HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK: u32 = !((1u32 << 9) - 1);
+pub const HEW_MSG_ENVELOPE_RESERVED_GAMMA_B: u32 = 1 << 5;
+/// All bits at or above bit 6 must read zero on every header load.
+pub const HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK: u32 = !((1u32 << 6) - 1);
 
 /// The closed set of runtime lifecycle signals.
 ///
@@ -183,18 +177,20 @@ pub(crate) fn normalize_coalesce_fallback(policy: HewOverflowPolicy) -> HewOverf
 mod tests {
     use super::*;
 
+    /// Validation admits every assigned contract bit and refuses every other.
     #[test]
-    fn bit_layout_fingerprint() {
-        assert_eq!(HEW_MSG_ENVELOPE_ALIAS_ACTIVE, 0x0000_0001);
-        assert_eq!(HEW_MSG_ENVELOPE_SHARED_FROZEN, 0x0000_0002);
-        assert_eq!(HEW_MSG_ENVELOPE_ARENA_BACKED, 0x0000_0004);
-        assert_eq!(HEW_MSG_ENVELOPE_FORKED, 0x0000_0008);
-        assert_eq!(HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER, 0x0000_0010);
-        assert_eq!(HEW_MSG_ENVELOPE_RESERVED_GAMMA_A, 0x0000_0020);
-        assert_eq!(HEW_MSG_ENVELOPE_RESERVED_GAMMA_B, 0x0000_0040);
-        assert_eq!(HEW_MSG_ENVELOPE_RESERVED_DELTA_A, 0x0000_0080);
-        assert_eq!(HEW_MSG_ENVELOPE_RESERVED_DELTA_B, 0x0000_0100);
-        assert_eq!(HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK, 0xffff_fe00);
+    fn header_validation_refuses_every_unassigned_bit() {
+        let assigned = HEW_MSG_ENVELOPE_ALIAS_ACTIVE
+            | HEW_MSG_ENVELOPE_SHARED_FROZEN
+            | HEW_MSG_ENVELOPE_FORKED
+            | HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER
+            | HEW_MSG_ENVELOPE_RESERVED_GAMMA_A
+            | HEW_MSG_ENVELOPE_RESERVED_GAMMA_B;
+        assert_eq!(header_validate(assigned), assigned);
+        for bit in (0..32).map(|shift| 1u32 << shift) {
+            let admitted = std::panic::catch_unwind(|| header_validate(bit)).is_ok();
+            assert_eq!(admitted, bit & assigned != 0, "header bit {bit:#x}");
+        }
     }
 
     #[test]

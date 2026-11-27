@@ -525,7 +525,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     )]
     pub(super) fn emit_owned_actor_submission(
         &self,
-        request: &[BasicMetadataValueEnum<'ctx>],
+        request: &CallArgs<'ctx>,
         inline_wrapper: Option<PointerValue<'ctx>>,
         payload_release: PointerValue<'ctx>,
         payload_layout: PointerValue<'ctx>,
@@ -599,25 +599,25 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             SendPolicy::DropNewest => RequestKind::SendDropNewest,
         };
         let stamp = self.sender_stamp()?;
-        let mut args = Vec::with_capacity(15);
-        args.push(call_slot.into());
-        args.extend_from_slice(request);
-        args.extend::<[BasicMetadataValueEnum<'ctx>; 7]>([
-            waker.into(),
-            self.request_deadline()?.into(),
-            self.ctx.i8_type().const_int(kind as u64, false).into(),
-            payload_release.into(),
-            stamp.into(),
-            dispatch.into(),
+        let mut args = CallArgs::new();
+        args.push(call_slot);
+        args.append(request);
+        args.push(waker);
+        args.push(self.request_deadline()?);
+        args.push(self.ctx.i8_type().const_int(kind as u64, false));
+        args.push(payload_release);
+        args.lend(stamp);
+        args.push(dispatch);
+        args.push(
             self.ctx
                 .bool_type()
-                .const_int(u64::from(owns_target), false)
-                .into(),
-        ]);
-        args.push(payload_layout.into());
-        args.push(quota_status.into());
-        let operation =
-            call_value(&self.builder, new, &args, "submission.operation")?.into_pointer_value();
+                .const_int(u64::from(owns_target), false),
+        );
+        args.push(payload_layout);
+        args.lend(quota_status);
+        let operation = args
+            .value(&self.builder, new, "submission.operation")?
+            .into_pointer_value();
         coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, stamp)?;
         if let Some(wrapper) = inline_wrapper {
             coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, wrapper)?;
@@ -650,7 +650,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         if inline_wrapper.is_none() {
             let free = external_drop(self.ctx, self.llvm, "hew_actor_payload_free")?;
             self.builder
-                .build_call(free, &[request[2]], "")
+                .build_call(free, &[request.values()[2]], "")
                 .llvm_ctx("free unadopted shallow submission wrapper")?;
         }
         self.initialize_active_fault(hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED)?;
@@ -761,13 +761,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "hew_actor_submit_take",
             self.ctx.i32_type().fn_type(&[ptr.into(); 3], false),
         )?;
-        let status = call_value(
-            &self.builder,
-            take,
-            &[operation.into(), refused.into(), discarded.into()],
-            "submission.status",
-        )?
-        .into_int_value();
+        let mut arguments = CallArgs::new();
+        arguments.push(operation);
+        arguments.lend(refused);
+        arguments.lend(discarded);
+        let status = arguments
+            .value(&self.builder, take, "submission.status")?
+            .into_int_value();
         let refused = self
             .builder
             .build_load(self.ctx.bool_type(), refused, "submission.was_refused")
@@ -828,7 +828,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     )]
     pub(super) fn emit_actor_send_wait(
         &self,
-        request: &[BasicMetadataValueEnum<'ctx>],
+        request: &CallArgs<'ctx>,
         inline_wrapper: Option<PointerValue<'ctx>>,
         release: PointerValue<'ctx>,
         payload_layout: PointerValue<'ctx>,
@@ -871,21 +871,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 false,
             ),
         )?;
-        let edge = self.new_actor_wait_edge(request[0], 1)?;
+        let edge = self.new_actor_wait_edge(request.values()[0], 1)?;
         let cycle = self.ctx.append_basic_block(self.value, "send.cycle.fault");
         let stamp = self.sender_stamp()?;
-        let mut args = request.to_vec();
-        args.push(waker.into());
-        args.push(release.into());
-        args.push(
-            self.ctx
-                .i32_type()
-                .const_int(u64::from(obligated), false)
-                .into(),
-        );
-        args.push(stamp.into());
-        args.push(payload_layout.into());
-        let wait = call_value(&self.builder, new, &args, "send.wait")?.into_pointer_value();
+        let mut args = request.clone();
+        args.push(waker);
+        args.push(release);
+        args.push(self.ctx.i32_type().const_int(u64::from(obligated), false));
+        args.lend(stamp);
+        args.push(payload_layout);
+        let wait = args
+            .value(&self.builder, new, "send.wait")?
+            .into_pointer_value();
         coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, stamp)?;
         if let Some(wrapper) = inline_wrapper {
             coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, wrapper)?;

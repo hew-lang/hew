@@ -145,19 +145,21 @@ unsafe impl Send for HewMsgEnvelope {}
 // SAFETY: see the `Send` implementation above.
 unsafe impl Sync for HewMsgEnvelope {}
 
-/// Target mailbox allocator, retained as an argument so target test hooks and
-/// allocation policies remain owned by their respective mailbox modules.
-pub type EnvelopeAlloc = fn(usize) -> *mut c_void;
+/// Target mailbox allocator for one envelope's storage, retained as an
+/// argument so target test hooks and allocation policies remain owned by
+/// their respective mailbox modules.
+pub type EnvelopeAlloc = fn() -> *mut HewMsgEnvelope;
+
+const ENVELOPE_STORAGE: std::alloc::Layout = std::alloc::Layout::new::<HewMsgEnvelope>();
 
 std::thread_local! {
-    static ENVELOPE_POOL: crate::util::TlsBufPool = const { crate::util::TlsBufPool::new() };
+    static ENVELOPE_POOL: crate::util::TlsPool =
+        const { crate::util::TlsPool::new(ENVELOPE_STORAGE, crate::util::TLS_POOL_CAP) };
 }
 
-pub(crate) fn pop_pooled_envelope() -> Option<*mut c_void> {
-    ENVELOPE_POOL
-        .try_with(crate::util::TlsBufPool::pop)
-        .ok()
-        .flatten()
+/// Storage for one envelope, or null when the allocator refuses.
+pub(crate) fn allocate_storage() -> *mut HewMsgEnvelope {
+    crate::util::alloc_block(&ENVELOPE_POOL, |pool| pool, ENVELOPE_STORAGE).cast()
 }
 
 /// Allocate an envelope that owns `payload`.
@@ -173,7 +175,7 @@ pub unsafe fn new(
     drop_glue: Option<HewMsgEnvelopeDropFn>,
     allocate: EnvelopeAlloc,
 ) -> *mut HewMsgEnvelope {
-    let env = allocate(std::mem::size_of::<HewMsgEnvelope>()).cast::<HewMsgEnvelope>();
+    let env = allocate();
     if env.is_null() {
         return ptr::null_mut();
     }
@@ -551,14 +553,7 @@ pub(crate) unsafe fn free_allocation(env: *mut HewMsgEnvelope) {
             state.withdraw();
         }
         ptr::drop_in_place(env);
-        // The block came from `buf_try_alloc`; once this thread's pool is
-        // destroyed it goes straight back to the allocator.
-        if ENVELOPE_POOL
-            .try_with(|pool| pool.push(env.cast()))
-            .is_err()
-        {
-            crate::mem::buf_free(env.cast());
-        }
+        crate::util::free_block(&ENVELOPE_POOL, |pool| pool, env.cast(), ENVELOPE_STORAGE);
     }
 }
 
@@ -758,10 +753,6 @@ mod tests {
         DROP_COUNT.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn alloc(size: usize) -> *mut c_void {
-        crate::mem::buf_try_alloc(size) // ALLOCATOR-PAIRING: GlobalAlloc
-    }
-
     fn payload(bytes: &[u8]) -> *mut c_void {
         // SAFETY: the block owns `bytes.len()` writable bytes; the input is a
         // valid slice of that length.
@@ -781,7 +772,7 @@ mod tests {
             for limit in [13, 14] {
                 let owner = crate::owned_value_budget::ValueOwner::new(Some(limit));
                 let text = hew_cabi::string::string_from_str("retain");
-                let payload = alloc(size_of_val(&text));
+                let payload = crate::mem::buf_try_alloc(size_of_val(&text)); // ALLOCATOR-PAIRING: GlobalAlloc
                 payload
                     .cast::<*mut hew_cabi::string::HewString>()
                     .write(text);
@@ -862,7 +853,7 @@ mod tests {
         DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: the test owns the null-payload envelope.
         unsafe {
-            let env = new(ptr::null_mut(), 0, Some(drop_probe), alloc);
+            let env = new(ptr::null_mut(), 0, Some(drop_probe), allocate_storage);
             assert!(!env.is_null());
             assert!(payload_ptr(env).is_null());
             release(env);
@@ -876,7 +867,7 @@ mod tests {
         DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: the test owns the payload and its envelope.
         unsafe {
-            let env = new(payload(b"drop"), 4, Some(drop_probe), alloc);
+            let env = new(payload(b"drop"), 4, Some(drop_probe), allocate_storage);
             release(env);
         }
         assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
@@ -894,7 +885,7 @@ mod tests {
                 crate::request_deadline::RequestDeadline::default(),
                 crate::platform::host_io::RemoteAdmissionSlot::NONE,
             );
-            let env = new(ptr::null_mut(), 0, None, alloc);
+            let env = new(ptr::null_mut(), 0, None, allocate_storage);
             assert!(!env.is_null());
             crate::request_state::bind_reply(env, channel);
             let state = crate::reply_channel::native_request_state(channel).unwrap();
@@ -915,7 +906,7 @@ mod tests {
         // SAFETY: this test restores the live envelope after observing the
         // fail-closed panic so it can release the allocation normally.
         unsafe {
-            let env = new(ptr::null_mut(), 0, None, alloc);
+            let env = new(ptr::null_mut(), 0, None, allocate_storage);
             (*env)
                 .header_bits
                 .store(HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK, Ordering::SeqCst);
@@ -936,7 +927,7 @@ mod tests {
         INGRESS_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: envelope is uniquely owned by this test and carries null payload.
         unsafe {
-            let env = new(ptr::null_mut(), 64, None, alloc);
+            let env = new(ptr::null_mut(), 64, None, allocate_storage);
             assert!(!env.is_null());
             (*env).ingress_drop = Some(IngressDrop {
                 message: 7,

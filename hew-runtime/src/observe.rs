@@ -65,7 +65,6 @@ static SUPERVISOR_GIVEUPS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static CRASHES_BY_KIND: crate::lifetime::PoisonSafe<Vec<((&'static str, String), u64)>> =
     crate::lifetime::PoisonSafe::new(Vec::new());
 static ACTORS_RESTARTS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static ARENA_RESETS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static THREADS_BLOCKING_COUNT: AtomicU64 = AtomicU64::new(0);
 static IO_HANDLES_LIVE: AtomicU64 = AtomicU64::new(0);
 static POOL_THREADS: AtomicU64 = AtomicU64::new(0);
@@ -102,7 +101,6 @@ pub struct RuntimeHookSnapshot {
     pub reactor_ready_events_total: u64,
     pub actors_crashes_total: u64,
     pub actors_restarts_total: u64,
-    pub arena_resets_total: u64,
     pub threads_blocking_count: u64,
     pub io_handles_live: u64,
     pub pool_threads: u64,
@@ -441,7 +439,6 @@ pub fn runtime_hook_snapshot() -> RuntimeHookSnapshot {
         reactor_ready_events_total: REACTOR_READY_EVENTS_TOTAL.load(Ordering::Relaxed),
         actors_crashes_total: ACTORS_CRASHES_TOTAL.load(Ordering::Relaxed),
         actors_restarts_total: ACTORS_RESTARTS_TOTAL.load(Ordering::Relaxed),
-        arena_resets_total: ARENA_RESETS_TOTAL.load(Ordering::Relaxed),
         threads_blocking_count: THREADS_BLOCKING_COUNT.load(Ordering::Relaxed),
         io_handles_live: IO_HANDLES_LIVE.load(Ordering::Relaxed),
         pool_threads: POOL_THREADS.load(Ordering::Relaxed),
@@ -486,7 +483,6 @@ pub fn read_u64(name: &str) -> Option<u64> {
         "io.handles_live" => Some(IO_HANDLES_LIVE.load(Ordering::Relaxed)),
         "pool.threads" => Some(POOL_THREADS.load(Ordering::Relaxed)),
         "pool.saturations_total" => Some(POOL_SATURATIONS_TOTAL.load(Ordering::Relaxed)),
-        "arena.resets_total" => Some(ARENA_RESETS_TOTAL.load(Ordering::Relaxed)),
         _ => crate::platform::host_io::read_host_observe_u64(name)
             .or_else(|| crate::metrics::read_u64(name)),
     }
@@ -529,7 +525,6 @@ fn observe_series() -> &'static [(&'static str, &'static str)] {
         ("io.handles_live", "gauge"),
         ("pool.threads", "gauge"),
         ("pool.saturations_total", "counter"),
-        ("arena.resets_total", "counter"),
         ("node.peers", "gauge"),
         ("node.routes", "gauge"),
         ("node.gossip_in_total", "counter"),
@@ -947,7 +942,7 @@ mod native {
     use super::{current_shard, observe_hot_tier_enabled, observe_series, read_u64, PoisonSafe};
     use super::{
         dispatch_barrier_lock, Ordering, ACTORS_CRASHES_TOTAL, ACTORS_RESTARTS_TOTAL,
-        ARENA_RESETS_TOTAL, COROUTINES_FRAME_BYTES_LIVE, COROUTINES_LIVE, COROUTINES_RESUMES_TOTAL,
+        COROUTINES_FRAME_BYTES_LIVE, COROUTINES_LIVE, COROUTINES_RESUMES_TOTAL,
         COROUTINES_SUSPENDED, COROUTINES_SUSPENDS_TOTAL, CRASHES_BY_KIND, DISPATCH_BARRIER,
         DISPATCH_BARRIER_WAITERS, DISPATCH_SHARDS, HEAP_COUNTERS, HOT_TIER_ENABLED,
         IO_HANDLES_LIVE, OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL, POOL_THREADS,
@@ -1258,7 +1253,6 @@ mod native {
         SUPERVISOR_GIVEUPS_TOTAL.store(0, Ordering::Relaxed);
         CRASHES_BY_KIND.access(Vec::clear);
         ACTORS_RESTARTS_TOTAL.store(0, Ordering::Relaxed);
-        ARENA_RESETS_TOTAL.store(0, Ordering::Relaxed);
     }
 
     /// Reset observe/session counters after the runtime has quiesced.

@@ -48,16 +48,19 @@ fn sender_stamp<'ctx>(
         .ok_or_else(|| CodegenError::FailClosed("sender stamp lacks entry block".into()))?;
     let stamp = coro::entry_storage(ctx, entry, caller_stamp_type(ctx).into(), "sender.stamp")?;
     coro::emit_lifetime_start(ctx, llvm, builder, stamp)?;
-    let (name, arguments): (_, Vec<BasicMetadataValueEnum<'ctx>>) = match invocation {
-        Some(state) => ("hew_coro_state_sender", vec![state.into(), stamp.into()]),
-        None => ("hew_local_sender", vec![stamp.into()]),
+    let mut arguments = CallArgs::new();
+    let name = match invocation {
+        Some(state) => {
+            arguments.push(state);
+            "hew_coro_state_sender"
+        }
+        None => "hew_local_sender",
     };
-    let parameters = vec![ptr.into(); arguments.len()];
+    arguments.lend(stamp);
+    let parameters = vec![ptr.into(); arguments.values().len()];
     let snapshot =
         get_or_declare_external(llvm, name, ctx.void_type().fn_type(&parameters, false))?;
-    builder
-        .build_call(snapshot, &arguments, "")
-        .llvm_ctx("snapshot the sending execution owner")?;
+    arguments.emit(builder, snapshot, "")?;
     Ok(stamp)
 }
 
@@ -2778,17 +2781,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("stream request lacks its payload destructor".into())
             })?;
-        let request = [
-            self.load_actor_target(*target, "stream.start.target")?
-                .into(),
-            self.ctx
-                .i32_type()
-                .const_int(u64::from(message), false)
-                .into(),
-            wrapper.into(),
-            size_ty.const_int(size, false).into(),
-            drop.as_global_value().as_pointer_value().into(),
-        ];
+        let mut request = CallArgs::new();
+        request.push(self.load_actor_target(*target, "stream.start.target")?);
+        request.push(self.ctx.i32_type().const_int(u64::from(message), false));
+        request.pass_wrapper(wrapper, use_inline);
+        request.push(size_ty.const_int(size, false));
+        request.push(drop.as_global_value().as_pointer_value());
         let status = self.emit_actor_send_wait(
             &request,
             inline_wrapper,
@@ -2956,32 +2954,26 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm
             .get_function(&message_symbol(actor.id, message))
             .ok_or_else(|| CodegenError::FailClosed("timer lacks its payload destructor".into()))?;
-        let timer = call_value(
-            &self.builder,
-            schedule,
-            &[
-                self.load(*target, "timer.owner")?.into(),
-                self.ctx
-                    .i32_type()
-                    .const_int(u64::from(message), false)
-                    .into(),
-                wrapper.into(),
-                size_ty.const_int(size, false).into(),
-                drop.as_global_value().as_pointer_value().into(),
-                message_release(self.llvm, self.ctx, actor.id, message).into(),
-                self.load(*after, "timer.after")?.into(),
-                self.load(*overdue, "timer.overdue")?.into(),
-                self.load(*has_overdue, "timer.has_overdue")?.into(),
-                self.frame
-                    .as_ref()
-                    .ok_or_else(|| CodegenError::FailClosed("timer lacks its invocation".into()))?
-                    .state
-                    .into(),
-                message_layout(self.llvm, actor.id, message)?.into(),
-            ],
-            "timer.handle",
-        )?
-        .into_pointer_value();
+        let mut arguments = CallArgs::new();
+        arguments.push(self.load(*target, "timer.owner")?);
+        arguments.push(self.ctx.i32_type().const_int(u64::from(message), false));
+        arguments.pass_wrapper(wrapper, use_inline);
+        arguments.push(size_ty.const_int(size, false));
+        arguments.push(drop.as_global_value().as_pointer_value());
+        arguments.push(message_release(self.llvm, self.ctx, actor.id, message));
+        arguments.push(self.load(*after, "timer.after")?);
+        arguments.push(self.load(*overdue, "timer.overdue")?);
+        arguments.push(self.load(*has_overdue, "timer.has_overdue")?);
+        arguments.push(
+            self.frame
+                .as_ref()
+                .ok_or_else(|| CodegenError::FailClosed("timer lacks its invocation".into()))?
+                .state,
+        );
+        arguments.push(message_layout(self.llvm, actor.id, message)?);
+        let timer = arguments
+            .value(&self.builder, schedule, "timer.handle")?
+            .into_pointer_value();
         if use_inline {
             coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, wrapper)?;
         }
@@ -3141,13 +3133,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("message lacks its exact payload destructor".into())
             })?;
-        let request = [
-            target.into(),
-            member.into(),
-            wrapper.into(),
-            size_ty.const_int(size, false).into(),
-            drop.as_global_value().as_pointer_value().into(),
-        ];
+        let mut request = CallArgs::new();
+        request.push(target);
+        request.push(member);
+        request.pass_wrapper(wrapper, use_inline);
+        request.push(size_ty.const_int(size, false));
+        request.push(drop.as_global_value().as_pointer_value());
         let dispatch = self
             .llvm
             .get_function(&symbol(actor.id, "dispatch"))

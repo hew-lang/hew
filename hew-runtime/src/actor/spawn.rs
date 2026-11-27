@@ -1,4 +1,4 @@
-//! Actor spawn machinery: opts, arena allocation, and the `hew_actor_spawn*` C ABI.
+//! Actor spawn machinery: opts, state adoption, and the `hew_actor_spawn*` C ABI.
 #[allow(
     clippy::wildcard_imports,
     reason = "submodule split from a single large file; re-exports its parent scope"
@@ -562,7 +562,7 @@ pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut
 ///
 /// `opts.init_state` is ignored on this path; the runtime reads only the
 /// scalar opts (`state_size`, `dispatch`, mailbox/overflow/coalesce/budget,
-/// arena cap, cycle bit) and the adopted `cloned_state`.
+/// cycle bit) and the adopted `cloned_state`.
 ///
 /// **Ownership / failure**: on success, the returned actor owns
 /// `cloned_state` (released via `state_drop_fn` + `buf_free` at teardown).

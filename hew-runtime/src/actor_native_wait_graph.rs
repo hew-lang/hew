@@ -44,6 +44,8 @@ pub struct HewActorWaitEdge {
     diagnostic: OnceLock<String>,
 }
 
+use crate::util::TlsBoxPoolKey as _;
+
 std::thread_local! {
     static WAIT_EDGE_POOL: crate::util::TlsBoxPool<HewActorWaitEdge> =
         const { crate::util::TlsBoxPool::new() };
@@ -105,13 +107,7 @@ fn still_pending(owner: ActorIncarnation, node: &PendingNode) -> bool {
 
 impl HewActorWaitEdge {
     fn alloc_pooled(value: Self) -> *const Self {
-        let mut slot = Some(value);
-        WAIT_EDGE_POOL
-            .try_with(|pool| pool.alloc(slot.take().expect("wait edge value present")))
-            .unwrap_or_else(|_| {
-                Box::into_raw(Box::new(slot.take().expect("wait edge value present")))
-            })
-            .cast_const()
+        WAIT_EDGE_POOL.alloc(value).cast_const()
     }
 
     /// Null when `owner` is no longer a live incarnation: a retired turn
@@ -452,17 +448,9 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *const HewActorWaitEdge)
             slot.clear_on_free(edge_ref.reg_seq, had_extra);
         });
     }
-    if WAIT_EDGE_POOL
-        .try_with(|pool| {
-            // SAFETY: `raw` was allocated by `WAIT_EDGE_POOL` (or `Box::into_raw`)
-            // and is no longer referenced anywhere else.
-            unsafe { pool.free(raw) };
-        })
-        .is_err()
-    {
-        // SAFETY: fallback when thread-local storage is already tearing down.
-        drop(unsafe { Box::from_raw(raw) });
-    }
+    // SAFETY: `raw` was allocated by `WAIT_EDGE_POOL` and is no longer
+    // referenced anywhere else.
+    unsafe { WAIT_EDGE_POOL.free(raw) };
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

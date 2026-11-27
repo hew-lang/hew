@@ -387,15 +387,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.ctx.i32_type().into(),
             ptr.into(),
         ];
-        let mut arguments: Vec<inkwell::values::BasicMetadataValueEnum<'ctx>> = vec![
-            call_slot.into(),
-            self.load_actor_target(sources[0], "ask.target")?.into(),
-            self.ctx
-                .i32_type()
-                .const_int(u64::from(message), false)
-                .into(),
-            wrapper.into(),
-        ];
+        let mut arguments = CallArgs::new();
+        arguments.push(call_slot);
+        arguments.push(self.load_actor_target(sources[0], "ask.target")?);
+        arguments.push(self.ctx.i32_type().const_int(u64::from(message), false));
+        arguments.pass_wrapper(wrapper, use_inline);
         if !sealed {
             let drop_request = self
                 .llvm
@@ -405,10 +401,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 size_ty.into(),
                 ptr.into(),
             ]);
-            arguments.extend::<[inkwell::values::BasicMetadataValueEnum<'ctx>; 2]>([
-                size_ty.const_int(size, false).into(),
-                drop_request.as_global_value().as_pointer_value().into(),
-            ]);
+            arguments.push(size_ty.const_int(size, false));
+            arguments.push(drop_request.as_global_value().as_pointer_value());
         }
         types.extend::<[inkwell::types::BasicMetadataTypeEnum<'ctx>; 5]>([
             size_ty.into(),
@@ -417,46 +411,38 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.ctx.i64_type().into(),
             self.ctx.i32_type().into(),
         ]);
-        arguments.extend::<[inkwell::values::BasicMetadataValueEnum<'ctx>; 5]>([
-            size_ty.const_int(reply_size, false).into(),
-            drop_reply.into(),
-            waker.into(),
-            self.request_deadline()?.into(),
-            self.ctx
-                .i32_type()
-                .const_int(
-                    u64::from(policy == hew_types::actor_delivery::SendPolicy::Reject),
-                    false,
-                )
-                .into(),
-        ]);
+        arguments.push(size_ty.const_int(reply_size, false));
+        arguments.push(drop_reply);
+        arguments.push(waker);
+        arguments.push(self.request_deadline()?);
+        arguments.push(self.ctx.i32_type().const_int(
+            u64::from(policy == hew_types::actor_delivery::SendPolicy::Reject),
+            false,
+        ));
         if !sealed {
             types.push(ptr.into());
-            arguments.push(message_release(self.llvm, self.ctx, actor.id, message).into());
+            arguments.push(message_release(self.llvm, self.ctx, actor.id, message));
         }
         types.push(ptr.into());
-        arguments.push(
-            actor_value_release(
-                self.ctx,
-                self.target_data,
-                self.llvm,
-                self.module,
-                &handler.return_ty,
-            )?
-            .into(),
-        );
+        arguments.push(actor_value_release(
+            self.ctx,
+            self.target_data,
+            self.llvm,
+            self.module,
+            &handler.return_ty,
+        )?);
         types.push(ptr.into());
         let stamp = self.sender_stamp()?;
-        arguments.push(stamp.into());
+        arguments.lend(stamp);
         types.push(ptr.into());
         let dispatch = self
             .llvm
             .get_function(&symbol(actor.id, "dispatch"))
             .ok_or_else(|| CodegenError::FailClosed("actor call lacks its dispatch key".into()))?;
-        arguments.push(dispatch.as_global_value().as_pointer_value().into());
+        arguments.push(dispatch.as_global_value().as_pointer_value());
         if !sealed {
             types.push(ptr.into());
-            arguments.push(message_layout(self.llvm, actor.id, message)?.into());
+            arguments.push(message_layout(self.llvm, actor.id, message)?);
         }
         types.push(ptr.into());
         arguments.push(
@@ -465,8 +451,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .ok_or_else(|| {
                     CodegenError::FailClosed("actor reply lacks its value descriptor".into())
                 })?
-                .as_pointer_value()
-                .into(),
+                .as_pointer_value(),
         );
         let quota_status = if sealed {
             None
@@ -477,7 +462,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_store(status, self.ctx.i32_type().const_zero())
                 .llvm_ctx("initialize checked request sealing")?;
             types.push(ptr.into());
-            arguments.push(status.into());
+            arguments.lend(status);
             Some(status)
         };
         let start = get_or_declare_external(
@@ -491,8 +476,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             },
             ptr.fn_type(&types, false),
         )?;
-        let operation =
-            call_value(&self.builder, start, &arguments, "ask.operation")?.into_pointer_value();
+        let operation = arguments
+            .value(&self.builder, start, "ask.operation")?
+            .into_pointer_value();
         coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, stamp)?;
         if use_inline {
             coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, wrapper)?;
@@ -605,17 +591,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "hew_actor_call_take",
             self.ctx.i32_type().fn_type(&[ptr.into(); 3], false),
         )?;
-        let status = call_value(
-            &self.builder,
-            take,
-            &[
-                operation.into(),
-                reply.unwrap_or(ptr.const_null()).into(),
-                request.into(),
-            ],
-            "ask.outcome",
-        )?
-        .into_int_value();
+        let mut arguments = CallArgs::new();
+        arguments.push(operation);
+        arguments.lend(reply.unwrap_or(ptr.const_null()));
+        arguments.lend(request);
+        let status = arguments
+            .value(&self.builder, take, "ask.outcome")?
+            .into_int_value();
         let done = self.ctx.append_basic_block(self.value, "ask.taken");
         if policy == hew_types::actor_delivery::SendPolicy::Reject {
             let rejected = self.ctx.append_basic_block(self.value, "ask.rejected");

@@ -449,10 +449,8 @@ fn run_mpsc_post_swap_pre_link_hook(node: *mut HewMsgNode) {
 pub use crate::cow_envelope::{HewMsgEnvelope, HewMsgEnvelopeDropFn};
 pub use crate::mailbox_header::HewSysMsg;
 pub use crate::mailbox_header::{
-    HEW_MSG_ENVELOPE_ALIAS_ACTIVE, HEW_MSG_ENVELOPE_ARENA_BACKED,
-    HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER, HEW_MSG_ENVELOPE_FORKED,
-    HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK, HEW_MSG_ENVELOPE_RESERVED_DELTA_A,
-    HEW_MSG_ENVELOPE_RESERVED_DELTA_B, HEW_MSG_ENVELOPE_RESERVED_GAMMA_A,
+    HEW_MSG_ENVELOPE_ALIAS_ACTIVE, HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER, HEW_MSG_ENVELOPE_FORKED,
+    HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK, HEW_MSG_ENVELOPE_RESERVED_GAMMA_A,
     HEW_MSG_ENVELOPE_RESERVED_GAMMA_B, HEW_MSG_ENVELOPE_SHARED_FROZEN,
 };
 
@@ -524,17 +522,14 @@ fn mailbox_malloc(size: usize) -> *mut c_void {
     crate::mem::buf_try_alloc(size)
 }
 
-fn mailbox_envelope_alloc(size: usize) -> *mut c_void {
+fn mailbox_envelope_alloc() -> *mut HewMsgEnvelope {
     #[cfg(test)]
     {
         if should_fail_mailbox_alloc() {
             return ptr::null_mut();
         }
     }
-    if let Some(ptr) = crate::cow_envelope::pop_pooled_envelope() {
-        return ptr;
-    }
-    crate::mem::buf_try_alloc(size)
+    crate::cow_envelope::allocate_storage()
 }
 
 // ── Message node ────────────────────────────────────────────────────────
@@ -6215,30 +6210,6 @@ mod tests {
                 ENVELOPE_DROP_COUNT.load(Ordering::SeqCst),
                 1,
                 "release must fire drop_glue exactly once"
-            );
-        }
-    }
-
-    /// `MUST_BE_ZERO` mask covers exactly bits 9..31. The fail-closed
-    /// panic itself cannot be exercised under `panic = "abort"` (the
-    /// process would abort the test runner), so we assert the mask
-    /// shape directly. The panic site is the `header_validate` call
-    /// in `hew_msg_envelope_release`; reviewers should confirm that
-    /// path is wired by inspection.
-    #[test]
-    fn envelope_must_be_zero_mask_covers_bits_nine_through_thirtyone() {
-        for bit in 0..9 {
-            assert_eq!(
-                HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK & (1u32 << bit),
-                0,
-                "bit {bit} is in the live header range; mask must not cover it"
-            );
-        }
-        for bit in 9..32 {
-            assert_ne!(
-                HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK & (1u32 << bit),
-                0,
-                "bit {bit} is reserved-zero; mask must cover it"
             );
         }
     }

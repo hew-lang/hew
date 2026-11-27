@@ -814,15 +814,12 @@ pub struct TypeCheckOutput {
     /// slices (A.1/A.2/A.3) progressively suppress false positives by adding
     /// escape predicates. Hint accuracy is not a stable contract until A.4.
     pub stack_hints: Vec<StackHint>,
-    /// Per-actor arena cap in bytes, populated from `#[max_heap(N)]` annotations.
+    /// Per-actor owned managed-payload budget in bytes, populated from
+    /// `#[max_heap(N)]` annotations.
     ///
     /// Keyed by actor type name. Only actors that carry a `#[max_heap]` attribute
-    /// appear in this map; actors without the annotation are absent (unbounded
-    /// arena, runtime cap = 0). `Some(0)` is permitted and means "explicit zero",
-    /// which the runtime treats as unbounded (same as `hew_arena_new`).
-    ///
-    /// Codegen reads this map to decide whether to call `hew_arena_new_with_cap`
-    /// or `hew_arena_new` when spawning an actor.
+    /// appear in this map; actors without the annotation are absent (unbounded).
+    /// A budget of `0` admits no managed payload.
     pub actor_max_heap: HashMap<String, u64>,
     /// Compile-time slot assignment for supervisor child accesses.
     ///
@@ -3625,7 +3622,7 @@ pub struct Checker {
     /// Receive-handler actor-state guard policy produced by checker.
     /// Mirrors [`TypeCheckOutput::actor_handler_state_guards`].
     pub(super) actor_handler_state_guards: HashMap<SpanKey, ActorStateGuard>,
-    /// Per-actor arena cap in bytes, from `#[max_heap(N)]` annotations.
+    /// Per-actor owned managed-payload budget in bytes, from `#[max_heap(N)]`.
     /// Mirrors [`TypeCheckOutput::actor_max_heap`]; populated in
     /// `check_actor` and moved out at the end of `check_program`.
     pub(super) actor_max_heap: HashMap<String, u64>,

@@ -168,170 +168,225 @@ pub(super) fn get_or_declare_external_widened<'ctx>(
     Ok(function)
 }
 
-/// Attach sound LLVM optimization attributes (`nounwind`, `willreturn`,
-/// `readonly`, `noalias`, `captures(none)`) to known Hew runtime declarations
-/// so LLVM's O2 and CoroSplit pipelines can CSE/hoist pure getters, keep
-/// transient inline wrappers/stamps out of heap coroutine frames, and avoid
-/// conservative alias/unwind barriers.
-fn annotate_runtime_attributes(symbol: &str, function: FunctionValue<'_>) {
-    let ctx = function.get_type().get_context();
-    let add_fn = |name: &str| {
-        let id = Attribute::get_named_enum_kind_id(name);
-        if id != 0 {
-            function.add_attribute(AttributeLoc::Function, ctx.create_enum_attribute(id, 0));
-        }
-    };
-    let add_ret = |name: &str| {
-        let id = Attribute::get_named_enum_kind_id(name);
-        if id != 0 {
-            function.add_attribute(AttributeLoc::Return, ctx.create_enum_attribute(id, 0));
-        }
-    };
-    let add_nocapture_params = |indices: &[u32]| {
-        let cap_id = Attribute::get_named_enum_kind_id("captures");
-        let nocap_id = Attribute::get_named_enum_kind_id("nocapture");
-        let id = if cap_id != 0 { cap_id } else { nocap_id };
-        if id == 0 {
-            return;
-        }
-        let param_types = function.get_type().get_param_types();
-        for &idx in indices {
-            if param_types
-                .get(idx as usize)
-                .is_some_and(|t| t.is_pointer_type())
-            {
-                function.add_attribute(AttributeLoc::Param(idx), ctx.create_enum_attribute(id, 0));
-            }
-        }
-    };
+/// What a runtime body promises about every call to it.
+///
+/// Every runtime symbol with a row is `extern "C"`: a panic aborts at its
+/// boundary, so no call unwinds and each gets `nounwind`. Each row holds only
+/// while the body it names keeps the promise; a body that changes moves to
+/// the row it now satisfies.
+#[derive(Clone, Copy, Debug)]
+struct Effects {
+    /// `willreturn`: the body finishes in bounded steps without waiting on
+    /// another thread or running code it does not own, such as value drop
+    /// thunks, terminate functions and callbacks.
+    returns: bool,
+    /// Return `noalias`: the result is storage the body allocated and has not
+    /// published to any other owner.
+    fresh: bool,
+    /// `nosync`, `nofree`, a `readonly` first argument and
+    /// [`READS_ARGUMENT_AND_REACHABLE`]: the body only reads, through its first
+    /// argument and the memory that argument reaches.
+    reads: bool,
+}
 
-    match symbol {
-        "hew_coro_state_sender" => add_nocapture_params(&[1]),
-        "hew_local_sender" | "hew_msg_envelope_new_inline" => add_nocapture_params(&[0]),
-        "hew_actor_send_wait_new" => add_nocapture_params(&[8]),
-        "hew_actor_send_wait_new_inline" => add_nocapture_params(&[2, 8]),
-        "hew_actor_submit_native" => add_nocapture_params(&[7, 8]),
-        "hew_actor_submit_native_inline" => add_nocapture_params(&[2, 7, 8]),
-        "hew_actor_submit_native_terminal" => add_nocapture_params(&[6, 7]),
-        "hew_actor_submit_native_terminal_inline" => add_nocapture_params(&[2, 6, 7]),
-        "hew_actor_timer_new_inline" => add_nocapture_params(&[2]),
-        "hew_actor_call_init_in_place" => add_nocapture_params(&[13, 17]),
-        "hew_actor_call_init_inline" => add_nocapture_params(&[3, 13, 17]),
-        "hew_actor_call_resume_in_place" => add_nocapture_params(&[10]),
-        "hew_actor_submit_init_in_place" => add_nocapture_params(&[10, 14]),
-        "hew_actor_submit_init_inline" => add_nocapture_params(&[3, 10, 14]),
-        "hew_actor_call_take" | "hew_actor_submit_take" => add_nocapture_params(&[1, 2]),
-        _ => {}
+/// May wait on another thread or run code the body does not own.
+const UNWIND_FREE: Effects = Effects {
+    returns: false,
+    fresh: false,
+    reads: false,
+};
+const RETURNS: Effects = Effects {
+    returns: true,
+    ..UNWIND_FREE
+};
+const FRESH: Effects = Effects {
+    fresh: true,
+    ..UNWIND_FREE
+};
+const FRESH_RETURNS: Effects = Effects {
+    returns: true,
+    fresh: true,
+    reads: false,
+};
+const READS: Effects = Effects {
+    returns: true,
+    fresh: false,
+    reads: true,
+};
+
+/// `memory(argmem: read, other: read)` in LLVM's `MemoryEffects` encoding:
+/// two bits per location with `Ref` as 1, argument memory at location 0 and
+/// other memory at location 3.
+const READS_ARGUMENT_AND_REACHABLE: u64 = 1 | 1 << 6;
+
+fn runtime_effects(symbol: &str) -> Option<Effects> {
+    Some(match symbol {
+        // Reads the primary diagnostic code behind the fault's `Arc`.
+        "hew_fault_code" => READS,
+        // Allocate unpublished storage, or return null on refusal.
+        "hew_actor_payload_try_alloc"
+        | "hew_cont_frame_alloc"
+        | "hew_actor_send_wait_new"
+        | "hew_actor_send_wait_new_inline" => FRESH_RETURNS,
+        // Capture a failure origin or acquire a code lease while allocating.
+        "hew_vec_new_with_elem_layout" | "hew_fault_new" | "hew_fault_new_bounds" => FRESH,
+        // Plain reads, stamps, frees and stores into caller storage. A null
+        // vector records a C-ABI guard error, so its length is no pure read.
+        "hew_vec_len"
+        | "hew_coro_state_waker"
+        | "hew_coro_state_request_deadline"
+        | "hew_coro_state_token"
+        | "hew_stack_check"
+        | "hew_coro_state_sender"
+        | "hew_local_sender"
+        | "hew_coro_safepoint_budget"
+        | "hew_actor_payload_free"
+        | "hew_cont_frame_free" => RETURNS,
+        // Cancel expired tokens, fire timers, take locks, publish objects,
+        // drop payloads or free actors.
+        "hew_coro_state_is_cancelled"
+        | "hew_coro_state_cancel_code"
+        | "hew_actor_call_failure"
+        | "hew_fault_set_site_in_image"
+        | "hew_coro_safepoint"
+        | "hew_actor_wait_edge_prepare"
+        | "hew_actor_wait_edge_pending"
+        | "hew_actor_wait_edge_free"
+        | "hew_actor_wait_edge_new_for_call"
+        | "hew_actor_timer_new"
+        | "hew_actor_timer_new_inline"
+        | "hew_actor_call_init_in_place"
+        | "hew_actor_call_init_inline"
+        | "hew_actor_call_resume_in_place"
+        | "hew_actor_submit_init_in_place"
+        | "hew_actor_submit_init_inline"
+        | "hew_actor_call_poll"
+        | "hew_actor_call_free"
+        | "hew_actor_submit_native"
+        | "hew_actor_submit_native_inline"
+        | "hew_actor_submit_native_terminal"
+        | "hew_actor_submit_native_terminal_inline"
+        | "hew_actor_handle_retain"
+        | "hew_actor_handle_release" => UNWIND_FREE,
+        _ => return None,
+    })
+}
+
+fn enum_attribute(function: FunctionValue<'_>, name: &str, value: u64) -> Attribute {
+    function
+        .get_type()
+        .get_context()
+        .create_enum_attribute(Attribute::get_named_enum_kind_id(name), value)
+}
+
+/// Attach the [`Effects`] of a runtime declaration.
+fn annotate_runtime_attributes(symbol: &str, function: FunctionValue<'_>) {
+    let Some(effects) = runtime_effects(symbol) else {
+        return;
+    };
+    let mut on_function = vec![("nounwind", 0)];
+    if effects.returns {
+        on_function.push(("willreturn", 0));
+    }
+    if effects.reads {
+        on_function.extend([
+            ("nosync", 0),
+            ("nofree", 0),
+            ("memory", READS_ARGUMENT_AND_REACHABLE),
+        ]);
+        function.add_attribute(
+            AttributeLoc::Param(0),
+            enum_attribute(function, "readonly", 0),
+        );
+    }
+    for (name, value) in on_function {
+        function.add_attribute(
+            AttributeLoc::Function,
+            enum_attribute(function, name, value),
+        );
+    }
+    if effects.fresh {
+        function.add_attribute(AttributeLoc::Return, enum_attribute(function, "noalias", 0));
+    }
+}
+
+/// The arguments of one C call, marking the storage the callee only borrows.
+#[derive(Clone, Debug, Default)]
+pub(super) struct CallArgs<'ctx> {
+    values: Vec<BasicMetadataValueEnum<'ctx>>,
+    lent: Vec<u32>,
+}
+
+impl<'ctx> CallArgs<'ctx> {
+    pub(super) fn new() -> Self {
+        Self::default()
     }
 
-    // Pure single-hop argument-only read getters (non-unwinding, bounded, nofree,
-    // nosync, memory(argmem: read), readonly param 0).
-    let is_argmem_readonly = matches!(symbol, "hew_vec_len" | "hew_fault_code");
-    // Read-only queries that traverse nested pointers (`(*state).context`) or
-    // synchronization state (`memory(read)` `0x55`, no `nosync`, readonly param 0).
-    let is_general_readonly = matches!(
-        symbol,
-        "hew_coro_state_waker"
-            | "hew_coro_state_request_deadline"
-            | "hew_coro_state_token"
-            | "hew_actor_call_failure"
-            | "hew_coro_state_is_cancelled"
-            | "hew_coro_state_cancel_code"
-            | "hew_stack_check"
-    );
-    if is_argmem_readonly || is_general_readonly {
-        add_fn("nounwind");
-        add_fn("willreturn");
-        add_fn("nofree");
-        if is_argmem_readonly {
-            add_fn("nosync");
+    pub(super) fn values(&self) -> &[BasicMetadataValueEnum<'ctx>] {
+        &self.values
+    }
+
+    /// Pass an argument whose ownership or address the callee may keep.
+    pub(super) fn push(&mut self, value: impl Into<BasicMetadataValueEnum<'ctx>>) {
+        self.values.push(value.into());
+    }
+
+    /// Pass storage the callee reads or fills during the call and never keeps,
+    /// so the call site records `captures(none)` for it.
+    pub(super) fn lend(&mut self, storage: PointerValue<'ctx>) {
+        self.lent.push(self.len());
+        self.values.push(storage.into());
+    }
+
+    /// Pass `wrapper` lent when it is call-scoped inline storage, or owned.
+    pub(super) fn pass_wrapper(&mut self, wrapper: PointerValue<'ctx>, inline: bool) {
+        if inline {
+            self.lend(wrapper);
+        } else {
+            self.push(wrapper);
         }
-        let mem_id = Attribute::get_named_enum_kind_id("memory");
-        if mem_id != 0 {
-            // LLVM 23 MemoryEffects bitmask: 2 bits per location (ArgMem=0,
-            // InaccessibleMem=2, ErrnoMem=4, Other=6), Ref = 0b01.
-            // 0x01 => memory(argmem: read), 0x55 => memory(read).
-            let effects: u64 = if is_argmem_readonly { 0x01 } else { 0x55 };
-            function.add_attribute(
-                AttributeLoc::Function,
-                ctx.create_enum_attribute(mem_id, effects),
+    }
+
+    /// Append `other`, keeping what it lends.
+    pub(super) fn append(&mut self, other: &Self) {
+        let offset = self.len();
+        self.lent
+            .extend(other.lent.iter().map(|index| offset + index));
+        self.values.extend_from_slice(&other.values);
+    }
+
+    fn len(&self) -> u32 {
+        u32::try_from(self.values.len()).expect("a C call has fewer than 2^32 arguments")
+    }
+
+    /// Emit the call through [`emit_call`] and record what it borrows.
+    pub(super) fn emit(
+        &self,
+        builder: &Builder<'ctx>,
+        function: FunctionValue<'ctx>,
+        name: &str,
+    ) -> CodegenResult<CallSiteValue<'ctx>> {
+        let call = emit_call(builder, function, &self.values, name)?;
+        for &index in &self.lent {
+            call.add_attribute(
+                AttributeLoc::Param(index),
+                enum_attribute(function, "captures", 0),
             );
         }
-        if function
-            .get_type()
-            .get_param_types()
-            .first()
-            .is_some_and(|t| t.is_pointer_type())
-        {
-            let ro = Attribute::get_named_enum_kind_id("readonly");
-            if ro != 0 {
-                function.add_attribute(AttributeLoc::Param(0), ctx.create_enum_attribute(ro, 0));
-            }
-        }
-        return;
+        Ok(call)
     }
 
-    // Fresh heap/pool allocators (non-unwinding, bounded, noalias return).
-    // In-place initializers (`*_init_*`, `*_resume_in_place`) return `slot`
-    // (param 0) and MUST NOT carry return `noalias`.
-    let is_allocator = matches!(
-        symbol,
-        "hew_actor_payload_try_alloc"
-            | "hew_cont_frame_alloc"
-            | "hew_msg_envelope_new"
-            | "hew_msg_envelope_new_inline"
-            | "hew_actor_send_wait_new"
-            | "hew_actor_send_wait_new_inline"
-            | "hew_actor_timer_new"
-            | "hew_actor_timer_new_inline"
-            | "hew_actor_wait_edge_new_for_call"
-            | "hew_vec_new_with_elem_layout"
-            | "hew_fault_new"
-            | "hew_fault_new_bounds"
-    );
-    if is_allocator {
-        add_fn("nounwind");
-        add_fn("willreturn");
-        if function
-            .get_type()
-            .get_return_type()
-            .is_some_and(BasicTypeEnum::is_pointer_type)
-        {
-            add_ret("noalias");
-        }
-        return;
-    }
-
-    // Non-blocking, non-unwinding runtime helpers (excludes `C-unwind` and
-    // functions that invoke user destructors/callbacks or block).
-    if matches!(
-        symbol,
-        "hew_coro_state_sender"
-            | "hew_local_sender"
-            | "hew_coro_safepoint_budget"
-            | "hew_coro_safepoint"
-            | "hew_actor_payload_free"
-            | "hew_cont_frame_free"
-            | "hew_actor_wait_edge_prepare"
-            | "hew_actor_wait_edge_pending"
-            | "hew_actor_wait_edge_free"
-            | "hew_actor_call_init_in_place"
-            | "hew_actor_call_init_inline"
-            | "hew_actor_call_resume_in_place"
-            | "hew_actor_submit_init_in_place"
-            | "hew_actor_submit_init_inline"
-            | "hew_actor_call_poll"
-            | "hew_actor_call_free"
-            | "hew_actor_submit_native"
-            | "hew_actor_submit_native_inline"
-            | "hew_actor_submit_native_terminal"
-            | "hew_actor_submit_native_terminal_inline"
-            | "hew_actor_handle_retain"
-            | "hew_actor_handle_release"
-            | "hew_fault_set_site_in_image"
-    ) {
-        add_fn("nounwind");
-        add_fn("willreturn");
+    /// Emit a call that returns a value.
+    pub(super) fn value(
+        &self,
+        builder: &Builder<'ctx>,
+        function: FunctionValue<'ctx>,
+        name: &str,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        self.emit(builder, function, name)?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| CodegenError::FailClosed(format!("C call `{name}` returned no value")))
     }
 }
 
@@ -468,6 +523,7 @@ pub(super) fn seal_c_scalar_widening(module: &Module<'_>) -> CodegenResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use inkwell::values::{AnyValue, BasicValue};
 
     fn error(result: CodegenResult<impl Sized>) -> String {
         match result {
@@ -632,5 +688,208 @@ mod tests {
         assert!(call
             .get_enum_attribute(AttributeLoc::Param(0), Widen::Zero.kind_id())
             .is_some());
+    }
+
+    /// The read-only row prints as the effect it names, so the hand-built
+    /// `MemoryEffects` encoding cannot drift from LLVM's location layout.
+    #[test]
+    fn a_read_only_runtime_body_declares_argument_and_reachable_reads() {
+        let ctx = Context::create();
+        let module = ctx.create_module("reads");
+        let ptr = ctx.ptr_type(AddressSpace::default());
+        let code = get_or_declare_external(
+            &module,
+            "hew_fault_code",
+            ctx.i32_type().fn_type(&[ptr.into()], false),
+        )
+        .expect("declare fault code");
+        let printed = code.print_to_string().to_string();
+        assert!(
+            printed.contains(
+                "nofree nosync nounwind willreturn \
+                 memory(read, inaccessiblemem: none, errnomem: none, target_mem: none)"
+            ) && printed.contains("(ptr readonly)"),
+            "{printed}"
+        );
+    }
+
+    /// Lent storage is marked at the call that borrows it; the declaration
+    /// and the owned arguments promise nothing about capture.
+    #[test]
+    fn lent_storage_is_marked_only_at_its_call() {
+        let ctx = Context::create();
+        let module = ctx.create_module("lend");
+        let ptr = ctx.ptr_type(AddressSpace::default());
+        let callee = get_or_declare_external(
+            &module,
+            "c_fill",
+            ctx.void_type().fn_type(&[ptr.into(), ptr.into()], false),
+        )
+        .expect("declare");
+        let caller = module.add_function(
+            "caller",
+            ctx.void_type().fn_type(&[ptr.into()], false),
+            None,
+        );
+        let builder = ctx.create_builder();
+        builder.position_at_end(ctx.append_basic_block(caller, "entry"));
+        let slot = builder.build_alloca(ctx.i64_type(), "slot").expect("slot");
+        let mut owned = CallArgs::new();
+        owned.push(caller.get_nth_param(0).expect("owned").into_pointer_value());
+        let mut arguments = CallArgs::new();
+        arguments.append(&owned);
+        arguments.lend(slot);
+        let call = arguments.emit(&builder, callee, "").expect("call");
+        builder.build_return(None).expect("return");
+        module.verify().expect("valid call");
+        let captures = Attribute::get_named_enum_kind_id("captures");
+        assert!(call
+            .get_enum_attribute(AttributeLoc::Param(0), captures)
+            .is_none());
+        assert!(call
+            .get_enum_attribute(AttributeLoc::Param(1), captures)
+            .is_some_and(|attribute| attribute.get_enum_value() == 0));
+        assert!((0..2).all(|index| callee
+            .get_enum_attribute(AttributeLoc::Param(index), captures)
+            .is_none()));
+    }
+
+    /// Run the production O2 pipeline over `module`.
+    fn optimize(module: &Module<'_>) {
+        let machine = crate::llvm::target_machine_for_triple_with_opt_level(
+            &crate::llvm::native_emission_triple(),
+            crate::llvm::OptLevel::O2,
+        )
+        .expect("host target machine");
+        crate::llvm::run_module_pipeline(module, &machine, crate::llvm::OptLevel::O2)
+            .expect("O2 pipeline");
+    }
+
+    /// Whether `block` can reach itself through its terminators' successors.
+    fn on_cycle(block: BasicBlock<'_>) -> bool {
+        fn successors(block: BasicBlock<'_>) -> Vec<BasicBlock<'_>> {
+            block.get_terminator().map_or_else(Vec::new, |terminator| {
+                (0..terminator.get_num_operands())
+                    .filter_map(|index| terminator.get_operand(index)?.block())
+                    .collect()
+            })
+        }
+        let mut seen = Vec::new();
+        let mut pending = successors(block);
+        while let Some(next) = pending.pop() {
+            if next == block {
+                return true;
+            }
+            if !seen.contains(&next) {
+                seen.push(next);
+                pending.extend(successors(next));
+            }
+        }
+        false
+    }
+
+    /// A cancellation poll reads state another thread writes, so O2 must keep
+    /// it inside the loop that waits for it.
+    #[test]
+    fn o2_keeps_a_cancellation_poll_inside_its_loop() {
+        let ctx = Context::create();
+        let module = ctx.create_module("poll");
+        let ptr = ctx.ptr_type(AddressSpace::default());
+        let poll = get_or_declare_external(
+            &module,
+            "hew_coro_state_is_cancelled",
+            ctx.i32_type().fn_type(&[ptr.into()], false),
+        )
+        .expect("declare cancellation poll");
+        let spin = module.add_function("spin", ctx.void_type().fn_type(&[ptr.into()], false), None);
+        let builder = ctx.create_builder();
+        let entry = ctx.append_basic_block(spin, "entry");
+        let wait = ctx.append_basic_block(spin, "wait");
+        let done = ctx.append_basic_block(spin, "done");
+        builder.position_at_end(entry);
+        builder.build_unconditional_branch(wait).expect("enter");
+        builder.position_at_end(wait);
+        let state = spin.get_nth_param(0).expect("state");
+        let cancelled = emit_call(&builder, poll, &[state.into()], "cancelled")
+            .expect("poll")
+            .try_as_basic_value()
+            .basic()
+            .expect("poll result")
+            .into_int_value();
+        let stop = builder
+            .build_int_compare(
+                IntPredicate::NE,
+                cancelled,
+                ctx.i32_type().const_zero(),
+                "stop",
+            )
+            .expect("compare");
+        builder
+            .build_conditional_branch(stop, done, wait)
+            .expect("loop");
+        builder.position_at_end(done);
+        builder.build_return(None).expect("return");
+        optimize(&module);
+        let polls: Vec<_> = spin
+            .get_basic_block_iter()
+            .flat_map(|block| block.get_instructions())
+            .filter_map(|instruction| CallSiteValue::try_from(instruction).ok())
+            .filter(|call| call.get_called_fn_value() == Some(poll))
+            .collect();
+        assert!(
+            !polls.is_empty()
+                && polls.iter().all(|call| call
+                    .try_as_basic_value()
+                    .basic()
+                    .and_then(|value| value.as_instruction_value())
+                    .and_then(|instruction| instruction.get_parent())
+                    .is_some_and(on_cycle)),
+            "O2 hoisted the cancellation poll out of its loop:\n{}",
+            module.print_to_string().to_string()
+        );
+    }
+
+    /// `hew_stack_check` stores the thread's limit into its slot, so O2 must
+    /// reload the slot after the call.
+    #[test]
+    fn o2_reloads_the_stack_limit_slot_after_a_check() {
+        let ctx = Context::create();
+        let module = ctx.create_module("stack");
+        let ptr = ctx.ptr_type(AddressSpace::default());
+        let word = ctx.i64_type();
+        let check = get_or_declare_external(
+            &module,
+            "hew_stack_check",
+            ctx.i32_type().fn_type(&[ptr.into(), word.into()], false),
+        )
+        .expect("declare stack check");
+        let probe = module.add_function("probe", word.fn_type(&[word.into()], false), None);
+        let builder = ctx.create_builder();
+        builder.position_at_end(ctx.append_basic_block(probe, "entry"));
+        let slot = builder.build_alloca(word, "slot").expect("slot");
+        builder
+            .build_store(slot, word.const_int(7, false))
+            .expect("seed slot");
+        let sp = probe.get_nth_param(0).expect("sp");
+        emit_call(&builder, check, &[slot.into(), sp.into()], "overflow").expect("check");
+        let limit = builder.build_load(word, slot, "limit").expect("reload");
+        builder.build_return(Some(&limit)).expect("return");
+        optimize(&module);
+        let folded = probe
+            .get_basic_block_iter()
+            .filter_map(BasicBlock::get_terminator)
+            .filter(|terminator| terminator.get_opcode() == InstructionOpcode::Return)
+            .filter_map(|terminator| terminator.get_operand(0)?.value())
+            .any(|value| {
+                value
+                    .into_int_value()
+                    .get_zero_extended_constant()
+                    .is_some()
+            });
+        assert!(
+            !folded,
+            "O2 dropped the slot write made by hew_stack_check:\n{}",
+            module.print_to_string().to_string()
+        );
     }
 }

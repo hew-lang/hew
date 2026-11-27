@@ -163,15 +163,15 @@ pub enum HewActorState {
     /// transitions `Running → Crashing` (or `Stopping → Crashing` when the
     /// handler self-stopped before panicking — crash dominates the pending
     /// stop) immediately after the crash signal is caught, finalises
-    /// per-activation cleanup (arena reset, msg-node free, late
-    /// crash-reply), and only then publishes the terminal `Crashed` state
+    /// per-activation cleanup (msg-node free, late crash-reply), and only
+    /// then publishes the terminal `Crashed` state
     /// via `hew_actor_trap`.
     ///
     /// `actor_free_state_is_quiescent` deliberately does **not** include
     /// `Crashing`, so any thread waiting on the actor (e.g. a
     /// `hew_actor_free` caller spinning on the actor state) blocks through
-    /// the `Crashing` window and cannot free `a.arena`/`a.mailbox` out
-    /// from under the worker.  See the lifecycle symmetry principle in
+    /// the `Crashing` window and cannot free `a.mailbox` out from under the
+    /// worker.  See the lifecycle symmetry principle in
     /// `docs/internal/engineering-invariants.md`
     /// and `raii-null-after-move`.
     Crashing = 8,
@@ -513,7 +513,7 @@ pub const fn reply_fail_kind_name(kind: i32) -> &'static str {
 /// to get a named reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitReason {
-    /// Actor's per-dispatch arena cap was exceeded (error code 200).
+    /// Actor exceeded its `#[max_heap]` owned-value budget (error code 200).
     HeapExceeded,
     /// Actor crashed on integer overflow (error code 201).
     IntegerOverflow,
@@ -647,11 +647,11 @@ impl ExitReason {
     /// compiler error here is the forcing function.
     ///
     /// Current mapping (per `std/failure.hew::CrashKind` contract):
-    /// - `HeapExceeded` → `CrashKind::HeapExceeded` (the per-actor arena cap).
+    /// - `HeapExceeded` → `CrashKind::HeapExceeded` (the `#[max_heap]` budget).
     /// - `ActorUnhandledFailure` → `CrashKind::HandlerFailed`.
     /// - `ActorTimerOverdue` → `CrashKind::TimerOverdue`.
     /// - `StackOverflow` → `CrashKind::StackOverflow` (a resource limit, like
-    ///   the arena cap).
+    ///   the `#[max_heap]` budget).
     /// - every other fault class (traps, signals, send failures, internal
     ///   compiler-invariant traps, wire-decode failures) → `CrashKind::Crashed`.
     /// - `Normal` is not a crash; it projects to `Crashed` defensively but a
@@ -704,7 +704,7 @@ impl ExitReason {
 pub enum CrashKind {
     /// Generic crash from `panic(...)`, `hew_panic()`, or an unclassified trap.
     Crashed = 0,
-    /// Per-actor arena cap exceeded.
+    /// Per-actor `#[max_heap]` owned-value budget exceeded.
     HeapExceeded = 1,
     /// A remote link became unreachable under its partition policy.
     PartitionDetected = 2,

@@ -142,17 +142,11 @@ impl std::fmt::Debug for HewReplyChannel {
 
 // ── Constructors ────────────────────────────────────────────────────────
 
+use crate::util::TlsBoxPoolKey as _;
+
 std::thread_local! {
     static REPLY_CHANNEL_POOL: crate::util::TlsBoxPool<HewReplyChannel> =
         const { crate::util::TlsBoxPool::new() };
-}
-
-/// Pool a channel, or box it once this thread's pool is destroyed.
-fn alloc_channel(channel: HewReplyChannel) -> *mut HewReplyChannel {
-    let mut channel = Some(channel);
-    REPLY_CHANNEL_POOL
-        .try_with(|pool| pool.alloc(channel.take().expect("channel present")))
-        .unwrap_or_else(|_| Box::into_raw(Box::new(channel.take().expect("channel present"))))
 }
 
 /// Create a new reply channel.
@@ -164,7 +158,7 @@ fn alloc_channel(channel: HewReplyChannel) -> *mut HewReplyChannel {
 pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    alloc_channel(HewReplyChannel {
+    REPLY_CHANNEL_POOL.alloc(HewReplyChannel {
         refs: AtomicUsize::new(1),
         ready: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
@@ -203,7 +197,7 @@ fn new_native_channel(
 ) -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    alloc_channel(HewReplyChannel {
+    REPLY_CHANNEL_POOL.alloc(HewReplyChannel {
         refs: AtomicUsize::new(1),
         ready: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
@@ -1079,11 +1073,7 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_free(ch: *mut HewReplyChannel)
         }
         #[cfg(test)]
         ACTIVE_CHANNELS.fetch_sub(1, Ordering::Relaxed);
-        // The pool accepts its own blocks and boxes alike.
-        if REPLY_CHANNEL_POOL.try_with(|pool| pool.free(ch)).is_err() {
-            // This thread's pool is gone; free the box directly.
-            drop(Box::from_raw(ch));
-        }
+        REPLY_CHANNEL_POOL.free(ch);
     }
 }
 

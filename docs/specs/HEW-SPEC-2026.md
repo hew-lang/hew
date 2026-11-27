@@ -3017,11 +3017,6 @@ The compiler may apply memory optimizations that are **invisible to user
 semantics**. Users always see RAII behaviour; optimizations affect only
 performance.
 
-- **Arena optimisation for message handlers.** The compiler may allocate
-  message-handler temporaries in an arena and bulk-free them when the
-  handler returns. The arena path applies only to values that do not
-  carry a drop side effect (§3.7.8). For values that do, the destructor
-  runs individually.
 - **Copy elision.** When sending messages, the compiler may optimise away
   copies if the sender provably does not use the value after send.
 - **Escape analysis.** Values that do not escape their scope may be stack-

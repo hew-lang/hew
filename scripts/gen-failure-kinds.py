@@ -17,7 +17,14 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "hew-runtime" / "src" / "failure_kinds.rs"
 FAILURE_SOURCE = ROOT / "std" / "failure.hew"
-VM_OUTPUT = ROOT / "hew-sandbox-vm" / "src" / "interpreter" / "v1" / "failure-limits.generated.ts"
+VM_OUTPUT = (
+    ROOT
+    / "hew-sandbox-vm"
+    / "src"
+    / "interpreter"
+    / "v1"
+    / "failure-limits.generated.ts"
+)
 FAILURE_TEXT_LIMIT = 4096
 FAILURE_TRUNCATED_SUFFIX = " [truncated]"
 TRAP_BEGIN = "// BEGIN GENERATED TRAP KINDS\n"
@@ -29,7 +36,7 @@ KINDS = [
         200,
         "HEAP_EXCEEDED",
         "HeapExceeded",
-        "An actor's per-dispatch arena cap was exceeded.",
+        "An actor exceeded its `#[max_heap]` owned-value budget.",
     ),
     (
         201,
@@ -152,7 +159,9 @@ def render() -> str:
         w(f'    ({code}, "{name}"),\n')
     w("];\n\n")
     w("/// Declaration-order tag of a public `TrapKind`, when known.\n")
-    w("#[must_use]\npub const fn trap_kind_tag(code: i32) -> Option<u32> {\n    match code {\n")
+    w(
+        "#[must_use]\npub const fn trap_kind_tag(code: i32) -> Option<u32> {\n    match code {\n"
+    )
     for tag, (code, _suffix, _name, _doc) in enumerate(KINDS):
         w(f"        {code} => Some({tag}),\n")
     w("        _ => None,\n    }\n}\n\n")
@@ -202,7 +211,15 @@ def render_failure_source(source: str) -> str:
     before, rest = source.split(TRAP_BEGIN, 1)
     _, after = rest.split(TRAP_END, 1)
     variants = "".join(f"    /// {doc}\n    {name};\n" for _, _, name, doc in KINDS)
-    return before + TRAP_BEGIN + "/// A known runtime failure.\npub enum TrapKind {\n" + variants + "}\n" + TRAP_END + after
+    return (
+        before
+        + TRAP_BEGIN
+        + "/// A known runtime failure.\npub enum TrapKind {\n"
+        + variants
+        + "}\n"
+        + TRAP_END
+        + after
+    )
 
 
 def main() -> int:
@@ -217,11 +234,20 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-        if not VM_OUTPUT.exists() or VM_OUTPUT.read_text(encoding="utf-8") != render_vm_limits():
-            print(f"{VM_OUTPUT.relative_to(ROOT)} is stale; run scripts/gen-failure-kinds.py", file=sys.stderr)
+        if (
+            not VM_OUTPUT.exists()
+            or VM_OUTPUT.read_text(encoding="utf-8") != render_vm_limits()
+        ):
+            print(
+                f"{VM_OUTPUT.relative_to(ROOT)} is stale; run scripts/gen-failure-kinds.py",
+                file=sys.stderr,
+            )
             return 1
         if source != failure_text:
-            print(f"{FAILURE_SOURCE.relative_to(ROOT)} is stale; run scripts/gen-failure-kinds.py", file=sys.stderr)
+            print(
+                f"{FAILURE_SOURCE.relative_to(ROOT)} is stale; run scripts/gen-failure-kinds.py",
+                file=sys.stderr,
+            )
             return 1
         return 0
     OUTPUT.write_text(text, encoding="utf-8")

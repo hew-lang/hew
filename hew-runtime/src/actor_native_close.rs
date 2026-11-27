@@ -287,6 +287,9 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
             ),
             completion.close_fault_payload().as_ref(),
         );
+        // Pairs with a concurrent adoption: past the terminal state, an
+        // adopter that did not refuse this actor has its edge visible here.
+        std::sync::atomic::fence(Ordering::SeqCst);
         if !actor.supervisor.is_null() {
             if let Ok(child_index) = u32::try_from(actor.supervisor_child_index) {
                 // SAFETY: the supervisor remains the child's parent through

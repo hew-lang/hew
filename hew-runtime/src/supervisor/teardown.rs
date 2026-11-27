@@ -857,9 +857,11 @@ pub(super) fn publish_restart_snapshot(
     }
     // Adoption is the commit point: the roster takes the allocation from the
     // runtime, which would otherwise free it after its terminal cleanup. A
-    // child that already began retiring is not published.
-    // SAFETY: the caller keeps `child` live through this publish.
-    if !child.is_null() && !crate::lifetime::live_actors::claim_allocation(unsafe { &*child }) {
+    // child that already ended or began retiring is not published.
+    // SAFETY: the caller keeps `child` live through this publish and has
+    // written its supervision edge.
+    if !child.is_null() && !crate::lifetime::live_actors::adopt_supervised_child(unsafe { &*child })
+    {
         return false;
     }
     circuit_breaker_record_success(spec, sup_actor_id);

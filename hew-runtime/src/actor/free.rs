@@ -3312,6 +3312,15 @@ pub(crate) unsafe fn hew_actor_trap_inner(
             break;
         }
     }
+    // A supervisor adopting this actor concurrently refuses it only once it
+    // sees the terminal state; otherwise its edge is visible past this fence.
+    // Read the edge again so the end reaches whichever roster committed.
+    let (supervisor, supervisor_child_index) = if supervisor.is_null() {
+        std::sync::atomic::fence(Ordering::SeqCst);
+        (a.supervisor, a.supervisor_child_index)
+    } else {
+        (supervisor, supervisor_child_index)
+    };
 
     if terminal == HewActorState::Crashed as i32 {
         crate::fault::note_actor_crash(actor_id);

@@ -618,12 +618,6 @@ pub(super) unsafe fn adopt_native_child(
     if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
         return false;
     }
-    // Adoption is the commit point: the roster takes the allocation from the
-    // runtime, which would otherwise free it after its terminal cleanup. A
-    // child that already began retiring is not published.
-    if !crate::lifetime::live_actors::claim_allocation(pin.actor()) {
-        return false;
-    }
     // SAFETY: the pinned actor is live and this thread is the only writer of
     // its supervision edge.
     unsafe {
@@ -636,6 +630,12 @@ pub(super) unsafe fn adopt_native_child(
         {
             (*actor).supervisor_child_index = index as i32;
         }
+    }
+    // Adoption is the commit point: the roster takes the allocation from the
+    // runtime, which would otherwise free it after its terminal cleanup. A
+    // child that already ended or began retiring is not published.
+    if !crate::lifetime::live_actors::adopt_supervised_child(pin.actor()) {
+        return false;
     }
     roster.children[index] = actor;
     // SAFETY: `roster` is held and `sup` is live.

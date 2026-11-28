@@ -17,10 +17,9 @@ use hew_cabi::string::{string_as_str, HewString};
 use crate::failure_record::{Backtrace, FailureRecord};
 use crate::internal::types::HEW_TRAP_USER_PANIC;
 
-/// Private completion codes kept distinct from source panic and trap codes.
-pub const HEW_FAULT_CANCELLED: i32 = -1;
-/// Delivery completion used only by a compiled interceptor wrapper.
-pub const HEW_FAULT_REFUSED: i32 = -4;
+mod codes;
+pub(crate) use codes::HEW_FAULT_RACE_LOST;
+pub use codes::{HEW_FAULT_CANCELLED, HEW_FAULT_DEADLINE, HEW_FAULT_REFUSED};
 
 /// Whether `code` is a cancellation that a requested shutdown caused. Such a
 /// cancellation is an expected stop, not a fault. The wasm32 driver has no
@@ -28,10 +27,6 @@ pub const HEW_FAULT_REFUSED: i32 = -4;
 pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
     crate::platform::host_io::cancelled_by_shutdown(code)
 }
-pub const HEW_FAULT_DEADLINE: i32 = -2;
-/// Internal cancellation requested after another race child has completed.
-/// Only the owning race drain may suppress this completion diagnostic.
-pub(crate) const HEW_FAULT_RACE_LOST: i32 = -3;
 
 /// An opaque, uniquely owned logical fault wrapper. Diagnostic identity is
 /// shared across terminal observers so propagation never reports it twice.

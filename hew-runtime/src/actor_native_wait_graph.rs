@@ -396,7 +396,7 @@ fn detect_cycle(
     };
     let path = path
         .iter()
-        .map(u64::to_string)
+        .map(|&actor| crate::lifetime::live_actors::ActorLabel::of(actor).to_string())
         .collect::<Vec<_>>()
         .join(" -> ");
     if !with_actor_wait_slot(edge.owner, |slot| slot.claim_pending(&active[&edge.owner]))
@@ -654,7 +654,9 @@ mod tests {
             let x_on_y = HewActorWaitEdge::register(x, y, 0);
             hew_actor_wait_edge_prepare(x_on_y);
             assert_eq!(hew_actor_wait_edge_pending(x_on_y), 1);
-            let ids = [x, y, z, x].map(|actor| actor.actor_id().to_string());
+            let ids = [x, y, z, x].map(|actor| {
+                crate::lifetime::live_actors::ActorLabel::of(actor.actor_id()).to_string()
+            });
             assert_eq!(
                 (*x_on_y).diagnostic.get().unwrap(),
                 &format!("local actor wait cycle at ask: {}", ids.join(" -> "))

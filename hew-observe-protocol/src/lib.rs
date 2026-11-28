@@ -67,7 +67,38 @@ pub fn envelope_json_raw(body: &str) -> String {
     out
 }
 
+/// The producer's label for an actor, `slot.generation`, or the numeric id
+/// from a producer that predates labels.
+fn actor_label(label: Option<&str>, actor_id: u64) -> std::borrow::Cow<'_, str> {
+    label.map_or_else(
+        || std::borrow::Cow::Owned(actor_id.to_string()),
+        std::borrow::Cow::Borrowed,
+    )
+}
+
+impl ActorIdentity {
+    /// How this actor reads on screen.
+    #[must_use]
+    pub fn display_label(&self) -> std::borrow::Cow<'_, str> {
+        actor_label(self.label.as_deref(), self.actor_id)
+    }
+}
+
+impl CrashEntry {
+    /// How the crashed actor reads on screen.
+    #[must_use]
+    pub fn display_label(&self) -> std::borrow::Cow<'_, str> {
+        actor_label(self.actor_label.as_deref(), self.actor_id)
+    }
+}
+
 impl ActorInfo {
+    /// How this actor reads on screen.
+    #[must_use]
+    pub fn display_label(&self) -> std::borrow::Cow<'_, str> {
+        actor_label(self.label.as_deref(), self.id)
+    }
+
     #[must_use]
     pub fn state_name(&self) -> &str {
         if self.state.is_empty() {

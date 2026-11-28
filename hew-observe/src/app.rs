@@ -75,7 +75,8 @@ const SORT_COLUMNS: [SortColumn; 5] = [
 #[derive(Debug, Clone)]
 pub struct CrashEntry {
     pub time_s: f64,
-    pub actor_id: u64,
+    /// How the actor reads on screen, `slot.generation`.
+    pub actor_label: String,
     pub signal: i32,
     /// Human-readable trap kind from the runtime (e.g. `"DivideByZero"`,
     /// `"IntegerOverflow"`, `"Signal"`, `"Normal"`). Empty string when
@@ -133,7 +134,7 @@ impl From<ClientCrashEntry> for CrashEntry {
     fn from(entry: ClientCrashEntry) -> Self {
         Self {
             time_s: entry.time_s,
-            actor_id: entry.actor_id,
+            actor_label: entry.display_label().into_owned(),
             signal: entry.signal,
             trap_kind: entry.trap_kind,
             msg_type: entry.msg_type,
@@ -586,6 +587,7 @@ impl App {
             producer_instance_id: details.producer_instance_id.clone(),
             actor_id: identity.actor_id,
             spawn_serial: identity.spawn_serial,
+            label: identity.display_label().into_owned(),
         });
         self.trace_scroll = 0;
         self.active_tab = Tab::Messages;
@@ -1063,6 +1065,7 @@ impl App {
         self.actors = vec![
             ActorInfo {
                 id: 1,
+                label: Some("1.1".to_owned()),
                 pid: 100,
                 actor_type: "Counter".to_owned(),
                 state: "running".to_owned(),
@@ -1074,6 +1077,7 @@ impl App {
             },
             ActorInfo {
                 id: 2,
+                label: Some("2.1".to_owned()),
                 pid: 101,
                 actor_type: "Counter".to_owned(),
                 state: "idle".to_owned(),
@@ -1085,6 +1089,7 @@ impl App {
             },
             ActorInfo {
                 id: 3,
+                label: Some("3.1".to_owned()),
                 pid: 102,
                 actor_type: "Logger".to_owned(),
                 state: "runnable".to_owned(),
@@ -1096,6 +1101,7 @@ impl App {
             },
             ActorInfo {
                 id: 4,
+                label: Some("4.1".to_owned()),
                 pid: 103,
                 actor_type: "Logger".to_owned(),
                 state: "crashed".to_owned(),
@@ -1107,6 +1113,7 @@ impl App {
             },
             ActorInfo {
                 id: 5,
+                label: Some("5.1".to_owned()),
                 pid: 104,
                 actor_type: "Supervisor".to_owned(),
                 state: "runnable".to_owned(),
@@ -1118,6 +1125,7 @@ impl App {
             },
             ActorInfo {
                 id: 6,
+                label: Some("6.1".to_owned()),
                 pid: 105,
                 actor_type: "Worker".to_owned(),
                 state: "idle".to_owned(),
@@ -1132,7 +1140,7 @@ impl App {
         self.crashes = vec![
             CrashEntry {
                 time_s: 41.2,
-                actor_id: 4,
+                actor_label: "4.1".to_owned(),
                 signal: 11,
                 trap_kind: "Signal".to_owned(),
                 msg_type: 3,
@@ -1140,7 +1148,7 @@ impl App {
             },
             CrashEntry {
                 time_s: 38.7,
-                actor_id: 4,
+                actor_label: "4.1".to_owned(),
                 signal: 11,
                 trap_kind: "DivideByZero".to_owned(),
                 msg_type: 1,
@@ -1148,7 +1156,7 @@ impl App {
             },
             CrashEntry {
                 time_s: 22.1,
-                actor_id: 7,
+                actor_label: "7.1".to_owned(),
                 signal: 6,
                 trap_kind: "IntegerOverflow".to_owned(),
                 msg_type: 2,
@@ -1426,6 +1434,7 @@ fn demo_trace_event(
         actor_id,
         spawn_serial: Some(actor_id & ((1u64 << 48) - 1)),
         actor_type: None,
+        label: Some(format!("{actor_id}.1")),
     };
     let is_send = event_type == "send";
     TraceEvent {

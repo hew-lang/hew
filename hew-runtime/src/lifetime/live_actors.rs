@@ -206,6 +206,36 @@ fn id_serial(actor_id: u64) -> u64 {
     actor_id & ((1 << 48) - 1)
 }
 
+/// An actor id as diagnostics, observe and traces show it: the identity slot,
+/// counted from one, and that slot's generation, as `7.2`. An id that names no
+/// slot shows as its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ActorLabel(u64);
+
+impl ActorLabel {
+    #[inline]
+    pub(crate) fn of(actor_id: u64) -> Self {
+        Self(actor_id)
+    }
+
+    /// The slot, counted from one, and its generation, or `None` for an id
+    /// that names no slot. Arithmetic only, so a signal handler may call it.
+    #[inline]
+    pub(crate) fn parts(self) -> Option<(u64, u64)> {
+        let (position, generation) = layout::decode(id_serial(self.0))?;
+        Some((layout::index_of(position) + 1, generation))
+    }
+}
+
+impl std::fmt::Display for ActorLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.parts() {
+            Some((slot, generation)) => write!(f, "{slot}.{generation}"),
+            None => write!(f, "{}", self.0),
+        }
+    }
+}
+
 // Live-pointer lease word (portable across 32-bit wasm32 and 64-bit native).
 const SLOT_LIVE: usize = 1usize << (usize::BITS - 1);
 const SLOT_INIT: usize = 1usize << (usize::BITS - 2);
@@ -1434,6 +1464,25 @@ mod tests {
     fn retire(actors: &LiveActors, id: u64) -> bool {
         let (slot, generation) = actors.slot(id_serial(id)).expect("registered identity");
         actors.retire_identity(slot, id_serial(id), generation)
+    }
+
+    /// A label reads the slot, counted from one, and the generation from the
+    /// serial alone; the route slot above it and an unissued serial do not
+    /// change how the number reads.
+    #[test]
+    fn actor_label_reads_slot_and_generation() {
+        let second = layout::successor(7).expect("a second generation");
+        let third = layout::successor(second).expect("a third generation");
+        assert_eq!(ActorLabel::of(7).to_string(), "7.1");
+        assert_eq!(ActorLabel::of(second).to_string(), "7.2");
+        assert_eq!(ActorLabel::of(third).parts(), Some((7, 3)));
+        assert_eq!(
+            ActorLabel::of(crate::pid::hew_pid_make(3, second)).to_string(),
+            "7.2"
+        );
+        let unissued = never_issued_actor_id_for_test(5);
+        assert_eq!(ActorLabel::of(unissued).to_string(), unissued.to_string());
+        assert_eq!(ActorLabel::of(0).to_string(), "0");
     }
 
     #[test]

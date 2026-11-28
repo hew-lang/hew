@@ -1015,7 +1015,7 @@ fn main() {
     println("caller-continues");
 }
 "#,
-        "cycle-cleanup\nlocal actor wait cycle at ask: 2 -> 1 -> 2\nrecovered\ncaller-continues\n",
+        "cycle-cleanup\nlocal actor wait cycle at ask: 2.1 -> 1.1 -> 2.1\nrecovered\ncaller-continues\n",
         0,
         "",
     );

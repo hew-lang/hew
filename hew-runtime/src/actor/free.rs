@@ -485,11 +485,11 @@ pub(crate) unsafe fn cleanup_all_actors() {
             FinalizeDecision::Finalize(state) => Some(state),
             FinalizeDecision::Skip => {
                 eprintln!(
-                    "hew: runtime error: actor {:#x} was non-quiescent at \
+                    "hew: runtime error: actor {} was non-quiescent at \
                      shutdown cleanup (re-enqueued/active after a concurrent \
                      send beat the wake-proof latch, or parked at a suspend \
                      point); actor leaked to avoid UAF",
-                    a.id
+                    crate::lifetime::live_actors::ActorLabel::of(a.id)
                 );
                 // Leaking the box and the parked frame is the right fail-closed
                 // answer to a possible UAF -- but it is an answer about MEMORY,
@@ -524,10 +524,10 @@ pub(crate) unsafe fn cleanup_all_actors() {
                 }
                 if std::time::Instant::now() >= pin_deadline {
                     eprintln!(
-                        "hew: runtime error: actor {:#x} lifetime pins or dispatch \
+                        "hew: runtime error: actor {} lifetime pins or dispatch \
                          ownership did not drain during shutdown cleanup; actor \
                          leaked to avoid UAF",
-                        a.id
+                        crate::lifetime::live_actors::ActorLabel::of(a.id)
                     );
                     pinned = true;
                     break;
@@ -627,7 +627,7 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
         if now >= terminate_deadline {
             eprintln!(
                 "hew: warning: actor {} terminate callback did not finish within 5s, quarantining actor",
-                a.id
+                crate::lifetime::live_actors::ActorLabel::of(a.id)
             );
             terminate_timed_out = true;
             break;

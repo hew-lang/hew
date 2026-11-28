@@ -781,7 +781,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         eprintln!(
                             "[scheduler] actor {} received system signal {kind:?} but \
                              registered no system dispatch; dropping",
-                            a.id
+                            crate::lifetime::live_actors::ActorLabel::of(a.id)
                         );
                         // SAFETY: `msg` is exclusively owned by this worker.
                         unsafe { hew_msg_node_free(msg) };

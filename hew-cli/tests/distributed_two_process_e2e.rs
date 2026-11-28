@@ -100,8 +100,8 @@ fn assert_stderr_expectation(stderr: &str, expectation: StderrExpectation, stdou
                 "crash record must name its failure kind; stderr:\n{stderr}"
             );
             assert!(
-                crash.actor_id != 0,
-                "crash record must include a non-zero local actor identity; stderr:\n{stderr}"
+                crash.actor.0 != 0 && crash.actor.1 != 0,
+                "crash record must label its local actor `slot.generation`; stderr:\n{stderr}"
             );
             if matches!(expectation, StderrExpectation::ExactOneRemoteLinkCrashIn(_)) {
                 let location = stdout
@@ -140,14 +140,15 @@ fn assert_stderr_expectation(stderr: &str, expectation: StderrExpectation, stdou
 /// the remote link that delivered the failure, if any.
 struct ActorCrash<'a> {
     kind: &'a str,
-    actor_id: u64,
+    /// The actor's label, `slot.generation`.
+    actor: (u64, u64),
     remote_origin: Option<&'a str>,
 }
 
 /// The crash records whose actor type or handler matches `context`.
 ///
 /// A record starts `hew: failure: <Kind> (<code>)`; an actor's turn adds
-/// `hew:   in actor <Type>#<id> handler <context>`, and a crash delivered by a
+/// `hew:   in actor <Type>#<slot>.<generation> handler <context>`, and a crash delivered by a
 /// remote link exit adds `hew:   while handling link exit from remote <location>`.
 fn actor_crashes<'a>(stderr: &'a str, context: &str) -> Vec<ActorCrash<'a>> {
     let mut crashes = Vec::new();
@@ -162,12 +163,13 @@ fn actor_crashes<'a>(stderr: &'a str, context: &str) -> Vec<ActorCrash<'a>> {
         while let Some(detail) = lines.next_if(|next| next.starts_with("hew:   ")) {
             if let Some(rest) = detail.strip_prefix("hew:   in actor ") {
                 let (id, detail) = rest.split_once(' ').unwrap_or((rest, ""));
-                actor = id.rsplit_once('#').and_then(|(actor_type, id)| {
+                actor = id.rsplit_once('#').and_then(|(actor_type, label)| {
                     let handler = detail
                         .strip_prefix("handler ")
                         .and_then(|value| value.split_whitespace().next());
+                    let (slot, generation) = label.split_once('.')?;
                     (actor_type == context || handler == Some(context))
-                        .then(|| id.parse::<u64>().ok())
+                        .then(|| Some((slot.parse::<u64>().ok()?, generation.parse::<u64>().ok()?)))
                         .flatten()
                 });
             } else if let Some(location) =
@@ -176,10 +178,10 @@ fn actor_crashes<'a>(stderr: &'a str, context: &str) -> Vec<ActorCrash<'a>> {
                 remote_origin = Some(location);
             }
         }
-        if let Some(actor_id) = actor {
+        if let Some(actor) = actor {
             crashes.push(ActorCrash {
                 kind,
-                actor_id,
+                actor,
                 remote_origin,
             });
         }

@@ -629,7 +629,7 @@ fn make_vertical_lane_bar(segment_width: usize) -> String {
 )]
 fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
     let subtitle = if let Some(actor) = app.trace_filter_actor.as_ref() {
-        format!(" Messages  [filtered: actor {}] ", actor.actor_id)
+        format!(" Messages  [filtered: actor {}] ", actor.label)
     } else {
         " Messages ".to_owned()
     };
@@ -789,7 +789,7 @@ fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
 fn draw_message_controls(f: &mut Frame, app: &App, area: Rect) {
     let paused_str = if app.trace_paused { "yes" } else { "no" };
     let filter_str = if let Some(actor) = app.trace_filter_actor.as_ref() {
-        format!("  │  Filter: actor {}", actor.actor_id)
+        format!("  │  Filter: actor {}", actor.label)
     } else {
         String::new()
     };
@@ -1302,7 +1302,11 @@ fn draw_overview_top_actors(f: &mut Frame, app: &App, area: Rect) {
         .iter()
         .map(|a| {
             Bar::default()
-                .label(Line::from(format!("{}:{}", a.type_label(), a.id)))
+                .label(Line::from(format!(
+                    "{}:{}",
+                    a.type_label(),
+                    a.display_label()
+                )))
                 .value(a.msgs)
                 .style(Style::default().fg(theme::ACCENT))
         })
@@ -1376,7 +1380,7 @@ fn draw_actors(f: &mut Frame, app: &mut App, area: Rect) {
                 Style::default()
             };
             Row::new(vec![
-                Cell::from(format!("{}", a.id)),
+                Cell::from(a.display_label().into_owned()),
                 Cell::from(format!("{}", a.pid)),
                 Cell::from(a.type_label().to_owned()),
                 Cell::from(a.state_name()).style(Style::default().fg(state_colour)),
@@ -1431,12 +1435,7 @@ fn draw_supervisors(f: &mut Frame, app: &App, area: Rect) {
     let text = if let Some(details) = details {
         let actor = details.actor.as_ref().map_or_else(
             || "unavailable".to_owned(),
-            |actor| {
-                let serial = actor
-                    .spawn_serial
-                    .map_or_else(|| "unavailable".to_owned(), |serial| serial.to_string());
-                format!("{} / incarnation {serial}", actor.actor_id)
-            },
+            |actor| actor.display_label().into_owned(),
         );
         let mailbox = details
             .actor
@@ -1551,7 +1550,7 @@ fn draw_crashes(f: &mut Frame, app: &App, area: Rect) {
             let sig_raw = format!("{}", c.signal);
             Row::new(vec![
                 Cell::from(format!("{:.1}s", c.time_s)),
-                Cell::from(format!("actor:{}", c.actor_id)),
+                Cell::from(format!("actor:{}", c.actor_label)),
                 Cell::from(cause).style(Style::default().fg(theme::STATE_ERROR)),
                 Cell::from(sig_raw),
                 Cell::from(format!("{}", c.msg_type)),

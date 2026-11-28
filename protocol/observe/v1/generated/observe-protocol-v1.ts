@@ -69,6 +69,7 @@ export interface Memory {
 
 export interface ActorInfo {
   id: bigint;
+  label?: string | null;
   pid: bigint;
   actor_type: string;
   state: string;
@@ -156,6 +157,7 @@ export interface ActorIdentity {
   actor_id: bigint;
   spawn_serial: bigint | null;
   actor_type: string | null;
+  label?: string | null;
   [key: string]: unknown;
 }
 
@@ -280,6 +282,7 @@ export interface SupervisorRow {
 export interface CrashEntry {
   time_s: number;
   actor_id: bigint;
+  actor_label?: string | null;
   signal: number;
   trap_kind: string;
   msg_type: number;
@@ -361,6 +364,7 @@ export function decodeActorInfo(value: unknown): ActorInfo {
   const input = asRecord(value);
   const output = { ...input,
     id: asBoundedBigInt(input.id, 0n, 18446744073709551615n),
+    label: input.label === undefined ? null : (input.label === null ? null : asString(input.label)),
     pid: asBoundedBigInt(input.pid, 0n, 18446744073709551615n),
     actor_type: asString(input.actor_type),
     state: asString(input.state),
@@ -472,6 +476,7 @@ export function decodeActorIdentity(value: unknown): ActorIdentity {
     actor_id: asBoundedBigInt(input.actor_id, 0n, 18446744073709551615n),
     spawn_serial: (input.spawn_serial === null ? null : asBoundedBigInt(input.spawn_serial, 0n, 18446744073709551615n)),
     actor_type: (input.actor_type === null ? null : asString(input.actor_type)),
+    label: input.label === undefined ? null : (input.label === null ? null : asString(input.label)),
   } as ActorIdentity;
   return output;
 }
@@ -638,6 +643,7 @@ export function decodeCrashEntry(value: unknown): CrashEntry {
   const output = { ...input,
     time_s: asDouble(input.time_s),
     actor_id: asBoundedBigInt(input.actor_id, 0n, 18446744073709551615n),
+    actor_label: input.actor_label === undefined ? null : (input.actor_label === null ? null : asString(input.actor_label)),
     signal: asBoundedNumber(input.signal, -2147483648, 2147483647),
     trap_kind: asString(input.trap_kind),
     msg_type: asBoundedNumber(input.msg_type, -2147483648, 2147483647),

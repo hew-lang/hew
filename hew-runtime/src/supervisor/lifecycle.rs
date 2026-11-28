@@ -5809,7 +5809,10 @@ fn supervisor_label(sup: *mut HewSupervisor) -> String {
     let name =
         crate::profiler::actor_registry::lookup_registered_dispatch_type_by_ptr_owned(dispatch)
             .unwrap_or_else(|| "supervisor".to_owned());
-    format!("{name}#{id}")
+    format!(
+        "{name}#{}",
+        crate::lifetime::live_actors::ActorLabel::of(id)
+    )
 }
 
 /// The role path of a supervised child, outermost supervisor first:

@@ -978,6 +978,175 @@ fn machine_parallel_regions_match_native() {
     }
 }
 
+/// What a program-end case writes to stderr natively, beyond matching the
+/// sandbox line for line.
+#[cfg(unix)]
+enum ProgramEndReport {
+    /// A healthy end writes nothing.
+    Quiet,
+    /// The case's own failure output, compared with the sandbox only.
+    Unchecked,
+    /// A cut or stall report: its exact first line, a line per listed actor
+    /// (by type prefix and an optional fragment) and the actors it must not
+    /// list. Wait reasons are not pinned here.
+    Report {
+        first: &'static str,
+        listed: &'static [(&'static str, &'static str)],
+        unlisted: &'static [&'static str],
+    },
+}
+
+/// The deterministic program-end cases that run in the sandbox VM, with what
+/// each writes to stderr natively.
+#[cfg(unix)]
+const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
+    (
+        "program-end-queued-work-finishes",
+        "tests/core-acceptance/cases/program-end-queued-work-finishes.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-sleeping-handler-finishes",
+        "tests/core-acceptance/cases/program-end-sleeping-handler-finishes.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-pending-timer-fires",
+        "tests/core-acceptance/cases/program-end-pending-timer-fires.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-idle-periodic-exits-at-once",
+        "tests/core-acceptance/cases/program-end-idle-periodic-exits-at-once.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-periodic-ticks-while-work-remains",
+        "tests/core-acceptance/cases/program-end-periodic-ticks-while-work-remains.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-deadline-cuts-work",
+        "tests/core-acceptance/cases/program-end-deadline-cuts-work.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (2s) reached; cancelled 2 actors",
+            listed: &[("hew:   Sleeper#", ""), ("hew:   Queue#", "3 queued")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-deadline-cut-stops-idle-gracefully",
+        "tests/core-acceptance/cases/program-end-deadline-cut-stops-idle-gracefully.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (2s) reached; cancelled 1 actor",
+            listed: &[("hew:   Sleeper#", "")],
+            unlisted: &["hew:   Idle#"],
+        },
+    ),
+    (
+        "program-end-deadline-spares-work",
+        "tests/core-acceptance/cases/program-end-deadline-spares-work.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-zero-deadline-idle-exits-zero",
+        "tests/core-acceptance/cases/program-end-zero-deadline-idle-exits-zero.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-shutdown-code-status",
+        "tests/core-acceptance/cases/program-end-shutdown-code-status.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-shutdown-main-status",
+        "tests/core-acceptance/cases/program-end-shutdown-main-status.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stream-stall-reported",
+        "tests/core-acceptance/cases/program-end-stream-stall-reported.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Consumer#", "")],
+            unlisted: &["hew:   Producer#"],
+        },
+    ),
+    (
+        "program-end-stream-producer-finishes",
+        "tests/core-acceptance/cases/program-end-stream-producer-finishes.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-restart-backoff-completes",
+        "tests/core-acceptance/cases/program-end-restart-backoff-completes.hew",
+        ProgramEndReport::Unchecked,
+    ),
+    (
+        "program-end-exit-skips-queued-work",
+        "tests/core-acceptance/cases/program-end-exit-skips-queued-work.hew",
+        ProgramEndReport::Quiet,
+    ),
+];
+
+// Program end under the deterministic driver: the same stdout, stderr and
+// exit status natively and in the sandbox VM, with the cut and stall reports
+// in the form spec §5.9.5 gives them.
+#[cfg(unix)]
+#[test]
+fn program_end_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    ensure_parity_runner_built();
+    for &(test_name, source_rel, ref report) in PROGRAM_END_CASES {
+        let case = ParityCase {
+            test_name,
+            source_rel,
+        };
+        let (native, sandbox) =
+            case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
+        assert_exit_code_parity(&case, &native, &sandbox);
+        assert_stdout_parity(&case, &native, &sandbox);
+        assert_stderr_parity(&case, &native, &sandbox);
+        assert_program_end_report(test_name, report, &String::from_utf8_lossy(&native.stderr));
+    }
+}
+
+#[cfg(unix)]
+fn assert_program_end_report(test_name: &str, report: &ProgramEndReport, stderr: &str) {
+    match report {
+        ProgramEndReport::Quiet => {
+            assert_eq!(stderr, "", "{test_name} must end without a report");
+        }
+        ProgramEndReport::Unchecked => {}
+        ProgramEndReport::Report {
+            first,
+            listed,
+            unlisted,
+        } => {
+            assert_eq!(
+                stderr.lines().next(),
+                Some(*first),
+                "{test_name} report heading\n{stderr}"
+            );
+            for (prefix, fragment) in *listed {
+                assert!(
+                    stderr
+                        .lines()
+                        .any(|line| line.starts_with(prefix) && line.contains(fragment)),
+                    "{test_name} report must list {prefix} with {fragment:?}\n{stderr}"
+                );
+            }
+            for prefix in *unlisted {
+                assert!(
+                    !stderr.lines().any(|line| line.starts_with(prefix)),
+                    "{test_name} report must not list {prefix}\n{stderr}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn machine_initial_constructors_match_native() {

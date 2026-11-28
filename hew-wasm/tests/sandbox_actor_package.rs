@@ -2500,3 +2500,446 @@ fn generic_cleanup_effect_composition_executes() {
         hew_compile::SourceSet::in_memory(),
     );
 }
+
+// ── Program end ─────────────────────────────────────────────────────────────
+//
+// A program runs until its accepted work is done (docs/plans/main-exit-semantics.md
+// §2). The numbered oracles are §7's; each runs on the VM's virtual clock.
+
+fn stderr(trace: &serde_json::Value) -> String {
+    trace["final_state"]["stderr"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect()
+}
+
+fn virtual_ms(trace: &serde_json::Value) -> i64 {
+    trace["final_state"]["virtual_clock"]["current_ms"]
+        .as_i64()
+        .unwrap()
+}
+
+fn exit_code(trace: &serde_json::Value) -> i64 {
+    trace["final_state"]["exit_code"].as_i64().unwrap()
+}
+
+#[test]
+fn queued_one_way_work_finishes_after_main_returns() {
+    // Oracle 1: no time limit; every queued sleep runs on the virtual clock.
+    let trace = execute(
+        r#"
+actor Sink {
+    var written: i64 = 0;
+    receive fn write(n: i64) {
+        sleep(200ms);
+        written += n;
+    }
+    #[on(stop)]
+    fn flush() {
+        println(f"flushed {written}");
+    }
+}
+
+fn main() {
+    let sink = spawn Sink;
+    for i in 0..100 {
+        let _ = mailbox(sink).write(1);
+    }
+    println("submitted");
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "submitted\nflushed 100\n");
+    assert_eq!(stderr(&trace), "");
+    assert_eq!(exit_code(&trace), 0);
+    assert_eq!(virtual_ms(&trace), 20_000);
+}
+
+#[test]
+fn sleeping_handlers_and_pending_one_shot_timers_hold_the_program_open() {
+    // Oracle 2: a handler sleeping an hour after `main` returns still wakes.
+    let trace = execute(
+        r#"
+actor Sleeper {
+    receive fn nap() {
+        sleep(1h);
+        println("woke");
+    }
+}
+
+fn main() {
+    let sleeper = spawn Sleeper;
+    let _ = mailbox(sleeper).nap();
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "woke\n");
+    assert_eq!(exit_code(&trace), 0);
+    assert_eq!(virtual_ms(&trace), 3_600_000);
+    // Oracle 3: a one-shot delivery pending when `main` returns is work.
+    let trace = execute(
+        r#"
+actor Later {
+    receive fn arm() {
+        let _ = mailbox(self, after: 30s).fire();
+    }
+    receive fn fire() {
+        println("fired");
+    }
+}
+
+fn main() {
+    let later = spawn Later;
+    let _ = later.arm();
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "fired\n");
+    assert_eq!(exit_code(&trace), 0);
+    assert_eq!(virtual_ms(&trace), 30_000);
+}
+
+#[test]
+fn periodic_handlers_tick_beside_work_but_do_not_hold_the_program_open() {
+    // Oracle 4: idle actors end the program at once, a periodic one
+    // included, and stop in reverse spawn order.
+    let trace = execute(
+        r#"
+actor Ticker {
+    #[every(1s)]
+    receive fn tick() {
+        println("tick");
+    }
+    #[on(stop)]
+    fn done() {
+        println("ticker stop");
+    }
+}
+
+actor Idle {
+    #[on(stop)]
+    fn done() {
+        println("idle stop");
+    }
+}
+
+fn main() {
+    let _ticker = spawn Ticker;
+    let _idle = spawn Idle;
+    println("main done");
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "main done\nidle stop\nticker stop\n");
+    assert_eq!(exit_code(&trace), 0);
+    assert_eq!(virtual_ms(&trace), 0);
+    // Oracle 5: while other work remains, periodic handlers keep ticking.
+    let trace = execute(
+        r#"
+actor Flusher {
+    var ticks: i64 = 0;
+    #[every(50ms)]
+    receive fn flush() {
+        ticks += 1;
+    }
+    #[on(stop)]
+    fn done() {
+        println(f"flushed {ticks} times");
+    }
+}
+
+actor Worker {
+    receive fn work() {
+        sleep(1s);
+        println("work done");
+    }
+}
+
+fn main() {
+    let _flusher = spawn Flusher;
+    let worker = spawn Worker;
+    let _ = mailbox(worker).work();
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "work done\nflushed 20 times\n");
+    assert_eq!(exit_code(&trace), 0);
+    assert_eq!(virtual_ms(&trace), 1_000);
+}
+
+const STALLED_CONSUMER: &str = r#"
+import std.stream;
+
+actor Producer {
+    let output: stream.Sink<i64>;
+    receive fn produce() {
+        PRODUCE
+    }
+}
+
+actor Consumer {
+    let input: stream.Stream<i64>;
+    receive fn drain() {
+        match input.recv() {
+            .Some(v) => println(f"got {v}"),
+            .None => println("closed"),
+        }
+    }
+    #[on(stop)]
+    fn done() {
+        println("consumer stop");
+    }
+}
+
+fn main() {
+    let (output, input): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(4).expect("pipe");
+    let producer = spawn Producer { output: output };
+    let consumer = spawn Consumer { input: input };
+    let _ = mailbox(consumer).drain();
+    let _ = mailbox(producer).produce();
+}
+"#;
+
+#[test]
+fn work_that_nothing_can_wake_is_reported_and_stops_in_order() {
+    // Oracle 9: the consumer waits on a producer that is idle. The stall is
+    // reported at once, without moving the clock, and the run fails after
+    // the stop order runs every hook.
+    let trace = execute(&STALLED_CONSUMER.replace("PRODUCE", ""));
+    assert_eq!(
+        stderr(&trace),
+        "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+         hew:   Consumer#2: suspended\n"
+    );
+    assert_eq!(stdout(&trace), "consumer stop\n");
+    assert_eq!(exit_code(&trace), 1);
+    assert_eq!(virtual_ms(&trace), 0);
+    let trace = execute(&STALLED_CONSUMER.replace("PRODUCE", "let _ = output.send(7);"));
+    assert_eq!(stderr(&trace), "");
+    assert_eq!(stdout(&trace), "got 7\nconsumer stop\n");
+    assert_eq!(exit_code(&trace), 0);
+}
+
+#[test]
+fn a_main_that_can_never_finish_is_a_stall() {
+    let trace = execute(
+        r#"
+import std.stream;
+
+fn main() {
+    let (_output, input): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _ = input.recv();
+    println("unreachable");
+}
+"#,
+    );
+    assert_eq!(
+        stderr(&trace),
+        "hew: program cannot finish: main waits on work that cannot arrive\n"
+    );
+    assert_eq!(stdout(&trace), "");
+    assert_eq!(exit_code(&trace), 1);
+}
+
+#[test]
+fn unsupervised_actors_stop_before_the_services_they_call() {
+    // Oracle 10: the client's stop hook still reaches the supervised
+    // journal, and the tree then stops in reverse declaration order.
+    let trace = execute(
+        r#"
+actor Journal {
+    receive fn record(entry: string) -> i64 {
+        println(f"journal {entry}");
+        1
+    }
+    #[on(stop)]
+    fn done() {
+        println("journal stop");
+    }
+}
+
+actor Store {
+    #[on(stop)]
+    fn done() {
+        println("store stop");
+    }
+}
+
+actor Api {
+    #[on(stop)]
+    fn done() {
+        println("api stop");
+    }
+}
+
+supervisor Service {
+    child journal: Journal;
+    child store: Store;
+    child api: Api;
+}
+
+actor Client {
+    let journal: Journal;
+    #[on(stop)]
+    fn done() {
+        match journal.record("client") {
+            .Ok(_) => println("client stop"),
+            .Err(_) => println("client stop refused"),
+        }
+    }
+}
+
+fn main() {
+    let service = spawn Service;
+    let _client = spawn Client { journal: service.journal };
+}
+"#,
+    );
+    assert_eq!(
+        stdout(&trace),
+        "journal client\nclient stop\napi stop\nstore stop\njournal stop\n"
+    );
+    assert_eq!(exit_code(&trace), 0);
+}
+
+#[test]
+fn a_stop_hook_without_a_stop_clause_has_no_time_limit() {
+    let trace = execute(
+        r#"
+actor Wal {
+    #[on(stop)]
+    fn sync() {
+        sleep(30s);
+        println("wal synced");
+    }
+}
+
+supervisor Store {
+    child wal: Wal;
+}
+
+fn main() {
+    let _store = spawn Store;
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "wal synced\n");
+    assert_eq!(exit_code(&trace), 0);
+    assert_eq!(virtual_ms(&trace), 30_000);
+}
+
+const BACKOFF_RESTART: &str = r#"
+import std.restart;
+
+actor Flaky {
+    receive fn boom() {
+        panic("boom");
+    }
+    #[on(start)]
+    fn begin() {
+        println("flaky started");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child flaky: Flaky backoff: restart.exponential(initial: 2s, maximum: 2s);
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = mailbox(tree.flaky).boom();
+}
+"#;
+
+#[test]
+fn an_armed_restart_backoff_is_work() {
+    // Oracle 12: the restart takes effect after `main` returns.
+    let trace = execute(BACKOFF_RESTART);
+    assert_eq!(stdout(&trace), "flaky started\nflaky started\n");
+    assert_eq!(exit_code(&trace), 0);
+    assert_eq!(virtual_ms(&trace), 2_000);
+}
+
+#[test]
+fn exit_ends_the_run_at_once_without_cleanup() {
+    // Oracle 13: queued work and stop hooks do not run.
+    let trace = execute(
+        r#"
+actor Worker {
+    receive fn work(n: i64) {
+        sleep(10ms);
+        println(f"work {n}");
+    }
+    #[on(stop)]
+    fn done() {
+        println("worker stop");
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    for i in 0..3 {
+        let _ = mailbox(worker).work(i);
+    }
+    exit(0);
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "");
+    assert_eq!(exit_code(&trace), 0);
+    // A deliberate code is kept, and a zero does not hide an unrecovered
+    // crash (D428(2)).
+    let crashed = r#"
+actor Fragile {
+    receive fn fail() {
+        panic("fragile");
+    }
+}
+
+fn main() {
+    let fragile = spawn Fragile;
+    let _ = fragile.fail();
+    exit(CODE);
+}
+"#;
+    assert_eq!(exit_code(&execute(&crashed.replace("CODE", "0"))), 1);
+    assert_eq!(exit_code(&execute(&crashed.replace("CODE", "3"))), 3);
+}
+
+#[test]
+fn the_step_budget_failure_names_what_holds_the_program_open() {
+    // A self-resender is not a stall; the budget ends it and the held-open
+    // report names the actor that keeps the program running.
+    let trace = execute_options(
+        r"
+actor Echo {
+    receive fn again() {
+        sleep(1s);
+        let _ = mailbox(self).again();
+    }
+}
+
+fn main() {
+    let echo = spawn Echo;
+    let _ = mailbox(echo).again();
+}
+",
+        "budget_exhausted",
+        r#"{"stepBudget": 400}"#,
+        hew_compile::SourceSet::in_memory(),
+    );
+    let report = stderr(&trace);
+    let (header, actors) = report.split_once('\n').expect("a held-open header");
+    assert!(
+        header.starts_with("hew: main returned ") && header.ends_with(" ago; held open by 1 actor"),
+        "{report}"
+    );
+    assert!(
+        actors.starts_with("hew:   Echo#1 handler again: running"),
+        "{report}"
+    );
+}

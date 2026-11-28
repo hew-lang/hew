@@ -19,7 +19,7 @@ symbol spelling.
 | Enum dispatch               | `switch.variant` with one edge per tag plus `otherwise`                      | Dispatch on the tag the package records                                                                       |
 | Runtime behaviour           | `runtime.call` by family identity, `extern.call` by declared symbol identity | Resolve to a shim by identity or reject the package at load; the VM's shim table is the admission authority   |
 | Suspension and resumption   | `suspend` with `resumes`, `cancel` and `unwind` edges                        | Park `(function, block, args)`; the scheduler owns readiness                                                  |
-| Process exit                | `entry.exit`                                                                 | Publish the status the entry plan names                                                                       |
+| Process exit                | `entry.exit`, `ProcessExit`                                                  | Run until work is done, then stop in order and publish the status (see Program end)                           |
 
 ## Admission
 
@@ -290,6 +290,28 @@ trivial value. Owned transfers still invalidate their source.
 Actor calls and suspensions carry `result_shape` and `error_shape` for the
 checked completion envelope. Runtime-produced `Ok`, `Err`, `Trapped` and `Dead`
 values use those descriptors' declaration-order tags.
+
+### Program end
+
+Returning from the entry ends the root task, not the program. The VM runs
+until no work remains, on the virtual clock and with no limit of its own.
+Work is a handler turn that is queued, running or suspended, an actor
+construction or stop in progress, a pending one-shot timer, an armed restart
+backoff, or the entry still running. An idle actor and a periodic handler
+between ticks are not work; periodic handlers keep ticking while other work
+remains. Work that remains with nothing ready, no timer of any kind armed and
+no host operation in flight is a stall: the VM writes the stall report,
+cancels each stuck turn and fails the run.
+
+`ProcessExit` ends the run at once, without the stop order or any hook.
+
+The stop order then runs: unsupervised actors in reverse spawn order, awaited
+together, then each top-level supervisor in reverse spawn order. A child
+without a `stop:` clause has no limit on its stop or crash hook. The exit
+status is the entry's non-zero status, else 1 when a fault went unrecovered
+or work stalled, else 0.
+A step budget that runs out after the entry returned also writes the
+held-open report.
 
 ### Checked arithmetic
 

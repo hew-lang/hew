@@ -143,8 +143,6 @@ type CallerStamp =
   | { kind: "Task" | "Timer" }
   | { kind: "Actor"; identity: bigint };
 
-const DEFAULT_ACTOR_STOP_NS = 5_000_000_000;
-
 /// Deepest activation a task may reach below its root before a call fails
 /// with `StackOverflow`. HEW-SPEC-2026 §2.2 guarantees 10,000 frames. Twice
 /// that matches what a native stack admits for small frames and leaves an
@@ -209,6 +207,9 @@ interface SenderEndpoint {
 }
 
 interface ActorTimer {
+  /// A pending one-shot delivery is work that holds the program open; a
+  /// periodic handler between ticks is not.
+  work: boolean;
   cancel(): void;
 }
 
@@ -268,6 +269,8 @@ interface ActorInstance {
   closeFaultDebt?: number;
   crashing: Fault | null;
   active: FrameContext | null;
+  /// The handler whose turn `active` runs, for the end-of-program reports.
+  turn: ActorShape["handlers"][number] | null;
   terminalHook: FrameContext | null;
   closed: Array<() => void>;
   supervisor?: { owner: SupervisorInstance; child: number };
@@ -535,8 +538,17 @@ class ExecutorV1 {
   private readonly consumedResources = new WeakSet<object>();
   private running = false;
   private rootComplete = false;
+  private rootReturnedAt = 0;
   private terminating = false;
   private rootFault: Fault | null = null;
+  /// Program end, mirroring the native runtime: `running` until no work
+  /// remains, then `stopping` while the stop order runs.
+  private phase: "running" | "stopping" = "running";
+  /// `main`'s returned status, before §2.5 combines it with the run's faults.
+  private mainCode = 0;
+  /// A stall ended work that was never finished.
+  private workLost = false;
+  private stallReported = false;
 
   private readonly pkg: PackageV1;
   private readonly managed: ManagedLayouts;
@@ -682,7 +694,7 @@ class ExecutorV1 {
         actor: null,
         returned: (value, released) => {
           this.completeRoot();
-          this.trace.exitCode =
+          this.mainCode =
             pkg.entry?.exit === "status" && value.kind === "i64"
               ? Number(value.value)
               : 0;
@@ -713,19 +725,12 @@ class ExecutorV1 {
     if (this.options.signal?.aborted) cancel();
     try {
       this.runFrame(this.current);
-      await this.scheduler.run();
-      if (!this.rootComplete) {
-        throw new Error("the root frame is waiting with no runnable work");
-      }
-      // Native main return drains accepted work before closing idle actors.
-      for (const owner of this.supervisors.values())
-        if (!owner.supervisor) this.stopSupervisor(owner);
-      for (const actor of this.actors.values())
-        if (!actor.supervisor && actor.alive) this.requestActorStop(actor);
-      await this.scheduler.run();
+      // Returning from `main` is not a request to stop: the program runs
+      // until no work remains, or until work that remains can never wake.
+      await this.settle(() => this.workRemains());
+      await this.stopProgram();
       if (this.rootFault) this.haltWithFault(this.rootFault);
-      if (this.trace.exitCode === 0 && this.faultDebts.size)
-        this.trace.exitCode = 1;
+      this.trace.exitCode = this.finalStatus(this.mainCode);
     } finally {
       this.terminating = true;
       for (const compiled of this.regexes.values()) compiled.free();
@@ -896,6 +901,7 @@ class ExecutorV1 {
 
   private commitStep(): void {
     if (this.trace.budgetRemaining === 0) {
+      this.reportHeldOpen();
       this.trace.fail(
         "budget_exhausted",
         "budget.exhausted",
@@ -2573,6 +2579,14 @@ class ExecutorV1 {
             // The sandbox installs no external tracing span in actor turns.
             this.completeShim(act, term, { kind: "i64", value: 0n });
             return;
+          case "process_exit": {
+            // `exit(code)` ends the run at once: no stop order, no hooks.
+            const code = this.boundary(act, term.args[0]!);
+            if (code.kind !== "i64")
+              throw new Error("exit code is not an integer");
+            this.trace.exit(this.finalStatus(Number(code.value)), null);
+            throw new Halt("ok");
+          }
           case "actor_caller": {
             const caller = act.context.caller ?? { kind: "Task" };
             const payload: VmValue[] = [];
@@ -5593,6 +5607,7 @@ class ExecutorV1 {
           closingFault: null,
           crashing: null,
           active: null,
+          turn: null,
           terminalHook: null,
           closed: [],
         };
@@ -5732,7 +5747,7 @@ class ExecutorV1 {
           (handler) => handler.message_id === operation.message,
         );
         if (!handler) throw new Error("timer schedule lost its handler");
-        if (this.rootComplete || actor.closing) {
+        if (this.phase !== "running" || actor.closing) {
           this.running = false;
           const refused: Fault = {
             kind: "panic",
@@ -5782,6 +5797,7 @@ class ExecutorV1 {
           } else this.crashActor(actor, fault, handler);
         };
         const timer: OneShotTimer = {
+          work: true,
           cancel: () => {
             if (phase !== "overdue") phase = "cancelled";
             forget();
@@ -6748,18 +6764,18 @@ class ExecutorV1 {
 
   private completeRoot(): void {
     this.rootComplete = true;
-    // Quiesce actor timers before draining accepted work; sleeps still wake.
-    for (const actor of this.actors.values()) this.cancelActorTimers(actor);
+    this.rootReturnedAt = this.trace.virtualTimeMs;
   }
 
   private startPeriodicTimers(actor: ActorInstance): void {
-    if (this.rootComplete || actor.closing) return;
+    if (this.phase !== "running" || actor.closing) return;
     for (const handler of actor.layout.handlers) {
       if (handler.every_ns == null) continue;
       const interval = Math.floor(handler.every_ns / 1_000_000);
       let next = this.trace.virtualTimeMs + interval;
       let disarm: (() => void) | null = null;
       const timer: ActorTimer = {
+        work: false,
         cancel: () => {
           disarm?.();
           disarm = null;
@@ -6918,6 +6934,7 @@ class ExecutorV1 {
           returned: (value, released) => {
             unwatchStream();
             actor.active = null;
+            actor.turn = null;
             if (
               actor.crashing?.kind === "trap" &&
               actor.crashing.trap === "heap_exceeded"
@@ -6991,6 +7008,7 @@ class ExecutorV1 {
           failed: (fault) => {
             unwatchStream();
             actor.active = null;
+            actor.turn = null;
             actor.busy = false;
             if (
               fault.kind === "trap" &&
@@ -7011,6 +7029,7 @@ class ExecutorV1 {
         },
       );
       actor.active = frame.context;
+      actor.turn = message.handler;
       if (message.handler.streams) {
         // StreamStart's checked producer protocol appends its output sink.
         const sink = message.payload.at(-1);
@@ -7137,10 +7156,12 @@ class ExecutorV1 {
           },
         );
         actor.terminalHook = hook;
+        // The hook is bounded only by its child's written `stop:` clause.
         const parent = actor.supervisor;
         const stopNs = parent
-          ? this.childStopBudget(parent.owner, parent.child)!
-          : DEFAULT_ACTOR_STOP_NS;
+          ? this.childStopBudget(parent.owner, parent.child)
+          : null;
+        if (stopNs === null) return;
         hook.requestDeadline = this.trace.virtualTimeMs + stopNs / 1_000_000;
         const expire = () => {
           hook.pendingCancellation ??= {
@@ -7342,8 +7363,10 @@ class ExecutorV1 {
     debts: number[],
     delayElapsed = false,
   ): void {
+    // Once the program stops, a child that ends stays down.
     if (
       !owner.alive ||
+      this.phase === "stopping" ||
       owner.specs[child]!.restart === "temporary" ||
       owner.spent.has(child)
     ) {
@@ -7544,9 +7567,8 @@ class ExecutorV1 {
         throw new Error("child stop budget is not a non-negative duration");
       return Number(duration.value);
     }
-    return (
-      spec.stop_ns ?? ("actor" in spec.role ? DEFAULT_ACTOR_STOP_NS : null)
-    );
+    // A child without a `stop:` clause has no limit on its stop hooks.
+    return spec.stop_ns ?? null;
   }
 
   private stopSupervisor(owner: SupervisorInstance, force = false): void {
@@ -7781,6 +7803,162 @@ class ExecutorV1 {
       owner.spent.add(child);
       this.wakeRoles();
     }
+  }
+
+  // ── program end ──────────────────────────────────────────────────────────
+
+  /// Work holds the program open (§2.1): a turn queued, running or
+  /// suspended, a construction or stop in progress, or a pending one-shot
+  /// delivery. An idle actor and a periodic handler between ticks are not.
+  private actorHasWork(actor: ActorInstance): boolean {
+    return (
+      !actor.completed &&
+      (actor.busy ||
+        actor.constructing ||
+        actor.closing ||
+        !actor.alive ||
+        actor.mailbox.length > 0 ||
+        actor.disposals.length > 0 ||
+        [...actor.timers].some((timer) => timer.work))
+    );
+  }
+
+  /// `main` still running, an actor with work, or a supervisor stopping,
+  /// restarting or waiting on an armed restart backoff.
+  private workRemains(): boolean {
+    if (!this.rootComplete) return true;
+    for (const actor of this.actors.values())
+      if (this.actorHasWork(actor)) return true;
+    for (const owner of this.supervisors.values())
+      if (
+        !owner.completed &&
+        (!owner.alive ||
+          owner.restartBusy ||
+          owner.restartTimers.size > 0 ||
+          owner.constructor !== null)
+      )
+        return true;
+    return false;
+  }
+
+  private actorsWithWork(): ActorInstance[] {
+    return [...this.actors.values()].filter((actor) =>
+      this.actorHasWork(actor),
+    );
+  }
+
+  /// Work remains that nothing can wake (§2.4). Report it, cancel each stuck
+  /// handler turn so the stop order can run, and fail the run. The actor
+  /// itself stops in order with its hooks; one stuck elsewhere, or whose
+  /// turn ignored an earlier cancellation, is terminated. False when nothing
+  /// is left to cancel.
+  private cancelStalledWork(): boolean {
+    const stuck = this.actorsWithWork().filter((actor) => !actor.terminating);
+    const main = !this.rootComplete && !this.stallReported;
+    if (stuck.length === 0 && !main) return false;
+    this.stallReported = true;
+    this.workLost = true;
+    const waiting = main
+      ? stuck.length > 0
+        ? `main and ${actorCount(stuck.length)} wait`
+        : "main waits"
+      : actorCount(stuck.length, "waits", "wait");
+    this.trace.writeStderr(
+      `hew: program cannot finish: ${waiting} on work that cannot arrive\n` +
+        stuck.map((actor) => this.workLine(actor)).join(""),
+      null,
+    );
+    for (const actor of stuck) {
+      const turn = actor.turn ? actor.active : null;
+      if (turn && !turn.pendingCancellation) {
+        turn.pendingCancellation = {
+          kind: "panic",
+          message: "task cancelled",
+          cancelled: true,
+        };
+        turn.cancel?.(turn.pendingCancellation);
+      } else this.requestActorTerminate(actor);
+    }
+    return stuck.length > 0;
+  }
+
+  /// What holds the program open (M1), for an exhausted step budget.
+  private reportHeldOpen(): void {
+    const holding = this.actorsWithWork();
+    const since = this.rootComplete
+      ? `main returned ${elapsedDuration(this.trace.virtualTimeMs - this.rootReturnedAt)} ago; held open by ${actorCount(holding.length)}`
+      : `main is running; ${actorCount(holding.length, "holds", "hold")} work`;
+    this.trace.writeStderr(
+      `hew: ${since}\n` + holding.map((actor) => this.workLine(actor)).join(""),
+      null,
+    );
+  }
+
+  /// One actor in a report, as the native runtime writes it:
+  /// `Type#id[ handler name]: activity[, N queued][, timer pending]`. Only a
+  /// running turn names its handler; phase 2 adds the handler and what it
+  /// waits on for a suspended turn.
+  private workLine(actor: ActorInstance): string {
+    const running = this.running && this.current.context.actor === actor;
+    const frame = actor.terminalHook ?? actor.active;
+    const activity = running
+      ? "running"
+      : actor.terminalHook || !actor.alive || (actor.closing && !actor.turn)
+        ? "stopping"
+        : frame?.parked
+          ? "suspended"
+          : actor.busy
+            ? "runnable"
+            : null;
+    const parts = [
+      ...(activity ? [activity] : []),
+      ...(actor.mailbox.length > 0 ? [`${actor.mailbox.length} queued`] : []),
+      ...([...actor.timers].some((timer) => timer.work)
+        ? ["timer pending"]
+        : []),
+    ];
+    const handler = running && actor.turn ? ` handler ${actor.turn.name}` : "";
+    return `hew:   ${actor.layout.name}#${actor.identity}${handler}: ${parts.join(", ")}\n`;
+  }
+
+  /// §2.3, once no work remains. Unsupervised
+  /// actors stop first, in reverse spawn order and awaited together, so their
+  /// stop hooks can still call supervised services; then each top-level
+  /// supervisor, in reverse spawn order. Stop hooks may spawn, so the order
+  /// repeats until nothing is left.
+  private async stopProgram(): Promise<void> {
+    this.phase = "stopping";
+    for (;;) {
+      const actors = [...this.actors.values()]
+        .filter((actor) => !actor.supervisor && !actor.completed)
+        .reverse();
+      const roots = [...this.supervisors.values()]
+        .filter((owner) => !owner.supervisor && !owner.completed)
+        .reverse();
+      if (actors.length === 0 && roots.length === 0) return;
+      for (const actor of actors) this.requestActorStop(actor);
+      if (!(await this.settle(() => actors.some((actor) => !actor.completed))))
+        return;
+      for (const owner of roots) {
+        this.stopSupervisor(owner);
+        if (!(await this.settle(() => !owner.completed))) return;
+      }
+    }
+  }
+
+  /// Run until `pending` clears. A stall cancels the work that cannot wake;
+  /// false when nothing more could be cancelled.
+  private async settle(pending: () => boolean): Promise<boolean> {
+    while ((await this.scheduler.run(pending)) === "stalled")
+      if (!this.cancelStalledWork()) return false;
+    return true;
+  }
+
+  /// §2.5: `main`'s status; a zero becomes 1 when a fault went unrecovered
+  /// or work was lost.
+  private finalStatus(main: number): number {
+    if (main !== 0) return main;
+    return this.faultDebts.size > 0 || this.workLost ? 1 : 0;
   }
 
   // ── exit and faults ──────────────────────────────────────────────────────
@@ -8018,6 +8196,31 @@ function payloadOf(value: VmValue): VmValue[] {
     throw new TypeError(`expected an enum value, got ${value.kind}`);
   }
   return value.payload;
+}
+
+const DURATION_UNITS = [
+  ["h", 3_600_000_000_000n],
+  ["m", 60_000_000_000n],
+  ["s", 1_000_000_000n],
+  ["ms", 1_000_000n],
+  ["us", 1_000n],
+  ["ns", 1n],
+] as const;
+
+/// An observed duration in the largest whole unit it reaches (`42s`, `58m`).
+function elapsedDuration(millis: number): string {
+  const nanos = BigInt(Math.round(millis * 1_000_000));
+  const [unit, size] = DURATION_UNITS.find(([, size]) => nanos >= size) ?? [
+    "s",
+    1_000_000_000n,
+  ];
+  return `${nanos / size}${unit}`;
+}
+
+function actorCount(count: number, singular = "", plural = ""): string {
+  const noun = count === 1 ? "1 actor" : `${count} actors`;
+  const verb = count === 1 ? singular : plural;
+  return verb ? `${noun} ${verb}` : noun;
 }
 
 function actorErrorRole(reason: string): RuntimeVariantRole {

@@ -106,23 +106,27 @@ export class FrameScheduler {
     }
   }
 
-  async run(): Promise<void> {
-    while (
-      this.ready.length > 0 ||
-      this.timers.length > 0 ||
-      this.pendingHostOperations.size > 0
-    ) {
-      if (this.ready.length === 0 && this.timers.length === 0) {
-        await new Promise<void>((resolve) => {
-          this.hostReady = resolve;
-        });
+  /// Run frames until `pending` reports nothing left to wait for, or until
+  /// it still does and nothing can wake a frame. `pending` is consulted only
+  /// when no frame is ready, so it never preempts a runnable turn, and a
+  /// finished wait ends without moving the clock to a later timer.
+  async run(pending: () => boolean): Promise<"done" | "stalled"> {
+    for (;;) {
+      if (this.ready.length === 0) {
+        if (!pending()) return "done";
+        if (this.timers.length > 0) {
+          const next = Math.min(...this.timers.map((timer) => timer.at));
+          this.trace.advanceVirtualClock(next - this.trace.virtualTimeMs, null);
+          this.fireTimers();
+        } else if (this.pendingHostOperations.size > 0) {
+          await new Promise<void>((resolve) => {
+            this.hostReady = resolve;
+          });
+        } else {
+          return "stalled";
+        }
+        continue;
       }
-      if (this.ready.length === 0 && this.timers.length > 0) {
-        const next = Math.min(...this.timers.map((timer) => timer.at));
-        this.trace.advanceVirtualClock(next - this.trace.virtualTimeMs, null);
-        this.fireTimers();
-      }
-      if (this.ready.length === 0) continue;
       const replaying = this.replaySteps.length > 0;
       let index =
         this.policy === "chaos" ? this.random.nextIndex(this.ready.length) : 0;

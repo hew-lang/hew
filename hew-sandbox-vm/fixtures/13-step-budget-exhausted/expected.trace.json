@@ -8,6 +8,13 @@
       "type": "trace.started"
     },
     {
+      "phase": "run",
+      "seq": 1,
+      "span": null,
+      "text": "hew: main is running; 0 actors hold work\n",
+      "type": "io.stderr"
+    },
+    {
       "budget_remaining": 0,
       "failure": {
         "kind": "budget_exhausted",
@@ -16,7 +23,7 @@
         "trap_kind": "budget_exhausted"
       },
       "phase": "run",
-      "seq": 1,
+      "seq": 2,
       "span": null,
       "step_count": 25,
       "type": "budget.exhausted"
@@ -24,7 +31,7 @@
     {
       "message": "budget_exhausted",
       "phase": "run",
-      "seq": 2,
+      "seq": 3,
       "span": null,
       "type": "trace.ended"
     }
@@ -53,7 +60,9 @@
     ],
     "sandbox_rejections": [],
     "status": "budget_exhausted",
-    "stderr": [],
+    "stderr": [
+      "hew: main is running; 0 actors hold work\n"
+    ],
     "stdout": [],
     "step_count": 25,
     "virtual_clock": {

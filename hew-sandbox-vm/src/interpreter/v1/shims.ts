@@ -161,6 +161,7 @@ export type RuntimeContinuation =
         | "context_actor_id"
         | "context_supervisor"
         | "context_trace_span"
+        | "process_exit"
         | "actor_refusal_log"
         | "structural_format"
         | "utf8_decode"
@@ -1042,7 +1043,7 @@ const UNIT_FAMILIES = {
   StreamTrySendLayout: refused("StreamTrySendLayout"),
   StructuralFormat: resumable({ handler: "structural_format" }),
   StringLines: refused("StringLines"),
-  ProcessExit: refused("ProcessExit"),
+  ProcessExit: resumable({ handler: "process_exit" }),
   SupervisorDirectId: refused("SupervisorDirectId"),
   SupervisorChildGet: refused("SupervisorChildGet"),
   LocalPidSupervisorChildGet: refused("LocalPidSupervisorChildGet"),

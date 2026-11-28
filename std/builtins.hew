@@ -3,6 +3,27 @@
 //! No `import` is needed. This page includes actor delivery and lifecycle
 //! types, machine interfaces, core traits, assertions, conversion, and program
 //! control functions. Focused operations also appear in their `std` modules.
+//!
+//! # Ending a program
+//!
+//! A program runs until its work is done: returning from `main` ends the root
+//! task, and actors keep running until their accepted turns, sleeps and
+//! pending timers finish. Nothing has a default time limit. `shutdown` and
+//! `exit` end a program that still has work:
+//!
+//! - `shutdown()` finishes accepted work, runs every stop hook in order and
+//!   exits. `shutdown(within: 25s)` cancels whatever is still running after
+//!   25 seconds, reports it and exits with status 1. `shutdown(code: 2)`
+//!   exits with status 2 unless `main` returned a non-zero code. Both labels
+//!   combine. The
+//!   call returns at once, may be made from `main` or any handler, and
+//!   repeats keep the earliest deadline and the first non-zero code.
+//! - `exit(code)` leaves immediately and runs nothing.
+//!
+//! A termination signal is the same request as `shutdown()`. The
+//! `HEW_SHUTDOWN_WITHIN` environment variable bounds a signal-requested
+//! shutdown, for example `HEW_SHUTDOWN_WITHIN=25s`. Mark an actor
+//! `#[background]` when it should never hold the program open. See spec §5.9.
 
 import std.failure.{CrashInfo};
 
@@ -1420,9 +1441,10 @@ pub fn sleep_until(target: instant) {}
 
 /// Terminate the program immediately with the given exit code.
 ///
-/// This function never returns and does not run scope cleanup. Return from
-/// `main` for orderly cleanup. An unrecovered fault instead reports its
-/// diagnostic and exits with status 1 on the native path.
+/// This function never returns. It runs no scope cleanup, deferred actions or
+/// actor stop hooks, and it discards queued messages. An unrecovered fault
+/// still turns a zero code into status 1 (spec §5.8). Return from `main` and
+/// let the actors finish, or call `shutdown`, for an orderly stop.
 pub fn exit(code: i32) {}
 
 /// Terminate the program with an error message.

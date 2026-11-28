@@ -129,6 +129,32 @@ Tier 2.
 
 ---
 
+## Program end
+
+Every execution target follows the same rule (HEW-SPEC-2026 §5.9): returning
+from `main` ends the root task, and the program runs until its actors have
+finished their accepted turns, sleeps and pending one-shot timers. Nothing has
+a default time limit.
+
+- **Native and the deterministic driver** wait on the runtime clock. Under
+  `HEW_DETERMINISTIC` a program that sleeps an hour after `main` returns ends at
+  once, at virtual time one hour, and a `shutdown(within:)` deadline cuts work at
+  exactly its virtual instant.
+- **WASI** waits for timers instead of stopping sleepers, and stops actors in
+  the native order.
+- **The sandbox VM** keeps actor timers running after `main` returns, stops
+  unsupervised actors before supervisors, and honours `stop: none`,
+  `#[background]`, `shutdown` and the same reports as native.
+- **`shutdown()` works on every target.** Termination signals and
+  `HEW_SHUTDOWN_WITHIN` are native-only (`termination-signals` above): a wasm32
+  module receives no SIGTERM or console event, so a program there ends when its
+  work is done or when it calls `shutdown` or `exit`.
+- **A stalled program** (work remains, nothing can wake it) is reported at once
+  with the native report and exits 1 on every target. The sandbox VM reports an
+  exhausted step budget with the same held-open lines.
+
+---
+
 ## Generators on WASM — note
 
 `gen fn` uses LLVM's switched-resume coroutine lowering, emitted by

@@ -4,9 +4,10 @@
 // TCP Chat Server — idiomatic Hew actor-based design.
 //
 // Architecture:
-//   main          — accept loop; spawns a ClientHandler and a ClientReader per
-//                   connection and forks the reader's pump, so the loop never
-//                   waits on a connection
+//   main          — accept loop over `incoming`; spawns a ClientHandler and a
+//                   ClientReader per connection and forks the reader's pump, so
+//                   the loop never waits on a connection. A termination request
+//                   ends the loop
 //   ChatRoom      — holds Vec<ClientHandler>, fans out via mailbox submission
 //   ClientHandler — owns the write half of one connection
 //   ClientReader  — owns the read half and forwards frames to its handler
@@ -149,15 +150,14 @@ fn main() {
     let names: Vec<string> = Vec.new();
     let room = spawn ChatRoom { handlers: handlers, names: names };
     var next_id: i32 = 1;
-    loop {
-        let conn = listener.accept().expect("accept");
+    for conn in listener.incoming() {
         let name = f"client-{next_id}";
         let (input, sink) = conn.split();
         let handler = spawn ClientHandler { sink: sink, name: name.clone(), room: room, registered: true };
         let _ = room.register(handler, name);
         let _ = handler.welcome();
-        // The pump runs as a forked task owned by this accept loop's scope,
-        // which never exits, so the loop returns to `accept`.
+        // The pump runs as a forked task owned by this function's scope, so the
+        // loop returns to the next connection at once.
         let reader = spawn ClientReader { input: input, client: handler };
         fork reader.start();
         next_id = next_id + 1;

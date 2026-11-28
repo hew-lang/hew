@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-request-cancels-parked-read"
+intent = "A shutdown request cancels an io.read_line already parked in an actor: the read fails at the request's virtual instant while stdin stays open, the turn finishes and the run exits 0."
+source = "cases/program-end-request-cancels-parked-read.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "child: shutdown requested\nchild: read failed at 1000ms\nchild: reader done\nchild Exited(0)\n"
+exit = 0

@@ -1,24 +1,25 @@
 # Runtime ownership and concurrent protocols
 
-These validators check production Rust for ten core contracts and seven
-concurrent models. Run `make prove-runtime-protocols`; failures include
-logs and concrete counterexamples. They supplement the readiness-gate and
-request-deadline proofs.
+These validators check production Rust: Kani harnesses over the runtime's
+own files, and Loom models that run them concurrently. Run
+`make prove-runtime-protocols`; it runs every selected check, then names each
+one that failed, with logs and concrete counterexamples. They supplement the
+readiness-gate and request-deadline proofs.
 
-The target uses Kani 0.68.0, Rust, Python 3, and Loom 0.7.2. The separate
-daily/manual workflow runs `make prove-runtime`. Normal PRs and builds do not
-run the validators or require these tools. No verification code runs in Hew.
+The target uses Kani 0.68.0, Rust, Python 3, and Loom 0.7.2. The nightly
+workflow runs `make prove-runtime`. Every PR compiles each host feature in
+`make lint-rust` without running a proof, so a hosted file that moves or gains
+an import fails before merge; that check needs no proof tools. No
+verification code runs in Hew.
 
-## Ten core contracts
+## Core contracts
 
 Kani compiles the production files directly, including private timer-wheel
-state through a proof-only child module. There are thirteen required Kani
-harnesses: three for timers, two each for the general heap and supervisor pin
-admission/release, and one each for the remaining Kani contracts.
-Semaphore conservation is checked with Loom. Supervisor, read-slot, and
-managed-budget contracts combine Kani and Loom.
-Missing harnesses, unsupported reachable operations, timeouts, and solver
-failures fail the target.
+state through a proof-only child module. Semaphore conservation is checked
+with Loom. Supervisor, read-slot, and managed-budget contracts combine Kani
+and Loom. A feature with no verified harness, an unreached cover property,
+an unsupported reachable operation, a timeout and a solver failure each fail
+the target.
 
 | Contract                                 | Checked property                                                                                                                                                                                       | Quantification and bounds                                                                                                                                                                                                                                                                      |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -67,10 +68,10 @@ The harness chooses each public outcome, readiness/completion bit and frame
 presence independently. Resume may publish any of the five public outcomes and
 any signed 32-bit private result. Two consecutive polls use the same concrete
 allocation: destruction actually deallocates it in Kani's memory model.
-Seven required cover properties establish that waiting, resuming, completion,
-rejection, and polling after real destruction are reachable. An unreachable
-cover fails the runner. Nine implementation mutations test the guards, abort
-policy, result routing, release, clearing and post-release access.
+Cover properties establish that waiting, resuming, completion, rejection,
+and polling after real destruction are reachable; an unreachable cover fails
+the runner. Implementation mutations test the guards, abort policy, result
+routing, release, clearing and post-release access.
 
 Abort is a checked terminal outcome. Its host stub first asserts that the
 independent state table requires rejection, then terminates that model path.
@@ -128,6 +129,31 @@ Run them with `python3 proofs/runtime_protocols/run.py worker_wake`. The
 mutation runner removes each of the three fences in turn and requires a
 named `worker wake:` counterexample for each.
 
+## Actor wait slot
+
+The host runs the wait slot's own Loom models,
+[`actor_native_wait_graph_loom.rs`](../../hew-runtime/src/actor_native_wait_graph_loom.rs),
+against the production slot, the same models the runtime's test suite runs.
+The host supplies only the actor identity value the slot records.
+
+| Model                                                 | Checked outcome                                                                     |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `loom_concurrent_cycle_is_seen_by_one_member`         | Two actors closing a cycle at once: at least one sees the other pending             |
+| `loom_wake_never_leaves_a_satisfied_wait_pending`     | A wake that satisfies the predicate never leaves its wait pending                   |
+| `loom_snapshot_never_reads_a_torn_registration`       | A walk reading a slot while its owner registers again sees one registration or none |
+| `loom_re_pend_after_a_read_is_not_pending_throughout` | A wake and re-pend between a read and its claim refute the read                     |
+| `loom_claim_and_wake_have_one_winner`                 | A cycle claim and a wake on one pending wait: exactly one wins                      |
+
+Each model runs with three preemptions. Run them with
+`python3 proofs/runtime_protocols/run.py wait_slot`. The mutation runner
+requires a counterexample when the pending epoch is not bumped, when a claim
+ignores the epoch, when arming or disarming is a load and store rather than
+one read-modify-write, and when the pending check is weaker than `SeqCst`.
+The seqlock fences in `install` and `snapshot_if_pending` are not covered:
+Loom explores no execution that tells them apart, because a torn read also
+needs the slot to stay pending in the same epoch, which the `SeqCst` state
+word already excludes in every interleaving Loom runs.
+
 ## Trusted boundaries
 
 The host supplies sampled clocks, a valid installed execution context, actor
@@ -136,7 +162,14 @@ exercise the production readiness gate; actual actor dispatch and frame
 access are outside these checks. FFI pointers and foreign callbacks must obey
 their lifetime contracts, and wheels must outlive their operations.
 
-`boundaries.py` refuses drift in modeled ABI constants and closed state domains.
+The host compiles the runtime's own trap codes (`failure_kinds.rs`), fault
+codes (`fault/codes.rs`) and coroutine status (`coro_state/status.rs`) rather
+than copies. The symbolic harnesses take their state domains from the
+production enums through exhaustive matches in `src/domains.rs`, so a new
+state stops the host compiling until a harness covers it. Kani ends a path
+that reaches C `abort` without reporting it, so the host resolves the vector
+code's `libc::abort` to `c_abort`, whose process abort fails any harness that
+reaches it outside the stubbed `abort_vector`.
 Unexpected Kani panics become failing assertions, never successful assumptions.
 Kani's compiler/solver, Loom, Rust/LLVM, library contracts, and the environmental
 boundaries above remain trusted. Passing these checks is not a whole-runtime
@@ -169,10 +202,9 @@ assertion. Rerun one contract with:
 python3 proofs/runtime_protocols/run.py timer
 ```
 
-Other contracts are `waker`, `cancellation`, `await`, `heap`,
-`read_slot`, `supervisor`, `managed_budget`, `root_driver`, and `semaphore`. Selecting a
-lifecycle contract runs its Kani checks where applicable and its Loom model. For a Loom
-counterexample, run:
+`python3 proofs/runtime_protocols/run.py --help` lists the selectable
+contracts. Selecting a lifecycle contract runs its Kani checks where
+applicable and its Loom model. For a Loom counterexample, run:
 
 ```sh
 LOOM_LOG=trace cargo run --manifest-path proofs/runtime_protocols/Cargo.toml \
@@ -182,18 +214,10 @@ LOOM_LOG=trace cargo run --manifest-path proofs/runtime_protocols/Cargo.toml \
 Other model names are `cancellation_delivery`, `sleep_teardown`, `semaphore`,
 `supervisor`, `read_slot`, and `managed_budget`.
 
-The mutation runner requires thirty-three counterexamples: omitted waker retain,
-replaced cancellation reason, reversed await admission, ignored timer
-generation, reused wheel generation, wrong wheel bucket, skipped production removal, skipped
-production callback firing, missed cancelled subscription, attached settled
-await timer, and notification from cancelled collected sleep. Thirteen further defects cover
-lost permit handoff, stranded waiters despite available permits, fabricated timeout permits, post-close supervisor access,
-false drain, lost final-pin drain notification, ignored quota reservations, abandoned acquisition/reservation
-leaks, shrink-to-empty leaks, returning the freed realloc pointer, duplicate
-readiness publication, and freeing a read slot with an outstanding owner. Nine root-driver
-defects cover unready/completed resumption, spurious abort, accepted yield,
-missing/premature destruction, a dangling slot, post-free access and incorrect
-private-result routing.
+The mutation runner (`check_mutations.py`) applies each named implementation
+defect to a temporary copy of the runtime source, runs the harness that
+covers it and requires a named counterexample. It runs every selected defect
+and then lists each one that survived.
 Kani witnesses require a named contract or recognized memory-safety violation
 and concrete playback. Tool errors do
 not count as counterexamples. Mutated files exist only in a temporary tree.

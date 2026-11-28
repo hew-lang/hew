@@ -15,6 +15,8 @@ pub mod actor;
 pub mod frame;
 pub mod materialize;
 pub mod transfer;
+#[cfg(test)]
+mod transfer_histories;
 pub mod visit;
 mod walk;
 

@@ -1455,10 +1455,12 @@ fn run_native_eval_compiled(
             exit_code,
             signal,
         }),
-        Ok(crate::process::BinaryRunOutcome::Timeout) => Err(CompiledEvalError::Message(format!(
-            "evaluation timed out after {}",
-            crate::process::format_timeout(timeout)
-        ))),
+        Ok(crate::process::BinaryRunOutcome::Timeout { .. }) => {
+            Err(CompiledEvalError::Message(format!(
+                "evaluation timed out after {}",
+                crate::process::format_timeout(timeout)
+            )))
+        }
         Err(e) => Err(CompiledEvalError::Message(format!(
             "cannot execute compiled program: {e}"
         ))),

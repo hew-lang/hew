@@ -88,7 +88,7 @@ pub(crate) fn run_module_captured(
             stderr: stderr.replace("\r\n", "\n"),
             exit_code,
         }),
-        crate::process::BinaryRunOutcome::Timeout => Ok(WasiCapturedOutcome::Timeout),
+        crate::process::BinaryRunOutcome::Timeout { .. } => Ok(WasiCapturedOutcome::Timeout),
     }
 }
 

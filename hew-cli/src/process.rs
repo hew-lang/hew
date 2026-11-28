@@ -11,9 +11,19 @@ use std::time::{Duration, Instant};
 /// Four MiB preserves useful diagnostics while preventing an infinite-output
 /// child from growing the CLI or test process without bound before timeout.
 const MAX_CAPTURED_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+/// Bytes kept from the end of output past the cap: a timed-out child's last
+/// words are its report of what held it open.
+const CAPTURED_OUTPUT_TAIL_BYTES: usize = 64 * 1024;
 const OUTPUT_READ_CHUNK_BYTES: usize = 8 * 1024;
 const SPAWN_RETRY_TIMEOUT: Duration = Duration::from_secs(2);
 const SPAWN_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+
+/// How long a timed-out Hew program has to answer the report request (SIGQUIT,
+/// or Ctrl-Break on Windows) with what holds it open before its tree is
+/// killed. The deadline has already expired, so this bounds only noticing and
+/// writing the report, never program work; a program that exits on its own
+/// ends the wait at once.
+const REPORT_GRACE: Duration = Duration::from_secs(1);
 
 /// Retry only the kernel spawn operation when temporary process-table pressure
 /// reports `EAGAIN`/`WouldBlock`. The child command is never re-run after a
@@ -45,14 +55,19 @@ pub(crate) enum BinaryRunOutcome {
         /// normally with a non-zero code or on platforms without signals.
         signal: Option<i32>,
     },
-    /// The process exceeded the timeout and was terminated.
-    Timeout,
+    /// The process exceeded the timeout and was terminated. Holds what it
+    /// wrote, including the report it gave when asked what held it open.
+    Timeout { stdout: String, stderr: String },
 }
 
 /// Result of waiting for a child process under a timeout.
 #[derive(Debug)]
 pub(crate) enum ChildWaitOutcome {
-    /// The child exited before the timeout expired.
+    /// The run ended with the status the runner adopts: the program's own,
+    /// or, when a termination request ended the run while a timed-out
+    /// program was being asked for its report (or, on Windows, before the
+    /// program started), a death by that request's signal (on Windows, the
+    /// console interrupt status).
     Exited(ExitStatus),
     /// The child exceeded the timeout and was terminated.
     Timeout,
@@ -98,6 +113,11 @@ pub(crate) struct BoundedChild {
     /// `None` if job creation or assignment failed at spawn time.
     #[cfg(windows)]
     job: Option<windows_job::WindowsJob>,
+    /// Windows-only: the child leads its own console process group, so a
+    /// report request (Ctrl-Break) can be addressed to it alone. Such a child
+    /// does not receive Ctrl-C, so only captured runs ask for it.
+    #[cfg(windows)]
+    console_group: bool,
 }
 
 impl BoundedChild {
@@ -162,22 +182,36 @@ impl BoundedChild {
     /// - Assignment fails → resume (mandatory), `job = None`, taskkill fallback.
     /// - Resume fails → kill the orphaned suspended process, propagate error.
     #[cfg(windows)]
-    pub(crate) fn spawn(command: &mut Command) -> Result<Self, String> {
+    fn spawn_with_console_group(
+        command: &mut Command,
+        console_group: bool,
+    ) -> Result<Self, String> {
         use std::os::windows::process::CommandExt;
 
         const CREATE_SUSPENDED: u32 = 0x0000_0004;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        let group_flag = if console_group {
+            CREATE_NEW_PROCESS_GROUP
+        } else {
+            0
+        };
 
         match windows_job::WindowsJob::new() {
             Err(_) => {
                 // Job creation failed: spawn normally and rely on taskkill fallback.
+                command.creation_flags(group_flag);
                 let child = spawn_with_retry(|| command.spawn())
                     .map_err(|e| format!("cannot spawn child process: {e}"))?;
-                Ok(Self { child, job: None })
+                Ok(Self {
+                    child,
+                    job: None,
+                    console_group,
+                })
             }
             Ok(job) => {
                 // Spawn suspended: the child holds no locks and has spawned no
                 // descendants, so the assignment window is truly race-free.
-                command.creation_flags(CREATE_SUSPENDED);
+                command.creation_flags(CREATE_SUSPENDED | group_flag);
                 let mut child = spawn_with_retry(|| command.spawn())
                     .map_err(|e| format!("cannot spawn child process: {e}"))?;
 
@@ -194,7 +228,11 @@ impl BoundedChild {
                     return Err(format!("cannot resume suspended child process: {e}"));
                 }
 
-                Ok(Self { child, job })
+                Ok(Self {
+                    child,
+                    job,
+                    console_group,
+                })
             }
         }
     }
@@ -262,102 +300,41 @@ impl BoundedChild {
         Ok(false)
     }
 
-    /// Wait up to `timeout` for the child to exit, terminating the process
-    /// group if the deadline is reached.
-    ///
-    /// Unlike [`run_binary_with_timeout`], this method does not capture
-    /// stdout/stderr — they flow to the terminal as-is.  Use this for
-    /// interactive `hew run --timeout` where the user sees output directly.
-    ///
-    /// Returns [`ChildWaitOutcome::Exited`] if the child exits before the
-    /// deadline, or [`ChildWaitOutcome::Timeout`] after killing the process
-    /// group.
-    pub(crate) fn wait_with_timeout(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<ChildWaitOutcome, String> {
-        let start = Instant::now();
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => return Ok(ChildWaitOutcome::Exited(status)),
-                Ok(None) => {
-                    if start.elapsed() > timeout {
-                        self.terminate_process_group()?;
-                        return Ok(ChildWaitOutcome::Timeout);
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => return Err(format!("cannot poll child process: {e}")),
-            }
-        }
+    /// Ask the program what holds it open: SIGQUIT to the program itself (not
+    /// its group, whose other members may not handle it), or Ctrl-Break to
+    /// its own console group on Windows. Returns whether the request was
+    /// delivered.
+    #[cfg(unix)]
+    fn request_report(&self) -> bool {
+        // SAFETY: the unreaped child reserves this identity.
+        unsafe { libc::kill(self.child.id().cast_signed(), libc::SIGQUIT) == 0 }
     }
 
-    /// Wait for an interactive run, forwarding termination requests to the
-    /// owned group. Give handlers a bounded opportunity to shut down, then
-    /// terminate and reap even a child that ignores the forwarded signal.
+    #[cfg(windows)]
+    fn request_report(&self) -> bool {
+        use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
+        // SAFETY: addresses only the console group this child leads.
+        self.console_group
+            && unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.child.id()) != 0 }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn request_report(&self) -> bool {
+        false
+    }
+
+    /// Whether the child has exited, without reaping it on Unix: the group
+    /// identity stays reserved until descendant cleanup is complete.
     #[cfg(unix)]
     #[allow(
         clippy::useless_conversion,
         reason = "FreeBSD uses i64 for id_t; other Unix targets use u32"
     )]
-    fn wait_for_run(
-        &mut self,
-        timeout: Option<Duration>,
-        signals: &crate::signal::RunSignals,
-    ) -> Result<ChildWaitOutcome, String> {
-        const SIGNAL_GRACE: Duration = Duration::from_secs(1);
-        let started = Instant::now();
-        let mut interrupted = None;
+    fn has_exited(&self) -> Result<bool, String> {
         loop {
-            if let Some(signal) = signals.take() {
-                let pid = self.child.id().cast_signed();
-                // An isolated group hears nothing from the terminal, so every
-                // request is forwarded to the whole group, once, and the group
-                // is cleaned after a grace period. A child sharing this
-                // process's group (a terminal session) already received the
-                // terminal's SIGINT, SIGQUIT and SIGHUP itself; forwarding them
-                // would deliver each twice. Only SIGTERM, which is addressed to
-                // this process alone, is passed on, and the run then waits for
-                // the program to finish however long its shutdown takes, as
-                // it would without a runner.
-                let target = match (self.isolated_group, interrupted) {
-                    (true, None) => Some(-pid),
-                    (false, _) if signal == libc::SIGTERM => Some(pid),
-                    _ => None,
-                };
-                if let Some(target) = target {
-                    // SAFETY: the unreaped child reserves this identity. A
-                    // negative target selects only its isolated group; an
-                    // inherited group is never signalled as a whole.
-                    let result = unsafe { libc::kill(target, signal) };
-                    if result != 0 {
-                        let error = std::io::Error::last_os_error();
-                        if error.raw_os_error() != Some(libc::ESRCH) {
-                            return Err(format!(
-                                "cannot forward signal to child process group: {error}"
-                            ));
-                        }
-                    }
-                    if self.isolated_group {
-                        interrupted = Some(Instant::now());
-                    }
-                }
-            }
-            // Clean the group before reaping its leader so the group ID still
-            // belongs to this run. This also covers descendants that ignore
-            // the request after the leader exits promptly.
-            if interrupted.is_some_and(|sent: Instant| sent.elapsed() >= SIGNAL_GRACE) {
-                self.terminate_process_group()?;
-                return self
-                    .child
-                    .wait()
-                    .map(ChildWaitOutcome::Exited)
-                    .map_err(|e| format!("cannot reap interrupted child process: {e}"));
-            }
-            // WNOWAIT observes completion without releasing the PID. Keep the
-            // group identity reserved until descendant cleanup is complete.
             // SAFETY: the zeroed siginfo is an output buffer, and this Child
-            // owns the PID being inspected. WNOHANG never blocks the wait loop.
+            // owns the PID being inspected. WNOHANG never blocks, and WNOWAIT
+            // retains the wait status for the eventual reap.
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
             // SAFETY: inspect only the owned child, retaining its wait status.
             let result = unsafe {
@@ -368,15 +345,115 @@ impl BoundedChild {
                     libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
                 )
             };
-            if result != 0 {
-                let error = std::io::Error::last_os_error();
-                if error.kind() == ErrorKind::Interrupted {
-                    continue;
-                }
+            if result == 0 {
+                return Ok(info.si_signo != 0);
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != ErrorKind::Interrupted {
                 return Err(format!("cannot poll child process: {error}"));
             }
-            if info.si_signo != 0 {
-                if interrupted.is_some() {
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn has_exited(&mut self) -> Result<bool, String> {
+        self.child
+            .try_wait()
+            .map(|status| status.is_some())
+            .map_err(|e| format!("cannot poll child process: {e}"))
+    }
+
+    /// Ask the program what holds it open and give it `grace` to answer (it
+    /// may exit instead). `interrupted` is polled meanwhile; a termination
+    /// request it returns ends the wait at once and is returned.
+    fn await_report(
+        &mut self,
+        grace: Duration,
+        mut interrupted: impl FnMut() -> Result<Option<i32>, String>,
+    ) -> Result<Option<i32>, String> {
+        if !self.request_report() {
+            return Ok(None);
+        }
+        let asked = Instant::now();
+        while !self.has_exited()? && asked.elapsed() < grace {
+            if let Some(signal) = interrupted()? {
+                return Ok(Some(signal));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(None)
+    }
+
+    /// End a child whose deadline has passed. With a `report` grace, first ask
+    /// it what holds it open ([`Self::await_report`]); then terminate the
+    /// tree and reap the child. Whatever the child did after the request, the
+    /// run timed out.
+    ///
+    /// Returns `true` iff every process that could hold an output pipe has
+    /// been terminated, as [`Self::terminate_process_group`] does.
+    fn expire(&mut self, report: Option<Duration>) -> Result<bool, String> {
+        if let Some(grace) = report {
+            self.await_report(grace, || Ok(None))?;
+        }
+        self.terminate_process_group()
+    }
+
+    /// Wait up to `timeout` for the child to exit, ending it as
+    /// [`Self::expire`] does with `report` if the deadline is reached.
+    ///
+    /// Unlike [`run_binary_with_timeout`], this method does not capture
+    /// stdout/stderr — they flow to the terminal as-is, the report included.
+    pub(crate) fn wait_with_timeout(
+        &mut self,
+        timeout: Duration,
+        report: Option<Duration>,
+    ) -> Result<ChildWaitOutcome, String> {
+        let start = Instant::now();
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return Ok(ChildWaitOutcome::Exited(status)),
+                Ok(None) => {
+                    if start.elapsed() > timeout {
+                        self.expire(report)?;
+                        return Ok(ChildWaitOutcome::Timeout);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(format!("cannot poll child process: {e}")),
+            }
+        }
+    }
+
+    /// Wait for an interactive run as the program itself would end, however
+    /// long its shutdown takes. Every request is passed on and the program
+    /// decides what it means, as it would without a runner: a Hew program
+    /// stops on the first termination request and ends at once on the
+    /// second, while one that subscribes to them keeps running. Report
+    /// requests (SIGQUIT) never end a run.
+    ///
+    /// Past the deadline the program is asked for its report; a termination
+    /// request that arrives then ends the run now, by that signal.
+    #[cfg(unix)]
+    fn wait_for_run(
+        &mut self,
+        timeout: Option<Duration>,
+        report: Option<Duration>,
+        signals: &crate::signal::RunSignals,
+    ) -> Result<ChildWaitOutcome, String> {
+        use std::os::unix::process::ExitStatusExt;
+
+        let started = Instant::now();
+        let pid = self.child.id().cast_signed();
+        let isolated = self.isolated_group;
+        let mut stopping = false;
+        loop {
+            let requests = signals.take();
+            pass_on(requests, pid, isolated)?;
+            stopping |= requests.termination().is_some();
+            if self.has_exited()? {
+                // A stopped run also cleans descendants that outlive the
+                // leader's own shutdown.
+                if stopping {
                     self.terminate_process_group()?;
                 }
                 return self
@@ -386,11 +463,99 @@ impl BoundedChild {
                     .map_err(|e| format!("cannot reap child process: {e}"));
             }
             if timeout.is_some_and(|limit| started.elapsed() >= limit) {
+                let interrupted = match report {
+                    Some(grace) => self.await_report(grace, || {
+                        let requests = signals.take();
+                        if requests.termination().is_none() {
+                            pass_on(requests, pid, isolated)?;
+                        }
+                        Ok(requests.termination())
+                    })?,
+                    None => None,
+                };
+                // Clean the group before reaping its leader so the group ID
+                // still belongs to this run.
                 self.terminate_process_group()?;
+                return Ok(match interrupted.or_else(|| signals.take().termination()) {
+                    Some(signal) => ChildWaitOutcome::Exited(ExitStatus::from_raw(signal)),
+                    None => ChildWaitOutcome::Timeout,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Windows counterpart of the Unix run wait. The console delivers Ctrl-C
+    /// and Ctrl-Break to the program as well as to this runner, so each is
+    /// the program's to act on, and the runner waits for it to end.
+    #[cfg(windows)]
+    fn wait_for_console_run(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<ChildWaitOutcome, String> {
+        let started = Instant::now();
+        loop {
+            // The program has these events too; they are not pending for the
+            // runner.
+            CONSOLE_INTERRUPTS.store(0, std::sync::atomic::Ordering::SeqCst);
+            CONSOLE_BREAKS.store(0, std::sync::atomic::Ordering::SeqCst);
+            if let Some(status) = self
+                .child
+                .try_wait()
+                .map_err(|e| format!("cannot poll child process: {e}"))?
+            {
+                return Ok(ChildWaitOutcome::Exited(status));
+            }
+            if timeout.is_some_and(|limit| started.elapsed() >= limit) {
+                // The program shares this console group, which Ctrl-Break
+                // cannot address alone, so there is no report to ask for.
+                self.expire(None)?;
                 return Ok(ChildWaitOutcome::Timeout);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+/// Pass a run's requests on to its program. An isolated group hears nothing
+/// from the terminal, so every request goes to the whole group. A program
+/// sharing this process's group (a terminal session) already received the
+/// terminal's SIGINT, SIGQUIT and SIGHUP itself; passing them on would deliver
+/// each twice. Only SIGTERM, which is addressed to this process alone, is
+/// passed on.
+#[cfg(unix)]
+fn pass_on(requests: crate::signal::Requests, pid: i32, isolated: bool) -> Result<(), String> {
+    if isolated {
+        for _ in 0..requests.quits {
+            forward_signal(-pid, libc::SIGQUIT)?;
+        }
+    }
+    for (signal, count) in requests.each_termination() {
+        if isolated || signal == libc::SIGTERM {
+            let target = if isolated { -pid } else { pid };
+            for _ in 0..count {
+                forward_signal(target, signal)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Send `signal` to `target` (a PID, or a negated group ID) owned by a run.
+/// A target that is already gone has nothing left to tell.
+#[cfg(unix)]
+fn forward_signal(target: i32, signal: i32) -> Result<(), String> {
+    // SAFETY: the unreaped child reserves this identity. A negative target
+    // selects only its isolated group; an inherited group is never signalled
+    // as a whole.
+    if unsafe { libc::kill(target, signal) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(format!("cannot forward signal to child process: {error}"))
     }
 }
 
@@ -448,19 +613,28 @@ pub(crate) fn in_terminal_foreground() -> bool {
     }
 }
 
-/// Set by the console handler; taken by a temporary build's watcher.
+/// Console Ctrl-C and Ctrl-Break events not yet taken, counted by the
+/// console handler. A run counts Ctrl-C; Ctrl-Break asks the program for its
+/// report and never ends a run. A temporary build's watcher takes either.
 #[cfg(windows)]
-static CONSOLE_INTERRUPTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static CONSOLE_INTERRUPTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(windows)]
+static CONSOLE_BREAKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How a console interrupt ends a process on Windows.
+#[cfg(windows)]
+const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
 
 #[cfg(windows)]
 unsafe extern "system" fn outlive_console_interrupt(kind: u32) -> i32 {
+    use std::sync::atomic::Ordering;
     use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
-    let interrupt = kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT;
-    if interrupt {
-        CONSOLE_INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    if kind == CTRL_C_EVENT {
+        CONSOLE_INTERRUPTS.fetch_add(1, Ordering::SeqCst);
+    } else if kind == CTRL_BREAK_EVENT {
+        CONSOLE_BREAKS.fetch_add(1, Ordering::SeqCst);
     }
-    i32::from(interrupt)
+    i32::from(kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT)
 }
 
 /// How a runner a pending interrupt or termination request stops must end, if
@@ -473,10 +647,10 @@ pub(crate) fn take_pending_interrupt() -> Option<ProgramEnd> {
     }
     #[cfg(windows)]
     {
-        const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
-        CONSOLE_INTERRUPTED
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
-            .then_some(ProgramEnd::Exited(STATUS_CONTROL_C_EXIT.cast_signed()))
+        use std::sync::atomic::Ordering;
+        let interrupts = CONSOLE_INTERRUPTS.swap(0, Ordering::SeqCst);
+        let breaks = CONSOLE_BREAKS.swap(0, Ordering::SeqCst);
+        (interrupts + breaks > 0).then_some(ProgramEnd::Exited(STATUS_CONTROL_C_EXIT.cast_signed()))
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -647,28 +821,69 @@ fn die_with_parent(parent: libc::pid_t) -> std::io::Result<()> {
 
 /// Own the complete interactive child lifetime, including errors. Callers may
 /// exit the CLI immediately after this returns: no child cleanup relies on
-/// destructors running after `process::exit`. Inherited groups preserve terminal
-/// input for WASI; only the direct child is owned in that mode.
+/// destructors running after `process::exit`. With `inherit_group`, a run in
+/// the foreground of a terminal shares this process group so the program can
+/// use the terminal (WASI reads its input), and only the direct child is
+/// owned; elsewhere the program gets its own group, as without it.
 pub(crate) fn run_command_interactive(
     command: &mut Command,
     timeout: Option<Duration>,
     inherit_group: bool,
 ) -> Result<ChildWaitOutcome, String> {
-    #[cfg(unix)]
-    let signals = crate::signal::RunSignals::install()?;
-    let mut child = spawn_test_child(command, inherit_group)?;
+    run_interactive(command, timeout, inherit_group, None)
+}
+
+/// [`run_command_interactive`] for a native Hew program: on a timeout it is
+/// first asked what holds it open, and writes that report to its own stderr
+/// before its tree is killed.
+pub(crate) fn run_program_interactive(
+    command: &mut Command,
+    timeout: Option<Duration>,
+    inherit_group: bool,
+) -> Result<ChildWaitOutcome, String> {
+    run_interactive(command, timeout, inherit_group, Some(REPORT_GRACE))
+}
+
+fn run_interactive(
+    command: &mut Command,
+    timeout: Option<Duration>,
+    inherit_group: bool,
+    report: Option<Duration>,
+) -> Result<ChildWaitOutcome, String> {
     #[cfg(unix)]
     {
-        child.wait_for_run(timeout, &signals)
+        // Only a terminal's foreground group hears the terminal itself; any
+        // other group would hear no request this runner does not pass on.
+        let inherit_group = inherit_group && in_terminal_foreground();
+        let signals = crate::signal::RunSignals::install()?;
+        let mut child = spawn_test_child(command, inherit_group, false)?;
+        child.wait_for_run(timeout, report, &signals)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
+        use std::os::windows::process::ExitStatusExt;
+        use std::sync::atomic::Ordering;
+        let _ = report;
         // The console delivers Ctrl-C to every process attached to it; the
         // program handles its own, and this runner outlives it to clean up.
-        #[cfg(windows)]
         let _console = ConsoleInterrupts::install();
+        // A Ctrl-C since the build finished never reached the program, which
+        // has not started: the run ends as that interrupt ends it. A
+        // Ctrl-Break asks a program for its report and has none to give.
+        CONSOLE_BREAKS.store(0, Ordering::SeqCst);
+        if CONSOLE_INTERRUPTS.swap(0, Ordering::SeqCst) > 0 {
+            return Ok(ChildWaitOutcome::Exited(ExitStatus::from_raw(
+                STATUS_CONTROL_C_EXIT,
+            )));
+        }
+        let mut child = spawn_test_child(command, inherit_group, false)?;
+        child.wait_for_console_run(timeout)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let mut child = spawn_test_child(command, inherit_group, false)?;
         match timeout {
-            Some(timeout) => child.wait_with_timeout(timeout),
+            Some(timeout) => child.wait_with_timeout(timeout, report),
             None => child
                 .child
                 .wait()
@@ -825,10 +1040,13 @@ pub(crate) fn run_binary_with_driver(
     // group. Never create or signal a nested group in that mode.
     let inherit_group =
         std::env::var("HEW_TEST_INHERIT_PROCESS_GROUP").is_ok_and(|value| value == "1");
+    // A test that times out is asked what holds it open; the report is part
+    // of the timeout failure.
+    let report = Some(REPORT_GRACE);
     if capture {
-        capture_command(&mut command, timeout, inherit_group, merge_output)
+        capture_command(&mut command, timeout, inherit_group, merge_output, report)
     } else {
-        run_command_uncaptured_with_group(&mut command, timeout, inherit_group)
+        run_command_uncaptured_with_group(&mut command, timeout, inherit_group, report)
     }
 }
 
@@ -837,18 +1055,23 @@ pub(crate) fn run_command_uncaptured(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<BinaryRunOutcome, String> {
-    run_command_uncaptured_with_group(command, timeout, false)
+    run_command_uncaptured_with_group(command, timeout, false, None)
 }
 
 fn run_command_uncaptured_with_group(
     command: &mut Command,
     timeout: Duration,
     inherit_group: bool,
+    report: Option<Duration>,
 ) -> Result<BinaryRunOutcome, String> {
     command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
-    let mut bounded = spawn_test_child(command, inherit_group)?;
-    match bounded.wait_with_timeout(timeout)? {
-        ChildWaitOutcome::Timeout => Ok(BinaryRunOutcome::Timeout),
+    let mut bounded = spawn_test_child(command, inherit_group, report.is_some())?;
+    match bounded.wait_with_timeout(timeout, report)? {
+        // The output, the report included, went to this process's own.
+        ChildWaitOutcome::Timeout => Ok(BinaryRunOutcome::Timeout {
+            stdout: String::new(),
+            stderr: String::new(),
+        }),
         ChildWaitOutcome::Exited(status) if status.success() => Ok(BinaryRunOutcome::Success {
             stdout: String::new(),
         }),
@@ -878,7 +1101,7 @@ pub(crate) fn run_command_captured_merged(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<BinaryRunOutcome, String> {
-    capture_command(command, timeout, false, true)
+    capture_command(command, timeout, false, true, None)
 }
 
 fn run_command_captured_with_group(
@@ -886,14 +1109,18 @@ fn run_command_captured_with_group(
     timeout: Duration,
     inherit_group: bool,
 ) -> Result<BinaryRunOutcome, String> {
-    capture_command(command, timeout, inherit_group, false)
+    capture_command(command, timeout, inherit_group, false, None)
 }
 
+/// Run `command` with captured output under `timeout`. With a `report` grace
+/// a child that times out is first asked what holds it open
+/// ([`BoundedChild::expire`]); everything it wrote is part of the timeout.
 fn capture_command(
     command: &mut Command,
     timeout: Duration,
     inherit_group: bool,
     merged: bool,
+    report: Option<Duration>,
 ) -> Result<BinaryRunOutcome, String> {
     let merged_reader = if merged {
         let (reader, writer) =
@@ -909,7 +1136,7 @@ fn capture_command(
         None
     };
 
-    let mut bounded = spawn_test_child(command, inherit_group)?;
+    let mut bounded = spawn_test_child(command, inherit_group, report.is_some())?;
     if merged {
         // `Command` retains its configured Stdio handles after spawning. Drop
         // the parent's pipe writers so the reader observes EOF on child exit.
@@ -935,7 +1162,10 @@ fn capture_command(
                     if owns_tree {
                         bounded.terminate_process_group()?;
                     }
-                    return Ok(BinaryRunOutcome::Timeout);
+                    return Ok(BinaryRunOutcome::Timeout {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    });
                 };
                 if status.success() {
                     return Ok(BinaryRunOutcome::Success { stdout });
@@ -949,9 +1179,9 @@ fn capture_command(
             }
             Ok(None) => {
                 if start.elapsed() > timeout {
-                    let tree_killed = bounded.terminate_process_group()?;
-                    drain.abandon(tree_killed);
-                    return Ok(BinaryRunOutcome::Timeout);
+                    let tree_killed = bounded.expire(report)?;
+                    let (stdout, stderr) = drain.collect(tree_killed)?;
+                    return Ok(BinaryRunOutcome::Timeout { stdout, stderr });
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -975,25 +1205,41 @@ impl OutputCapture {
         }
     }
 
-    fn abandon(self, tree_killed: bool) {
+    /// What a timed-out child wrote. Readers are joined only when the whole
+    /// tree is dead (`tree_killed`), since a surviving descendant may hold a
+    /// pipe open; otherwise they are detached and nothing is returned.
+    fn collect(self, tree_killed: bool) -> Result<(String, String), String> {
+        if !tree_killed {
+            return Ok((String::new(), String::new()));
+        }
         match self {
-            Self::Separate(readers) => readers.abandon(tree_killed),
-            Self::Merged(reader) if tree_killed => {
-                let _ = reader.finish();
-            }
-            Self::Merged(_) => {}
+            Self::Separate(readers) => readers.finish(),
+            Self::Merged(reader) => reader.finish().map(|text| (text, String::new())),
         }
     }
 }
 
-fn spawn_test_child(command: &mut Command, inherit_group: bool) -> Result<BoundedChild, String> {
+/// Spawn a bounded child. `reportable` asks for one that can be addressed
+/// alone with a report request: on Windows its own console process group,
+/// which also stops it receiving Ctrl-C, so interactive runs never ask.
+fn spawn_test_child(
+    command: &mut Command,
+    inherit_group: bool,
+    reportable: bool,
+) -> Result<BoundedChild, String> {
     #[cfg(unix)]
     {
+        let _ = reportable;
         BoundedChild::spawn_with_group(command, !inherit_group)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         let _ = inherit_group;
+        BoundedChild::spawn_with_console_group(command, reportable)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (inherit_group, reportable);
         BoundedChild::spawn(command)
     }
 }
@@ -1046,27 +1292,6 @@ impl ConcurrentChildOutput {
         };
         Ok(Some((stdout, stderr)))
     }
-
-    /// Dispose of the drain threads on the timeout path.
-    ///
-    /// `tree_killed` must be `true` iff the entire process tree — including
-    /// all descendants that could hold a write end of the pipes — has been
-    /// terminated before this is called.  When that is the case the reader
-    /// threads will observe EOF promptly and can be joined safely.
-    ///
-    /// When `tree_killed` is `false` (only the direct child was killed),
-    /// joining could block indefinitely if a descendant still holds a pipe
-    /// write end.  The threads are detached instead: the thread continues in
-    /// the background and finishes when the OS eventually closes the pipe.
-    /// In practice this path is only reached on unusual targets where neither
-    /// a Unix process group nor a Windows job-tree kill is available.
-    pub(crate) fn abandon(self, tree_killed: bool) {
-        if tree_killed {
-            // All write-end holders are dead; safe to join and discard output.
-            let _ = self.finish();
-        }
-        // else: drop without joining — descendants may still hold pipe handles.
-    }
 }
 
 struct ChildPipeReader {
@@ -1102,10 +1327,13 @@ impl ChildPipeReader {
     }
 }
 
+/// Read `stream` to EOF, keeping its first [`MAX_CAPTURED_OUTPUT_BYTES`] and
+/// last [`CAPTURED_OUTPUT_TAIL_BYTES`], with a marker for what lies between.
 fn drain_pipe<T: Read>(mut stream: T, name: &str) -> Result<String, String> {
-    let mut bytes = Vec::new();
+    let mut head = Vec::new();
+    let mut tail = std::collections::VecDeque::<u8>::new();
+    let mut omitted = 0usize;
     let mut chunk = [0; OUTPUT_READ_CHUNK_BYTES];
-    let mut truncated = false;
 
     loop {
         let read = stream
@@ -1114,29 +1342,25 @@ fn drain_pipe<T: Read>(mut stream: T, name: &str) -> Result<String, String> {
         if read == 0 {
             break;
         }
-
-        let remaining = MAX_CAPTURED_OUTPUT_BYTES.saturating_sub(bytes.len());
-        if remaining == 0 {
-            truncated = true;
-            continue;
-        }
-
-        let keep = remaining.min(read);
-        bytes.extend_from_slice(&chunk[..keep]);
-        if keep < read {
-            truncated = true;
-        }
+        let keep = MAX_CAPTURED_OUTPUT_BYTES
+            .saturating_sub(head.len())
+            .min(read);
+        head.extend_from_slice(&chunk[..keep]);
+        tail.extend(&chunk[keep..read]);
+        let excess = tail.len().saturating_sub(CAPTURED_OUTPUT_TAIL_BYTES);
+        tail.drain(..excess);
+        omitted += excess;
     }
 
-    if truncated {
-        bytes.extend_from_slice(truncation_marker().as_bytes());
+    if omitted > 0 {
+        head.extend_from_slice(omission_marker(omitted).as_bytes());
     }
-
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    head.extend(tail);
+    Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
-fn truncation_marker() -> String {
-    format!("\n[output truncated at {MAX_CAPTURED_OUTPUT_BYTES} bytes]\n")
+fn omission_marker(omitted: usize) -> String {
+    format!("\n[{omitted} bytes of output omitted]\n")
 }
 
 fn kill_child_only(child: &mut Child) -> Result<(), String> {
@@ -1500,6 +1724,362 @@ mod tests {
         );
     }
 
+    /// A run of this test binary that executes one fixture test with `env`
+    /// set, so the fixture owns process-global signal handlers alone.
+    struct Wrapper {
+        process: Child,
+        directory: tempfile::TempDir,
+    }
+
+    impl Wrapper {
+        fn start(test: &str, fixture: &str) -> Self {
+            use std::os::unix::process::CommandExt;
+            let directory = tempfile::tempdir().unwrap();
+            // Its own group is never a terminal's foreground, wherever the
+            // tests run.
+            let process = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(fixture, directory.path())
+                .stdout(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .expect("spawn signal-owning fixture");
+            Self { process, directory }
+        }
+
+        fn path(&self, name: &str) -> std::path::PathBuf {
+            self.directory.path().join(name)
+        }
+
+        /// Wait for the fixture's program to publish `line` in its log.
+        fn await_log(&mut self, line: &str) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let log = std::fs::read_to_string(self.path("log")).unwrap_or_default();
+                if log.lines().any(|entry| entry == line) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "fixture never logged {line:?}");
+                assert!(
+                    self.process.try_wait().unwrap().is_none(),
+                    "fixture exited before logging {line:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn signal(&self, signal: i32) {
+            // SAFETY: the wrapper is an unreaped process owned by this test.
+            let result = unsafe { libc::kill(self.process.id().cast_signed(), signal) };
+            assert_eq!(result, 0);
+        }
+
+        fn finish(&mut self) -> ExitStatus {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Some(status) = self.process.try_wait().unwrap() {
+                    return status;
+                }
+                assert!(Instant::now() < deadline, "fixture did not exit");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// The program's leader is gone, so its whole group was reaped.
+        fn assert_program_gone(&self) {
+            let leader: i32 = std::fs::read_to_string(self.path("leader"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            // SAFETY: signal zero only queries the published group.
+            let liveness = unsafe { libc::killpg(leader, 0) };
+            assert_eq!(liveness, -1, "program group survived");
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+    }
+
+    impl Drop for Wrapper {
+        fn drop(&mut self) {
+            if let Ok(pid) = std::fs::read_to_string(self.path("leader")) {
+                if let Ok(pid) = pid.trim().parse::<i32>() {
+                    // SAFETY: the shell published its own isolated group ID.
+                    unsafe { libc::killpg(pid, libc::SIGKILL) };
+                }
+            }
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+
+    /// A shell program that logs each request it traps, runs a descendant
+    /// that the run must also clean, and otherwise keeps running.
+    fn logging_program(traps: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            &format!(
+                "{traps} echo $$ > leader; echo ready >> log; \
+                 while :; do sleep 60 & wait $!; done"
+            ),
+        ]);
+        command
+    }
+
+    #[test]
+    fn every_termination_request_is_the_programs_to_answer() {
+        const FIXTURE: &str = "HEW_EVERY_TERMINATION_FIXTURE";
+        if let Some(directory) = std::env::var_os(FIXTURE) {
+            // The program, like one subscribed to its shutdown requests,
+            // carries on after the first and stops after the second.
+            let mut command = logging_program(
+                "n=0; trap 'n=$((n+1)); echo term$n >> log; \
+                 if [ $n -eq 2 ]; then exit 37; fi' TERM;",
+            );
+            command.current_dir(directory);
+            let outcome = run_command_interactive(&mut command, None, false).expect("run");
+            assert!(
+                matches!(outcome, ChildWaitOutcome::Exited(status) if status.code() == Some(37)),
+                "{outcome:?}"
+            );
+            return;
+        }
+        let mut wrapper = Wrapper::start(
+            "process::tests::every_termination_request_is_the_programs_to_answer",
+            FIXTURE,
+        );
+        wrapper.await_log("ready");
+        wrapper.signal(libc::SIGTERM);
+        wrapper.await_log("term1");
+        // The runner never ends the run itself: the second request is also
+        // the program's.
+        wrapper.signal(libc::SIGTERM);
+        let status = wrapper.finish();
+        assert!(status.success(), "fixture failed: {status}");
+        let log = std::fs::read_to_string(wrapper.path("log")).unwrap();
+        assert_eq!(log, "ready\nterm1\nterm2\n");
+        wrapper.assert_program_gone();
+    }
+
+    #[test]
+    fn a_shared_group_off_the_terminal_still_hears_every_request() {
+        const FIXTURE: &str = "HEW_SHARED_OFF_TERMINAL_FIXTURE";
+        if let Some(directory) = std::env::var_os(FIXTURE) {
+            // Asked to share this process's group, as WASI runs are, but
+            // with no terminal to deliver Ctrl-C to the program.
+            let mut command = logging_program(
+                "n=0; trap 'n=$((n+1)); echo int$n >> log; \
+                 if [ $n -eq 2 ]; then exit 37; fi' INT;",
+            );
+            command.current_dir(directory);
+            let outcome = run_command_interactive(&mut command, None, true).expect("run");
+            assert!(
+                matches!(outcome, ChildWaitOutcome::Exited(status) if status.code() == Some(37)),
+                "{outcome:?}"
+            );
+            return;
+        }
+        let mut wrapper = Wrapper::start(
+            "process::tests::a_shared_group_off_the_terminal_still_hears_every_request",
+            FIXTURE,
+        );
+        wrapper.await_log("ready");
+        wrapper.signal(libc::SIGINT);
+        wrapper.await_log("int1");
+        wrapper.signal(libc::SIGINT);
+        let status = wrapper.finish();
+        assert!(status.success(), "fixture failed: {status}");
+        wrapper.assert_program_gone();
+    }
+
+    #[test]
+    fn report_requests_are_passed_on_and_never_end_a_run() {
+        const FIXTURE: &str = "HEW_REPORT_REQUEST_FIXTURE";
+        if let Some(directory) = std::env::var_os(FIXTURE) {
+            let mut command = logging_program("trap 'echo quit >> log' QUIT; trap 'exit 37' TERM;");
+            command.current_dir(directory);
+            let outcome = run_command_interactive(&mut command, None, false).expect("run");
+            assert!(
+                matches!(outcome, ChildWaitOutcome::Exited(status) if status.code() == Some(37)),
+                "{outcome:?}"
+            );
+            return;
+        }
+        let mut wrapper = Wrapper::start(
+            "process::tests::report_requests_are_passed_on_and_never_end_a_run",
+            FIXTURE,
+        );
+        wrapper.await_log("ready");
+        wrapper.signal(libc::SIGQUIT);
+        wrapper.await_log("quit");
+        wrapper.signal(libc::SIGQUIT);
+        // Still the first termination request: the program's to answer.
+        wrapper.signal(libc::SIGTERM);
+        let status = wrapper.finish();
+        assert!(status.success(), "fixture failed: {status}");
+        wrapper.assert_program_gone();
+    }
+
+    /// The report fixture: SIGQUIT arrives blocked from before exec, so it
+    /// waits until the handler below is installed. With
+    /// `HEW_REPORT_FIXTURE_EXIT` it answers and exits; otherwise it answers
+    /// and keeps running. With `HEW_REPORT_FIXTURE_DIR` it publishes its PID
+    /// there as `leader` and logs `quit` once it has answered.
+    fn report_fixture() -> ! {
+        use std::os::fd::IntoRawFd;
+        static EXITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static LOG: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+        extern "C" fn answer(_: libc::c_int) {
+            const REPORT: &[u8] = b"hew: held open by 1 actor\n";
+            const ANSWERED: &[u8] = b"quit\n";
+            // SAFETY: write and _exit are async-signal-safe.
+            unsafe {
+                libc::write(2, REPORT.as_ptr().cast(), REPORT.len());
+                let log = LOG.load(std::sync::atomic::Ordering::SeqCst);
+                if log >= 0 {
+                    libc::write(log, ANSWERED.as_ptr().cast(), ANSWERED.len());
+                }
+                if EXITS.load(std::sync::atomic::Ordering::SeqCst) {
+                    libc::_exit(0);
+                }
+            }
+        }
+        EXITS.store(
+            std::env::var_os("HEW_REPORT_FIXTURE_EXIT").is_some(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        if let Some(directory) = std::env::var_os("HEW_REPORT_FIXTURE_DIR") {
+            let directory = std::path::PathBuf::from(directory);
+            std::fs::write(directory.join("leader"), std::process::id().to_string()).unwrap();
+            let log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(directory.join("log"))
+                .unwrap();
+            LOG.store(log.into_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+        }
+        // SAFETY: installs a handler that uses only async-signal-safe calls,
+        // then unblocks the signal for this thread alone.
+        unsafe {
+            libc::signal(libc::SIGQUIT, answer as *const () as libc::sighandler_t);
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut set);
+            libc::sigaddset(&raw mut set, libc::SIGQUIT);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut());
+        }
+        loop {
+            // SAFETY: waits for a signal; the handler or the kill ends this.
+            unsafe { libc::pause() };
+        }
+    }
+
+    /// The report fixture run as this test binary's `test`, with SIGQUIT
+    /// blocked until it is ready to answer.
+    fn report_fixture_command(test: &str, exits: bool) -> Command {
+        use std::os::unix::process::CommandExt;
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", test, "--nocapture"])
+            .env("HEW_REPORT_FIXTURE", "1");
+        if exits {
+            command.env("HEW_REPORT_FIXTURE_EXIT", "1");
+        }
+        // SAFETY: `pre_exec` runs in the forked child; sigprocmask is
+        // async-signal-safe. A blocked signal stays pending across exec.
+        unsafe {
+            command.pre_exec(|| {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&raw mut set);
+                libc::sigaddset(&raw mut set, libc::SIGQUIT);
+                libc::sigprocmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut());
+                Ok(())
+            });
+        }
+        command
+    }
+
+    fn timed_out_report_run(test: &str, exits: bool, grace: Duration) -> BinaryRunOutcome {
+        let mut command = report_fixture_command(test, exits);
+        capture_command(&mut command, Duration::ZERO, false, false, Some(grace))
+            .expect("captured run")
+    }
+
+    #[test]
+    fn a_termination_request_while_a_report_is_awaited_ends_the_run_by_its_signal() {
+        const TEST: &str = "process::tests::\
+            a_termination_request_while_a_report_is_awaited_ends_the_run_by_its_signal";
+        const FIXTURE: &str = "HEW_REPORT_INTERRUPT_FIXTURE";
+        if std::env::var_os("HEW_REPORT_FIXTURE").is_some() {
+            report_fixture();
+        }
+        if let Some(directory) = std::env::var_os(FIXTURE) {
+            // Already past its deadline; it answers and keeps running, and
+            // the grace would outlast the test.
+            let mut command = report_fixture_command(TEST, false);
+            command.env("HEW_REPORT_FIXTURE_DIR", directory);
+            let outcome = run_interactive(
+                &mut command,
+                Some(Duration::ZERO),
+                false,
+                Some(Duration::from_hours(1)),
+            )
+            .expect("run");
+            let ChildWaitOutcome::Exited(status) = outcome else {
+                panic!("an interrupted report wait ends by its signal: {outcome:?}");
+            };
+            assert_eq!(ProgramEnd::of(status), ProgramEnd::Signalled(libc::SIGINT));
+            return;
+        }
+        let mut wrapper = Wrapper::start(TEST, FIXTURE);
+        wrapper.await_log("quit");
+        wrapper.signal(libc::SIGINT);
+        let status = wrapper.finish();
+        assert!(status.success(), "fixture failed: {status}");
+        wrapper.assert_program_gone();
+    }
+
+    #[test]
+    fn a_timed_out_program_reports_before_its_tree_is_killed() {
+        if std::env::var_os("HEW_REPORT_FIXTURE").is_some() {
+            report_fixture();
+        }
+        // The program answers and exits; the bound is never reached.
+        let outcome = timed_out_report_run(
+            "process::tests::a_timed_out_program_reports_before_its_tree_is_killed",
+            true,
+            Duration::from_mins(1),
+        );
+        let BinaryRunOutcome::Timeout { stderr, .. } = outcome else {
+            panic!("an exit after the report request is still a timeout: {outcome:?}");
+        };
+        assert!(
+            stderr.contains("hew: held open by 1 actor\n"),
+            "report missing from {stderr:?}"
+        );
+    }
+
+    #[test]
+    fn a_program_that_keeps_running_after_its_report_is_killed_at_the_grace() {
+        if std::env::var_os("HEW_REPORT_FIXTURE").is_some() {
+            report_fixture();
+        }
+        let grace = Duration::from_millis(200);
+        let started = Instant::now();
+        let outcome = timed_out_report_run(
+            "process::tests::a_program_that_keeps_running_after_its_report_is_killed_at_the_grace",
+            false,
+            grace,
+        );
+        assert!(
+            matches!(outcome, BinaryRunOutcome::Timeout { .. }),
+            "{outcome:?}"
+        );
+        assert!(started.elapsed() >= grace, "killed before the report grace");
+    }
+
     #[cfg(unix)]
     fn status_of_signalled_shell(signal: &str) -> ExitStatus {
         use std::os::unix::process::CommandExt;
@@ -1593,7 +2173,7 @@ mod tests {
             .expect("grandchild PID handshake should contain a numeric PID");
 
         let outcome = bounded
-            .wait_with_timeout(Duration::from_secs(1))
+            .wait_with_timeout(Duration::from_secs(1), None)
             .expect("wait_with_timeout failed");
         assert!(
             matches!(outcome, ChildWaitOutcome::Timeout),
@@ -1627,8 +2207,9 @@ mod tests {
             let mut command = Command::new("sh");
             command.args(["-c", script]).env("PID_FILE", &pid_file);
             let started = Instant::now();
-            let outcome = capture_command(&mut command, Duration::from_millis(200), true, true)
-                .expect("inherited-group test run");
+            let outcome =
+                capture_command(&mut command, Duration::from_millis(200), true, true, None)
+                    .expect("inherited-group test run");
             let pid: i32 = std::fs::read_to_string(&pid_file)
                 .expect("descendant PID")
                 .trim()
@@ -1637,7 +2218,7 @@ mod tests {
             // SAFETY: this PID was published by the child just started above;
             // signal only that descendant, never our inherited process group.
             unsafe { libc::kill(pid, libc::SIGKILL) };
-            assert!(matches!(outcome, BinaryRunOutcome::Timeout));
+            assert!(matches!(outcome, BinaryRunOutcome::Timeout { .. }));
             assert!(started.elapsed() < Duration::from_secs(2));
         }
     }
@@ -1701,40 +2282,31 @@ mod tests {
     }
 
     #[test]
-    fn run_command_captured_caps_output_and_keeps_draining_promptly() {
-        let output_bytes = MAX_CAPTURED_OUTPUT_BYTES + (1024 * 1024);
+    fn run_command_captured_caps_output_and_keeps_its_end() {
+        let surplus = 1024 * 1024;
+        let output_bytes = MAX_CAPTURED_OUTPUT_BYTES + surplus;
         let mut command = Command::new("sh");
-        command
-            .arg("-c")
-            .arg(format!("yes 0123456789abcdef | head -c {output_bytes}"));
+        command.arg("-c").arg(format!(
+            "yes 0123456789abcdef | head -c {output_bytes}; printf 'last words'"
+        ));
 
-        let timeout = Duration::from_secs(20);
-        let started = Instant::now();
-        let outcome =
-            run_command_captured(&mut command, timeout).expect("captured command should run");
-        let elapsed = started.elapsed();
-
+        let outcome = run_command_captured(&mut command, Duration::from_mins(1))
+            .expect("captured command should run");
         let BinaryRunOutcome::Success { stdout } = outcome else {
             panic!("expected successful capped capture, got {outcome:?}");
         };
 
-        let marker = truncation_marker();
-        // This bound checks that the drain loop does not block reading surplus
-        // data past the cap — it is not a performance gate.  60 s is generous
-        // enough to absorb I/O-scheduler jitter on a loaded parallel test run
-        // while still catching a regression where the loop stalls entirely.
-        assert!(
-            elapsed < Duration::from_mins(1),
-            "capped finite output should return promptly, elapsed {elapsed:?}"
-        );
-        assert!(
-            stdout.ends_with(&marker),
-            "captured stdout should end with truncation marker"
-        );
+        let omitted = surplus + "last words".len() - CAPTURED_OUTPUT_TAIL_BYTES;
+        let marker = omission_marker(omitted);
         assert_eq!(
             stdout.len(),
-            MAX_CAPTURED_OUTPUT_BYTES + marker.len(),
-            "captured stdout should be capped plus the marker"
+            MAX_CAPTURED_OUTPUT_BYTES + marker.len() + CAPTURED_OUTPUT_TAIL_BYTES,
+            "captured stdout should be the head, the marker and the tail"
         );
+        assert_eq!(
+            &stdout[MAX_CAPTURED_OUTPUT_BYTES..MAX_CAPTURED_OUTPUT_BYTES + marker.len()],
+            marker
+        );
+        assert!(stdout.ends_with("last words"), "the end of output is kept");
     }
 }

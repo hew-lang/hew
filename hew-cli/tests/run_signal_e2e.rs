@@ -120,14 +120,13 @@ fn attach_controlling_terminal(command: &mut Command) -> File {
     master
 }
 
-fn exercise(signal: i32, timeout: bool, terminal: bool, ignore: bool) {
+fn exercise(signal: i32, timeout: bool, terminal: bool) {
     support::require_codegen();
     let dir = support::tempdir();
     let source = dir.path().join("signal.hew");
-    // Select a known disposition after runtime initialization so this tests
-    // forwarding independently of the runtime's graceful shutdown policy.
-    let handler = i32::from(ignore);
-    let setup = format!("unsafe {{ signal({signal}, {handler}); }}");
+    // Select the default disposition after runtime initialization so this
+    // tests forwarding independently of the runtime's graceful shutdown policy.
+    let setup = format!("unsafe {{ signal({signal}, 0); }}");
     std::fs::write(
         &source,
         format!(
@@ -178,10 +177,9 @@ fn exercise(signal: i32, timeout: bool, terminal: bool, ignore: bool) {
         assert_eq!(unsafe { libc::kill(run.cli.id().cast_signed(), signal) }, 0);
     }
     let status = run.wait();
-    let terminating_signal = if ignore { libc::SIGKILL } else { signal };
     assert_eq!(
         status.signal(),
-        Some(terminating_signal),
+        Some(signal),
         "signal exit policy: {status}"
     );
     // ESRCH proves both termination and reaping; a zombie still passes kill(0).
@@ -199,7 +197,7 @@ fn exercise(signal: i32, timeout: bool, terminal: bool, ignore: bool) {
 fn run_forwards_term_and_hup_and_reaps_child() {
     for signal in [libc::SIGTERM, libc::SIGHUP] {
         for timeout in [false, true] {
-            exercise(signal, timeout, false, false);
+            exercise(signal, timeout, false);
         }
     }
 }
@@ -207,15 +205,97 @@ fn run_forwards_term_and_hup_and_reaps_child() {
 #[test]
 fn run_terminal_ctrl_c_reaps_child() {
     for timeout in [false, true] {
-        exercise(libc::SIGINT, timeout, true, false);
+        exercise(libc::SIGINT, timeout, true);
+    }
+}
+
+/// A program subscribed to its termination requests answers each one itself:
+/// `hew run` passes every request on and never ends the run in its place.
+/// Each request is sent only once the program has answered the previous one.
+fn exercise_subscriber(signal: i32, terminal: bool) {
+    support::require_codegen();
+    let dir = support::tempdir();
+    let source = dir.path().join("subscriber.hew");
+    std::fs::write(
+        &source,
+        "import std.os;\n\
+         fn main() {\n\
+             let stop = os.shutdown_signal();\n\
+             println(\"ready\");\n\
+             for seen in 1..4 {\n\
+                 let _ = stop.recv();\n\
+                 println(f\"request {seen}\");\n\
+             }\n\
+             println(\"done after 3\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(support::hew_binary());
+    command
+        .arg("run")
+        .arg(&source)
+        .current_dir(dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let master = if terminal {
+        Some(attach_controlling_terminal(&mut command))
+    } else {
+        command.stdin(Stdio::null());
+        None
+    };
+    let mut run = OwnedRun {
+        cli: command.spawn().expect("spawn hew run"),
+        program_pid: None,
+        terminal: master,
+    };
+    let stdout = run.cli.stdout.take().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next_line = || {
+        receiver
+            .recv_timeout(Duration::from_mins(1))
+            .expect("program output line")
+    };
+    assert_eq!(next_line(), "ready");
+    for seen in 1..=3 {
+        if let Some(master) = run.terminal.as_mut() {
+            master.write_all(&[3]).expect("type terminal Ctrl-C");
+        } else {
+            // SAFETY: this is the unreaped CLI child owned by this test.
+            assert_eq!(unsafe { libc::kill(run.cli.id().cast_signed(), signal) }, 0);
+        }
+        assert_eq!(next_line(), format!("request {seen}"));
+        // After the third the program ends by itself.
+        if seen < 3 {
+            assert!(
+                run.cli.try_wait().expect("poll hew run").is_none(),
+                "hew run ended on request {seen} instead of the program"
+            );
+        }
+    }
+    assert_eq!(next_line(), "done after 3");
+    let status = run.wait();
+    assert!(status.success(), "subscriber run failed: {status}");
+}
+
+#[test]
+fn run_passes_every_request_to_a_subscribing_program() {
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        exercise_subscriber(signal, false);
     }
 }
 
 #[test]
-fn run_escalates_ignored_termination_and_reaps_child() {
-    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-        exercise(signal, false, false, true);
-    }
+fn run_terminal_ctrl_c_reaches_a_subscribing_program_each_time() {
+    exercise_subscriber(libc::SIGINT, true);
 }
 
 #[test]

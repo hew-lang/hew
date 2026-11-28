@@ -7730,7 +7730,8 @@ discharge-depth = "shallow"
 call-effects = "returns"
 
 # Wrap the caller's unique payload wrapper, or copy an inline one, into an
-# unpublished admission that retains the caller's waker.
+# unpublished admission. Retaining the caller's waker runs its retain
+# callback, code the body does not own, so neither call `returns`.
 [[ownership.contracts]]
 symbol = "hew_actor_send_wait_new"
 result = "fresh"
@@ -7748,7 +7749,7 @@ params = [
 ]
 release-symbol = "hew_actor_send_wait_free"
 discharge-depth = "shallow"
-call-effects = "returns"
+call-effects = "unwind-free"
 
 [[ownership.contracts]]
 symbol = "hew_actor_send_wait_new_inline"
@@ -7767,7 +7768,7 @@ params = [
 ]
 release-symbol = "hew_actor_send_wait_free"
 discharge-depth = "shallow"
-call-effects = "returns"
+call-effects = "unwind-free"
 
 # Free a wrapper or frame from the allocators above.
 [[ownership.contracts]]

@@ -1,0 +1,71 @@
+// Eight pairs of relays pass a message back and forth for ever, keeping
+// every worker busy. A bystander asked from main must still be served, and
+// every relay must keep advancing while it is.
+actor Relay {
+    var peer: Option<Relay> = .None;
+    var passes: i64 = 0;
+
+    receive fn link(other: Relay) {
+        peer = .Some(other);
+    }
+
+    receive fn pass() {
+        passes += 1;
+        if let .Some(other) = peer {
+            let _ = mailbox(other).pass();
+        }
+    }
+
+    receive fn passed() -> i64 {
+        passes
+    }
+}
+
+actor Health {
+    var checks: i64 = 0;
+
+    receive fn check() -> i64 {
+        checks += 1;
+        checks
+    }
+}
+
+fn main() -> i64 {
+    var relays: Vec<Relay> = [];
+    for _ in 0..8 {
+        let a = spawn Relay;
+        let b = spawn Relay;
+        a.link(b).expect("link a");
+        b.link(a).expect("link b");
+        let _ = mailbox(a).pass();
+        relays.push(a);
+        relays.push(b);
+    }
+    let health = spawn Health;
+    var before: Vec<i64> = [];
+    for relay in relays {
+        before.push(relay.passed().expect("relay answers"));
+    }
+    for _ in 0..500 {
+        health.check().expect("health answers while the pairs run");
+    }
+    var stalled = 0;
+    for i in 0..relays.len() {
+        let after = relays[i].passed().expect("relay answers");
+        if after <= before[i] {
+            stalled += 1;
+        }
+    }
+    for relay in relays {
+        stop(relay);
+        stopped(relay);
+    }
+    stop(health);
+    stopped(health);
+    if stalled > 0 {
+        println(f"{stalled} relays made no progress during 500 health checks");
+        return 1;
+    }
+    println("bystander served; every relay advanced");
+    0
+}

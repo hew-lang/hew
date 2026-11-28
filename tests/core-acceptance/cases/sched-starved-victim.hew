@@ -1,0 +1,65 @@
+// Two chatters keep one worker busy for ever, each turn also waking an idler.
+// The victim's first message was queued before the chatter took the handoff
+// slot, so it waits in the worker's own queue: it must still be served, and
+// its answer must reach main while the others chat.
+actor Idler {
+    receive fn tick() {}
+}
+
+actor Chatter {
+    var peer: Option<Chatter> = .None;
+    var idler: Option<Idler> = .None;
+
+    receive fn wire(other: Chatter, third: Idler) {
+        peer = .Some(other);
+        idler = .Some(third);
+    }
+
+    receive fn ball() {
+        if let .Some(other) = peer {
+            let _ = mailbox(other).ball();
+        }
+        if let .Some(third) = idler {
+            let _ = mailbox(third).tick();
+        }
+    }
+}
+
+actor Victim {
+    var notes: i64 = 0;
+
+    receive fn note() {
+        notes += 1;
+    }
+
+    receive fn count() -> i64 {
+        notes
+    }
+}
+
+actor Starter {
+    receive fn go(victim: Victim, first: Chatter) {
+        // The victim takes the handoff slot; the chatter then evicts it to
+        // the worker's own queue.
+        let _ = mailbox(victim).note();
+        let _ = mailbox(first).ball();
+    }
+}
+
+fn main() -> i64 {
+    let idler = spawn Idler;
+    let p = spawn Chatter;
+    let q = spawn Chatter;
+    p.wire(q, idler).expect("wire p");
+    q.wire(p, idler).expect("wire q");
+    let victim = spawn Victim;
+    let starter = spawn Starter;
+    starter.go(victim, p).expect("start");
+    let seen = victim.count().expect("victim answers while the others chat");
+    println(seen);
+    stop(p);
+    stopped(p);
+    stop(q);
+    stopped(q);
+    0
+}

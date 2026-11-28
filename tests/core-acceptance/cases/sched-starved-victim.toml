@@ -1,0 +1,13 @@
+[[case]]
+id = "sched-starved-victim"
+intent = "On one worker, an actor evicted from the handoff slot to the worker's own queue is served while two chatters keep the worker busy for ever, and its answer reaches main."
+source = "cases/sched-starved-victim.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_WORKERS = "1"
+
+[case.expected]
+stdout = "1\n"
+exit = 0

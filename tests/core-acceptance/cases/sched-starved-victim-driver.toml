@@ -1,0 +1,13 @@
+[[case]]
+id = "sched-starved-victim-driver"
+intent = "The deterministic driver serves an actor queued behind two endlessly chattering actors and answers main with the same line as one worker."
+source = "cases/sched-starved-victim.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "1\n"
+exit = 0

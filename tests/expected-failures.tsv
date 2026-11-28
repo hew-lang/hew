@@ -3,7 +3,7 @@
 # The one expected-failure ledger for every ratcheted suite (nextest,
 # core-acceptance, hew-suite, corpus). One row per (suite, id); sorted
 # globally by (suite, id); no section headers, no wildcard platform on
-# core-acceptance rows (there are none here yet). `xtask ratchet check`
+# core-acceptance rows. `xtask ratchet check`
 # refuses an unlisted failure, an id that no longer exists in its suite,
 # and a row whose expect kind no longer matches. A row whose test now
 # passes is reported for cleanup, never a blocking failure (D555
@@ -11,3 +11,4 @@
 #
 # Policy (D574): no per-row issues. A row cites an issue only when it needs a
 # design decision or is a real defect; ledger-cleanup PRs carry `Fixes #N`.
+acceptance	linux,macos,windows,freebsd	sched-starved-victim	timeout	#4053	finding 1: one worker pops its own queue newest first and never serves an evicted actor; fixed by the oldest-first change on lane 4053-finish-rt (A5)

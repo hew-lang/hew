@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-reclaim-finished-one-worker"
+intent = "On one worker, 200000 actors that answer once and stop leave less than one machine word apiece of live heap behind after a warm-up."
+source = "cases/actor-reclaim-finished.hew"
+suites = ["acceptance"]
+timeout_seconds = 120
+
+[case.env]
+HEW_WORKERS = "1"
+HEW_OBSERVE = "1"
+
+[case.expected]
+stdout = "finished actors are reclaimed\n"
+exit = 0

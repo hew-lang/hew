@@ -1,0 +1,87 @@
+// Every reply crossing actors is charged to its receiver and released when
+// the receiver lets go of it, whichever side is budgeted and whether the
+// reply is stored inline (16 bytes or less from an unbudgeted replier) or
+// out of line. Ten thousand round trips at each size stay within a budget
+// that holds the receiver's state and one reply at a time.
+type One {
+    a: i64;
+}
+
+type Two {
+    a: i64;
+    b: i64;
+}
+
+type Three {
+    a: i64;
+    b: i64;
+    c: i64;
+}
+
+actor Source {
+    receive fn one() -> One {
+        One { a: 1 }
+    }
+
+    receive fn two() -> Two {
+        Two { a: 1, b: 2 }
+    }
+
+    receive fn three() -> Three {
+        Three { a: 1, b: 2, c: 3 }
+    }
+}
+
+#[max_heap(64)]
+actor MeteredSource {
+    receive fn three() -> Three {
+        Three { a: 1, b: 2, c: 3 }
+    }
+}
+
+// Eight bytes of state plus one reply at a time: 8 + 24 = 32.
+#[max_heap(32)]
+actor Sink {
+    let source: Source;
+
+    receive fn round_trips(count: i64) -> i64 {
+        var total = 0;
+        for _ in 0..count {
+            let one = source.one().expect("8-byte reply");
+            let two = source.two().expect("16-byte reply");
+            let three = source.three().expect("24-byte reply");
+            total += one.a + two.b + three.c;
+        }
+        total
+    }
+}
+
+actor OpenSink {
+    let source: MeteredSource;
+
+    receive fn round_trips(count: i64) -> i64 {
+        var total = 0;
+        for _ in 0..count {
+            total += source.three().expect("reply from a metered actor").c;
+        }
+        total
+    }
+}
+
+fn main() -> i64 {
+    let source = spawn Source;
+    let sink = spawn Sink { source: source };
+    println(sink.round_trips(10000).expect("every reply is charged, then released"));
+    let metered = spawn MeteredSource;
+    let open = spawn OpenSink { source: metered };
+    println(open.round_trips(10000).expect("the replier's account is released on each reply"));
+    stop(sink);
+    stopped(sink);
+    stop(open);
+    stopped(open);
+    stop(source);
+    stopped(source);
+    stop(metered);
+    stopped(metered);
+    0
+}

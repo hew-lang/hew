@@ -1,0 +1,58 @@
+// A handle to an actor that has ended stays dead while many successors come
+// and go after the actor's storage is reclaimed: a call reports `Dead`,
+// `stop` touches no successor, `stopped` returns at once, and the handle is
+// never equal to a successor's.
+actor Counter {
+    var hits: i64 = 0;
+
+    receive fn hit() -> i64 {
+        hits += 1;
+        hits
+    }
+}
+
+fn main() -> i64 {
+    let first = spawn Counter;
+    assert(first.hit().expect("first answers") == 1);
+    stop(first);
+    stopped(first);
+
+    // Successors come and go while main still holds the retired handle.
+    for _ in 0..1000 {
+        let passing = spawn Counter;
+        assert(passing.hit().expect("passing answers") == 1);
+        stop(passing);
+        stopped(passing);
+    }
+    var successors: Vec<Counter> = [];
+    for _ in 0..64 {
+        let next = spawn Counter;
+        assert(next.hit().expect("successor answers") == 1);
+        successors.push(next);
+    }
+    match first.hit() {
+        .Err(ActorError.Dead) => println("a retired handle reports Dead"),
+        .Ok(n) => {
+            println(f"a retired handle reached a live actor ({n} hits)");
+            return 1;
+        }
+        .Err(_) => {
+            println("a retired handle reported something other than Dead");
+            return 1;
+        }
+    }
+    stop(first);
+    stopped(first);
+    println("stop and stopped on a retired handle return at once");
+    var untouched = 0;
+    for next in successors {
+        assert(!(next is first));
+        if next.hit().expect("successor still answers") == 2 {
+            untouched += 1;
+        }
+        stop(next);
+        stopped(next);
+    }
+    println(f"{untouched} successors untouched");
+    0
+}

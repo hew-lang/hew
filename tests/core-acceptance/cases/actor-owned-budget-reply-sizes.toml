@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-owned-budget-reply-sizes"
+intent = "Ten thousand replies of 8, 16 and 24 bytes, inline and out of line, are each charged to the budgeted receiver and released, and a budgeted replier's account is released on each reply."
+source = "cases/actor-owned-budget-reply-sizes.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+
+[case.env]
+HEW_WORKERS = "2"
+
+[case.expected]
+stdout = "60000\n30000\n"
+exit = 0

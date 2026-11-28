@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-retired-handle-dead-driver"
+intent = "On the deterministic driver a retired handle reports Dead and stop and stopped on it touch no successor."
+source = "cases/actor-retired-handle-dead.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "a retired handle reports Dead\nstop and stopped on a retired handle return at once\n64 successors untouched\n"
+exit = 0

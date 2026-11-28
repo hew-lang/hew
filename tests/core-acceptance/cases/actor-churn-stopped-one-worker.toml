@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-churn-stopped-one-worker"
+intent = "On one worker, twenty thousand spawn, ask, stop and wait rounds each complete every wait for the actor's end: two forked waiters, main's own wait and a wait after cleanup."
+source = "cases/actor-churn-stopped.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+
+[case.env]
+HEW_WORKERS = "1"
+
+[case.expected]
+stdout = "sum=199990000\n"
+exit = 0

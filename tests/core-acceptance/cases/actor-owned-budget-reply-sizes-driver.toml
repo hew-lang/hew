@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-owned-budget-reply-sizes-driver"
+intent = "The deterministic driver charges and releases every reply size in both budgeted directions and prints the same totals as two workers."
+source = "cases/actor-owned-budget-reply-sizes.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "60000\n30000\n"
+exit = 0

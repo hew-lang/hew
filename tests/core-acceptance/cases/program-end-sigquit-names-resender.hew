@@ -1,14 +1,20 @@
 // An actor that re-arms a one-shot timer to itself on every turn is work
 // that never ends. That is not a stall, so only the "held open by" report
 // shows it: SIGQUIT prints the report, which names the actor, and the
-// program keeps running until it is killed.
+// program keeps running after it.
 //
 // The harness runs itself as the child under the deterministic driver and
 // signals it once the resender has completed a timed turn, so main has
-// returned. It stops reading at the resender's line and kills the child.
+// returned. It stops reading at the resender's line and then closes the
+// child's stdin. The child's watcher is parked on that stdin and exits with
+// status 42 when it ends, a status no runtime failure path uses, so the
+// child never outlives its parent: if the parent is killed first, its end of
+// the pipe closes in the same way.
 //
 // Negative control: a runtime whose drain window ends the resender exits
 // before the signal, or prints a snapshot without the "held open by" line.
+import std.io;
+
 import std.os;
 
 import std.process;
@@ -22,7 +28,16 @@ actor Resender {
     }
 }
 
+actor Watcher {
+    receive fn watch() {
+        let _ = io.read_line();
+        exit(42);
+    }
+}
+
 fn resend() {
+    let watcher = spawn Watcher;
+    let _ = mailbox(watcher).watch();
     let resender = spawn Resender;
     let _ = mailbox(resender).again(0);
 }
@@ -35,7 +50,7 @@ fn main() {
     let command = process.Command {
         program: os.args()[0],
         args: ["resend"],
-        stdin: .Null,
+        stdin: .Piped,
         stdout: .Piped,
         stderr: .Piped,
     };
@@ -44,6 +59,7 @@ fn main() {
         cwd: .None,
     };
     let child = process.start_with_options(command, options).expect("start child");
+    let input = child.stdin().expect("child stdin");
     let out = child.stdout().expect("child stdout").lines();
     let err = child.stderr().expect("child stderr").lines();
     if let .Some(line) = out.recv() {
@@ -66,7 +82,7 @@ fn main() {
     }
     println(f"report held open: {held_open}");
     println(f"report names Resender: {named}");
-    let _ = child.kill();
+    input.finish();
     for line in out {
         println(f"child: {line}");
     }

@@ -7,5 +7,5 @@ suites = ["acceptance"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "child: ready\nreport held open: true\nreport names Resender: true\nchild Signalled(9)\n"
+stdout = "child: ready\nreport held open: true\nreport names Resender: true\nchild Exited(42)\n"
 exit = 0

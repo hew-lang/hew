@@ -799,3 +799,233 @@ fn an_actor_helper_takes_precedence_over_a_prelude_builtin() {
         output.direct_call_targets
     );
 }
+
+fn shutdown_targets(output: &TypeCheckOutput) -> Vec<CallTarget> {
+    super::root_values(&output.direct_call_targets)
+        .filter(|target| {
+            matches!(
+                target,
+                CallTarget::Runtime(crate::RuntimeCallFamily::ProcessShutdown { .. })
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn shutdown_labels_are_optional_and_select_the_written_shape() {
+    for (call, within, code) in [
+        ("shutdown()", false, false),
+        ("shutdown(within: 25s)", true, false),
+        ("shutdown(code: 2)", false, true),
+        ("shutdown(within: 10s, code: 2)", true, true),
+        ("shutdown(code: 2, within: 10s)", true, true),
+    ] {
+        let output = check_source(&format!("fn main() {{ {call}; }}"));
+        assert!(output.errors.is_empty(), "{call}: {:?}", output.errors);
+        assert_eq!(
+            shutdown_targets(&output),
+            [CallTarget::Runtime(
+                crate::RuntimeCallFamily::ProcessShutdown { within, code }
+            )],
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn shutdown_is_a_unit_request_from_functions_and_handlers() {
+    let output = check_source(
+        r"
+        actor Worker {
+            receive fn finish(code: i32) {
+                shutdown(code: code);
+            }
+        }
+        fn drain(limit: duration) {
+            let done: () = shutdown(within: limit);
+            done
+        }
+        fn main() {
+            let worker = spawn Worker;
+            let _ = worker.finish(3);
+            drain(2s);
+        }
+        ",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert_eq!(shutdown_targets(&output).len(), 2);
+}
+
+#[test]
+fn shutdown_refuses_positional_unknown_and_repeated_arguments() {
+    for (call, suggestion) in [
+        ("shutdown(5s)", None),
+        ("shutdown(5s, code: 2)", None),
+        ("shutdown(deadline: 5s)", None),
+        ("shutdown(withn: 5s)", Some("did you mean `within`?")),
+        ("shutdown(code: 1, code: 2)", None),
+        ("shutdown(within: 1s, code: 2, within: 3s)", None),
+    ] {
+        let output = check_source(&format!("fn main() {{ {call}; }}"));
+        let refusals: Vec<_> = output
+            .errors
+            .iter()
+            .filter(|error| error.kind == TypeErrorKind::ShutdownArgument)
+            .collect();
+        assert_eq!(refusals.len(), 1, "{call}: {:?}", output.errors);
+        assert_eq!(
+            output.errors.len(),
+            1,
+            "{call}: one refusal and nothing cascades: {:?}",
+            output.errors
+        );
+        assert_eq!(refusals[0].kind.as_kind_str(), "E_SHUTDOWN_ARG");
+        if let Some(suggestion) = suggestion {
+            assert_eq!(refusals[0].suggestions, [suggestion], "{call}");
+        }
+        assert!(shutdown_targets(&output).is_empty(), "{call}");
+    }
+}
+
+#[test]
+fn shutdown_argument_types_are_ordinary_mismatches() {
+    for call in ["shutdown(within: 5)", "shutdown(code: \"two\")"] {
+        let output = check_source(&format!("fn main() {{ {call}; }}"));
+        assert!(
+            !output.errors.is_empty()
+                && output
+                    .errors
+                    .iter()
+                    .all(|error| error.kind != TypeErrorKind::ShutdownArgument),
+            "{call}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn a_source_binding_named_shutdown_owns_its_call_sites() {
+    for source in [
+        "fn shutdown(code: i64) -> i64 { code } fn main() { let _ = shutdown(4); }",
+        "fn main() { let shutdown = |code: i64| -> i64 { code }; let _ = shutdown(4); }",
+        r"
+        actor Counter {
+            var count: i64 = 0;
+            #[on(stop)]
+            fn shutdown() {
+                count = 0;
+            }
+        }
+        fn main() { let _ = spawn Counter; }
+        ",
+    ] {
+        let output = check_source(source);
+        assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        assert!(shutdown_targets(&output).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn shutdown_takes_no_type_arguments() {
+    let output = check_source("fn main() { shutdown<i32>(code: 2); }");
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::InvalidOperation),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn an_actor_hook_named_shutdown_leaves_the_builtin_reachable() {
+    let output = check_source(
+        r"
+        actor Counter {
+            var count: i64 = 0;
+            receive fn done() {
+                shutdown(code: 2);
+            }
+            #[on(stop)]
+            fn shutdown() {
+                count = 0;
+            }
+        }
+        fn main() { let counter = spawn Counter; let _ = counter.done(); }
+        ",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert_eq!(shutdown_targets(&output).len(), 1);
+}
+
+/// Check `root` with each of its imports resolved to one `util` module that
+/// declares its own `shutdown`.
+fn check_with_util_shutdown(root: &str) -> TypeCheckOutput {
+    let util = hew_parser::parse("pub fn shutdown(code: i64) -> i64 { code + 10 }");
+    assert!(util.errors.is_empty(), "{:?}", util.errors);
+    let mut parsed = hew_parser::parse(root);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    for (item, _) in &mut parsed.program.items {
+        if let Item::Import(import) = item {
+            import.resolved_items = Some(util.program.items.clone().into());
+        }
+    }
+    Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program)
+}
+
+#[test]
+fn an_imported_function_named_shutdown_owns_the_spellings_it_binds() {
+    for (root, builtin_requests) in [
+        ("import util; fn main() { let _ = util.shutdown(1); }", 0),
+        (
+            "import util.{shutdown}; fn main() { let _ = shutdown(2); }",
+            0,
+        ),
+        (
+            "import util.{shutdown as finish}; fn main() { let _ = finish(3); shutdown(code: 0); }",
+            1,
+        ),
+    ] {
+        let output = check_with_util_shutdown(root);
+        assert!(output.errors.is_empty(), "{root}: {:?}", output.errors);
+        assert_eq!(shutdown_targets(&output).len(), builtin_requests, "{root}");
+    }
+}
+
+#[test]
+fn shutdown_is_not_a_function_value() {
+    let output = check_source("fn main() { let request = shutdown; request(); }");
+    assert!(
+        output.errors.iter().any(|error| {
+            error.kind == TypeErrorKind::InvalidOperation
+                && error.message.contains("cannot be used as a value")
+        }),
+        "{:?}",
+        output.errors
+    );
+    let wrapped = check_source("fn main() { let request = || shutdown(within: 5s); request(); }");
+    assert!(wrapped.errors.is_empty(), "{:?}", wrapped.errors);
+    assert_eq!(shutdown_targets(&wrapped).len(), 1);
+}
+
+#[test]
+fn an_actor_helper_named_shutdown_owns_its_bare_calls() {
+    let output = check_source(
+        r"
+        actor Cache {
+            var flushed: i64 = 0;
+            fn shutdown() {
+                flushed += 1;
+            }
+            receive fn close() {
+                shutdown();
+            }
+        }
+        fn main() { let cache = spawn Cache; let _ = cache.close(); }
+        ",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert!(shutdown_targets(&output).is_empty());
+}

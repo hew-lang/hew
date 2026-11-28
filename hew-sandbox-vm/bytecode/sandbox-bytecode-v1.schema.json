@@ -6348,6 +6348,26 @@
         {
           "properties": {
             "detail": {
+              "properties": {
+                "code": {
+                  "type": "boolean"
+                },
+                "within": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["within", "code"],
+              "type": "object"
+            },
+            "family": {
+              "const": "ProcessShutdown"
+            }
+          },
+          "required": ["detail"]
+        },
+        {
+          "properties": {
+            "detail": {
               "type": "null"
             },
             "family": {

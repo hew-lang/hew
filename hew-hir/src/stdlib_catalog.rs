@@ -515,6 +515,17 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinTy::Never,
         BuiltinLinkage::RuntimeFfiShim { symbol: "hew_exit" },
     ),
+    // The labelled `within:` and `code:` arguments are optional; the
+    // checker binds them and selects the runtime family's written shape.
+    direct(
+        "shutdown",
+        BuiltinClass::ClassA,
+        EMPTY,
+        BuiltinTy::Unit,
+        BuiltinLinkage::RuntimeFfiShim {
+            symbol: "hew_shutdown_request",
+        },
+    ),
     direct(
         "panic",
         BuiltinClass::ClassA,

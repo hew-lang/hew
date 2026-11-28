@@ -49,6 +49,7 @@ pub const MONOMORPHIC_CALLABLE_IDENTITIES: &[&str] = &[
     "println_f64",
     "println_i64",
     "println_str",
+    "shutdown",
     "sleep",
     "sleep_until",
 ];

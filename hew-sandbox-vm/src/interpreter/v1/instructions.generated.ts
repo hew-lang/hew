@@ -892,6 +892,7 @@ export type RuntimeCallFamily =
   | "CharToString"
   | { Print: { kind: PrintKind; newline: boolean } }
   | "ProcessExit"
+  | { ProcessShutdown: { within: boolean; code: boolean } }
   | "StderrWrite"
   | "BoolToString"
   | "SupervisorDirectId"

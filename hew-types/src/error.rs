@@ -817,6 +817,9 @@ pub enum TypeErrorKind {
     RangeBoundTypes,
     /// An actor attempted to wait for its own terminal release.
     ActorWaitsOnSelf,
+    /// A `shutdown` call wrote a positional, unknown or repeated argument;
+    /// it takes only `within:` and `code:`, each at most once.
+    ShutdownArgument,
     /// A selected test root cannot be invoked by the test dispatcher.
     TestSignature,
     /// An actor spawn omitted a required state field or `init` parameter.
@@ -1559,6 +1562,7 @@ impl TypeErrorKind {
             Self::BinaryOperandTypes => "E_BINARY_OPERAND_TYPES",
             Self::RangeBoundTypes => "E_RANGE_BOUND_TYPES",
             Self::ActorWaitsOnSelf => "E_ACTOR_WAITS_ON_SELF",
+            Self::ShutdownArgument => "E_SHUTDOWN_ARG",
             Self::TestSignature => "E_TEST_SIGNATURE",
             Self::MissingActorSpawnArgument => "MissingActorSpawnArgument",
             Self::SpawnArgUnknown => "E_SPAWN_ARG_UNKNOWN",

@@ -81,6 +81,12 @@ pub mod lifetime {
             pub unsafe fn of(actor: *mut crate::actor::HewActor) -> Self {
                 Self(if actor.is_null() { 0 } else { (*actor).id })
             }
+            pub const fn from_id(actor_id: u64) -> Self {
+                Self(actor_id as usize)
+            }
+            pub const fn actor_id(self) -> u64 {
+                self.0 as u64
+            }
         }
     }
 }

@@ -221,6 +221,46 @@ MUTATIONS = [
         "pass_on",
     ),
     (
+        "wait_slot_epoch",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "let pending = ((word & !MODE_MASK).wrapping_add(EPOCH_ONE)) | PENDING;",
+        "let pending = (word & !MODE_MASK) | PENDING;",
+        "loom_re_pend_after_a_read_is_not_pending_throughout",
+    ),
+    (
+        "wait_slot_claim_epoch",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.seq.load(Ordering::Acquire) == node.seq\n            && self\n                .state\n                .compare_exchange(\n                    node.state,\n                    node.state & !MODE_MASK,\n                    Ordering::SeqCst,\n                    Ordering::Acquire,\n                )\n                .is_ok()",
+        "        self.seq.load(Ordering::Acquire) == node.seq && self.disarm()",
+        "loom_re_pend_after_a_read_is_not_pending_throughout",
+    ),
+    (
+        "wait_slot_prepare_rmw",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        let _ = self\n            .state\n            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {\n                Some((word & !MODE_MASK) | ARMED)\n            });",
+        "        let word = self.state.load(Ordering::SeqCst);\n        self.state.store((word & !MODE_MASK) | ARMED, Ordering::SeqCst);",
+        "loom_wake_never_leaves_a_satisfied_wait_pending",
+    ),
+    (
+        "wait_slot_pending_visibility",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.state.load(Ordering::SeqCst) & MODE_MASK == PENDING\n    }",
+        "        self.state.load(Ordering::Acquire) & MODE_MASK == PENDING\n    }",
+        "loom_concurrent_cycle_is_seen_by_one_member",
+    ),
+    (
+        "wait_slot_claim_or_wake",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.state.fetch_and(!MODE_MASK, Ordering::SeqCst) & MODE_MASK == PENDING",
+        "        let word = self.state.load(Ordering::SeqCst);\n        self.state.store(word & !MODE_MASK, Ordering::SeqCst);\n        word & MODE_MASK == PENDING",
+        "loom_claim_and_wake_have_one_winner",
+    ),
+    (
         "deadline_rounding",
         "failure_properties",
         "timer_deadline.rs",
@@ -871,22 +911,21 @@ def check(proof, name, feature, harness):
             )
 
         return args, detected
-    if feature == "failure_properties":
-        args = cargo(
-            proof,
-            "test",
-            "--features",
-            feature,
-            "--lib",
-            "--",
-            harness or "failure_properties",
-        )
+    if feature in ("failure_properties", "wait_slot_loom"):
+        selection = harness or "failure_properties"
+        args = cargo(proof, "test", "--features", feature, "--lib", "--", selection)
 
         def detected(result):
+            if feature == "failure_properties":
+                return (
+                    result.returncode != 0
+                    and "minimal failing input:" in result.stdout
+                    and "Test failed:" in result.stdout
+                )
             return (
                 result.returncode != 0
-                and "minimal failing input:" in result.stdout
-                and "Test failed:" in result.stdout
+                and "panicked at" in result.stdout
+                and f"{selection} ... FAILED" in result.stdout
             )
 
         return args, detected

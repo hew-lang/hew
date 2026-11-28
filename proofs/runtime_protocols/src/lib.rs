@@ -230,6 +230,11 @@ mod worker_wake;
 #[cfg(feature = "worker_wake_loom")]
 pub use worker_wake::verify as verify_worker_wake;
 
+// The wait slot's own Loom models, run against the production slot.
+#[cfg(all(test, feature = "wait_slot_loom"))]
+#[path = "../../../hew-runtime/src/actor_native_wait_graph_loom.rs"]
+mod wait_slot_models;
+
 #[cfg(feature = "periodic_loom")]
 mod periodic;
 #[cfg(feature = "periodic_loom")]

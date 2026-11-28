@@ -34,6 +34,7 @@ periodic_loom = ["dep:loom"]
 reactor = []
 reactor_loom = ["reactor", "dep:loom"]
 worker_wake_loom = ["dep:loom"]
+wait_slot_loom = ["dep:loom"]
 vector = ["dep:hew-cabi", "dep:libc"]
 
 cancellation_delivery = ["dep:smallvec"]

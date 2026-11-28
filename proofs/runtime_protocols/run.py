@@ -54,7 +54,7 @@ def binary(features, name, *selection):
 
 
 # Features whose harnesses are the library's own tests.
-LIBRARY_TESTS = {"failure_properties"}
+LIBRARY_TESTS = {"failure_properties", "wait_slot_loom"}
 
 
 def library_tests(features, *selection):
@@ -70,6 +70,7 @@ MODELS = {
     "channel": [binary("channel_loom", "channels")],
     "periodic": [binary("periodic_loom", "periodic")],
     "worker_wake": [binary("worker_wake_loom", "worker-wake")],
+    "wait_slot": [library_tests("wait_slot_loom", "loom_")],
 }
 FEATURES = KANI + sorted((set(MODELS) | LIFECYCLE) - set(KANI))
 

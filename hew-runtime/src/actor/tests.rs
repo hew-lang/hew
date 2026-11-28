@@ -7519,6 +7519,58 @@ fn stopped_after_reclamation_reads_the_retained_close_fault() {
     crate::exit_status::reset_process_exit_status();
 }
 
+/// A remote observer that arrives after a still-named actor is freed reads its
+/// retained terminal result; once nothing names the actor, the target is gone.
+#[test]
+fn a_late_remote_watcher_reads_a_freed_actors_retained_result() {
+    use crate::monitor::RemoteWatcherSetup;
+    use crate::node_identity::{Location, NodeId};
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    crate::exit_status::reset_process_exit_status();
+    let token = publish_native_test_actor();
+    let (completion, incarnation) = live_actors::token_completion(token).expect("completion");
+    completion.record_close_fault(crate::fault::HewFault::with_message(
+        212,
+        "state close failed".into(),
+    ));
+    drop(completion);
+    crate::actor_native::hew_actor_stop_native(token);
+    run_queued(&sched);
+    assert_eq!(
+        live_actors::actor_count_for_test(),
+        0,
+        "the allocation is freed"
+    );
+
+    let serial = crate::pid::hew_pid_serial(incarnation.actor_id());
+    let route = crate::pid::hew_pid_node(incarnation.actor_id());
+    let destination = Location::direct(NodeId::from_bytes([94; 16]), serial, 1).unwrap();
+    let watcher = Location::direct(NodeId::from_bytes([93; 16]), 19, 1).unwrap();
+    let monitors = &crate::runtime::rt_current_opt().expect("runtime").monitors;
+    assert_eq!(
+        crate::lifetime::local_handles::observation_target(destination.target(), route),
+        Some(incarnation),
+        "a named identity stays observable"
+    );
+    match monitors.register_admitted_watcher(incarnation, destination, watcher, 7, false, 17, 0) {
+        RemoteWatcherSetup::Terminal(terminal) => {
+            assert_eq!(terminal.close_fault.map(|(code, _)| code), Some(212));
+        }
+        other => panic!("expected the retained terminal result, got {other:?}"),
+    }
+
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    assert_eq!(
+        crate::lifetime::local_handles::observation_target(destination.target(), route),
+        None
+    );
+    assert_eq!(
+        monitors.register_admitted_watcher(incarnation, destination, watcher, 8, false, 17, 0),
+        RemoteWatcherSetup::TargetGone
+    );
+    crate::exit_status::reset_process_exit_status();
+}
+
 /// A pin that outlives the terminal activation becomes the last reference:
 /// dropping it hands the free to a worker instead of running teardown under
 /// the pin holder's locks.

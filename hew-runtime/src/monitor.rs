@@ -801,20 +801,21 @@ mod remote {
                 reciprocal_ref: _,
             } = registration;
             let shard_index = get_shard_index(target_actor_id);
+            let refused =
+                |caller: Option<&std::sync::MutexGuard<'_, HashMap<u64, ObservationEntry>>>| {
+                    reciprocal.zip(caller).is_some_and(|(payload, entries)| {
+                        !Self::reciprocal_matches(
+                            entries,
+                            payload,
+                            publication.expect("authenticated reciprocal publication"),
+                        )
+                    })
+                };
             let register = |actor: &HewActor| {
                 self.table[shard_index].access(|shard| {
                     let caller = reciprocal
                         .map(|_| crate::util::MutexExt::lock_or_recover(&self.observations));
-                    if reciprocal
-                        .zip(caller.as_ref())
-                        .is_some_and(|(payload, entries)| {
-                            !Self::reciprocal_matches(
-                                entries,
-                                payload,
-                                publication.expect("authenticated reciprocal publication"),
-                            )
-                        })
-                    {
+                    if refused(caller.as_ref()) {
                         return RemoteWatcherSetup::Refused;
                     }
                     let terminal = shard
@@ -881,8 +882,39 @@ mod remote {
             {
                 return result;
             }
+            self.retained_watcher_setup(target_actor_id, reciprocal.is_some(), refused)
+        }
 
-            RemoteWatcherSetup::TargetGone
+        /// A freed incarnation that handle values still name answers from the
+        /// terminal result its identity retains, as a local `stopped` does.
+        fn retained_watcher_setup(
+            &self,
+            target_actor_id: u64,
+            reciprocal: bool,
+            refused: impl Fn(Option<&std::sync::MutexGuard<'_, HashMap<u64, ObservationEntry>>>) -> bool,
+        ) -> RemoteWatcherSetup {
+            let Some(completion) =
+                crate::lifetime::live_actors::retained_completion(target_actor_id)
+            else {
+                return RemoteWatcherSetup::TargetGone;
+            };
+            self.table[get_shard_index(target_actor_id)].access(|shard| {
+                let caller =
+                    reciprocal.then(|| crate::util::MutexExt::lock_or_recover(&self.observations));
+                if refused(caller.as_ref()) {
+                    return RemoteWatcherSetup::Refused;
+                }
+                shard
+                    .terminal_reasons
+                    .get(&target_actor_id)
+                    .copied()
+                    .map_or(RemoteWatcherSetup::TargetGone, |reason| {
+                        RemoteWatcherSetup::Terminal(RemoteTerminal {
+                            reason,
+                            close_fault: completion.close_fault_payload(),
+                        })
+                    })
+            })
         }
 
         #[cfg(test)]

@@ -1370,6 +1370,28 @@ pub(crate) fn with_current_target_actor<R>(
     crate::lifetime::live_actors::with_actor_send_by_id(id, run)
 }
 
+/// The incarnation a carried target names for observation: the live actor, or
+/// a direct target's retired identity while handle values still name it, so a
+/// remote observer reads its terminal result after the allocation is freed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn observation_target(
+    target: crate::node_identity::Target,
+    local_route: u16,
+) -> Option<crate::lifetime::live_actors::ActorIncarnation> {
+    with_current_target_actor(target, local_route, |actor| {
+        // SAFETY: canonical target resolution pins this exact incarnation.
+        unsafe { crate::lifetime::live_actors::ActorIncarnation::of(actor) }
+    })
+    .or_else(|| match target {
+        crate::node_identity::Target::Direct(serial) => {
+            let id = crate::pid::hew_pid_make(local_route, serial.get());
+            crate::lifetime::live_actors::has_actor_identity(id)
+                .then(|| crate::lifetime::live_actors::ActorIncarnation::from_id(id))
+        }
+        crate::node_identity::Target::Role(_) => None,
+    })
+}
+
 /// Observe the stable control even after close has retired the direct route.
 pub(crate) fn current_supervisor_completion(
     token: HewLocalPidId,

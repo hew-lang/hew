@@ -310,14 +310,7 @@ fn select_observation_target(
     mgr: &HewConnMgr,
     destination: Location,
 ) -> Option<crate::lifetime::live_actors::ActorIncarnation> {
-    crate::lifetime::local_handles::with_current_target_actor(
-        destination.target(),
-        mgr.local_node_id,
-        |actor| {
-            // SAFETY: canonical target resolution pins this exact incarnation.
-            unsafe { crate::lifetime::live_actors::ActorIncarnation::of(actor) }
-        },
-    )
+    crate::lifetime::local_handles::observation_target(destination.target(), mgr.local_node_id)
 }
 
 fn send_empty_role_terminal(

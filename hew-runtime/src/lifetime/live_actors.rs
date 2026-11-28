@@ -931,6 +931,38 @@ pub(crate) fn has_actor_identity(actor_id: u64) -> bool {
     current().is_some_and(|actors| actors.has_identity(actor_id))
 }
 
+/// Name `actor_id`'s identity as a handle value does, so it and its terminal
+/// result outlive the allocation; false once the identity is reclaimed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn retain_identity(actor_id: u64) -> bool {
+    current().is_some_and(|actors| {
+        actors.retain_token(HewLocalPidId::for_actor_serial(id_serial(actor_id)))
+    })
+}
+
+/// Release a reference [`retain_identity`] took.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn release_identity(actor_id: u64) {
+    if let Some(actors) = current() {
+        let _ = actors.release_token(HewLocalPidId::for_actor_serial(id_serial(actor_id)));
+    }
+}
+
+/// The terminal completion of `actor_id` while a handle value still names its
+/// identity, live or retired. A transient reference keeps the identity from
+/// being reclaimed while the completion is read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn retained_completion(actor_id: u64) -> Option<Arc<NativeActorCompletion>> {
+    if !retain_identity(actor_id) {
+        return None;
+    }
+    let completion = token_completion(HewLocalPidId::for_actor_serial(id_serial(actor_id)))
+        .filter(|(_, incarnation)| incarnation.actor_id() == actor_id)
+        .map(|(completion, _)| completion);
+    release_identity(actor_id);
+    completion
+}
+
 /// The terminal completion a direct token names in the current runtime.
 pub(crate) fn token_completion(
     token: HewLocalPidId,

@@ -1,0 +1,75 @@
+// shutdown(within: 20s) bounds the work left after the request. The sleeper
+// needs 10s and the queue four 3s turns (done at 12s); the idle actor has
+// none. Busy actors finish by stopping themselves, so each hook prints at
+// its own instant and the output order does not depend on stop order.
+//
+// With 20s every turn finishes before the deadline: every hook runs, the
+// lease closes after its owner's hook, and the run exits 0. This is the
+// control for program-end-deadline-cuts-work.
+#[resource]
+type Lease {
+    started: instant;
+}
+
+impl Lease {
+    fn close(consume self) {
+        let elapsed = instant.now().duration_since(self.started);
+        println(f"lease closed at {elapsed.millis()}ms");
+    }
+}
+
+actor Sleeper {
+    var started: instant = instant.now();
+    var lease: Lease;
+
+    receive fn nap() {
+        sleep(10s);
+        println(f"sleeper woke at {instant.now().duration_since(started).millis()}ms");
+        stop(self);
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"sleeper stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+actor Queue {
+    var started: instant = instant.now();
+    var handled: i64 = 0;
+
+    receive fn item() {
+        sleep(3s);
+        handled += 1;
+        if handled == 4 {
+            println(f"queue drained {handled} at {instant.now().duration_since(started).millis()}ms");
+            stop(self);
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"queue stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+actor Idle {
+    var started: instant = instant.now();
+
+    #[on(stop)]
+    fn finish() {
+        println(f"idle stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+fn main() {
+    let sleeper = spawn Sleeper { lease: Lease { started: instant.now() } };
+    let queue = spawn Queue;
+    let _idle = spawn Idle;
+    let _ = mailbox(sleeper).nap();
+    for _ in 0..4 {
+        let _ = mailbox(queue).item();
+    }
+    shutdown(within: 20s);
+    println("shutdown requested");
+}

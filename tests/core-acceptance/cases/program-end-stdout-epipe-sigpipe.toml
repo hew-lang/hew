@@ -1,0 +1,11 @@
+[[case]]
+id = "program-end-stdout-epipe-sigpipe"
+intent = "A program whose stdout reader goes away (`| head -1`) ends by SIGPIPE at the write that meets EPIPE."
+source = "cases/program-end-stdout-epipe-sigpipe.hew"
+platforms = ["linux", "macos", "freebsd"]
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "head read: line 0\nwriter status 141\n"
+exit = 0

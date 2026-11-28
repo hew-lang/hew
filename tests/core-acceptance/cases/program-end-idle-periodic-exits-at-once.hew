@@ -1,0 +1,26 @@
+// An actor whose only activity is a periodic handler is not work: with
+// nothing else to do the program stops as soon as main returns, without
+// waiting for a tick.
+//
+// Negative control: a build that counts periodic timers as work never
+// finishes this program; the driver's step budget or the case timeout ends it.
+actor Ticker {
+    var started: instant = instant.now();
+    var ticks: i64 = 0;
+
+    #[every(1s)]
+    receive fn tick() {
+        ticks += 1;
+    }
+
+    #[on(stop)]
+    fn finish() {
+        let elapsed = instant.now().duration_since(started);
+        println(f"ticker stop after {ticks} ticks at {elapsed.millis()}ms");
+    }
+}
+
+fn main() {
+    let _ticker = spawn Ticker;
+    println("main done");
+}

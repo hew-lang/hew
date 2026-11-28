@@ -1,0 +1,25 @@
+// exit(code) stays the immediate exit: queued turns do not run, no stop hook
+// runs, and the status is the code given. This pins the split between
+// exit(0) and shutdown().
+//
+// Negative control: a graceful exit would print "worked" and "worker stop".
+actor Worker {
+    receive fn work() {
+        sleep(1s);
+        println("worked");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("worker stop");
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    for _ in 0..3 {
+        let _ = mailbox(worker).work();
+    }
+    println("exiting");
+    exit(0);
+}

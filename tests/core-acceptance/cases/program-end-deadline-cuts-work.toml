@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-deadline-cuts-work"
+intent = "A shutdown(within:) deadline that arrives with work remaining cancels the busy actors without their stop hooks, still closes their resources, stops idle actors gracefully and exits 1 at the deadline's virtual instant."
+source = "cases/program-end-deadline-cuts-work.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "shutdown requested\nlease closed at 2000ms\nidle stop at 2000ms\n"
+exit = 1

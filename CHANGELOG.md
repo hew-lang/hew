@@ -15,6 +15,9 @@
   `Worker#7.2` or `actor="7.2"`, in place of the raw actor id. The Observe
   protocol carries the same label beside each id, and the mailbox loss series
   drop their redundant `spawn_serial` label.
+- `observe.scrape()` adds `mailbox_dropped_on_stop_by_type_total`, the queued
+  messages each actor type's incarnations lost at stop, termination or fault.
+  It keeps counting after those actors are freed, unlike the per-actor series.
 
 ## [0.11.2] - 2026-11-23
 

@@ -832,9 +832,11 @@ mod tests {
     static WATCH: Mutex<()> = Mutex::new(());
 
     /// Freeing pooled storage from a thread-local destructor that runs after
-    /// the thread's pool is torn down reaches the allocator with the block's
+    /// the thread's pools are torn down reaches the allocator with the block's
     /// layout, and neither that free nor a fresh allocation consults the dead
-    /// pool. The pool's own teardown returns the block it cached.
+    /// pool, through [`free_block`] and through a typed [`TlsBoxPool`], which
+    /// also drops the value. The pool's own teardown returns the block it
+    /// cached.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_release_after_its_pool_is_torn_down_reaches_the_allocator() {
@@ -843,10 +845,15 @@ mod tests {
         static FRESH: AtomicBool = AtomicBool::new(false);
         static RELEASED: AtomicUsize = AtomicUsize::new(0);
         static SELECTED: AtomicUsize = AtomicUsize::new(0);
+        static TYPED_RELEASED: AtomicUsize = AtomicUsize::new(0);
+        static TYPED_DROPS: AtomicUsize = AtomicUsize::new(0);
 
         std::thread_local! {
             static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TLS_POOL_CAP) };
-            static HOLDER: Holder = const { Holder(Cell::new(ptr::null_mut())) };
+            static BOXES: TlsBoxPool<Boxed> = const { TlsBoxPool::new() };
+            static HOLDER: Holder = const {
+                Holder(Cell::new(ptr::null_mut()), Cell::new(ptr::null_mut()))
+            };
         }
 
         fn counted(pool: &TlsPool) -> &TlsPool {
@@ -854,7 +861,16 @@ mod tests {
             pool
         }
 
-        struct Holder(Cell<*mut u8>);
+        /// A typed pool value whose layout differs from [`TEARDOWN_BLOCK`].
+        struct Boxed([usize; 5]);
+
+        impl Drop for Boxed {
+            fn drop(&mut self) {
+                TYPED_DROPS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        struct Holder(Cell<*mut u8>, Cell<*mut Boxed>);
 
         impl Drop for Holder {
             fn drop(&mut self) {
@@ -862,7 +878,19 @@ mod tests {
                     test_allocator::watched_release() == Some(TEARDOWN_BLOCK),
                     Ordering::SeqCst,
                 );
-                TORN_DOWN.store(POOL.try_with(|_| ()).is_err(), Ordering::SeqCst);
+                TORN_DOWN.store(
+                    POOL.try_with(|_| ()).is_err() && BOXES.try_with(|_| ()).is_err(),
+                    Ordering::SeqCst,
+                );
+                TYPED_DROPS.store(0, Ordering::SeqCst);
+                for value in [self.1.get(), BOXES.alloc(Boxed([0; 5]))] {
+                    test_allocator::watch_release(value.cast());
+                    // SAFETY: each value came from `BOXES` and is freed once.
+                    unsafe { BOXES.free(value) };
+                    if test_allocator::watched_release() == Some(Layout::new::<Boxed>()) {
+                        TYPED_RELEASED.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
                 SELECTED.store(0, Ordering::SeqCst);
                 let fresh = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
                 FRESH.store(!fresh.is_null(), Ordering::SeqCst);
@@ -883,9 +911,12 @@ mod tests {
 
         let _watch = WATCH.lock_or_recover();
         std::thread::spawn(|| {
-            // Register the holder's destructor first, then the pool's: thread
-            // locals are destroyed in reverse order, so the pool goes first.
-            HOLDER.with(|holder| holder.0.set(alloc_block(&POOL, counted, TEARDOWN_BLOCK)));
+            // Register the holder's destructor first, then the pools': thread
+            // locals are destroyed in reverse order, so the pools go first.
+            HOLDER.with(|holder| {
+                holder.0.set(alloc_block(&POOL, counted, TEARDOWN_BLOCK));
+                holder.1.set(BOXES.alloc(Boxed([1; 5])));
+            });
             let cached = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
             test_allocator::watch_release(cached);
             // SAFETY: `cached` came from `alloc_block` and is released once.
@@ -899,7 +930,7 @@ mod tests {
         );
         assert!(
             TORN_DOWN.load(Ordering::SeqCst),
-            "the holder is destroyed after the pool"
+            "the holder is destroyed after the pools"
         );
         assert!(
             FRESH.load(Ordering::SeqCst),
@@ -914,6 +945,16 @@ mod tests {
             SELECTED.load(Ordering::SeqCst),
             0,
             "nothing after teardown consults the dead pool"
+        );
+        assert_eq!(
+            TYPED_DROPS.load(Ordering::SeqCst),
+            2,
+            "a typed free after teardown drops each value"
+        );
+        assert_eq!(
+            TYPED_RELEASED.load(Ordering::SeqCst),
+            2,
+            "both late typed frees reach the allocator with the value's layout"
         );
     }
 
@@ -986,13 +1027,8 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_release_from_an_atexit_handler_reaches_the_allocator() {
-        const CHILD: &str = "HEW_TLS_POOL_ATEXIT_CHILD";
-        // Exit statuses the child reports; 0 when every check holds.
+        /// The child's status when `exit` returns without running the handler.
         const HANDLER_SKIPPED: i32 = 40;
-        const POOL_ALIVE: i32 = 41;
-        const FRESH_REFUSED: i32 = 42;
-        const NOT_RELEASED: i32 = 43;
-        const DEAD_POOL_SELECTED: i32 = 44;
 
         static HELD: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
         static SELECTED: AtomicUsize = AtomicUsize::new(0);
@@ -1007,14 +1043,14 @@ mod tests {
         }
 
         extern "C" fn release_at_exit() {
-            let status = (|| {
+            let outcome = (|| {
                 if POOL.try_with(|_| ()).is_ok() {
-                    return POOL_ALIVE;
+                    return Err("the pool was still alive in the exit handler\n");
                 }
                 SELECTED.store(0, Ordering::SeqCst);
                 let fresh = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
                 if fresh.is_null() {
-                    return FRESH_REFUSED;
+                    return Err("an allocation after teardown was refused\n");
                 }
                 for block in [HELD.load(Ordering::SeqCst), fresh] {
                     test_allocator::watch_release(block);
@@ -1022,60 +1058,47 @@ mod tests {
                     // layout and is released once.
                     unsafe { free_block(&POOL, counted, block, TEARDOWN_BLOCK) };
                     if test_allocator::watched_release() != Some(TEARDOWN_BLOCK) {
-                        return NOT_RELEASED;
+                        return Err("a late free did not reach the allocator with its layout\n");
                     }
                 }
                 if SELECTED.load(Ordering::SeqCst) == 0 {
-                    0
+                    Ok(())
                 } else {
-                    DEAD_POOL_SELECTED
+                    Err("a late call consulted the dead pool\n")
                 }
             })();
+            let status = match outcome {
+                Ok(()) => crate::ISOLATED_TEST_PASSED,
+                Err(reason) => {
+                    // SAFETY: a raw write of a live buffer to stderr touches
+                    // no thread-local state.
+                    unsafe { libc::write(2, reason.as_ptr().cast(), reason.len()) };
+                    1
+                }
+            };
             // SAFETY: ending the process from its exit handler skips the
             // remaining handlers, which this child does not need.
             unsafe { libc::_exit(status) };
         }
 
-        if std::env::var_os(CHILD).is_none() {
-            let output =
-                std::process::Command::new(std::env::current_exe().expect("runtime test binary"))
-                    .args([
-                        "util::tests::a_release_from_an_atexit_handler_reaches_the_allocator",
-                        "--exact",
-                        "--nocapture",
-                        "--test-threads=1",
-                    ])
-                    .env(CHILD, "1")
-                    .output()
-                    .expect("isolated atexit release");
-            let reason = match output.status.code() {
-                Some(0) => return,
-                Some(HANDLER_SKIPPED) => "the exit handler never ran",
-                Some(POOL_ALIVE) => "the pool was still alive in the exit handler",
-                Some(FRESH_REFUSED) => "an allocation after teardown was refused",
-                Some(NOT_RELEASED) => "a late free did not reach the allocator with its layout",
-                Some(DEAD_POOL_SELECTED) => "a late call consulted the dead pool",
-                _ => "the child ended abnormally",
-            };
-            panic!(
-                "{reason} ({}):\n{}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-
-        // Cache one block, hold another, then exit from this thread: `exit`
-        // destroys this thread's locals before it runs exit handlers.
-        let cached = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
-        HELD.store(
-            alloc_block(&POOL, counted, TEARDOWN_BLOCK),
-            Ordering::SeqCst,
+        crate::run_in_isolated_test_process(
+            "util::tests::a_release_from_an_atexit_handler_reaches_the_allocator",
+            "HEW_TLS_POOL_ATEXIT_CHILD",
+            || {
+                // Cache one block, hold another, then exit from this thread:
+                // `exit` destroys this thread's locals before it runs exit
+                // handlers.
+                let cached = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
+                HELD.store(
+                    alloc_block(&POOL, counted, TEARDOWN_BLOCK),
+                    Ordering::SeqCst,
+                );
+                // SAFETY: `cached` came from `alloc_block` and is released once.
+                unsafe { free_block(&POOL, counted, cached, TEARDOWN_BLOCK) };
+                // SAFETY: the handler is a plain function that ends the process.
+                assert_eq!(unsafe { libc::atexit(release_at_exit) }, 0);
+                std::process::exit(HANDLER_SKIPPED);
+            },
         );
-        // SAFETY: `cached` came from `alloc_block` and is released once.
-        unsafe { free_block(&POOL, counted, cached, TEARDOWN_BLOCK) };
-        // SAFETY: the handler is a plain function that ends the process.
-        assert_eq!(unsafe { libc::atexit(release_at_exit) }, 0);
-        std::process::exit(HANDLER_SKIPPED);
     }
 }

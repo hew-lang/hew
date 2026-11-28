@@ -8,6 +8,7 @@
           "message_id": 0,
           "name": "echo",
           "params": 1,
+          "reply": 2,
           "result_shape": null,
           "streams": false
         }

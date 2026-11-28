@@ -535,6 +535,17 @@ fn a_completed_sigint_shutdown_ends_by_sigint() {
     );
 }
 
+/// Writing to a closed standard output ends the program by SIGPIPE, as
+/// `program | head -1` expects, even though the runtime ignores SIGPIPE for
+/// its sockets.
+#[test]
+fn a_closed_stdout_ends_the_program_by_sigpipe() {
+    require_codegen();
+    let source = r#"
+actor Idle {
+    receive fn ping() {}
+}
+
 fn main() {
     let _idle = spawn Idle;
     for i in 0..100000000 {

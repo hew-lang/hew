@@ -362,6 +362,19 @@ pub(crate) fn ignore_sigpipe() {
     }
 }
 
+/// Standard output's reader has gone. End the process by SIGPIPE, as a
+/// program that never ignored the signal would, so `| head -1` stops the
+/// writer instead of leaving it printing into a closed pipe. Sockets keep
+/// their typed `EPIPE`: only this write restores the default.
+pub(crate) fn end_by_sigpipe() {
+    // SAFETY: restoring the default disposition and raising are
+    // async-signal-safe and process-wide.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        libc::raise(libc::SIGPIPE);
+    }
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
     use super::*;

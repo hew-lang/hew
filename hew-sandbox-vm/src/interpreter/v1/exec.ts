@@ -541,12 +541,21 @@ class ExecutorV1 {
   private rootReturnedAt = 0;
   private terminating = false;
   private rootFault: Fault | null = null;
-  /// Program end, mirroring the native runtime: `running` until no work
-  /// remains, then `stopping` while the stop order runs.
-  private phase: "running" | "stopping" = "running";
+  /// Program end, mirroring the native runtime. `running` lasts until a
+  /// shutdown request; `requested` closes admission and finishes accepted
+  /// work; `stopping` runs the stop order once no work remains or the
+  /// request's deadline cut what did.
+  private phase: "running" | "requested" | "stopping" = "running";
+  private shutdownDeadline: {
+    at: number;
+    within: bigint;
+    cancel: () => void;
+  } | null = null;
+  /// The first non-zero `shutdown(code:)`.
+  private shutdownCode = 0;
   /// `main`'s returned status, before §2.5 combines it with the run's faults.
   private mainCode = 0;
-  /// A stall ended work that was never finished.
+  /// A stall or a deadline cut ended work that was never finished.
   private workLost = false;
   private stallReported = false;
 
@@ -728,6 +737,8 @@ class ExecutorV1 {
       // Returning from `main` is not a request to stop: the program runs
       // until no work remains, or until work that remains can never wake.
       await this.settle(() => this.workRemains());
+      this.shutdownDeadline?.cancel();
+      this.shutdownDeadline = null;
       await this.stopProgram();
       if (this.rootFault) this.haltWithFault(this.rootFault);
       this.trace.exitCode = this.finalStatus(this.mainCode);
@@ -2586,6 +2597,33 @@ class ExecutorV1 {
               throw new Error("exit code is not an integer");
             this.trace.exit(this.finalStatus(Number(code.value)), null);
             throw new Halt("ok");
+          }
+          case "process_shutdown": {
+            // The operands are the written labelled arguments, in order.
+            const written = term.args.map((operand) =>
+              this.boundary(act, operand),
+            );
+            const within = registration.operation.within
+              ? written.shift()
+              : undefined;
+            const code = registration.operation.code
+              ? written.shift()
+              : undefined;
+            if (
+              (within && within.kind !== "i64") ||
+              (code && code.kind !== "i64")
+            )
+              throw new Error("shutdown lost its checked arguments");
+            this.requestShutdown(
+              within?.kind === "i64"
+                ? within.value < 0n
+                  ? 0n
+                  : within.value
+                : null,
+              code?.kind === "i64" ? Number(code.value) : 0,
+            );
+            this.completeShim(act, term, UNIT);
+            return;
           }
           case "actor_caller": {
             const caller = act.context.caller ?? { kind: "Task" };
@@ -6039,6 +6077,10 @@ class ExecutorV1 {
             this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
         };
         const submit = () => {
+          if (!act.context.actor && this.phase !== "running") {
+            finish(rejected("LocalShutdown"));
+            return;
+          }
           const role = "id" in target! ? this.roles.get(target.id) : undefined;
           if (role && this.roleRestarting(role)) {
             finish(rejected("Restarting"));
@@ -6536,6 +6578,13 @@ class ExecutorV1 {
     };
     const attempt = () => {
       if (settled || closing) return;
+      // A refused root call holds no request unless it chose `.Reject`.
+      if (owner === null && this.phase !== "running") {
+        if (protocol.policy === "reject")
+          rejectSealed("SendErrorLocalShutdown");
+        else reject("NodeNotRunning");
+        return;
+      }
       if (deadline !== undefined && deadline <= this.trace.virtualTimeMs) {
         reject("TimedOut");
         return;
@@ -7847,6 +7896,61 @@ class ExecutorV1 {
     );
   }
 
+  /// `shutdown(within:, code:)` requests an orderly stop and returns at once.
+  /// Repeats keep the earliest deadline and the first non-zero code. The
+  /// first request closes admission: root calls are refused and everything
+  /// future-dated is cancelled, so only accepted work remains to finish.
+  private requestShutdown(within: bigint | null, code: number): void {
+    if (code !== 0 && this.shutdownCode === 0) this.shutdownCode = code;
+    if (this.phase === "stopping") return;
+    if (within !== null) {
+      const at = this.trace.virtualTimeMs + Number(within) / 1_000_000;
+      if (!this.shutdownDeadline || at < this.shutdownDeadline.at) {
+        this.shutdownDeadline?.cancel();
+        this.shutdownDeadline = {
+          at,
+          within,
+          cancel: this.scheduler.after(within, () => this.cutAtDeadline()),
+        };
+      }
+    }
+    if (this.phase === "requested") return;
+    this.phase = "requested";
+    for (const actor of this.actors.values()) {
+      this.cancelActorTimers(actor);
+      // Parked root senders retry and are refused; others park again.
+      for (const admit of actor.admission.splice(0)) admit();
+    }
+    for (const owner of this.supervisors.values()) {
+      if (owner.restartTimers.size === 0) continue;
+      // A cancelled backoff leaves its fault unrecovered (§5.8).
+      for (const [child, cancel] of owner.restartTimers) {
+        cancel();
+        owner.spent.add(child);
+        owner.recovering.delete(child);
+      }
+      owner.restartTimers.clear();
+      this.wakeRoles();
+    }
+  }
+
+  /// The request's deadline arrived with work remaining: each actor with
+  /// work is cancelled with terminate semantics, and the run fails.
+  private cutAtDeadline(): void {
+    const within = this.shutdownDeadline!.within;
+    this.shutdownDeadline = null;
+    this.phase = "stopping";
+    const cut = this.actorsWithWork();
+    if (cut.length === 0) return;
+    this.workLost = true;
+    this.trace.writeStderr(
+      `hew: shutdown deadline (${literalDuration(within)}) reached; cancelled ${actorCount(cut.length)}\n` +
+        cut.map((actor) => this.workLine(actor)).join(""),
+      null,
+    );
+    for (const actor of cut) this.requestActorTerminate(actor);
+  }
+
   /// Work remains that nothing can wake (§2.4). Report it, cancel each stuck
   /// handler turn so the stop order can run, and fail the run. The actor
   /// itself stops in order with its hooks; one stuck elsewhere, or whose
@@ -7921,7 +8025,7 @@ class ExecutorV1 {
     return `hew:   ${actor.layout.name}#${actor.identity}${handler}: ${parts.join(", ")}\n`;
   }
 
-  /// §2.3, once no work remains. Unsupervised
+  /// §2.3, once no work remains or the Finish phase ends. Unsupervised
   /// actors stop first, in reverse spawn order and awaited together, so their
   /// stop hooks can still call supervised services; then each top-level
   /// supervisor, in reverse spawn order. Stop hooks may spawn, so the order
@@ -7954,10 +8058,11 @@ class ExecutorV1 {
     return true;
   }
 
-  /// §2.5: `main`'s status; a zero becomes 1 when a fault went unrecovered
-  /// or work was lost.
+  /// §2.5: `main`'s status, else the first non-zero `shutdown(code:)`. A
+  /// zero becomes 1 when a fault went unrecovered or work was lost.
   private finalStatus(main: number): number {
-    if (main !== 0) return main;
+    const status = main !== 0 ? main : this.shutdownCode;
+    if (status !== 0) return status;
     return this.faultDebts.size > 0 || this.workLost ? 1 : 0;
   }
 
@@ -8206,6 +8311,14 @@ const DURATION_UNITS = [
   ["us", 1_000n],
   ["ns", 1n],
 ] as const;
+
+/// A deadline in the report texts, written as the Hew literal it equals:
+/// the largest unit that divides it exactly.
+function literalDuration(nanos: bigint): string {
+  if (nanos === 0n) return "0s";
+  const [unit, size] = DURATION_UNITS.find(([, size]) => nanos % size === 0n)!;
+  return `${nanos / size}${unit}`;
+}
 
 /// An observed duration in the largest whole unit it reaches (`42s`, `58m`).
 function elapsedDuration(millis: number): string {

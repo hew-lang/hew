@@ -168,6 +168,13 @@ export type RuntimeContinuation =
         | "close";
     }
   | {
+      handler: "process_shutdown";
+      operation: Extract<
+        RuntimeFamilyEntry,
+        { family: "ProcessShutdown" }
+      >["detail"];
+    }
+  | {
       handler: "supervisor_pool";
       operation: Extract<
         RuntimeFamilyEntry,
@@ -273,6 +280,11 @@ export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
   switch (entry.family) {
     case "SupervisorPool":
       return resumable({ handler: "supervisor_pool", operation: entry.detail });
+    case "ProcessShutdown":
+      return resumable({
+        handler: "process_shutdown",
+        operation: entry.detail,
+      });
     case "Print":
       return ordinary(printShim(entry.detail));
     case "FileRead":
@@ -317,7 +329,6 @@ export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
           }
         : refused(`Encoding::${entry.detail.format}`);
     case "VecScalar":
-    case "ProcessShutdown":
       return refused(entry.family);
     case "Vector":
       switch (entry.detail) {

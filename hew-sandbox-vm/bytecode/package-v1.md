@@ -19,7 +19,7 @@ symbol spelling.
 | Enum dispatch               | `switch.variant` with one edge per tag plus `otherwise`                      | Dispatch on the tag the package records                                                                       |
 | Runtime behaviour           | `runtime.call` by family identity, `extern.call` by declared symbol identity | Resolve to a shim by identity or reject the package at load; the VM's shim table is the admission authority   |
 | Suspension and resumption   | `suspend` with `resumes`, `cancel` and `unwind` edges                        | Park `(function, block, args)`; the scheduler owns readiness                                                  |
-| Process exit                | `entry.exit`, `ProcessExit`                                                  | Run until work is done, then stop in order and publish the status (see Program end)                           |
+| Process exit                | `entry.exit`, `ProcessShutdown`, `ProcessExit`                               | Run until work is done, then stop in order and publish the status (see Program end)                           |
 
 ## Admission
 
@@ -303,15 +303,21 @@ remains. Work that remains with nothing ready, no timer of any kind armed and
 no host operation in flight is a stall: the VM writes the stall report,
 cancels each stuck turn and fails the run.
 
-`ProcessExit` ends the run at once, without the stop order or any hook.
+`ProcessShutdown` is a request that returns at once. Its operands are the
+labelled arguments the call wrote, in `within`, `code` order, as its `detail`
+records. The first request refuses new root calls with `LocalShutdown` or
+`NodeNotRunning` and cancels periodic handlers, pending one-shot timers and
+armed restart backoffs. Accepted work then finishes. A `within` deadline is a
+virtual-clock timer; when it fires with work remaining, each actor with work
+is terminated, the cut report is written and the run fails. `ProcessExit`
+ends the run at once, without the stop order or any hook.
 
 The stop order then runs: unsupervised actors in reverse spawn order, awaited
 together, then each top-level supervisor in reverse spawn order. A child
 without a `stop:` clause has no limit on its stop or crash hook. The exit
-status is the entry's non-zero status, else 1 when a fault went unrecovered
-or work stalled, else 0.
-A step budget that runs out after the entry returned also writes the
-held-open report.
+status is the entry's non-zero status, else the first non-zero requested
+code, else 1 when a fault went unrecovered or work was cut or stalled, else 0.
+An exhausted step budget also writes the held-open report.
 
 ### Checked arithmetic
 

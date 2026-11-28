@@ -2852,16 +2852,23 @@ supervisor Tree {
 fn main() {
     let tree = spawn Tree;
     let _ = mailbox(tree.flaky).boom();
+    REQUEST
 }
 "#;
 
 #[test]
-fn an_armed_restart_backoff_is_work() {
+fn an_armed_restart_backoff_is_work_until_a_shutdown_cancels_it() {
     // Oracle 12: the restart takes effect after `main` returns.
-    let trace = execute(BACKOFF_RESTART);
+    let trace = execute(&BACKOFF_RESTART.replace("REQUEST", ""));
     assert_eq!(stdout(&trace), "flaky started\nflaky started\n");
     assert_eq!(exit_code(&trace), 0);
     assert_eq!(virtual_ms(&trace), 2_000);
+    // A request before the backoff fires cancels it, and the crash it would
+    // have recovered stays unrecovered (§5.8).
+    let trace = execute(&BACKOFF_RESTART.replace("REQUEST", "sleep(1s); shutdown();"));
+    assert_eq!(stdout(&trace), "flaky started\n");
+    assert_eq!(exit_code(&trace), 1);
+    assert_eq!(virtual_ms(&trace), 1_000);
 }
 
 #[test]
@@ -2910,6 +2917,159 @@ fn main() {
     assert_eq!(exit_code(&execute(&crashed.replace("CODE", "3"))), 3);
 }
 
+const DEADLINE_CUT: &str = r#"
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(f"lease {self.id} closed");
+    }
+}
+
+actor Sleeper {
+    let lease: Lease;
+    receive fn nap() {
+        sleep(10s);
+        println("sleeper woke");
+    }
+    #[on(stop)]
+    fn done() {
+        println("sleeper stop");
+    }
+}
+
+actor Worker {
+    receive fn work() {
+        sleep(3s);
+        println("worked");
+    }
+    #[on(stop)]
+    fn done() {
+        println("worker stop");
+    }
+}
+
+actor Idle {
+    #[on(stop)]
+    fn done() {
+        println("idle stop");
+    }
+}
+
+fn main() {
+    let sleeper = spawn Sleeper { lease: Lease { id: 1 } };
+    let worker = spawn Worker;
+    let _idle = spawn Idle;
+    let _ = mailbox(sleeper).nap();
+    for i in 0..4 {
+        let _ = mailbox(worker).work();
+    }
+    shutdown(within: WITHIN);
+}
+"#;
+
+#[test]
+fn a_shutdown_deadline_cancels_unfinished_work_and_fails_the_run() {
+    // Oracle 6: the cut names each busy actor and what waits behind it. A
+    // cancelled actor skips its stop hook but still closes its resources;
+    // the idle actor stops in order.
+    let trace = execute(&DEADLINE_CUT.replace("WITHIN", "2s"));
+    assert_eq!(
+        stderr(&trace),
+        "hew: shutdown deadline (2s) reached; cancelled 2 actors\n\
+         hew:   Sleeper#1: suspended\n\
+         hew:   Worker#2: suspended, 3 queued\n"
+    );
+    assert_eq!(stdout(&trace), "lease 1 closed\nidle stop\n");
+    assert_eq!(exit_code(&trace), 1);
+    assert_eq!(virtual_ms(&trace), 2_000);
+    // A deadline the work meets changes nothing.
+    let trace = execute(&DEADLINE_CUT.replace("WITHIN", "20s"));
+    assert_eq!(stderr(&trace), "");
+    assert_eq!(
+        stdout(&trace),
+        "worked\nworked\nworked\nsleeper woke\nworked\nidle stop\nworker stop\nsleeper stop\nlease 1 closed\n"
+    );
+    assert_eq!(exit_code(&trace), 0);
+    assert_eq!(virtual_ms(&trace), 12_000);
+}
+
+#[test]
+fn a_zero_deadline_with_nothing_unfinished_stops_cleanly() {
+    // Oracle 7: the cut alone does not fail a run.
+    let trace = execute(
+        r#"
+actor Idle {
+    #[on(stop)]
+    fn done() {
+        println("idle stop");
+    }
+}
+
+fn main() {
+    let _first = spawn Idle;
+    let _second = spawn Idle;
+    shutdown(within: 0s);
+}
+"#,
+    );
+    assert_eq!(stderr(&trace), "");
+    assert_eq!(stdout(&trace), "idle stop\nidle stop\n");
+    assert_eq!(exit_code(&trace), 0);
+}
+
+const REQUESTED_CODE: &str = r#"
+actor Stopper {
+    receive fn request() {
+        shutdown(code: 3);
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+    receive fn note() {}
+}
+
+fn main() -> i32 {
+    let stopper = spawn Stopper;
+    let _ = stopper.request();
+    match policy(stopper, on_full: .Reject).ping() {
+        .Ok(_) => println("ping accepted"),
+        .Err(ActorError.Rejected(failure)) => println(f"ping rejected: {failure.reason}"),
+        .Err(_) => println("ping failed"),
+    }
+    match stopper.ping() {
+        .Ok(_) => println("call accepted"),
+        .Err(ActorError.NodeNotRunning) => println("call refused"),
+        .Err(_) => println("call failed"),
+    }
+    match mailbox(stopper).note() {
+        .Ok(_) => println("note accepted"),
+        .Err(ActorError.Rejected(failure)) => println(f"note rejected: {failure.reason}"),
+        .Err(_) => println("note failed"),
+    }
+    STATUS
+}
+"#;
+
+#[test]
+fn a_shutdown_request_refuses_root_calls_and_sets_the_status() {
+    // Oracle 8: once a handler requests shutdown, new root work is refused
+    // with `LocalShutdown`, and the request's code is the exit status.
+    let trace = execute(&REQUESTED_CODE.replace("STATUS", "0"));
+    let reason = "LocalShutdown: the local node is shutting down before the send could complete";
+    assert_eq!(
+        stdout(&trace),
+        format!("ping rejected: {reason}\ncall refused\nnote rejected: {reason}\n")
+    );
+    assert_eq!(exit_code(&trace), 3);
+    // `main`'s own non-zero status wins.
+    let trace = execute(&REQUESTED_CODE.replace("STATUS", "4"));
+    assert_eq!(exit_code(&trace), 4);
+}
+
 #[test]
 fn the_step_budget_failure_names_what_holds_the_program_open() {
     // A self-resender is not a stall; the budget ends it and the held-open
@@ -2942,4 +3102,83 @@ fn main() {
         actors.starts_with("hew:   Echo#1 handler again: running"),
         "{report}"
     );
+}
+
+#[test]
+fn a_requested_code_outranks_the_failure_status_of_a_cut() {
+    // Both labelled arguments, and the earliest of two deadlines. The cut
+    // still reports, but a non-zero requested code is the status (§2.5).
+    let trace = execute(
+        r#"
+actor Sleeper {
+    receive fn nap() {
+        sleep(10s);
+        println("sleeper woke");
+    }
+}
+
+fn main() {
+    let sleeper = spawn Sleeper;
+    let _ = mailbox(sleeper).nap();
+    shutdown(within: 5s);
+    shutdown(within: 1s, code: 5);
+    shutdown(within: 3s);
+}
+"#,
+    );
+    assert_eq!(
+        stderr(&trace),
+        "hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
+         hew:   Sleeper#1: suspended\n"
+    );
+    assert_eq!(stdout(&trace), "");
+    assert_eq!(exit_code(&trace), 5);
+    assert_eq!(virtual_ms(&trace), 1_000);
+}
+
+#[test]
+fn a_root_call_parked_on_a_full_mailbox_is_refused_by_the_request() {
+    // The call waits for a seat when the request closes root admission; it
+    // was never accepted, so it reports `NodeNotRunning` (§5.9).
+    let trace = execute(
+        r#"
+import std.stream;
+
+actor Gate {
+    mailbox 1;
+    receive fn hold(input: stream.Stream<i64>) {
+        let _ = input.recv();
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Stopper {
+    receive fn request() {
+        sleep(10ms);
+        shutdown(code: 2);
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let (release, first): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (_spare, second): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _ = mailbox(gate).hold(first);
+    let _ = mailbox(gate).hold(second);
+    let stopper = spawn Stopper;
+    let _ = mailbox(stopper).request();
+    match gate.ping() {
+        .Ok(_) => println("ping accepted"),
+        .Err(ActorError.NodeNotRunning) => println("ping refused"),
+        .Err(_) => println("ping failed"),
+    }
+    let _ = release.send(1);
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "ping refused\n");
+    assert_eq!(exit_code(&trace), 2);
+    assert_eq!(virtual_ms(&trace), 10);
 }

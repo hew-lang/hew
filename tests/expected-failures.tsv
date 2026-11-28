@@ -11,6 +11,9 @@
 #
 # Policy (D574): no per-row issues. A row cites an issue only when it needs a
 # design decision or is a real defect; ledger-cleanup PRs carry `Fixes #N`.
+acceptance	linux,macos,windows,freebsd	link-cleanly-stopped-peer	failure	#4053	finding 4: a link to a peer that already stopped cleanly crashes the linker; fixed by lane A6
+acceptance	linux,macos,windows,freebsd	link-cleanly-stopped-peer-driver	failure	#4053	finding 4: a link to a peer that already stopped cleanly crashes the linker; fixed by lane A6
 acceptance	linux,macos,windows,freebsd	sched-starved-victim	timeout	#4053	finding 1: one worker pops its own queue newest first and never serves an evicted actor; fixed by the oldest-first change on lane 4053-finish-rt (A5)
+acceptance	linux,macos,windows,freebsd	supervisor-transient-terminate-answer	failure	#4053	finding 3: two restart tables answer Dead for a terminated transient child that is restarting; fixed by lane A6 with the D622 Restarting answer
 acceptance	linux,macos,windows,freebsd	wait-cycle-fork-lost-edge	failure	#4053	finding 2: a wait slot holds only the latest forked call, so a cycle through an earlier one is never reported; fixed by lane K-wait
 acceptance	linux,macos,windows,freebsd	wait-cycle-fork-stale-edge	failure	#4053	finding 2: a task wake leaves its forked call's wait edge armed, so a call back faults as a false cycle; fixed by lane K-wait

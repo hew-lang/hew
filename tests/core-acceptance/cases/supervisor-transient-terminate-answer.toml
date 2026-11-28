@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-transient-terminate-answer"
+intent = "On the deterministic driver, a terminated child answers by the restart table while its restart is pending: Restarting for permanent and transient children, Dead for a temporary one."
+source = "cases/supervisor-transient-terminate-answer.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "terminated permanent child: Restarting\nterminated transient child: Restarting\nterminated temporary child: Dead\npermanent child after restarted: Ok(1)\ntransient child after restarted: Ok(1)\n"
+exit = 0

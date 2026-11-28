@@ -406,7 +406,12 @@ mod symbolic {
 pub fn verify(selection: Option<&str>) {
     use loom::sync::Arc;
     use loom::thread;
-    for scenario in ["resume_destroy", "two_resumes", "two_destroys"] {
+    let scenarios = ["resume_destroy", "two_resumes", "two_destroys"];
+    assert!(
+        selection.is_none_or(|name| scenarios.contains(&name)),
+        "executor: unknown scenario"
+    );
+    for scenario in scenarios {
         if selection.is_some_and(|selected| selected != scenario) {
             continue;
         }

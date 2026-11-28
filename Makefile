@@ -1778,9 +1778,10 @@ lint: lint-rust lint-source hew-fmt-check ## Check: run Rust lint, source contra
 
 lint-source: $$(LINT_GATES) ## Check: validate source and ABI contracts
 
-lint-rust: ## Check: check Rust formatting and run Clippy
+lint-rust: ## Check: check Rust formatting, run Clippy and compile the proof hosts
 	cargo fmt --all -- --check
 	cargo clippy $(CLIPPY_ARGS) --tests --message-format=json -- -D warnings
+	python3 proofs/check_hosts.py
 
 # Self-provisioning: the pinned toolchain install is a prerequisite of every
 # structural-lint entry point, not a separate manual step. The install path

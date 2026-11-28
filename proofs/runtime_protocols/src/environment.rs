@@ -58,7 +58,9 @@ pub mod actor {
     pub struct HewPanic {
         pub code: i32,
     }
-    pub fn hew_actor_current_id_silent() -> i64 { -1 }
+    pub fn hew_actor_current_id_silent() -> i64 {
+        -1
+    }
     pub struct HewActor {
         pub id: usize,
         #[cfg(feature = "vector")]
@@ -174,7 +176,7 @@ pub mod coro_state {
     pub unsafe fn hew_coro_state_free(_: *mut HewCoroState) {
         panic!("vector: asynchronous finalizer outside proof")
     }
-    #[cfg(all(kani, feature = "root_driver"))]
+    #[cfg(feature = "root_driver")]
     pub use crate::root_driver::{
         hew_coro_state_private_status, hew_coro_state_status, HewCoroState,
     };

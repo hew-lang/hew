@@ -798,43 +798,6 @@ MUTATIONS = [
         "vector_owned_self_overwrite",
     ),
 ]
-FILES = [
-    "timer_actor/protocol.rs",
-    "timer_periodic/entry.rs",
-    "reactor_wait.rs",
-    "scheduler_wake.rs",
-    "timer_deadline.rs",
-    "waker_target.rs",
-    "ready_state.rs",
-    "cancel_state.rs",
-    "cancel_token.rs",
-    "cancel_token_wake.rs",
-    "await_state.rs",
-    "await_cancel.rs",
-    "timer_entry.rs",
-    "timer_wheel.rs",
-    "coro_sleep.rs",
-    "request_deadline.rs",
-    "semaphore.rs",
-    "read_slot.rs",
-    "bytes_value.rs",
-    "mem.rs",
-    "lifetime/pin_state.rs",
-    "owned_value_budget/account.rs",
-    "owned_value_budget/budget_limit.rs",
-    "coro_root/poll.rs",
-    "vec.rs",
-    "vec/managed.rs",
-    "vec/bounds.rs",
-    "coro_exec.rs",
-    "internal/cont_tag.rs",
-    "channel_core.rs",
-    "channel_core/item.rs",
-    "channel_envelope.rs",
-    "exit_status/state.rs",
-    "supervisor/restart_policy.rs",
-    "supervisor/restart_history.rs",
-]
 CONCURRENT = {
     "cancellation_delivery",
     "await_race",
@@ -844,6 +807,120 @@ CONCURRENT = {
     "managed_budget",
     "read_slot",
 }
+# Loom binaries: feature -> (binary, assertion prefix its models name).
+BINARIES = {
+    "periodic_loom": ("periodic", "periodic:"),
+    "reactor_loom": ("reactor", "reactor:"),
+    "worker_wake_loom": ("worker-wake", "worker wake:"),
+    "channel_loom": ("channels", "channel:"),
+    "fault_loom": ("faults", "fault:"),
+    "executor_loom": ("executor", "Causality violation:"),
+}
+KANI_PREFIXES = (
+    "protocol",
+    "wheel",
+    "lifecycle",
+    "heap",
+    "root",
+    "vector",
+    "executor",
+    "fault",
+    "restart",
+    "one-shot",
+)
+
+
+def cargo(proof, *args):
+    return [
+        "cargo",
+        args[0],
+        "--manifest-path",
+        str(proof / "Cargo.toml"),
+        "--locked",
+        *args[1:],
+    ]
+
+
+def check(proof, name, feature, harness):
+    """The command that must find the defect, and whether its output did."""
+    if feature in BINARIES:
+        binary, prefix = BINARIES[feature]
+        args = cargo(proof, "run", "--features", feature, "--bin", binary)
+        if harness:
+            args += ["--", harness]
+
+        def detected(result):
+            failure = result.returncode != 0 and "panicked at" in result.stderr
+            if feature == "executor_loom":
+                return (
+                    failure
+                    and prefix in result.stderr
+                    and "UnsafeCell" in result.stderr
+                )
+            return failure and (
+                prefix in result.stderr
+                or (name == "channel_callback_lock" and "deadlock" in result.stderr)
+            )
+
+        return args, detected
+    if feature == "failure_properties":
+        args = cargo(
+            proof,
+            "test",
+            "--features",
+            feature,
+            "--lib",
+            "--",
+            harness or "failure_properties",
+        )
+
+        def detected(result):
+            return (
+                result.returncode != 0
+                and "minimal failing input:" in result.stdout
+                and "Test failed:" in result.stdout
+            )
+
+        return args, detected
+    if feature in CONCURRENT and harness is None:
+        args = cargo(
+            proof, "run", "--features", "loom", "--bin", "protocols", "--", feature
+        )
+
+        def detected(result):
+            return (
+                result.returncode != 0
+                and "panicked at" in result.stderr
+                and any(p + ":" in result.stderr for p in ("protocol", "lifecycle"))
+            )
+
+        return args, detected
+    args = command(proof, feature, playback=True)
+    if harness and feature != "read_slot":
+        if "--harness" in args:
+            args[args.index("--harness") + 1] = harness
+        else:
+            args += ["--harness", harness]
+
+    def detected(result):
+        named = any(f'Failed Checks: "{p}:' in result.stdout for p in KANI_PREFIXES)
+        # These witnesses free a retained object. Their expected violation is
+        # Kani's built-in memory check, not a user assertion after UB.
+        freed = name in ("read_slot_lifetime", "vector_interior") and (
+            "Failed Checks: dereference failure: deallocated dynamic object"
+            in result.stdout
+            or (
+                name == "vector_interior"
+                and "Failed Checks: memcpy source region readable" in result.stdout
+            )
+        )
+        return (
+            result.returncode == 1
+            and (named or freed)
+            and "kani::concrete_playback_run" in result.stdout
+        )
+
+    return args, detected
 
 
 def main():
@@ -863,18 +940,16 @@ def main():
         raise SystemExit("No implementation defects selected")
     logs = PROOFS / "target/proof-logs"
     logs.mkdir(parents=True, exist_ok=True)
+    survivors = []
     with tempfile.TemporaryDirectory(prefix="hew-protocol-mutants-") as directory:
         folder = Path(directory)
+        # The whole runtime source tree, so every file a host includes is present.
         runtime = folder / "hew-runtime/src"
-        runtime.mkdir(parents=True)
-        for name in FILES:
-            (runtime / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / "hew-runtime/src" / name, runtime / name)
+        shutil.copytree(ROOT / "hew-runtime/src", runtime)
         proof = folder / "proofs/runtime_protocols"
-        shutil.copytree(PROOFS / "src", proof / "src")
-        shutil.copytree(PROOFS / "examples", proof / "examples")
-        for name in ["Cargo.toml", "Cargo.lock", "build.rs"]:
-            shutil.copy2(PROOFS / name, proof / name)
+        shutil.copytree(
+            PROOFS, proof, ignore=shutil.ignore_patterns("target", "__pycache__")
+        )
         manifest = proof / "Cargo.toml"
         manifest.write_text(
             manifest.read_text().replace(
@@ -884,210 +959,28 @@ def main():
         for name, feature, filename, before, after, harness in mutations:
             source = (ROOT / "hew-runtime/src" / filename).read_text()
             if source.count(before) != 1:
-                raise SystemExit(f"Mutation site changed; review {feature}: {before!r}")
-            (runtime / filename).write_text(source.replace(before, after, 1))
-            if feature == "periodic_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "periodic",
-                    "--",
-                    harness,
-                ]
-            elif feature == "reactor_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "reactor",
-                    "--",
-                    harness,
-                ]
-            elif feature == "worker_wake_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "worker-wake",
-                    "--",
-                    harness,
-                ]
-            elif feature in ("channel_loom", "fault_loom"):
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "channels" if feature == "channel_loom" else "faults",
-                ]
-                if harness:
-                    args += ["--", harness]
-            elif feature == "failure_properties":
-                args = [
-                    "cargo",
-                    "test",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--lib",
-                    harness or "failure_properties",
-                ]
-            elif feature == "executor_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "executor_loom",
-                    "--bin",
-                    "executor",
-                    "--",
-                    harness,
-                ]
-            elif feature in CONCURRENT and harness is None:
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "loom",
-                    "--bin",
-                    "protocols",
-                    "--",
-                    feature,
-                ]
-            else:
-                args = command(proof, feature, playback=True)
-                if harness and feature != "read_slot":
-                    if "--harness" in args:
-                        index = args.index("--harness")
-                        args[index + 1] = harness
-                    else:
-                        args += ["--harness", harness]
-            result = subprocess.run(args, text=True, capture_output=True)
+                survivors.append(f"{name}: mutation site is not unique in {filename}")
+                continue
+            args, detected = check(proof, name, feature, harness)
+            try:
+                (runtime / filename).write_text(source.replace(before, after, 1))
+                result = subprocess.run(args, text=True, capture_output=True)
+            finally:
+                (runtime / filename).write_text(source)
             (logs / f"mutant-{name}.log").write_text(result.stdout + result.stderr)
-            if feature == "periodic_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "periodic:" in result.stderr
-                )
-            elif feature == "reactor_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "reactor:" in result.stderr
-                )
-            elif feature == "worker_wake_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "worker wake:" in result.stderr
-                )
-            elif feature in ("channel_loom", "fault_loom"):
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and (
-                        "channel:" in result.stderr
-                        or "fault:" in result.stderr
-                        or (
-                            name == "channel_callback_lock"
-                            and "deadlock" in result.stderr
-                        )
-                    )
-                )
-            elif feature == "failure_properties":
-                detected = (
-                    result.returncode != 0
-                    and "minimal failing input:" in result.stdout
-                    and "Test failed:" in result.stdout
-                )
-            elif feature == "executor_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "Causality violation:" in result.stderr
-                    and "UnsafeCell" in result.stderr
-                )
-            elif feature in CONCURRENT and harness is None:
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and any(
-                        prefix + ":" in result.stderr
-                        for prefix in ("protocol", "lifecycle")
-                    )
-                )
+            if detected(result):
+                print(f"Rejected {name} with a counterexample", flush=True)
             else:
-                named_failure = any(
-                    f'Failed Checks: "{prefix}:' in result.stdout
-                    for prefix in (
-                        "protocol",
-                        "wheel",
-                        "lifecycle",
-                        "heap",
-                        "root",
-                        "vector",
-                        "executor",
-                        "fault",
-                        "restart",
-                        "one-shot",
-                    )
+                survivors.append(
+                    f"{name}: no counterexample; see {logs}/mutant-{name}.log"
                 )
-                # This witness frees a retained object. Its expected violation
-                # is Kani's built-in memory check, not a user assertion after UB.
-                use_after_free = name in ("read_slot_lifetime", "vector_interior") and (
-                    "Failed Checks: dereference failure: deallocated dynamic object"
-                    in result.stdout
-                    or (
-                        name == "vector_interior"
-                        and "Failed Checks: memcpy source region readable"
-                        in result.stdout
-                    )
-                )
-                detected = (
-                    result.returncode == 1
-                    and (named_failure or use_after_free)
-                    and "kani::concrete_playback_run" in result.stdout
-                )
-            if not detected:
-                print(result.stdout)
-                print(result.stderr)
-                raise SystemExit(
-                    f"Expected a protocol counterexample for {name}; see {logs}"
-                )
-            (runtime / filename).write_text(source)
-            print(
-                f"Rejected {name} implementation defect with a counterexample",
-                flush=True,
-            )
+    for survivor in survivors:
+        print(f"SURVIVED {survivor}", flush=True)
+    if survivors:
+        raise SystemExit(
+            f"{len(survivors)} of {len(mutations)} implementation defects survived"
+        )
+    print(f"Rejected all {len(mutations)} implementation defects", flush=True)
 
 
 if __name__ == "__main__":

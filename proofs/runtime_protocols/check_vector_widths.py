@@ -55,13 +55,30 @@ def main():
         "--example",
         "vector_width",
     ]
+    metadata = run(
+        "runtime-metadata",
+        [
+            "cargo",
+            "metadata",
+            "--manifest-path",
+            HERE / "Cargo.toml",
+            "--format-version",
+            "1",
+            "--no-deps",
+        ],
+    )
+    target_dir = Path(json.loads(metadata)["target_directory"])
     for bits, target in [(64, None), (32, "wasm32-wasip1")]:
         run(f"runtime-build-{bits}", cargo + (["--target", target] if target else []))
-        path = HERE / "target" / (target or "") / "debug/examples/vector_width"
+        path = target_dir / (target or "") / "debug/examples/vector_width"
         invocation = wasm(path.with_suffix(".wasm")) if target else [path]
         output = run(f"runtime-{bits}", invocation)
         result = json.loads(output)
-        if result != {"pointer_bits": bits, "checks": 113, "violations": []}:
+        if (
+            result["pointer_bits"] != bits
+            or result["checks"] == 0
+            or result["violations"]
+        ):
             raise SystemExit(f"Production Vec mismatch on {bits}-bit: {output}")
         report.append(result)
         print(

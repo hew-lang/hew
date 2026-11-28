@@ -135,15 +135,15 @@ pub use executor::verify as verify_executor;
 fn set_last_error(_: impl AsRef<str>) {}
 #[cfg(kani)]
 mod checks;
-#[cfg(all(kani, feature = "root_driver"))]
+#[cfg(feature = "root_driver")]
 mod root_driver;
-#[cfg(all(kani, feature = "root_driver"))]
+#[cfg(feature = "root_driver")]
 use root_driver::cont;
 #[cfg(feature = "loom")]
 mod concurrent;
 #[cfg(feature = "loom")]
 mod lifecycle;
-#[cfg(all(kani, feature = "root_driver"))]
+#[cfg(feature = "root_driver")]
 #[path = "../../../hew-runtime/src/coro_root/poll.rs"]
 mod root_poll;
 #[cfg(feature = "loom")]

@@ -149,6 +149,9 @@ a default time limit.
   `HEW_SHUTDOWN_WITHIN` are native-only (`termination-signals` above): a wasm32
   module receives no SIGTERM or console event, so a program there ends when its
   work is done or when it calls `shutdown` or `exit`.
+- **A closed standard output** ends a native Unix program by SIGPIPE. A wasm32
+  module has no such signal: the failed write is dropped and the program
+  carries on.
 - **A stalled program** (work remains, nothing can wake it) is reported at once
   with the native report and exits 1 on every target. The sandbox VM reports an
   exhausted step budget with the same held-open lines.

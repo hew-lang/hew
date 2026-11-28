@@ -7,10 +7,11 @@
 //! # Error Handling
 //!
 //! `listen` and `connect` return `Result` with `net.NetError`. A connection
-//! speaks the pipe verbs: `recv()` yields `Option<bytes>` (`None` is EOF, a
-//! transport failure traps), `send(bytes)` returns `Result<(), SendError>`
-//! and `finish()` half-closes. Other protocol modules have their own result
-//! types; check their signatures when handling errors:
+//! speaks the pipe verbs: `recv()` yields `Option<bytes>` (`None` is EOF or a
+//! receive that a shutdown request cancels, a transport failure traps),
+//! `send(bytes)` returns `Result<(), SendError>` and `finish()` half-closes.
+//! Other protocol modules have their own result types; check their signatures
+//! when handling errors:
 //!
 //! ```hew,no_run
 //! import std.net;
@@ -417,8 +418,8 @@ impl Listener {
     /// that owns the listener and closes it when the stream closes.
     ///
     /// The stream is a `select` source: a losing arm accepts nothing, so a
-    /// pending client waits for the next receive. It ends once runtime
-    /// shutdown closes listener admission, so `for conn in incoming` stops
+    /// pending client waits for the next receive. It ends once a shutdown
+    /// request closes listener admission, so `for conn in incoming` stops
     /// cleanly; an accept failure traps like any socket read failure. Read
     /// `local_port` before calling this.
     ///
@@ -462,8 +463,9 @@ impl Listener {
 trait ConnectionMethods {
     /// Receive the next chunk of bytes from the peer.
     ///
-    /// Waits until data is available. `None` is an orderly EOF: the peer
-    /// finished writing. A transport failure traps the calling actor with
+    /// Waits until data is available. `None` is an orderly EOF, the peer
+    /// finished writing, or a wait that a shutdown request cancelled (spec
+    /// §5.9.3). A transport failure traps the calling actor with
     /// the OS error, so the loop never sees an error value.
     fn recv(self) -> Option<bytes>;
 
@@ -494,7 +496,8 @@ trait ConnectionMethods {
 }
 
 impl ConnectionMethods for Connection {
-    /// Receive the next chunk; `None` is EOF, a failure traps.
+    /// Receive the next chunk; `None` is EOF or a wait that a shutdown request
+    /// cancelled, a failure traps.
     fn recv(self) -> Option<bytes> {
         unsafe {
 

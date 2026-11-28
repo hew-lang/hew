@@ -13,17 +13,19 @@
 //!
 //! - `shutdown()` finishes accepted work, runs every stop hook in order and
 //!   exits. `shutdown(within: 25s)` cancels whatever is still running after
-//!   25 seconds, reports it and exits with status 1. `shutdown(code: 2)`
-//!   exits with status 2 unless `main` returned a non-zero code. Both labels
-//!   combine. The
-//!   call returns at once, may be made from `main` or any handler, and
-//!   repeats keep the earliest deadline and the first non-zero code.
+//!   25 seconds, `main` included, reports it and exits with status 1.
+//!   `shutdown(code: 2)` exits with status 2 unless `main` returned a
+//!   non-zero code. Both labels combine. The call returns at once, may be made
+//!   from `main` or any handler, and repeats keep the earliest deadline and
+//!   the first non-zero code.
 //! - `exit(code)` leaves immediately and runs nothing.
 //!
 //! A termination signal is the same request as `shutdown()`. The
 //! `HEW_SHUTDOWN_WITHIN` environment variable bounds a signal-requested
-//! shutdown, for example `HEW_SHUTDOWN_WITHIN=25s`. Mark an actor
-//! `#[background]` when it should never hold the program open. See spec §5.9.
+//! shutdown, for example `HEW_SHUTDOWN_WITHIN=25s`. A deadline bounds the
+//! finishing of accepted work, not the stop hooks that follow; bound those with
+//! `stop:` clauses on supervised children. Mark an actor `#[background]` when
+//! it should never hold the program open. See spec §5.9.
 
 import std.failure.{CrashInfo};
 

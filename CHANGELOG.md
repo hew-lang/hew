@@ -11,24 +11,33 @@
   `stop: none` says so explicitly.
 - Add the `shutdown` builtin beside `exit`: `shutdown()`,
   `shutdown(within: 25s)`, `shutdown(code: 2)` and
-  `shutdown(within: 10s, code: 2)` request an orderly stop and return at once. A deadline that cuts unfinished
-  work writes a report and exits 1. A program that cannot finish because
-  nothing can wake the remaining work is reported at once and exits 1.
+  `shutdown(within: 10s, code: 2)` request an orderly stop and return at once.
+  A deadline that cuts unfinished work, `main` included, writes a report and
+  exits 1. A program that cannot finish because nothing can wake the remaining
+  work is reported at once and exits 1.
+- A shutdown request cancels the stream waits already parked: a socket,
+  pipe or standard-input `recv` returns `None` instead of trapping, and a
+  parked `os.shutdown_signal().recv()` returns `None`, so a daemon that waits
+  on it ends when a handler calls `shutdown`.
 - Add `#[background]` for actors that should never hold a program open, and
   `hew: ... held open by` reports (SIGQUIT, SIGINFO, Ctrl-Break, stalls, cuts
   and `hew test` timeouts) that name what keeps a program running. An actor
   with only an `#[every]` handler no longer keeps a program alive.
-- `HEW_SHUTDOWN_WITHIN=<duration>` bounds a signal-requested shutdown. Set it
-  below `terminationGracePeriodSeconds` or `TimeoutStopSec` so stop hooks run
-  before the platform's SIGKILL.
-- A signal-requested shutdown with work remaining prints `hew: stopping;
-finishing N actors (no deadline). Signal again to end now.`, so Ctrl-C may
-  need a second press to end a program at once. A completed SIGINT shutdown
-  now ends by SIGINT (status 130) and SIGTERM exits with the program's final
-  status; status 124 and the `hew run` signal grace period are gone. A closed
-  standard output ends the program by SIGPIPE.
+- `HEW_SHUTDOWN_WITHIN=<duration>` bounds the finishing of work after a
+  signal-requested shutdown. It does not bound stop hooks, which `stop:` on
+  supervised children bounds, and it does not apply to a program that
+  observes the signal through `os.shutdown_signal()` and calls `shutdown`
+  itself. Set it below `terminationGracePeriodSeconds` or `TimeoutStopSec`,
+  with room for the stop hooks that follow. A value that is not a duration
+  stops the program at start-up.
+- A signal-requested shutdown with work remaining prints
+  `hew: stopping; finishing N actors (no deadline). Signal again to end now.`,
+  so Ctrl-C may need a second press to end a program at once. A completed
+  SIGINT shutdown now ends by SIGINT (status 130) and SIGTERM exits with the
+  program's final status; status 124 and the `hew run` signal grace period are
+  gone. A closed standard output ends the program by SIGPIPE.
 - C embedders call `hew_shutdown_request(within_ns, code, has_code)` in place
-  of `hew_shutdown_initiate`,.
+  of `hew_shutdown_initiate`.
 - The `chat_server` example loops over `listener.incoming()`, so it stops
   accepting when a termination request arrives.
 - An unsupervised actor that stops or crashes is now freed when its terminal

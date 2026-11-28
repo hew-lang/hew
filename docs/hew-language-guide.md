@@ -1153,10 +1153,10 @@ The return value of `main() -> i32` (or `main() -> i64`) becomes the process exi
 One thing overrides a zero: an actor fault that no supervisor recovered. The full rule, applied on every way a program can end (returning from `main`, `shutdown`, or calling `exit`), is:
 
 - a non-zero code you chose — returned from `main`, passed to `exit` or to `shutdown(code:)` — is the exit code, unchanged;
-- otherwise, if any actor crashed and no supervisor recovered it, the exit code is 1;
+- otherwise, if any actor crashed and no supervisor recovered it, if the program stalled, or if a `shutdown(within:)` deadline cut work, the exit code is 1;
 - otherwise 0.
 
-So `exit(0)` does not paper over a crashed actor, and `return 7` is still 7 when one crashed. See HEW-SPEC-2026 §5.8.
+So `exit(0)` does not paper over a crashed actor, and `return 7` is still 7 when one crashed. One ending is outside the rule: a shutdown that Ctrl-C (SIGINT) requested runs its stop hooks and then ends by SIGINT, which a shell reports as 130 (on Windows, `0xC000013A`). See HEW-SPEC-2026 §5.8.
 
 ```hew
 // Pattern 1: return the code directly
@@ -2221,33 +2221,53 @@ handler between ticks are not work.
 
 `shutdown` asks a program that still has work to stop. `shutdown()` finishes
 what was accepted and exits. `shutdown(within: 25s)` gives that work 25 seconds
-and then cancels it: the run exits 1 and writes a report of what was cut, so a
-zero never hides lost work. `shutdown(code: 2)` sets the exit status. The call
-returns at once and can be made from `main` or any handler. A termination
-signal is the same request, so a server that loops on `listener.incoming()`
-leaves the loop when SIGTERM arrives and can finish with
-`shutdown(within: 25s)`. `exit(code)` is the immediate exit: it runs no stop
-hooks and loses queued work.
+and then cancels it, `main` included: the run exits 1 and writes a report of
+what was cut, so a zero never hides lost work. `shutdown(code: 2)` sets the
+exit status. The call returns at once and can be made from `main` or any
+handler. A termination signal is the same request, so a server that loops on
+`listener.incoming()` leaves the loop when SIGTERM arrives and can finish with
+`shutdown(within: 25s)`. The request also ends the stream waits that are parked
+at that moment: a `recv` on a socket or on `os.shutdown_signal()` returns
+`None`, so a loop that ends on `None` ends cleanly. `exit(code)` is the
+immediate exit: it runs no stop hooks and loses queued work.
 
 An actor that should never keep the program open, such as a cache refresher
 that sleeps forever, is marked `#[background]`. When everything else is done it
 is cancelled quietly and the exit status is unaffected.
 
 If a program seems not to end, send it SIGQUIT (Ctrl-\ at a terminal): it
-prints what is holding it open, for example `Refresher#3 handler run:
+prints what is holding it open, for example `hew:   Refresher#3 handler run:
 sleeping, wakes in 58m`. Ctrl-C starts an orderly stop and, while work remains,
-prints `stopping; finishing 2 actors (no deadline). Signal again to end now.`
-Press it a second time to end the program at once.
+prints `hew: stopping; finishing 2 actors (no deadline). Signal again to end
+now.` Press it a second time to end the program at once.
 
 **Deploying.** A platform ends a service that outlasts its grace period with
-SIGKILL, which skips every stop hook. Set `HEW_SHUTDOWN_WITHIN` to a value
-below that period so Hew cuts the remaining work and runs the hooks first. The
-variable applies to signal-requested shutdowns only.
+SIGKILL, which skips every stop hook, so the whole stop has to fit inside the
+grace period. Three settings share the budget:
+
+- `HEW_SHUTDOWN_WITHIN` bounds the finishing of accepted work after a signal.
+  Past it, Hew cuts what is still running, `main` included. It does not bound
+  the stop hooks that follow.
+- `stop:` on a supervised child bounds that child's stop hook. A child with
+  `stop: none`, or with no clause, and every unsupervised actor, may take as
+  long as its hook needs, so a hook that can be slow belongs to a supervised
+  child with a bound.
+- A program that observes the signal itself through `os.shutdown_signal()` and
+  then calls `shutdown` is not signal-requested, so `HEW_SHUTDOWN_WITHIN` does
+  not apply. It passes its own `within:`, below the grace period.
+
+The deadline, the bounded stops and the unbounded ones that remain must sum to
+less than the grace period. A value that is not a duration, such as `25`
+without a unit, stops the program at start-up with a message that names the
+variable. A service that runs under a supervisor script or a container
+entrypoint starts the Hew binary with `exec`, so the signal reaches it.
 
 ```text
 # systemd unit
 [Service]
-Environment=HEW_SHUTDOWN_WITHIN=25s
+ExecStart=/usr/local/bin/api
+Environment=HEW_SHUTDOWN_WITHIN=20s
+KillSignal=SIGTERM
 TimeoutStopSec=30s
 
 # Kubernetes pod spec
@@ -2255,13 +2275,15 @@ spec:
   terminationGracePeriodSeconds: 30
   containers:
     - name: api
+      image: registry.example/api:1.4
+      command: ["/usr/local/bin/api"]
       env:
         - name: HEW_SHUTDOWN_WITHIN
-          value: "25s"
+          value: "20s"
 ```
 
-Leave a few seconds between the two for the stop hooks that run after the cut.
-The specification is §5.9 of HEW-SPEC-2026.
+Leave several seconds between the deadline and the grace period for the stop
+hooks that run after the cut. The specification is §5.9 of HEW-SPEC-2026.
 
 ### Own a resource with an actor
 

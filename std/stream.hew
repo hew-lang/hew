@@ -8,9 +8,10 @@
 //! # Read, write, and close
 //!
 //! - `input.recv()` returns `Option<T>`: `Some(item)` is data, `None` means
-//!   every sink finished. A transport failure traps the reading actor with a
-//!   typed I/O fault; the loop never sees an error value. A zero-length
-//!   `bytes` or empty `string` is a valid item.
+//!   every sink finished. A receive that a shutdown request cancels while it
+//!   is parked also returns `None` (spec §5.9.3). A transport failure traps
+//!   the reading actor with a typed I/O fault; the loop never sees an error
+//!   value. A zero-length `bytes` or empty `string` is a valid item.
 //! - `sink.send(item)` waits for capacity and returns `Result<(), SendError>`:
 //!   `Err(SendError.Closed)` once the reader is gone or the sink finished.
 //!   `try_send` never waits and adds `Err(SendError.Full)`.

@@ -1,17 +1,16 @@
 // shutdown(within: 2s) bounds the work left after the request. The sleeper
-// needs 10s and the queue four 3s turns (done at 12s); the idle actor has
-// none. Busy actors finish by stopping themselves, so each hook prints at
-// its own instant and the output order does not depend on stop order.
+// needs 10s and the queue four 3s turns (done at 12s).
 //
 // The 2s deadline cancels both busy actors: their #[on(stop)] hooks do not
-// run, the sleeper's #[resource] field is still closed, and the idle actor
-// then stops gracefully. The cut ends the Finish phase, so the cancelled
-// sleeper's lease closes before the Stop sequence runs the idle actor's hook.
-// The cut report names both actors and the queued count on stderr, and the
-// run exits 1 at virtual 2 000 ms.
+// run and the sleeper's #[resource] field is still closed, so the lease line
+// is the only output after the request. The cut report names both actors and
+// the queue's 3 queued turns on stderr (checked by the sandbox parity test),
+// and the run exits 1 at virtual 2 000 ms. An idle actor beside the cut is
+// program-end-deadline-cut-stops-idle-gracefully; keeping it out of this
+// program keeps the output independent of the order of the two stops.
 //
-// Negative control: program-end-deadline-spares-work, the same program with
-// within: 20s, runs every hook and exits 0.
+// Negative control: program-end-deadline-spares-work, the same busy actors
+// with within: 20s, runs every hook and exits 0.
 #[resource]
 type Lease {
     started: instant;
@@ -59,19 +58,9 @@ actor Queue {
     }
 }
 
-actor Idle {
-    var started: instant = instant.now();
-
-    #[on(stop)]
-    fn finish() {
-        println(f"idle stop at {instant.now().duration_since(started).millis()}ms");
-    }
-}
-
 fn main() {
     let sleeper = spawn Sleeper { lease: Lease { started: instant.now() } };
     let queue = spawn Queue;
-    let _idle = spawn Idle;
     let _ = mailbox(sleeper).nap();
     for _ in 0..4 {
         let _ = mailbox(queue).item();

@@ -1,11 +1,13 @@
 // shutdown(within: 20s) bounds the work left after the request. The sleeper
 // needs 10s and the queue four 3s turns (done at 12s); the idle actor has
-// none. Busy actors finish by stopping themselves, so each hook prints at
-// its own instant and the output order does not depend on stop order.
+// none. Each busy actor stops itself inside its last turn, so its hook runs
+// while the program still has work; the idle actor's hook runs in the stop
+// sequence once both are done.
 //
 // With 20s every turn finishes before the deadline: every hook runs, the
 // lease closes after its owner's hook, and the run exits 0. This is the
-// control for program-end-deadline-cuts-work.
+// control for program-end-deadline-cuts-work and
+// program-end-deadline-cut-stops-idle-gracefully.
 #[resource]
 type Lease {
     started: instant;

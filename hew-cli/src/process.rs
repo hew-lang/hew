@@ -672,8 +672,10 @@ fn end_immediately(end: ProgramEnd) -> ! {
         #[cfg(unix)]
         ProgramEnd::Signalled(signal) => die_by_signal(signal),
         #[cfg(unix)]
-        // SAFETY: `_exit` ends the process without touching shared state.
-        ProgramEnd::Exited(code) => unsafe { libc::_exit(code) },
+        ProgramEnd::Exited(code) => {
+            // SAFETY: `_exit` ends the process without touching shared state.
+            unsafe { libc::_exit(code) }
+        }
         #[cfg(windows)]
         ProgramEnd::Exited(code) | ProgramEnd::Signalled(code) => {
             // SAFETY: terminating the current process with an exit code.

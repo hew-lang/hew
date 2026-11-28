@@ -2075,3 +2075,72 @@ fn fallible_chain_builds_results_without_budget_materialization() {
         1
     );
 }
+
+#[test]
+fn shutdown_encodes_omitted_labels_in_the_runtime_request_abi() {
+    for (call, operands) in [
+        ("shutdown()", "i64 -1, i32 0, i1 zeroext false"),
+        (
+            "shutdown(code: 3)",
+            "i64 -1, i32 %process.shutdown.code, i1 zeroext true",
+        ),
+        (
+            "shutdown(within: 2s)",
+            "i64 %process.shutdown.within.ns, i32 0, i1 zeroext false",
+        ),
+        (
+            "shutdown(code: 4, within: 0s)",
+            "i64 %process.shutdown.within.ns, i32 %process.shutdown.code, i1 zeroext true",
+        ),
+    ] {
+        let semantic = lower_source(&format!("fn main() {{ {call}; }}"));
+        let triple = native_emission_triple();
+        let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+        let target = physical_target_for_inventory(&triple, &inventory).unwrap();
+        let verified = hew_mir::lower_physical_module(&semantic, target).unwrap();
+        let ctx = Context::create();
+        let machine =
+            crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+        let module = build_module(&ctx, verified.module(), "shutdown", &machine).unwrap();
+        module.verify().unwrap();
+        let request = module
+            .get_function("hew_shutdown_request")
+            .expect("the request declares its runtime entry");
+        assert_eq!(request.get_type().get_return_type(), None);
+        assert_eq!(
+            request.get_type().get_param_types(),
+            vec![
+                ctx.i64_type().into(),
+                ctx.i32_type().into(),
+                ctx.bool_type().into()
+            ]
+        );
+        let ir = module.print_to_string().to_string();
+        assert!(
+            ir.contains(&format!("@hew_shutdown_request({operands})")),
+            "{call} must request with ({operands}):\n{ir}"
+        );
+    }
+}
+
+#[test]
+fn a_written_shutdown_deadline_in_the_past_means_now() {
+    let semantic = lower_source(
+        "fn later(by: duration) { shutdown(within: by); } fn main() { later(0s - 5s); }",
+    );
+    let triple = native_emission_triple();
+    let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+    let target = physical_target_for_inventory(&triple, &inventory).unwrap();
+    let verified = hew_mir::lower_physical_module(&semantic, target).unwrap();
+    let ctx = Context::create();
+    let machine =
+        crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+    let module = build_module(&ctx, verified.module(), "shutdown_past", &machine).unwrap();
+    module.verify().unwrap();
+    let ir = module.print_to_string().to_string();
+    assert!(
+        ir.contains("icmp slt i64")
+            && ir.contains("select i1 %process.shutdown.within.past, i64 0"),
+        "a negative written deadline must not alias the no-deadline encoding:\n{ir}"
+    );
+}

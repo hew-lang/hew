@@ -7245,6 +7245,15 @@ fn actor_spawn_fails_closed_on_mailbox_oom() {
 /// Construct and publish an empty native actor as compiled code does, and
 /// return the caller's owned handle value.
 fn publish_native_test_actor() -> crate::lifetime::local_handles::HewLocalPidId {
+    publish_native_test_actor_with(noop_dispatch, 0, 0)
+}
+
+/// [`publish_native_test_actor`] with its dispatch and declared mailbox.
+fn publish_native_test_actor_with(
+    dispatch: HewDispatchFn,
+    capacity: i32,
+    overflow: i32,
+) -> crate::lifetime::local_handles::HewLocalPidId {
     unsafe extern "C" fn release_state(_state: *mut c_void) {}
     unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
         crate::mem::buf_alloc(1)
@@ -7261,12 +7270,12 @@ fn publish_native_test_actor() -> crate::lifetime::local_handles::HewLocalPidId 
         let token = hew_actor_construct_native(
             crate::mem::buf_alloc(1),
             1,
-            noop_dispatch,
+            dispatch,
             release_state,
             clone_state,
             None,
-            0,
-            0,
+            capacity,
+            overflow,
             0,
             None,
             None,
@@ -7361,6 +7370,75 @@ fn a_held_handle_keeps_the_result_but_not_the_cleanup_owners() {
         live_actors::token_completion(token).expect("the handle still names the identity");
     assert!(completion.is_finished());
     crate::lifetime::local_handles::hew_actor_handle_release(token);
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
+}
+
+/// Requests still queued when a pool is terminated are counted on the pool's
+/// actor type, and the count outlives the freed incarnations.
+#[cfg(feature = "profiler")]
+#[test]
+fn a_terminated_pool_keeps_its_retired_count_after_the_free() {
+    unsafe extern "C-unwind" fn pool_dispatch(
+        _ctx: *mut crate::execution_context::HewExecutionContext,
+        _state: *mut c_void,
+        _msg_type: i32,
+        _data: *mut c_void,
+        _size: usize,
+        _borrow_mode: i32,
+    ) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    struct HotTier;
+    impl Drop for HotTier {
+        fn drop(&mut self) {
+            crate::observe::set_hot_tier_enabled(false);
+        }
+    }
+    let pool_type = pool_dispatch as *const () as usize;
+    let retired = || {
+        crate::mailbox::terminal_losses_by_type()
+            .into_iter()
+            .find(|(owner, _)| *owner == pool_type)
+            .map(|(_, count)| count)
+    };
+
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let _hot = HotTier;
+    crate::observe::set_hot_tier_enabled(true);
+    crate::profiler::actor_registry::register_dispatch_type(
+        Some(pool_dispatch),
+        "RetiringPool".to_owned(),
+    );
+    let pool: Vec<_> = (0..3)
+        .map(|_| {
+            publish_native_test_actor_with(
+                pool_dispatch,
+                64,
+                crate::internal::types::HewOverflowPolicy::DropNew as i32,
+            )
+        })
+        .collect();
+    for &worker in &pool {
+        for _ in 0..5 {
+            // SAFETY: the empty payload is valid; the API validates the token.
+            let sent = unsafe { hew_local_pid_send(worker, 1, ptr::null_mut(), 0) };
+            assert_eq!(sent, 0);
+        }
+        crate::actor_native::hew_actor_terminate_native(worker);
+    }
+    run_queued(&sched);
+    assert_eq!(live_actors::actor_count_for_test(), 0, "the pool is freed");
+    assert_eq!(retired(), Some(15), "every queued request is counted once");
+    let line = format!(
+        "mailbox_dropped_on_stop_by_type_total{{dispatch=\"0x{pool_type:x}\",actor_type=\"RetiringPool\"}} 15\n"
+    );
+    assert!(
+        crate::observe::scrape_text().contains(&line),
+        "the scrape reports the pool's retired requests"
+    );
+    for worker in pool {
+        crate::lifetime::local_handles::hew_actor_handle_release(worker);
+    }
     assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
 }
 

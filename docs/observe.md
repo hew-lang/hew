@@ -226,9 +226,13 @@ exists:
 | `mailbox_dropped_old_total` | counter | `actor`, `spawn_serial` | Queued one-way messages evicted to admit a new message. |
 | `mailbox_coalesced_total` | counter | `actor`, `spawn_serial` | Queued user messages superseded by a matching key. |
 | `mailbox_dropped_on_stop_total` | counter | `actor`, `spawn_serial` | Queued user messages retired at terminal stop, termination or fault. |
+| `mailbox_dropped_on_stop_by_type_total` | counter | `dispatch`, `actor_type` | The same retired messages, summed over every incarnation of an actor type. |
 
-Mailbox loss counters require the hot tier. They belong to an actor incarnation
-and disappear when its retained actor allocation is freed. A refused send is
+Mailbox loss counters require the hot tier. The per-incarnation series belong
+to one actor and disappear when its allocation is freed, which for an
+unreferenced actor follows its terminal cleanup at once. The by-type series
+lasts the whole run, so the requests a terminated pool discarded stay readable
+after its workers are gone; it holds one row per actor type. A refused send is
 not a discarded message. System-lane signals and unpublished blocked senders
 are excluded. The actor API also reports capacity, policy and these exact
 counters beside depth and the high-water mark.

@@ -379,6 +379,13 @@ unsafe fn spawn_actor_internal(config: ActorSpawnConfig) -> *mut HewActor {
     };
     let rejected_state_release = config.rejected_state_release;
     let state_release = config.native_state_release;
+    // SAFETY: the caller transfers a valid, still unpublished mailbox.
+    unsafe { &*config.mailbox.cast::<mailbox::HewMailbox>() }
+        .owner_type
+        .store(
+            config.dispatch.map_or(0, |dispatch| dispatch as usize),
+            Ordering::Relaxed,
+        );
     let actor = build_spawned_actor(config, identity, init_state);
     let raw = Box::into_raw(actor);
     // The single site that mints an actor box. Counted here, at the allocation

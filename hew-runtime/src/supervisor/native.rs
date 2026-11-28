@@ -30,7 +30,7 @@ pub(super) struct NativeInvocation {
     state: *mut HewCoroState,
     frame: *mut c_void,
     started: bool,
-    completion: Arc<crate::actor_native::NativeActorCompletion>,
+    control: Arc<local_handles::SupervisorControl>,
 }
 
 impl NativeInvocation {
@@ -49,12 +49,12 @@ impl NativeInvocation {
         unsafe {
             // SAFETY: the owner retains the supervisor throughout construction.
             let owner = (*sup).local_pid_id;
-            let completion = local_handles::current_supervisor_completion(owner)
-                .expect("a live supervisor has its completion");
+            let control = local_handles::current_supervisor_control_for_raw(owner, sup)
+                .expect("a live supervisor has its control");
             // SAFETY: the descriptor remains retained by the state.
             let state = coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
             {
-                let mut registration = completion.construction.lock_or_recover();
+                let mut registration = control.construction();
                 assert!(
                     registration.is_none(),
                     "one child invocation per supervisor"
@@ -77,13 +77,13 @@ impl NativeInvocation {
                 state,
                 frame: ptr::null_mut(),
                 started: false,
-                completion,
+                control,
             })
         }
     }
 
     pub(super) fn cancel(&self, reason: i32) {
-        self.completion.cancel_construction(reason);
+        self.control.cancel_construction(reason);
     }
 
     /// Resume only after readiness; the caller serializes every poll and keeps
@@ -138,7 +138,7 @@ impl NativeInvocation {
                     self.frame = ptr::null_mut();
                 }
                 let private = coro_state::hew_coro_state_private_status(self.state);
-                self.completion.construction.lock_or_recover().take();
+                self.control.construction().take();
                 coro_state::hew_coro_state_free(self.state);
                 self.state = ptr::null_mut();
                 if private == 0 && self.result != HewLocalPidId::INVALID {
@@ -190,7 +190,7 @@ pub(super) unsafe fn discard_native_result(
         {
             // The unadopted actor stays runtime-owned: the runtime frees it
             // once the stop below finishes its terminal cleanup.
-            if let Some(completion) = pin.actor().native_completion.clone() {
+            if let Some(completion) = pin.actor().native_completion().cloned() {
                 retain_child_completion(sup, completion);
             }
             // SAFETY: the pin keeps the actor live across the stop request.

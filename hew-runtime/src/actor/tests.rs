@@ -1457,7 +1457,7 @@ fn make_stop_test_actor_with_id(
             parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
             checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
             pending_external_trap_code: AtomicI32::new(0),
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: ActorStateLock::new(),
         }));
@@ -7332,6 +7332,36 @@ fn stopped_unreferenced_native_actors_are_freed_and_their_slots_recycled() {
         previous = Some(id);
     }
     assert_eq!(slots.len(), 2_000, "no actor id is issued twice");
+}
+
+/// A handle that outlives the freed allocation keeps only the terminal
+/// result: the cleanup owners go with the allocation.
+#[test]
+fn a_held_handle_keeps_the_result_but_not_the_cleanup_owners() {
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let token = publish_native_test_actor();
+    let id = live_actors::resolve_token(token).expect("live actor");
+    let rc = {
+        let pin = live_actors::pin_actor_by_id(id).expect("live actor pins");
+        let native = pin.actor().native.as_ref().expect("a native actor");
+        std::sync::Arc::downgrade(&native.cleanup.rc)
+    };
+    crate::actor_native::hew_actor_stop_native(token);
+    run_queued(&sched);
+    assert_eq!(
+        live_actors::actor_count_for_test(),
+        0,
+        "the allocation is freed"
+    );
+    assert!(
+        rc.upgrade().is_none(),
+        "the freed allocation took its Rc owner with it"
+    );
+    let (completion, _) =
+        live_actors::token_completion(token).expect("the handle still names the identity");
+    assert!(completion.is_finished());
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
 }
 
 /// A handle that outlived its incarnation's slot cannot reach the actor that

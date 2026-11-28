@@ -177,10 +177,10 @@ pub(crate) fn wake(actor: &HewActor) {
 /// Cancel a terminal hook already parked in terminal cleanup. State release still
 /// follows through the same cleanup driver after the hook's cancel edge.
 pub(crate) fn cancel_stop_hook(actor: &HewActor) {
-    let Some(completion) = &actor.native_completion else {
+    let Some(native) = &actor.native else {
         return;
     };
-    let work = completion.cleanup.work.lock_or_recover();
+    let work = native.cleanup.work.lock_or_recover();
     if let Some(work) = work.as_ref() {
         if matches!(work.releasing, Releasing::Stop | Releasing::Crash) {
             if let Some(driver) = work.driver.as_ref() {
@@ -199,10 +199,10 @@ pub(crate) fn cancel_stop_hook(actor: &HewActor) {
     reason = "one scheduler activation serializes payload and state cleanup through terminal publication"
 )]
 pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
-    let Some(completion) = &actor.native_completion else {
+    let Some(native) = &actor.native else {
         return false;
     };
-    let cleanup = &completion.cleanup;
+    let cleanup = &native.cleanup;
     if !cleanup.has_work() {
         return false;
     }
@@ -282,7 +282,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 Releasing::Payload => cleanup.retire_without_release(),
                 Releasing::Crash => {
                     let context = work.crash.take().expect("owned crash hook context");
-                    completion
+                    native
                         .crash_action
                         .store(if failed { 0 } else { context.action }, Ordering::Release);
                 }
@@ -306,14 +306,14 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
         if !work.crash_started {
             work.crash_started = true;
             if terminal == HewActorState::Crashed as i32 {
-                if let Some(start) = completion.crash {
+                if let Some(start) = native.crash {
                     let code = actor.error_code.load(Ordering::Acquire);
-                    let message = completion.fault_message().unwrap_or_else(|| {
+                    let message = native.completion.fault_message().unwrap_or_else(|| {
                         crate::internal::types::ExitReason::from_error_code(code)
                             .trap_kind_name()
                             .to_owned()
                     });
-                    work.failure = Some(completion.fault_snapshot().unwrap_or_else(|| {
+                    work.failure = Some(native.fault_snapshot().unwrap_or_else(|| {
                         std::sync::Arc::new(
                             crate::failure_snapshot::FailureSnapshot::without_detail(
                                 code, &message,
@@ -468,7 +468,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
         let code = if terminal != 0 {
             // A fault raised while closing is a separate observation from the
             // crash that selected this terminal path.
-            if let Some(completion) = &actor.native_completion {
+            if let Some(completion) = actor.native_completion() {
                 completion.record_close_fault(*fault)
             } else {
                 super::report_checked_failure(&fault)

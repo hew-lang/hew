@@ -825,8 +825,7 @@ mod remote {
                             let state = actor.actor_state.load(Ordering::Acquire);
                             (terminal_monitor_reason(state).is_some()
                                 && actor
-                                    .native_completion
-                                    .as_ref()
+                                    .native_completion()
                                     .is_none_or(|completion| completion.is_finished()))
                             .then(|| TerminalMonitorReason {
                                 state,
@@ -849,8 +848,7 @@ mod remote {
                         return RemoteWatcherSetup::Terminal(RemoteTerminal {
                             reason,
                             close_fault: actor
-                                .native_completion
-                                .as_ref()
+                                .native_completion()
                                 .and_then(|completion| completion.close_fault_payload()),
                         });
                     }
@@ -2326,7 +2324,7 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: crate::actor::ActorStateLock::new(),
         }
@@ -3297,10 +3295,11 @@ mod tests {
         // SAFETY: this test exclusively owns a message-free actor allocation.
         let actor =
             unsafe { crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch)) };
-        let completion = Arc::new(crate::actor_native::NativeActorCompletion::default());
+        let native = crate::actor_native::NativeActor::default();
+        let completion = native.completion.clone();
         // SAFETY: no scheduler activation borrows this fixture's actor.
         unsafe {
-            (*actor).native_completion = Some(completion.clone());
+            (*actor).native = Some(native);
             (*actor)
                 .actor_state
                 .store(HewActorState::Stopped as i32, Ordering::Release);

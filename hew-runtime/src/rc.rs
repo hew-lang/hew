@@ -593,17 +593,17 @@ pub(crate) fn current_allocations() -> Option<Arc<RcAllocations>> {
     if !actor.is_null() {
         // SAFETY: the canonical dispatch context pins its actor incarnation.
         return unsafe { &*actor }
-            .native_completion
+            .native
             .as_ref()
-            .map(|completion| completion.cleanup.rc.clone());
+            .map(|native| native.cleanup.rc.clone());
     }
     // Independently scheduled scoped tasks retain their creator attribution.
     let owner = crate::fault::owning_actor_at_spawn();
     let pin = crate::lifetime::live_actors::pin_actor_by_id(owner)?;
     pin.actor()
-        .native_completion
+        .native
         .as_ref()
-        .map(|completion| completion.cleanup.rc.clone())
+        .map(|native| native.cleanup.rc.clone())
 }
 
 unsafe fn unlink(header: *mut HewRcInner) {

@@ -339,8 +339,7 @@ pub(crate) enum FinalizeDecision {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     if !a.checked_invocation.load(Ordering::Acquire).is_null()
-        || a.native_completion
-            .as_ref()
+        || a.native_completion()
             .is_some_and(|c| c.cleanup_in_progress())
     {
         return FinalizeDecision::Skip;
@@ -2867,9 +2866,9 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
     }
     // SAFETY: caller guarantees a live actor allocation.
     let a = unsafe { &*actor };
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_none_or(|completion| completion.cleanup.terminal_in_progress())
+        .is_none_or(|native| native.cleanup.terminal_in_progress())
     {
         return false;
     }
@@ -2887,14 +2886,14 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
     }
     // The first request owns the diagnostic. Safepoints observe the existing
     // stop latch; only the activation owner touches its checked invocation.
-    let claimed = a.native_completion.as_ref().map_or_else(
+    let claimed = a.native.as_ref().map_or_else(
         || {
             a.pending_external_trap_code
                 .compare_exchange(0, error_code, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         },
-        |completion| {
-            completion.claim_external_trap(
+        |native| {
+            native.claim_external_trap(
                 &a.pending_external_trap_code,
                 error_code,
                 a.id,
@@ -2911,9 +2910,9 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
         mailbox::mailbox_close(a.mailbox.cast());
         mailbox::mailbox_request_stop(a.mailbox.cast());
     }
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_some_and(|completion| completion.cancel_construction(error_code))
+        .is_some_and(|native| native.cancel_construction(error_code))
     {
         return true;
     }
@@ -3294,8 +3293,8 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         supervisor_child_index,
         fault_record,
     };
-    let notice = if let Some(completion) = &a.native_completion {
-        completion.defer_terminal_notification(notice);
+    let notice = if let Some(native) = &a.native {
+        native.defer_terminal_notification(notice);
         None
     } else {
         Some(notice)

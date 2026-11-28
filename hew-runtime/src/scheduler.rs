@@ -2495,9 +2495,9 @@ pub(crate) unsafe fn release_terminal_activation_ownership_for_test(actor: *mut 
         ActivationOwnership {
             actor: a,
             _code: a
-                .native_completion
+                .native
                 .as_ref()
-                .and_then(|completion| completion.cleanup.code.clone()),
+                .and_then(|native| native.cleanup.code.clone()),
         }
     });
     drop(guard);
@@ -5577,7 +5577,7 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: crate::actor::ActorStateLock::new(),
         };
@@ -8068,7 +8068,7 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: crate::actor::ActorStateLock::new(),
         };

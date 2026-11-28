@@ -53,9 +53,9 @@ pub fn current_owner() -> Option<ValueOwner> {
     }
     // SAFETY: the canonical dispatch context retains this incarnation.
     unsafe { &*actor }
-        .native_completion
+        .native
         .as_ref()
-        .and_then(|completion| completion.cleanup.value_owner.clone())
+        .and_then(|native| native.cleanup.value_owner.clone())
 }
 
 /// Install a borrowed account on the canonical execution carrier for one

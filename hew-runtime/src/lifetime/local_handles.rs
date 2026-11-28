@@ -327,10 +327,21 @@ pub(crate) struct SupervisorControl {
     terminate_requested: AtomicBool,
     stop_constraint: Mutex<Option<SupervisorStopConstraint>>,
     completion: Arc<crate::actor_native::NativeActorCompletion>,
+    /// Cancellation of the declared-child invocation the supervisor is
+    /// running, which teardown requests without touching the suspended frame.
+    construction: Mutex<Option<crate::coro_state::RetainedCancellation>>,
     role_wait_targets: Mutex<Option<RoleWaitTargets>>,
     parent_stop_notification: Mutex<Option<(HewLocalPidId, u32)>>,
     drain_mutex: Mutex<()>,
     drained: Condvar,
+}
+
+impl std::fmt::Debug for SupervisorControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SupervisorControl")
+            .field("direct_id", &self.direct_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SupervisorControl {
@@ -348,6 +359,7 @@ impl SupervisorControl {
             terminate_requested: AtomicBool::new(false),
             stop_constraint: Mutex::new(None),
             completion: Arc::default(),
+            construction: Mutex::new(None),
             role_wait_targets: Mutex::new(None),
             parent_stop_notification: Mutex::new(None),
             drain_mutex: Mutex::new(()),
@@ -407,6 +419,19 @@ impl SupervisorControl {
             crate::supervisor::notify_child_supervisor_stopped(parent, slot, self.direct_id);
         }
         self.completion.finish(0);
+    }
+
+    /// The running child invocation's cancellation registration.
+    pub(crate) fn construction(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<crate::coro_state::RetainedCancellation>> {
+        self.construction.lock_or_recover()
+    }
+
+    pub(crate) fn cancel_construction(&self, reason: i32) {
+        if let Some(construction) = self.construction().as_ref() {
+            construction.cancel(reason);
+        }
     }
 
     pub(crate) fn notify_parent_on_stop(&self, parent: HewLocalPidId, slot: u32) {

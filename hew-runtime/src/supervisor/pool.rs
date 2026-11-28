@@ -745,8 +745,8 @@ pub(crate) unsafe fn snapshot_role_wait_targets(
             }
             // SAFETY: the roster keeps the exact child live under this guard.
             unsafe { &**actor }
-                .native_completion
-                .clone()
+                .native_completion()
+                .cloned()
                 .map(|completion| crate::actor_native::NativeWaitTarget {
                     completion,
                     // SAFETY: the same roster guard retains this incarnation.

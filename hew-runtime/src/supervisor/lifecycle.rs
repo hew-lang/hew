@@ -5740,7 +5740,7 @@ mod tests {
                 .lock_or_recover()
                 .retiring_children
                 .push(Arc::new(
-                    crate::actor_native::NativeActorCompletion::with_crash(None),
+                    crate::actor_native::NativeActorCompletion::default(),
                 ));
 
             roots::hew_shutdown_register_supervisor(parent);

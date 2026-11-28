@@ -823,7 +823,7 @@ pub(crate) unsafe fn track_test_actor(actor: *mut HewActor) -> bool {
     // SAFETY: caller guarantees `actor` is valid and exclusively owned.
     unsafe {
         (*actor).id = crate::pid::next_actor_id(serial).expect("reserved serial is representable");
-        let completion = (*actor).native_completion.clone();
+        let completion = (*actor).native_completion().cloned();
         (*actor).local_pid_id = actors.register(serial, (*actor).id, completion);
         actors.track(actor)
     }

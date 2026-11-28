@@ -601,11 +601,8 @@ pub unsafe fn release(env: *mut HewMsgEnvelope) {
             }
             let queued = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
                 let actor = pin.actor();
-                let completion = actor
-                    .native_completion
-                    .as_ref()
-                    .expect("native payload owner");
-                completion.cleanup.enqueue(cursor);
+                let native = actor.native.as_ref().expect("native payload owner");
+                native.cleanup.enqueue(cursor);
                 crate::actor_native::cleanup::wake(actor);
             });
             if queued.is_none() {
@@ -695,10 +692,10 @@ pub(crate) unsafe fn bind_receiver(
             return true;
         }
         assert_eq!((*env).release_actor, 0);
-        let Some(completion) = &actor.native_completion else {
+        let Some(native) = &actor.native else {
             return false;
         };
-        if !completion.cleanup.register() {
+        if !native.cleanup.register() {
             return false;
         }
         (*env).release_actor = actor.id;
@@ -718,7 +715,7 @@ pub(crate) unsafe fn unbind_receiver(env: *mut HewMsgEnvelope, actor: &crate::ac
         assert_eq!((*env).release_actor, actor.id);
         (*env).release_actor = 0;
         actor
-            .native_completion
+            .native
             .as_ref()
             .expect("native receiver")
             .cleanup

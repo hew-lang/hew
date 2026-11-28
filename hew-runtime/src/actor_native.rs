@@ -23,7 +23,7 @@ pub use close::{
     hew_actor_stop_native, hew_actor_terminate_native, hew_actor_wait_free, hew_actor_wait_new,
     hew_actor_wait_poll, hew_actor_wait_take_fault, HewNativeActorWait, NativeActorCompletion,
 };
-pub(crate) use close::{wait_from_target, NativeWaitTarget};
+pub(crate) use close::{wait_from_target, NativeActor, NativeWaitTarget};
 #[path = "actor_native_wait_graph.rs"]
 pub(crate) mod wait_graph;
 
@@ -121,7 +121,7 @@ unsafe fn new_actor_state(
     let incarnation = unsafe { ActorIncarnation::of(actor) };
     // SAFETY: as above; the incarnation's identity fields never change, so
     // one wake target serves every turn.
-    let target = match unsafe { (*actor).native_completion.as_ref() } {
+    let target = match unsafe { (*actor).native.as_ref() } {
         Some(completion) => completion
             .turn_wake
             .get_or_init(|| Arc::new(incarnation))
@@ -141,13 +141,13 @@ unsafe fn new_actor_state(
         let execution = (*state).execution_mut();
         execution.actor_turn = *target;
         execution.value_owner = (*actor)
-            .native_completion
+            .native
             .as_ref()
-            .and_then(|completion| completion.cleanup.value_owner.clone());
+            .and_then(|native| native.cleanup.value_owner.clone());
         execution.rc_owner = (*actor)
-            .native_completion
+            .native
             .as_ref()
-            .map(|completion| completion.cleanup.rc.clone());
+            .map(|native| native.cleanup.rc.clone());
     }
     // SAFETY: this activation owns the actor and its one strict turn. The
     // adapter clears the borrowed slot after child completion under the same
@@ -298,9 +298,9 @@ pub(crate) fn poll_turn_stop() {
         return;
     }
     let terminal_cleanup = actor
-        .native_completion
+        .native
         .as_ref()
-        .is_some_and(|completion| completion.cleanup.terminal_in_progress());
+        .is_some_and(|native| native.cleanup.terminal_in_progress());
     // A graceful stop admits terminal hooks; only forced termination cancels
     // them. Mandatory release callbacks retain their independent ancestry.
     // SAFETY: activation ownership pins the mailbox and checked invocation.
@@ -897,8 +897,8 @@ pub(crate) fn report_checked_failure(fault: &HewFault) -> i32 {
 
 /// Preserve a checked actor fault across cleanup and terminal observation.
 pub(crate) fn report_actor_failure(actor: &crate::actor::HewActor, fault: HewFault) -> i32 {
-    if let Some(completion) = &actor.native_completion {
-        completion.record_fault(fault)
+    if let Some(native) = &actor.native {
+        native.record_fault(fault)
     } else {
         report_checked_failure(&fault)
     }
@@ -1508,10 +1508,7 @@ mod tests {
         actor.state_drop_fn = Some(external_trap_state_drop);
         actor.state_clone_fn = Some(external_trap_state_clone);
         actor.state_size = std::mem::size_of::<ExternalTrapHooks>();
-        let completion = std::sync::Arc::new(super::NativeActorCompletion::with_crash(Some(
-            external_trap_hook,
-        )));
-        actor.native_completion = Some(completion.clone());
+        actor.native = Some(super::NativeActor::with_crash(Some(external_trap_hook)));
 
         let mut frame = crate::coro_exec::test_support::ScratchFrameOwner::new(1);
         frame.resume = Some(resume_checked_cleanup);
@@ -1553,7 +1550,13 @@ mod tests {
             );
             assert!(!actor.checked_invocation.load(Ordering::Acquire).is_null());
             assert_eq!((hooks.calls, hooks.drops), (0, 0));
-            assert_eq!(completion.crash_action(), None);
+            assert_eq!(
+                actor
+                    .native
+                    .as_ref()
+                    .and_then(super::NativeActor::crash_action),
+                None
+            );
 
             actor.actor_state.store(
                 crate::internal::types::HewActorState::Runnable as i32,
@@ -1575,7 +1578,10 @@ mod tests {
             assert_eq!(actor.pending_external_trap_code.load(Ordering::Acquire), 0);
             assert_eq!((hooks.calls, hooks.drops), (1, 1));
             assert_eq!(
-                completion.crash_action(),
+                actor
+                    .native
+                    .as_ref()
+                    .and_then(super::NativeActor::crash_action),
                 Some(crate::supervisor::CRASH_ACTION_KILL)
             );
             super::finish_native_terminal(&actor);

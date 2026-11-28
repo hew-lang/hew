@@ -3412,12 +3412,12 @@ unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValueLayout) {
     if !actor.is_null() {
         // SAFETY: `hew_actor_self()` returns the live actor currently installed
         // on this dispatch thread's execution context.
-        if let Some(completion) = unsafe { (*actor).native_completion.as_ref() } {
-            if completion.cleanup.register() {
-                let cleanup_owner = owner.or_else(|| completion.cleanup.value_owner.clone());
+        if let Some(native) = unsafe { (*actor).native.as_ref() } {
+            if native.cleanup.register() {
+                let cleanup_owner = owner.or_else(|| native.cleanup.value_owner.clone());
                 // SAFETY: `cursor` was detached above and is exclusively owned here.
                 unsafe { (*cursor).set_value_owner(cleanup_owner) };
-                completion.cleanup.enqueue(cursor);
+                native.cleanup.enqueue(cursor);
                 return;
             }
         }
@@ -6756,9 +6756,7 @@ mod vec_owned_tests {
             assert_eq!(crate::supervisor::hew_supervisor_start(sup), 0);
             let child = crate::supervisor::hew_supervisor_get_child(sup, 0);
             assert!(!child.is_null());
-            (*child).native_completion = Some(std::sync::Arc::new(
-                crate::actor_native::NativeActorCompletion::default(),
-            ));
+            (*child).native = Some(crate::actor_native::NativeActor::default());
             let initial_child_id = (*child).id;
             assert_eq!(
                 crate::mailbox::hew_mailbox_send((*child).mailbox.cast(), 1, ptr::null_mut(), 0),
@@ -6769,7 +6767,7 @@ mod vec_owned_tests {
                 Ordering::Release,
             );
             // Activation 1: handler traps OOB, unwinds, enqueues `MovedValueGuard` cursor
-            // onto `native_completion.cleanup`, and begins terminal cleanup.
+            // onto `native.cleanup`, and begins terminal cleanup.
             crate::scheduler::activate_actor_for_test(child);
             assert_eq!(
                 (*child).error_code.load(Ordering::Acquire),

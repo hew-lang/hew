@@ -517,6 +517,93 @@ impl Checker {
         }
     }
 
+    /// `shutdown(within: d, code: c)`: both labels optional, in any order,
+    /// each at most once. The written shape is the runtime family; its
+    /// operands are the written arguments in `within`, `code` order.
+    fn check_shutdown_request(
+        &mut self,
+        type_args: Option<&[Spanned<TypeExpr>]>,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Ty {
+        // The labels in operand order.
+        const LABELS: [&str; 2] = ["within", "code"];
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        self.named_argument_calls.insert(key.clone());
+        let mut refused = false;
+        if let Some(type_args) = type_args {
+            let at = type_args.first().map_or(span, |arg| &arg.1);
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                at,
+                "`shutdown` takes no type arguments".to_string(),
+            );
+            refused = true;
+        }
+        let mut written = [false; 2];
+        let mut slots = Vec::with_capacity(args.len());
+        for arg in args {
+            let (expr, arg_span) = arg.expr();
+            let Some(label) = arg.name() else {
+                self.report_error_with_suggestions(
+                    TypeErrorKind::ShutdownArgument,
+                    arg_span,
+                    "E_SHUTDOWN_ARG: `shutdown` takes labelled arguments only".to_string(),
+                    vec!["write `within: <duration>` or `code: <i32>`".to_string()],
+                );
+                self.synthesize(expr, arg_span);
+                refused = true;
+                continue;
+            };
+            let Some(slot) = LABELS.iter().position(|name| *name == label.name.as_str()) else {
+                let similar = crate::error::find_similar(label.name.as_str(), LABELS);
+                self.report_error_with_suggestions(
+                    TypeErrorKind::ShutdownArgument,
+                    arg_span,
+                    format!(
+                        "E_SHUTDOWN_ARG: `shutdown` has no argument `{label}`; it takes `within:` and `code:`"
+                    ),
+                    similar
+                        .into_iter()
+                        .map(|candidate| format!("did you mean `{candidate}`?"))
+                        .collect(),
+                );
+                self.synthesize(expr, arg_span);
+                refused = true;
+                continue;
+            };
+            let expected = if slot == 0 { Ty::Duration } else { Ty::I32 };
+            self.check_against(expr, arg_span, &expected);
+            self.record_value_transfer(expr, arg_span);
+            if written[slot] {
+                self.report_error(
+                    TypeErrorKind::ShutdownArgument,
+                    arg_span,
+                    format!("E_SHUTDOWN_ARG: `shutdown` argument `{label}` is already supplied"),
+                );
+                refused = true;
+                continue;
+            }
+            written[slot] = true;
+            slots.push(slot);
+        }
+        if refused {
+            return Ty::Error;
+        }
+        // Operands follow the label order; evaluation follows the source.
+        if slots == [1, 0] {
+            self.call_argument_slots.insert(key, slots);
+        }
+        self.record_direct_call_target(
+            span,
+            CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::ProcessShutdown {
+                within: written[0],
+                code: written[1],
+            }),
+        );
+        Ty::Unit
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "call application needs the signature, source args, span, arity mode, and the callee identity that makes generic obligations discoverable"
@@ -2335,6 +2422,22 @@ impl Checker {
             return Ty::Error;
         }
 
+        // A declaration, an enclosing actor's helper or a local binding of
+        // the spelling owns its call site, as for `stop`.
+        let requests_shutdown = !lexical_shadow_of_item
+            && !self.declares_function(&func_name)
+            && self.enclosing_actor_method(&func_name).is_none()
+            && callee.expr().is_some_and(
+                |func| matches!(&func.0, Expr::Ident(name) if self.env.lookup_ref(*name).is_none()),
+            )
+            && matches!(
+                self.call_target_for_signature(&func_name),
+                CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::ProcessShutdown { .. })
+            );
+        if requests_shutdown {
+            return self.check_shutdown_request(type_args, args, span);
+        }
+
         // Handle polymorphic constructors with fresh linked type vars
         match func_name.as_str() {
             // Turbofish constructor `Vec::<T>::new()` or `Vec::new::<T>()`.
@@ -2551,15 +2654,20 @@ impl Checker {
 
         // Prefer a declaration or an exact file import, then an enclosing
         // actor helper. A signature published by another file is not a binding.
+        // A module declaration takes precedence over a prelude builtin, and
+        // an enclosing actor's helper is one.
         let visible_declaration = if lexical_shadow_of_item {
             None
         } else {
-            if let Some(Expr::Ident(ident)) = callee.expr().map(|func| &func.0) {
+            let visible = if let Some(Expr::Ident(ident)) = callee.expr().map(|func| &func.0) {
                 self.visible_fn_declaration(*ident)
             } else {
                 self.visible_fn_declaration(Ident::new(func_name.as_str()))
+            };
+            match visible {
+                Some(id) if !self.defs.is_builtin_callable(id) => Some(id),
+                _ => self.enclosing_actor_method(&func_name).or(visible),
             }
-            .or_else(|| self.enclosing_actor_method(&func_name))
         };
         let declaration = resolved_declaration.or(visible_declaration);
         let resolved_fn_name = declaration.map_or_else(

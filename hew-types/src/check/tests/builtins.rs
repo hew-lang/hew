@@ -766,3 +766,36 @@ fn missing_associated_function_on_a_type_names_the_function() {
         ]
     );
 }
+
+fn check_source(source: &str) -> TypeCheckOutput {
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program)
+}
+
+#[test]
+fn an_actor_helper_takes_precedence_over_a_prelude_builtin() {
+    let output = check_source(
+        r"
+        actor Clock {
+            var ticks: i64 = 0;
+            fn sleep() {
+                ticks += 1;
+            }
+            receive fn tick() {
+                sleep();
+            }
+        }
+        fn main() { let clock = spawn Clock; let _ = clock.tick(); }
+        ",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert!(
+        super::root_values(&output.direct_call_targets).any(|target| matches!(
+            target,
+            CallTarget::User(declaration) if output.defs.path(*declaration) == "Clock::sleep"
+        )),
+        "{:?}",
+        output.direct_call_targets
+    );
+}

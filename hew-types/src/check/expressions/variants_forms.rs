@@ -908,57 +908,6 @@ else needs `impl Display for {rendered}`)"
         }
     }
 
-    #[expect(
-        clippy::type_complexity,
-        reason = "exact variant-owner lookup carries the owner, fields, and type parameters together"
-    )]
-    pub(super) fn lookup_struct_variant_init(
-        &self,
-        surface_name: &str,
-    ) -> Option<(crate::NominalId, Vec<(String, Ty)>, Vec<crate::ParamHead>)> {
-        let variant_name = surface_name.rsplit("::").next().unwrap_or(surface_name);
-        let candidates: Vec<_> = self
-            .type_defs
-            .iter()
-            .filter_map(|(&owner, td)| {
-                let expected = self.variant_nominal_ty(owner, Vec::new());
-                if !self.variant_surface_owner_matches(surface_name, &expected) {
-                    return None;
-                }
-                match td
-                    .variants
-                    .get(variant_name)
-                    .or_else(|| td.variants.get(surface_name))
-                {
-                    Some(VariantDef::Struct(fields)) => {
-                        Some((owner, fields.clone(), td.type_params.clone()))
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
-
-        if !surface_name.contains("::") {
-            let mut local = candidates
-                .iter()
-                .filter(|(owner, _, _)| {
-                    let type_name = self.defs.path(owner.declaration());
-                    self.local_type_defs.contains(type_name)
-                        || self.source_type_defs.contains(type_name)
-                })
-                .cloned();
-            let first = local.next();
-            if first.is_some() && local.next().is_none() {
-                return first;
-            }
-        }
-
-        match candidates.as_slice() {
-            [only] => Some(only.clone()),
-            _ => None,
-        }
-    }
-
     /// The `is` value-form allowance decision over two fully resolved
     /// operands, as the diagnostics it produces (empty when the comparison is
     /// admitted).

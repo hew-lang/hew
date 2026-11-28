@@ -29,7 +29,7 @@ machine Latch {
 }
 
 fn main() {
-    var m = Closed { code: 1 };
-    m.step(.Try).expect("machine step failed");
+    var m = Latch.Closed { code: 1 };
+    let _ = m.step(.Try).expect("machine step failed");
     println(m.state_name());
 }

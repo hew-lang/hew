@@ -137,6 +137,15 @@ mod layout {
         })
     }
 
+    /// A serial naming a segment class past the last, which no slot issues.
+    #[cfg(test)]
+    pub(super) fn never_issued(n: u64) -> u64 {
+        assert!(n <= PAYLOAD_MASK);
+        let serial = ((CLASS_COUNT as u64 + 1) << PAYLOAD_BITS) | n;
+        debug_assert!(decode(serial).is_none());
+        serial
+    }
+
     /// The serial the slot issues next, or `None` once its generations are spent.
     pub(super) fn successor(serial: u64) -> Option<u64> {
         let (position, generation) = decode(serial)?;
@@ -161,6 +170,13 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn seed_next_fresh_index_for_test(index: u64) {
     FRESH_INDEX_SEED.with(|slot| slot.set(Some(index)));
+}
+
+/// A stub actor id, distinct for each `n`, that no spawn can issue, so a
+/// fixture's entries in a process-wide table never meet a real actor's.
+#[cfg(test)]
+pub(crate) fn never_issued_actor_id_for_test(n: u64) -> u64 {
+    layout::never_issued(n)
 }
 
 /// The first index past the last segment class.

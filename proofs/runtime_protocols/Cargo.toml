@@ -53,7 +53,8 @@ loom = [
 
 [dependencies]
 proptest = { version = "=1.11.0", optional = true }
-libc = { version = "=0.2.189", optional = true }
+# The only C library item the hosted vector code calls is `abort`.
+libc = { package = "hew-proof-c-abort", path = "c_abort", optional = true }
 hew-cabi = { path = "../../hew-cabi", optional = true }
 loom = { version = "=0.7.2", optional = true }
 smallvec = { version = "=1.16.2", optional = true }

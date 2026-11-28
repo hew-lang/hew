@@ -782,6 +782,14 @@ MUTATIONS = [
         "vector_owned_copy_move",
     ),
     (
+        "vector_direct_abort",
+        "vector",
+        "vec.rs",
+        "align.max(core::mem::align_of::<AtomicUsize>()))\n                .unwrap_or_else(|_| abort_vector());",
+        "align.max(core::mem::align_of::<AtomicUsize>()))\n                .unwrap_or_else(|_| libc::abort());",
+        "vector_buffer_layout_checks_full_width_extents",
+    ),
+    (
         "vector_clear",
         "vector",
         "vec.rs",
@@ -914,9 +922,14 @@ def check(proof, name, feature, harness):
                 and "Failed Checks: memcpy source region readable" in result.stdout
             )
         )
+        # A C abort outside `abort_vector` fails as an invoked process abort.
+        aborted = (
+            name == "vector_direct_abort"
+            and "Failed Checks: Function abort() was invoked" in result.stdout
+        )
         return (
             result.returncode == 1
-            and (named or freed)
+            and (named or freed or aborted)
             and "kani::concrete_playback_run" in result.stdout
         )
 

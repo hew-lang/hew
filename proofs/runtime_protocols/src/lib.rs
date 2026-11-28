@@ -44,10 +44,19 @@ mod cancel_token;
 #[cfg(feature = "sleep_teardown")]
 #[path = "../../../hew-runtime/src/coro_sleep.rs"]
 mod coro_sleep;
+#[path = "../../../hew-runtime/src/coro_state/status.rs"]
+mod coro_status;
 #[cfg(all(test, feature = "failure_properties"))]
 #[path = "timer_deadline_properties.rs"]
 mod deadline_failure_properties;
+#[cfg(any(feature = "cancellation", feature = "await", feature = "read_slot"))]
+mod domains;
 mod environment;
+#[cfg(any(feature = "semaphore", feature = "vector"))]
+#[path = "../../../hew-runtime/src/failure_kinds.rs"]
+mod failure_kinds;
+#[path = "../../../hew-runtime/src/fault/codes.rs"]
+mod fault_codes;
 #[cfg(all(kani, feature = "deadline"))]
 #[path = "timer_deadline.rs"]
 mod formal_deadline;

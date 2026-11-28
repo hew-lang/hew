@@ -3,18 +3,20 @@
 //!
 //! Each history moves value slots between budget accounts through the
 //! production transfer protocol, in the orders its clients use: `begin`, any
-//! destination binds and a waker before the first poll, then a commit, or an
-//! abort before polling, after the freeze or after acquisition, or the
-//! one-call `prepare`. Source and destination may be the same account, and
-//! either may be unbounded.
+//! destination binds (a retained binding or a live actor) and a waker before
+//! the first poll, then a commit, or an abort before polling, after the freeze
+//! or after acquisition, or the one-call `prepare`. Source and destination may
+//! be the same account, and either may be unbounded.
 //!
 //! The oracle knows only which account owns each slot and which backings each
 //! slot reaches. At rest an account holds exactly the backings of the slots it
 //! owns, one reference per occurrence and each backing's bytes charged once,
 //! with nothing reserved. In flight, a destination holds the value before
 //! ownership moves while the source still holds it. A destination refuses
-//! exactly the values that cannot fit, every abort leaves both accounts as
-//! they were, and every account is empty once its owners release their slots.
+//! exactly the values that cannot fit, including at its limit: a value that
+//! fills it exactly is accepted and one a byte over is refused. Every abort
+//! leaves both accounts as they were, and every account is empty once its
+//! owners release their slots.
 
 use super::transfer::{DestinationBinding, ValueTransfer};
 use super::ValueOwner;
@@ -29,9 +31,10 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// Account limits. Each holds its starting values with room to spare, and
-/// moving a wide value into a nearly full account is refused.
-const LIMITS: [u64; 3] = [96, 80, 24];
+/// Account limits. Each holds its starting values; the third, holding a
+/// 20-byte field, takes the 6-byte provider exactly to its limit and refuses
+/// the 7-byte string by one byte, and a wide value is refused by the second.
+const LIMITS: [u64; 3] = [96, 80, 26];
 
 /// Payload bytes a provider value reports for its one backing.
 const PROVIDER_BYTES: u64 = 6;
@@ -226,16 +229,20 @@ enum Prelude {
     WakerThenBinding,
     BindingThenWaker,
     Twice,
+    /// A live destination actor, then a waker, as actor construction and
+    /// delivery bind them.
+    ActorThenWaker,
 }
 
 impl Prelude {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Nothing,
         Self::Waker,
         Self::Unbound,
         Self::WakerThenBinding,
         Self::BindingThenWaker,
         Self::Twice,
+        Self::ActorThenWaker,
     ];
 
     fn binds(self) -> bool {
@@ -284,6 +291,9 @@ struct Plan {
     /// Whether the transfer walks the value; a same-account transfer
     /// without a bind does not.
     walks: bool,
+    /// The destination's charge once it takes the value, and its limit, when
+    /// the value moves into a different bounded account.
+    admission: Option<(u64, u64)>,
     fits: bool,
     /// Pending polls the provider reports while the transfer walks it.
     pending: u32,
@@ -314,6 +324,12 @@ fn apply_prelude(transfer: &mut ValueTransfer, prelude: Prelude) {
             transfer.set_destination_binding(None);
             transfer.set_destination_binding(binding());
         }
+        Prelude::ActorThenWaker => {
+            let mut actor = crate::test_actor::stub_actor();
+            // SAFETY: the actor lives through the snapshot of its owners.
+            unsafe { transfer.set_destination_actor(&raw mut actor) };
+            transfer.set_waker(waker());
+        }
     }
 }
 
@@ -324,6 +340,8 @@ struct Reach {
     same_account_rebound_commits: u32,
     same_account_unbound_commits: u32,
     refusals: u32,
+    exact_fits: u32,
+    one_byte_over: u32,
     aborts_after_freeze: u32,
     aborts_after_acquire: u32,
     pending_polls: u32,
@@ -346,6 +364,11 @@ impl Reach {
                 self.same_account_unbound_commits,
             ),
             ("refusal", self.refusals),
+            ("value filling its destination exactly", self.exact_fits),
+            (
+                "value one byte over its destination's limit",
+                self.one_byte_over,
+            ),
             ("abort after freeze", self.aborts_after_freeze),
             ("abort after acquisition", self.aborts_after_acquire),
             ("pending poll", self.pending_polls),
@@ -429,8 +452,9 @@ impl World {
         held
     }
 
-    /// Whether `slot`'s value fits into `account` beside what it holds.
-    fn fits(&self, slot: usize, account: usize) -> bool {
+    /// What `account` is charged once it takes `slot`'s value beside what
+    /// it holds: each backing it does not yet hold, once.
+    fn charge_with(&self, slot: usize, account: usize) -> u64 {
         let held = self.expected(account, None);
         let live: u64 = held.values().map(|&(bytes, _)| bytes).sum();
         let mut added = HashMap::new();
@@ -439,7 +463,7 @@ impl World {
                 added.insert(identity, bytes);
             }
         }
-        live + added.values().sum::<u64>() <= LIMITS[account]
+        live + added.values().sum::<u64>()
     }
 
     /// Every account holds exactly what the oracle says, with nothing
@@ -503,13 +527,18 @@ impl World {
         // A same-account transfer walks the value only once a bind re-arms it.
         let walks = !same || (step.end != End::Prepare && step.prelude.binds());
         let provider = self.slots[step.slot].provider_state().is_some();
+        let admission = step
+            .to
+            .filter(|_| !same)
+            .map(|to| (self.charge_with(step.slot, to), LIMITS[to]));
         Plan {
             context: format!("{step:?}"),
             step,
             from,
             same,
             walks,
-            fits: same || step.to.is_none_or(|to| self.fits(step.slot, to)),
+            admission,
+            fits: admission.is_none_or(|(charge, limit)| charge <= limit),
             pending: if walks && provider {
                 u32::from(step.pending)
             } else {
@@ -551,7 +580,7 @@ impl World {
         let context = &plan.context;
         match prepared {
             Ok(transfer) => {
-                assert!(plan.fits, "{context}: accepted a value that cannot fit");
+                admitted(plan, true, reach);
                 assert_eq!(plan.pending, 0, "{context}: prepared while pending");
                 self.check_in_flight(plan);
                 // SAFETY: the prepared transfer still holds its slot.
@@ -566,9 +595,8 @@ impl World {
                 false
             }
             Err(HEAP_EXCEEDED) => {
-                assert!(!plan.fits, "{context}: refused a value that fits");
+                admitted(plan, false, reach);
                 assert_eq!(plan.pending, 0, "{context}: refused while pending");
-                reach.refusals += 1;
                 false
             }
             Err(status) => panic!("{context}: prepare failed with {status}"),
@@ -595,12 +623,11 @@ impl World {
                 false
             }
             End::AbortAcquired | End::Commit => {
-                if !self.poll_ready(plan, &mut transfer, reach) {
-                    assert!(!plan.fits, "{context}: refused a value that fits");
-                    reach.refusals += 1;
+                let accepted = self.poll_ready(plan, &mut transfer, reach);
+                admitted(plan, accepted, reach);
+                if !accepted {
                     return false;
                 }
-                assert!(plan.fits, "{context}: accepted a value that cannot fit");
                 self.check_in_flight(plan);
                 if plan.step.end == End::AbortAcquired {
                     reach.aborts_after_acquire += 1;
@@ -714,6 +741,23 @@ impl World {
                 Value::Provider(..) => {}
             }
         }
+    }
+}
+
+/// Check a destination's answer against the oracle, counting the admission
+/// boundaries it reached.
+fn admitted(plan: &Plan, accepted: bool, reach: &mut Reach) {
+    let context = &plan.context;
+    if accepted {
+        assert!(plan.fits, "{context}: accepted a value that cannot fit");
+    } else {
+        assert!(!plan.fits, "{context}: refused a value that fits");
+        reach.refusals += 1;
+    }
+    match plan.admission {
+        Some((charge, limit)) if charge == limit => reach.exact_fits += 1,
+        Some((charge, limit)) if charge == limit + 1 => reach.one_byte_over += 1,
+        _ => {}
     }
 }
 

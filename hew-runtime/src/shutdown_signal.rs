@@ -1,11 +1,14 @@
 //! Termination signals: SIGTERM and SIGINT on Unix, console control events on
 //! Windows.
 //!
-//! With no subscriber, a signal starts graceful runtime shutdown (spec §5.9)
-//! from the dispatcher or Windows console thread. While a program holds an `os.shutdown_signal()`
-//! stream, a signal instead delivers one `()` to every subscriber and the
-//! program decides when to stop. A program that never started the actor
-//! runtime and holds no subscription keeps the platform default and ends.
+//! With no subscriber, a signal is a shutdown request (spec §5.9) made from
+//! the dispatcher or Windows console thread: admission closes and accepted
+//! work finishes with no limit, unless `HEW_SHUTDOWN_WITHIN` sets one. When
+//! work remains, the request says so and what holds the program. While a
+//! program holds an `os.shutdown_signal()` stream, a signal instead delivers
+//! one `()` to every subscriber and the program decides when to stop. A
+//! program that never started the actor runtime and holds no subscription
+//! keeps the platform default and ends.
 //!
 //! On Unix the handler only writes one byte to a self-pipe; a dispatcher thread
 //! reads it and feeds the subscribers' queues. Windows runs console control
@@ -13,16 +16,19 @@
 //! ends the process once the handler returns from `CTRL_CLOSE_EVENT`, so a
 //! console close is delivered but the program cannot rely on acting on it.
 //!
+//! A second termination signal after the request ends the process at once,
+//! the platform's way. A shutdown requested by SIGINT (Ctrl-C) that completes
+//! ends the process by SIGINT once it has stopped, so shells and `make` stop
+//! too; one requested by SIGTERM exits with the program's own status.
+//!
 //! Hang diagnosis rides the same machinery. `SIGQUIT` (and `SIGINFO` where the
 //! platform has it, Ctrl-T on macOS and FreeBSD; Ctrl-Break on Windows) prints
-//! a snapshot of every live actor and what each worker is running, and the
-//! program carries on. A second termination signal while the runtime's
-//! graceful shutdown is draining ends the process at once, and a drain that
-//! times out prints the busy actors before the signal takes effect.
+//! what holds the program open, and the program carries on.
 
 use std::ffi::c_int;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::time::Duration;
 
 use crate::channel_core::ChannelCore;
 use crate::util::MutexExt;
@@ -34,21 +40,58 @@ static SUBSCRIBED: AtomicUsize = AtomicUsize::new(0);
 /// The actor runtime has started and owns the default reaction.
 static RUNTIME_HANDLES: AtomicBool = AtomicBool::new(false);
 static INSTALL: Once = Once::new();
-/// The termination signal that started the runtime's graceful shutdown, or 0.
+/// The termination signal that requested the runtime's shutdown, or 0.
 static SHUTDOWN_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// The operator's bound on a signal-requested shutdown, from
+/// `HEW_SHUTDOWN_WITHIN`; none when unset.
+static SIGNAL_WITHIN: OnceLock<Option<Duration>> = OnceLock::new();
 
 /// Install the handlers and make the actor runtime the default reaction: a
-/// signal with no subscriber starts graceful shutdown. Called once the
-/// scheduler starts.
+/// signal with no subscriber requests shutdown. Called once the scheduler
+/// starts.
 ///
 /// # Errors
-/// Returns an error if the signal dispatcher cannot start.
+/// Returns an error if `HEW_SHUTDOWN_WITHIN` is not a duration or the signal
+/// dispatcher cannot start.
 pub fn install_runtime_handlers() -> Result<(), String> {
+    let within = match std::env::var("HEW_SHUTDOWN_WITHIN") {
+        Ok(text) => {
+            Some(parse_within(&text).map_err(|reason| format!("HEW_SHUTDOWN_WITHIN: {reason}"))?)
+        }
+        Err(_) => None,
+    };
+    let _ = SIGNAL_WITHIN.set(within);
     install();
     #[cfg(unix)]
     unix::ensure_dispatcher()?;
     RUNTIME_HANDLES.store(true, Ordering::Release);
     Ok(())
+}
+
+/// Parse a duration spelled as a Hew literal: digits and one of `ns`, `us`,
+/// `ms`, `s`, `m` or `h`.
+fn parse_within(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .ok_or_else(|| format!("`{text}` has no unit (write e.g. `25s`)"))?;
+    let (digits, unit) = text.split_at(split);
+    let value: u64 = digits
+        .parse()
+        .map_err(|_| format!("`{text}` is not a duration (write e.g. `25s`)"))?;
+    let nanos_per = match unit {
+        "ns" => 1,
+        "us" => 1_000,
+        "ms" => 1_000_000,
+        "s" => 1_000_000_000,
+        "m" => 60_000_000_000,
+        "h" => 3_600_000_000_000,
+        _ => return Err(format!("`{text}` has an unknown unit `{unit}`")),
+    };
+    value
+        .checked_mul(nanos_per)
+        .map(Duration::from_nanos)
+        .ok_or_else(|| format!("`{text}` is too long"))
 }
 
 /// A signal with no subscriber to receive it.
@@ -62,55 +105,50 @@ fn request_runtime_shutdown(signal: c_int) -> bool {
     }
 }
 
-/// A signal-initiated graceful shutdown could not drain: name what is still
-/// running, then let the signal end the process as it would have without a
-/// runtime. A shutdown the program started itself returns to its caller.
-pub(crate) fn finish_timed_out_shutdown() {
-    let signal = SHUTDOWN_SIGNAL.load(Ordering::Acquire);
-    if signal == 0 {
-        return;
-    }
-    crate::output::flush();
-    platform_default(signal);
-    // The default action did not end the process (the signal is blocked on
-    // this thread, or Windows): report the conventional timeout status.
-    // JUSTIFIED: the requested termination cannot complete gracefully and a
-    // worker is stuck in a handler; the OS reclaims what it holds.
-    std::process::exit(124);
+/// Make a signal's shutdown request, bounded by `HEW_SHUTDOWN_WITHIN`, on
+/// the thread that owns the runtime's progress: the dispatcher, the console
+/// thread, or the driver's process thread.
+pub(crate) fn request_now() {
+    crate::program_end::request(
+        crate::program_end::Origin::Signal,
+        SIGNAL_WITHIN.get().copied().flatten(),
+    );
 }
 
-/// Write a snapshot of every live actor and each worker's current turn to
-/// stderr, for diagnosing a hang. `reason` heads the report.
-pub(crate) fn write_actor_snapshot(reason: &str) {
-    use std::fmt::Write as _;
+/// Whether a `shutdown_signal()` stream is open: a signal can still arrive
+/// and wake its reader.
+pub(crate) fn has_subscribers() -> bool {
+    SUBSCRIBED.load(Ordering::Acquire) > 0
+}
 
-    let mut out = format!("hew: actor snapshot ({reason})\n");
-    for busy in crate::observe::busy_workers() {
-        let actor_type =
-            crate::profiler::actor_registry::lookup_dispatch_type_by_ptr_owned(busy.dispatch);
-        let handler =
-            crate::profiler::actor_registry::handler_name_by_ptr(busy.dispatch, busy.msg_type)
-                .unwrap_or_else(|| format!("message {}", busy.msg_type));
-        let worker = if busy.worker_id == 0 {
-            "main thread".to_owned()
-        } else {
-            format!("worker {}", busy.worker_id - 1)
-        };
-        let _ = writeln!(
-            out,
-            "hew:   {worker} running {actor_type}#{} handler {handler}",
-            busy.actor_id
-        );
+/// A shutdown requested by SIGINT has stopped: end the process by SIGINT, as
+/// it would have ended without a runtime. Any other ending returns.
+pub(crate) fn end_as_signalled() {
+    let interrupt = libc::SIGINT;
+    if SHUTDOWN_SIGNAL.load(Ordering::Acquire) != interrupt {
+        return;
     }
-    #[cfg(feature = "profiler")]
-    for actor in crate::profiler::actor_registry::snapshot_all() {
-        let _ = writeln!(
-            out,
-            "hew:   {}#{} {}, mailbox {}, {} messages handled",
-            actor.actor_type, actor.id, actor.state, actor.mailbox_depth, actor.messages_processed
-        );
-    }
-    crate::output::write(crate::output::Stream::Err, out.as_bytes());
+    // The fault line, if any, is part of the run's report.
+    let _ = crate::exit_status::final_exit_code(0);
+    crate::output::flush();
+    crate::test_report::finish(128 + interrupt);
+    end_by_interrupt();
+}
+
+#[cfg(unix)]
+fn end_by_interrupt() {
+    platform_default(libc::SIGINT);
+    // JUSTIFIED: SIGINT is blocked on this thread; report the status a shell
+    // shows for it.
+    std::process::exit(128 + libc::SIGINT);
+}
+
+#[cfg(windows)]
+fn end_by_interrupt() {
+    /// The status the default console handler ends a process with on Ctrl-C.
+    const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
+    // JUSTIFIED: the default Ctrl-C reaction, taken after the orderly stop.
+    std::process::exit(STATUS_CONTROL_C_EXIT.cast_signed());
 }
 
 /// Withdraw signal admission before shutdown work is joined and swept.
@@ -227,10 +265,10 @@ mod unix {
 
     /// Pipe byte asking the dispatcher to deliver a termination request.
     const WAKE_TERMINATE: u8 = 1;
-    /// Pipe byte asking the dispatcher to print an actor snapshot.
+    /// Pipe byte asking the dispatcher to print what holds the program open.
     const WAKE_SNAPSHOT: u8 = 2;
 
-    /// Signals that ask for an actor snapshot.
+    /// Signals that ask what holds the program open.
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     const SNAPSHOT_SIGNALS: [c_int; 2] = [libc::SIGQUIT, libc::SIGINFO];
     #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
@@ -273,8 +311,8 @@ mod unix {
             return;
         }
         if super::SHUTDOWN_SIGNAL.load(Ordering::Acquire) != 0 {
-            // The runtime is already draining for an earlier signal: a second
-            // one ends the process now.
+            // An earlier signal already requested shutdown: a second one ends
+            // the process now.
             super::platform_default(signal);
             return;
         }
@@ -336,7 +374,7 @@ mod unix {
             if count > 0 {
                 let bytes = &buffer[..usize::try_from(count).unwrap_or(0)];
                 if bytes.contains(&WAKE_SNAPSHOT) {
-                    super::write_actor_snapshot("SIGQUIT");
+                    crate::program_end::write_held_open_report();
                 }
                 if bytes.contains(&WAKE_TERMINATE) {
                     super::deliver(LAST_SIGNAL.load(Ordering::Acquire));
@@ -401,7 +439,7 @@ mod windows {
         }
         // The console thread is ordinary thread context.
         if event == CTRL_BREAK_EVENT && super::RUNTIME_HANDLES.load(Ordering::Acquire) {
-            super::write_actor_snapshot("Ctrl-Break");
+            crate::program_end::write_held_open_report();
             return 1;
         }
         let signal = if event == 0 {
@@ -410,7 +448,7 @@ mod windows {
             libc::SIGTERM
         };
         if super::SHUTDOWN_SIGNAL.load(Ordering::Acquire) != 0 {
-            // A second request while the runtime drains: end now.
+            // A second request after the first: end now.
             return 0;
         }
         if super::SUBSCRIBED.load(Ordering::Acquire) > 0 {
@@ -427,5 +465,23 @@ mod windows {
     pub(super) unsafe fn install_handler() {
         // SAFETY: `handler` uses the system ABI expected by `SetConsoleCtrlHandler`.
         unsafe { SetConsoleCtrlHandler(Some(handler), 1) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_within;
+    use std::time::Duration;
+
+    #[test]
+    fn the_operator_deadline_is_a_hew_duration_literal() {
+        assert_eq!(parse_within("25s"), Ok(Duration::from_secs(25)));
+        assert_eq!(parse_within("0s"), Ok(Duration::ZERO));
+        assert_eq!(parse_within("1500ms"), Ok(Duration::from_millis(1_500)));
+        assert_eq!(parse_within(" 2m "), Ok(Duration::from_mins(2)));
+        assert_eq!(parse_within("1h"), Ok(Duration::from_hours(1)));
+        for bad in ["", "25", "s", "25 s", "25sec", "-1s", "1.5s"] {
+            assert!(parse_within(bad).is_err(), "`{bad}` must be refused");
+        }
     }
 }

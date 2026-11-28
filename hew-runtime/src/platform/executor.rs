@@ -233,10 +233,54 @@ pub(crate) unsafe fn fault_trap_bridge(code: std::ffi::c_int, reported: bool) {
     unsafe { imp::executor::fault_trap_bridge(code, reported) }
 }
 
-/// Run every actor to a stop and reclaim the runtime on main return.
+/// Run the program to its end on main return, stop every actor and reclaim
+/// the runtime.
 #[inline]
 pub(crate) fn drain_to_quiescence() -> i32 {
     imp::executor::drain_to_quiescence()
+}
+
+/// The program-end record of the installed runtime, if one is installed.
+#[inline]
+pub(crate) fn program_end() -> Option<&'static crate::program_end::ProgramEnd> {
+    imp::executor::program_end()
+}
+
+/// Publish a program-end phase to the target's phase readers.
+#[inline]
+pub(crate) fn publish_shutdown_phase(phase: crate::program_end::Phase) {
+    imp::executor::publish_shutdown_phase(phase);
+}
+
+/// Close admission for the first shutdown request.
+#[inline]
+pub(crate) fn close_admission_for_shutdown() {
+    imp::executor::close_admission_for_shutdown();
+}
+
+/// Whether the program still has work.
+#[inline]
+pub(crate) fn program_work_remains() -> bool {
+    imp::executor::program_work_remains()
+}
+
+/// Whether anything could still wake the remaining work off the driver.
+#[inline]
+pub(crate) fn program_can_progress() -> bool {
+    imp::executor::program_can_progress()
+}
+
+/// The turns workers are running now.
+#[inline]
+pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
+    imp::executor::running_turns()
+}
+
+/// Cut the program's remaining work at its deadline while the root still
+/// runs.
+#[inline]
+pub(crate) fn start_deadline_cut() {
+    imp::executor::start_deadline_cut();
 }
 
 /// Reserve kept before the soft stack watermark on the current target.

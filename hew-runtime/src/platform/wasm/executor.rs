@@ -16,6 +16,7 @@ static WASM_MONITORS: OnceLock<MonitorState> = OnceLock::new();
 static WASM_SUPERVISOR_ROOTS: PoisonSafe<Vec<SupervisorPtr>> = PoisonSafe::new(Vec::new());
 static WASM_LIVE_ACTORS: crate::lifetime::live_actors::LiveActors =
     crate::lifetime::live_actors::LiveActors::new();
+static WASM_PROGRAM_END: crate::program_end::ProgramEnd = crate::program_end::ProgramEnd::new();
 
 /// Zero-sized handle representing the single cooperative `wasm32` runtime.
 #[derive(Clone, Copy, Debug)]
@@ -213,10 +214,32 @@ pub(crate) unsafe fn fault_trap_bridge(code: std::ffi::c_int, reported: bool) {
     std::process::exit(1);
 }
 
+/// The process root returned: run the program until its work is done, then
+/// stop every actor and verify that all routes and teardown leases drained.
+/// The driver waits for timers, so a sleeping handler finishes.
 pub(crate) fn drain_to_quiescence() -> i32 {
-    crate::driver::run_to_quiescence();
-    if !crate::supervisor::roots::stop_registered_supervisors() {
+    let end = crate::program_end::finish_root(&WASM_PROGRAM_END);
+    crate::program_end::settle(&WASM_PROGRAM_END, end);
+    if !stop_actors() {
         return 1;
+    }
+    crate::lifetime::local_handles::begin_current_shutdown();
+    crate::lifetime::local_handles::close_current_supervisor_teardown_admission();
+    if !crate::lifetime::local_handles::wait_for_current_supervisor_teardowns(
+        std::time::Duration::from_secs(5),
+    ) {
+        return 1;
+    }
+    crate::lifetime::live_actors::assert_current_actor_routes_retired();
+    crate::lifetime::local_handles::assert_current_supervisors_empty();
+    publish_shutdown_phase(crate::program_end::Phase::Done);
+    0
+}
+
+/// Stop roots in reverse registration order, then every remaining actor.
+fn stop_actors() -> bool {
+    if !crate::supervisor::roots::stop_registered_supervisors() {
+        return false;
     }
     // Root teardown can enqueue detached incarnation frees. Drain them
     // before selecting the remaining process-owned actors.
@@ -239,20 +262,54 @@ pub(crate) fn drain_to_quiescence() -> i32 {
         // free can drain admitted pins; never retain another actor address
         // across the scheduler progress made by this call.
         if unsafe { crate::actor::hew_actor_free(actor) } != 0 {
-            return 1;
+            return false;
         }
     }
     crate::driver::run_to_quiescence();
-    crate::lifetime::local_handles::begin_current_shutdown();
-    crate::lifetime::local_handles::close_current_supervisor_teardown_admission();
-    if !crate::lifetime::local_handles::wait_for_current_supervisor_teardowns(
-        std::time::Duration::from_secs(5),
-    ) {
-        return 1;
-    }
-    crate::lifetime::live_actors::assert_current_actor_routes_retired();
-    crate::lifetime::local_handles::assert_current_supervisors_empty();
-    0
+    true
+}
+
+#[inline]
+pub(crate) fn program_end() -> Option<&'static crate::program_end::ProgramEnd> {
+    Some(&WASM_PROGRAM_END)
+}
+
+/// wasm32 has no phase readers: no blocked native send, no signal.
+#[inline]
+pub(crate) fn publish_shutdown_phase(_phase: crate::program_end::Phase) {}
+
+/// The guest has no listener or root admission of its own; a request
+/// cancels everything future-dated.
+#[inline]
+pub(crate) fn close_admission_for_shutdown() {
+    crate::timer_periodic::quiesce_periodic_timers();
+}
+
+/// Ready participants, live tasks, actors in a turn, pending one-shots and
+/// supervisor restarts still to take effect.
+pub(crate) fn program_work_remains() -> bool {
+    crate::driver::has_queued_work()
+        || crate::task_scope::checked::TaskExecution::has_live_tasks()
+        || crate::lifetime::live_actors::has_active_guest_actor()
+        || crate::timer_periodic::has_pending_one_shots()
+        || crate::supervisor::roots::has_pending_guest_work()
+}
+
+/// Only the driver runs on wasm32; it decides progress itself.
+#[inline]
+pub(crate) fn program_can_progress() -> bool {
+    true
+}
+
+/// No turn runs while the guest's one thread reports.
+#[inline]
+pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
+    Vec::new()
+}
+
+#[inline]
+pub(crate) fn start_deadline_cut() {
+    crate::driver::publish_program_event(crate::driver::ProgramEvent::Deadline);
 }
 
 pub(crate) const STACK_SOFT_RESERVE: usize = 64 * 1024;

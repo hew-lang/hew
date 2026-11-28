@@ -242,8 +242,18 @@ enum Participant {
     SupervisorStop(crate::supervisor::QueuedSupervisorStop),
     #[cfg(target_arch = "wasm32")]
     ActorFree(Vec<*mut crate::actor::HewActor>),
+    /// A program-end event that must run on the process thread.
+    ProgramEnd(ProgramEvent),
+}
+
+/// Program-end work another thread or a timer callback hands the driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProgramEvent {
+    /// A termination signal with no subscriber reached the dispatcher thread.
     #[cfg(not(target_arch = "wasm32"))]
-    Shutdown,
+    Signal,
+    /// A shutdown deadline arrived while the process root still ran.
+    Deadline,
 }
 
 // SAFETY: the ready list is the only holder of the actor queue reference while
@@ -315,25 +325,19 @@ pub(crate) fn publish_supervisor_stop(stop: crate::supervisor::QueuedSupervisorS
     publish(Participant::SupervisorStop(stop));
 }
 
-/// Host termination admission helpers for the cooperative driver.
-#[cfg(not(target_arch = "wasm32"))]
-mod native_shutdown {
-    use super::{publish, MutexExt, Participant, READY};
-
-    pub(crate) fn publish_shutdown() {
-        publish(Participant::Shutdown);
-    }
-
-    pub(crate) fn discard_shutdown_requests() {
-        READY
-            .lock_or_recover()
-            .entries
-            .retain(|entry| !matches!(entry, Participant::Shutdown));
-    }
+/// Hand a program-end event to the process thread.
+pub(crate) fn publish_program_event(event: ProgramEvent) {
+    publish(Participant::ProgramEnd(event));
 }
 
+/// Drop program-end events not yet run; runtime cleanup has begun.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native_shutdown::{discard_shutdown_requests, publish_shutdown};
+pub(crate) fn discard_program_events() {
+    READY
+        .lock_or_recover()
+        .entries
+        .retain(|entry| !matches!(entry, Participant::ProgramEnd(_)));
+}
 
 /// Whether any participant is waiting to run.
 pub(crate) fn has_queued_work() -> bool {
@@ -366,6 +370,9 @@ fn pick() -> Option<Participant> {
     drop(ready);
     let steps = STEPS.fetch_add(1, Ordering::Relaxed) + 1;
     if steps > config.step_budget {
+        // A run that never ends on its own: say what keeps it going.
+        crate::program_end::write_held_open_report();
+        crate::output::flush();
         fail(&format!("step budget of {} exhausted", config.step_budget));
     }
     participant
@@ -385,7 +392,8 @@ fn run_participant(participant: Participant) {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Participant::Shutdown => crate::shutdown::hew_shutdown_initiate(0),
+        Participant::ProgramEnd(ProgramEvent::Signal) => crate::shutdown::request_from_signal(),
+        Participant::ProgramEnd(ProgramEvent::Deadline) => crate::program_end::cut_at_deadline(),
     }
 }
 
@@ -413,18 +421,20 @@ pub(crate) fn safepoint_tick() {
     fire_due_timers();
 }
 
-/// Move the clock to the earliest pending timer and fire what is due there.
-/// Returns false when no timer is pending, or when the clock cannot move: a
-/// generator's clock reads zero throughout, so none of its timers can come due.
-fn advance_to_next_timer() -> bool {
+/// The earliest pending timer, or none when no timer is pending or the clock
+/// cannot move: a generator's clock reads zero throughout, so none of its
+/// timers can come due.
+fn next_timer() -> Option<crate::timer_deadline::Deadline> {
     if crate::generator::enabled() {
-        return false;
+        return None;
     }
-    let wheel = global_wheel();
     // SAFETY: the live process-owned wheel; the query takes its own lock.
-    let Some(deadline) = (unsafe { crate::timer_wheel::timer_wheel_next_deadline(wheel) }) else {
-        return false;
-    };
+    unsafe { crate::timer_wheel::timer_wheel_next_deadline(global_wheel()) }
+}
+
+/// Move the clock to `deadline`: set the virtual clock, or wait for the host
+/// clock to reach it.
+fn move_clock_to(deadline: crate::timer_deadline::Deadline) {
     if active_config().virtual_clock {
         // The simulation/guest clock protocol deliberately uses milliseconds.
         // Round only at that host boundary, never inside the timer wheel.
@@ -437,8 +447,56 @@ fn advance_to_next_timer() -> bool {
     } else {
         std::thread::sleep(deadline.remaining(crate::timer_wheel::now_for_wheel()));
     }
+}
+
+/// Move the clock to the earliest pending timer and fire what is due there.
+/// Returns false when no timer can come due.
+fn advance_to_next_timer() -> bool {
+    let Some(deadline) = next_timer() else {
+        return false;
+    };
+    move_clock_to(deadline);
     fire_due_timers();
     true
+}
+
+/// What one step of the program's end loop did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Advance {
+    /// Work ran, a timer fired, the clock reached the shutdown deadline, or a
+    /// host operation was waited for.
+    Moved,
+    /// Nothing is ready, no timer can come due and no host operation is in
+    /// flight: whatever still waits can never resume.
+    Stuck,
+}
+
+/// Advance a program whose root has finished by one step.
+///
+/// Runs ready work and due timers without moving the clock, so the end loop
+/// sees the program done before any later timer fires. Otherwise moves the
+/// clock to the next timer, periodic ones included, or to `deadline_ns` when
+/// that comes first. The shutdown deadline alone cannot wake anything: with
+/// no timer and no host operation the program is stuck, deadline or not.
+pub(crate) fn advance_program(deadline_ns: Option<u64>) -> Advance {
+    if run_to_quiescence() {
+        return Advance::Moved;
+    }
+    let next = next_timer();
+    let host = host_work_in_flight();
+    if next.is_none() && !host {
+        return Advance::Stuck;
+    }
+    let deadline = deadline_ns.map(crate::timer_deadline::Deadline::from_nanos);
+    match (next, deadline) {
+        (Some(timer), deadline) if deadline.is_none_or(|deadline| timer <= deadline) => {
+            move_clock_to(timer);
+            fire_due_timers();
+        }
+        (_, Some(deadline)) if active_config().virtual_clock || !host => move_clock_to(deadline),
+        _ => wait_for_host(),
+    }
+    Advance::Moved
 }
 
 /// Report a run the driver cannot continue and end the process.
@@ -578,7 +636,7 @@ pub extern "C" fn hew_guest_is_drained() -> bool {
         && !has_queued_work()
         && !crate::task_scope::checked::TaskExecution::has_live_tasks()
         && !crate::lifetime::live_actors::has_active_guest_actor()
-        && !crate::timer_periodic::has_pending_guest_requests()
+        && !crate::timer_periodic::has_pending_one_shots()
         && !crate::supervisor::roots::has_pending_guest_work()
 }
 
@@ -589,46 +647,33 @@ pub extern "C" fn hew_guest_resume() {
     GUEST_INGRESS_OPEN.store(true, Ordering::Release);
 }
 
-/// The shutdown drain's poll: where the threaded runtime sleeps while workers
-/// finish, the driver runs the work itself, moving the clock to the next timer
-/// once nothing is ready so cleanup that sleeps still completes.
+/// A bounded shutdown wait's poll: where the threaded runtime sleeps while
+/// workers finish, the driver runs the work itself, moving the clock to the
+/// next timer once nothing is ready so cleanup that sleeps still completes.
 ///
-/// Shutdown waits measure their windows on the runtime clock. While that clock
-/// is simulated, the poll's wait passes in simulated time. On the driver the
-/// clock moves by `interval` only when the drain is stuck: the caller's last
-/// sample found work outstanding (`idle` is false), and this poll ran nothing,
-/// found no timer to move to and no host work to wait for. A drain that cannot
-/// converge then reaches its deadline instead of spinning on a frozen clock,
-/// while one that is converging or confirming quiescence adds no virtual time
-/// the program could observe. Without the driver, a simulated clock (a test
-/// harness's) advances in place of sleeping unless the caller is idle.
-pub(crate) fn drain_poll(interval: std::time::Duration, idle: bool) {
+/// Returns whether the poll could make progress. On the driver, false means
+/// nothing ran, no timer can come due and no host operation is in flight, so
+/// whatever the caller waits for can never happen. The clock never moves to
+/// end a wait: a wait the driver cannot satisfy is stuck, not late. The
+/// threaded runtime always reports progress; its workers move on their own.
+/// `_settled` is the caller's last observation and does not change the poll.
+pub(crate) fn drain_poll(interval: std::time::Duration, _settled: bool) -> bool {
     if !active() {
         if crate::deterministic::simtime_now().is_some() {
-            if !idle {
-                advance_simulated_clock(interval);
-            }
             std::thread::yield_now();
         } else {
             std::thread::sleep(interval);
         }
-        return;
+        return true;
     }
     if run_to_quiescence() || advance_to_next_timer() {
-        return;
+        return true;
     }
     if host_work_in_flight() {
         wait_for_host();
-    } else if !idle && active_config().virtual_clock {
-        advance_simulated_clock(interval);
+        return true;
     }
-}
-
-fn advance_simulated_clock(interval: std::time::Duration) {
-    let millis = i64::try_from(interval.as_nanos().div_ceil(1_000_000)).unwrap_or(i64::MAX);
-    if millis > 0 {
-        let _ = crate::deterministic::hew_simtime_advance_ms(millis);
-    }
+    false
 }
 
 #[cfg(test)]

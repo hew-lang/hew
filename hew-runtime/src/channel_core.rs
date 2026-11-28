@@ -865,19 +865,15 @@ impl ChannelCore {
 
     /// Blocking producer send (default callers). Parks the calling thread on the
     /// condvar until the ring has space; silently discards after any terminal
-    /// close or producer fault; fails closed once the runtime drain begins.
+    /// close or producer fault; fails closed once the program is stopping.
     ///
-    /// A send that is still full when the runtime reaches [`crate::shutdown::PHASE_DRAIN`]
-    /// can
-    /// never complete on its own terms: `main` has returned, the drain is
-    /// already counting down to abandoning in-flight work, and the drain
-    /// deliberately refuses to join a worker still inside a handler. Parking
-    /// through that window turns a producer's backpressure into an
-    /// unattributed `shutdown drain timed out` exit. The send instead fails
-    /// closed naming the channel's shape and the sending actor, which is the
-    /// same verdict the drain would reach later - deterministic, attributed, and
-    /// reached before the deadline instead of after it. Backpressure while the
-    /// runtime is running or quiescing is untouched.
+    /// A send that is still full when the runtime reaches
+    /// [`crate::shutdown::PHASE_STOPPING`] can never complete on its own terms:
+    /// the program's work has ended or been cut, and its actors are stopping.
+    /// The send fails closed naming the channel's shape and the sending actor
+    /// instead of parking a worker the stop sequence must join. Backpressure
+    /// while the program runs, or finishes accepted work after a shutdown
+    /// request, is untouched.
     pub fn blocking_send(&self, item: Vec<u8>) {
         let notify_foreign;
         let consumer_wake;
@@ -1214,8 +1210,8 @@ impl ChannelCore {
         };
         eprintln!(
             "PANIC: channel send abandoned during shutdown: channel is full \
-             (capacity {capacity}, {queued} queued) and the runtime drain has \
-             begun, so this send {sender} can never complete"
+             (capacity {capacity}, {queued} queued) and the program is \
+             stopping, so this send {sender} can never complete"
         );
         std::process::abort();
     }

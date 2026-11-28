@@ -80,16 +80,20 @@
 //! [`final_exit_code`] is the one place the status becomes a number:
 //!
 //! ```text
-//! final = user_code            if user_code != 0
-//!       = 1                    if any record is Open or Unrecovered
-//!       = 0                    otherwise
+//! user_code = main's code, else the first non-zero shutdown(code:), else 0
+//! final     = user_code    if user_code != 0
+//!           = 1            if any record is Open or Unrecovered, the program
+//!                          stalled, a shutdown deadline cancelled work, or a
+//!                          cancelled actor never yielded
+//!           = 0            otherwise
 //! ```
 //!
 //! A deliberate non-zero code the program chose is never overwritten — it is
 //! already a failure and carries more information than `1`. A `0` never masks a
-//! fault.
+//! fault or a program that could not finish its work.
 
 use std::ffi::c_int;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::util::MutexExt as _;
 
@@ -269,25 +273,92 @@ pub(crate) fn unrecovered_actor_fault() -> bool {
     AUTHORITY.faulted()
 }
 
+/// How the run ended, apart from its actor faults: the code a shutdown request
+/// asked for and whether the program failed to finish its accepted work.
+struct RunOutcome {
+    /// The first non-zero `shutdown(code:)`; zero while no request named one.
+    requested_code: AtomicI32,
+    /// The program stalled, a shutdown deadline cancelled work, or a cancelled
+    /// actor never yielded.
+    unfinished: AtomicBool,
+}
+
+impl RunOutcome {
+    const fn new() -> Self {
+        Self {
+            requested_code: AtomicI32::new(0),
+            unfinished: AtomicBool::new(false),
+        }
+    }
+
+    fn request_code(&self, code: i32) {
+        if code != 0 {
+            let _ =
+                self.requested_code
+                    .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    fn user_code(&self, main_code: i64) -> i64 {
+        if main_code != 0 {
+            main_code
+        } else {
+            i64::from(self.requested_code.load(Ordering::Acquire))
+        }
+    }
+
+    fn reset(&self) {
+        self.requested_code.store(0, Ordering::Release);
+        self.unfinished.store(false, Ordering::Release);
+    }
+}
+
+static OUTCOME: RunOutcome = RunOutcome::new();
+
+/// Record the code a `shutdown(code:)` request named. The first non-zero code
+/// wins; a zero code leaves the status to `main` and the fault record.
+pub(crate) fn record_requested_code(code: i32) {
+    OUTCOME.request_code(code);
+}
+
+/// Record that the program ended without finishing its accepted work: it
+/// stalled, a shutdown deadline cancelled turns, or a cancelled actor never
+/// yielded.
+pub(crate) fn record_unfinished_work() {
+    OUTCOME.unfinished.store(true, Ordering::Release);
+}
+
+/// Whether the program ended without finishing its accepted work.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn unfinished_work() -> bool {
+    OUTCOME.unfinished.load(Ordering::Acquire)
+}
+
 /// The exit-code rule, as a pure function of its two inputs. See the module
 /// docs; this is the only place the two are combined.
-pub(crate) const fn exit_code_rule(user_code: i64, faulted: bool) -> i64 {
+pub(crate) const fn exit_code_rule(user_code: i64, failed: bool) -> i64 {
     if user_code != 0 {
         user_code
-    } else if faulted {
+    } else if failed {
         1
     } else {
         0
     }
 }
 
-/// Apply [`exit_code_rule`] against the installed authority.
-pub(crate) fn final_exit_code(user_code: i64) -> i64 {
+/// Apply [`exit_code_rule`] against the installed authority. `main_code` is
+/// the code `main` returned or `exit()` named; a zero defers to the first
+/// non-zero shutdown request code.
+pub(crate) fn final_exit_code(main_code: i64) -> i64 {
+    let user_code = OUTCOME.user_code(main_code);
     let faulted = unrecovered_actor_fault();
     if faulted && user_code == 0 {
         crate::crash::report_unrecovered_exit();
     }
-    exit_code_rule(user_code, faulted)
+    exit_code_rule(
+        user_code,
+        faulted || OUTCOME.unfinished.load(Ordering::Acquire),
+    )
 }
 
 /// Truncate a final exit code to the portable process-exit byte range
@@ -316,7 +387,7 @@ pub(crate) fn to_process_exit_byte(code: i64) -> i32 {
 /// this symbol on that return value unconditionally, on every target.
 #[no_mangle]
 pub extern "C" fn hew_process_exit_byte(code: i32) -> i32 {
-    let status = to_process_exit_byte_impl(i64::from(code));
+    let status = to_process_exit_byte_impl(final_exit_code(i64::from(code)));
     crate::output::flush();
     crate::test_report::finish(status);
     status
@@ -341,30 +412,28 @@ fn to_process_exit_byte_impl(code: i64) -> i32 {
 /// runtime's fault cannot colour a new one.
 pub fn reset_process_exit_status() {
     AUTHORITY.reset();
+    OUTCOME.reset();
     ROLE_FAULTS.state.lock_or_recover().open.clear();
 }
 
-/// C ABI: the process exit status a Hew `main` must report.
+/// C ABI: the process exit status of a `main` that returned zero.
 ///
-/// `0` when every actor fault (if any) was recovered, `1` when at least one
-/// went unrecovered or is still unsettled. Codegen calls this on every native
-/// `main` return path, after that program's drain/shutdown epilogue has joined
-/// the scheduler, so faults raised during the drain are included.
+/// The [`final_exit_code`] of a zero `main` code, as a process exit byte: the
+/// first non-zero shutdown request code, else `1` when an actor fault went
+/// unrecovered or the program did not finish its accepted work, else `0`.
+/// The native `main` return path reads this after its program-end epilogue
+/// has joined the scheduler, so faults raised while stopping are included.
 ///
 /// Safe to call on a runtime that was never initialized: no actor ever crashed,
-/// so the answer is `0`.
+/// so the answer is the requested code or `0`.
 #[no_mangle]
 pub extern "C" fn hew_runtime_exit_status() -> c_int {
-    let faulted = unrecovered_actor_fault();
-    if faulted {
-        crate::crash::report_unrecovered_exit();
-    }
-    c_int::from(faulted)
+    to_process_exit_byte_impl(final_exit_code(0))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code_rule, ExitStatusAuthority, FaultRecord, FaultRuling};
+    use super::{exit_code_rule, ExitStatusAuthority, FaultRecord, FaultRuling, RunOutcome};
 
     /// A crash counts as failing from the instant its teardown begins, not from
     /// the instant its record is opened. The teardown wakes other threads in
@@ -517,5 +586,20 @@ mod tests {
         assert_eq!(exit_code_rule(0, true), 1);
         assert_eq!(exit_code_rule(7, false), 7);
         assert_eq!(exit_code_rule(7, true), 7);
+    }
+
+    /// `main`'s non-zero code wins; otherwise the first non-zero shutdown
+    /// code does, and a zero request code never claims the slot.
+    #[test]
+    fn the_first_non_zero_request_code_stands_in_for_a_zero_main_code() {
+        let outcome = RunOutcome::new();
+        assert_eq!(outcome.user_code(0), 0);
+        outcome.request_code(0);
+        outcome.request_code(3);
+        outcome.request_code(5);
+        assert_eq!(outcome.user_code(0), 3);
+        assert_eq!(outcome.user_code(4), 4, "main returning 4 wins");
+        outcome.reset();
+        assert_eq!(outcome.user_code(0), 0);
     }
 }

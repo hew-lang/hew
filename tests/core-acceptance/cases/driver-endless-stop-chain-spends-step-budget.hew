@@ -1,5 +1,7 @@
-// Each stop hook spawns a successor, so the cleanup drain never converges.
-// Under the driver its polls still use up the window and shutdown fails.
+// Each stop hook spawns a successor, so stopping never finishes. Stop hooks
+// have no time limit and self-perpetuating work is not a stall: the
+// deterministic run ends when it spends its step budget, saying what holds
+// the program open.
 actor Link {
     var n: i64 = 0;
 

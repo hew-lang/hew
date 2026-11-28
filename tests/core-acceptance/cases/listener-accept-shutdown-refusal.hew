@@ -2,6 +2,11 @@ import std.net;
 
 import std.stream;
 
+extern "C" {
+    fn getpid() -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
 actor Acceptor {
     let ready: stream.Sink<i64>;
     receive fn run() {
@@ -23,4 +28,7 @@ fn main() {
     let acceptor = spawn Acceptor { ready: ready };
     mailbox(acceptor, on_full: .Wait).run().expect("start");
     entered.recv().expect("listener bound");
+    // A parked accept is a server's work and holds the program open; ask for
+    // shutdown as an operator would, with SIGTERM and no subscriber.
+    let _ = unsafe { kill(getpid(), 15) };
 }

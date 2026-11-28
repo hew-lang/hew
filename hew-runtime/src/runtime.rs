@@ -74,11 +74,11 @@ pub(crate) struct RuntimeInner {
     /// the `REGISTRY` global. Swept by `hew_registry_clear` during cleanup while
     /// the runtime is still installed, then dropped with the runtime.
     pub(crate) registry: ShardedRegistry,
-    /// Current graceful-shutdown phase (running/quiesce/drain/terminate/done/
-    /// failed). Was the `SHUTDOWN_PHASE` global. `PHASE_RUNNING == 0`, so a
-    /// freshly-constructed runtime starts running.
+    /// Published program-end phase (running/requested/stopping/done).
+    /// `PHASE_RUNNING == 0`, so a freshly-constructed runtime starts running.
     pub(crate) shutdown_phase: AtomicI32,
-    pub(crate) shutdown_control: crate::shutdown::ShutdownControl,
+    /// Shutdown requests and the end of the program this runtime serves.
+    pub(crate) program_end: crate::program_end::ProgramEnd,
     /// External work admitted before explicit shutdown, including publication
     /// that has not yet reached an actor mailbox or scheduler queue.
     pub(crate) shutdown_ingress: crate::shutdown::ExternalIngress,
@@ -137,7 +137,7 @@ impl RuntimeInner {
             local_handles: LocalHandles::new(),
             registry: ShardedRegistry::new(),
             shutdown_phase: AtomicI32::new(crate::shutdown::PHASE_RUNNING),
-            shutdown_control: crate::shutdown::ShutdownControl::default(),
+            program_end: crate::program_end::ProgramEnd::new(),
             shutdown_ingress: crate::shutdown::ExternalIngress::default(),
             supervisor_roots: PoisonSafe::new(Vec::new()),
             node: NodeSlot::new(),

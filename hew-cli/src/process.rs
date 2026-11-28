@@ -25,6 +25,11 @@ const SPAWN_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 /// ends the wait at once.
 const REPORT_GRACE: Duration = Duration::from_secs(1);
 
+/// How long to wait for end of output from a killed child when a process
+/// outside the run may still hold its pipes: its own writes are already in
+/// the pipe, so this only lets the reader take them.
+const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
+
 /// Retry only the kernel spawn operation when temporary process-table pressure
 /// reports `EAGAIN`/`WouldBlock`. The child command is never re-run after a
 /// successful spawn, so program failures remain program failures.
@@ -1154,7 +1159,8 @@ fn capture_command(
             Ok(Some(status)) => {
                 // A descendant may retain a pipe after the direct child
                 // exits. Keep the wall deadline in force while awaiting EOF.
-                let Some((stdout, stderr)) = drain.finish_until(start + timeout)? else {
+                let (stdout, stderr, complete) = drain.finish_until(start + timeout)?;
+                if !complete {
                     #[cfg(unix)]
                     let owns_tree = !inherit_group;
                     #[cfg(not(unix))]
@@ -1162,11 +1168,8 @@ fn capture_command(
                     if owns_tree {
                         bounded.terminate_process_group()?;
                     }
-                    return Ok(BinaryRunOutcome::Timeout {
-                        stdout: String::new(),
-                        stderr: String::new(),
-                    });
-                };
+                    return Ok(BinaryRunOutcome::Timeout { stdout, stderr });
+                }
                 if status.success() {
                     return Ok(BinaryRunOutcome::Success { stdout });
                 }
@@ -1196,26 +1199,30 @@ enum OutputCapture {
 }
 
 impl OutputCapture {
-    fn finish_until(self, deadline: Instant) -> Result<Option<(String, String)>, String> {
+    /// What the child wrote, waiting for end of output only until
+    /// `deadline`, and whether it was all of it.
+    fn finish_until(self, deadline: Instant) -> Result<(String, String, bool), String> {
         match self {
             Self::Separate(readers) => readers.finish_until(deadline),
             Self::Merged(reader) => reader
                 .finish_until(deadline)
-                .map(|text| text.map(|text| (text, String::new()))),
+                .map(|(text, complete)| (text, String::new(), complete)),
         }
     }
 
-    /// What a timed-out child wrote. Readers are joined only when the whole
-    /// tree is dead (`tree_killed`), since a surviving descendant may hold a
-    /// pipe open; otherwise they are detached and nothing is returned.
+    /// What a timed-out child wrote. Readers are joined when the whole tree
+    /// is dead (`tree_killed`). Otherwise a surviving process outside the run
+    /// may hold a pipe open, so they get [`OUTPUT_SETTLE`] to reach its end
+    /// and what they read by then is returned.
     fn collect(self, tree_killed: bool) -> Result<(String, String), String> {
-        if !tree_killed {
-            return Ok((String::new(), String::new()));
+        if tree_killed {
+            return match self {
+                Self::Separate(readers) => readers.finish(),
+                Self::Merged(reader) => reader.finish().map(|text| (text, String::new())),
+            };
         }
-        match self {
-            Self::Separate(readers) => readers.finish(),
-            Self::Merged(reader) => reader.finish().map(|text| (text, String::new())),
-        }
+        self.finish_until(Instant::now() + OUTPUT_SETTLE)
+            .map(|(stdout, stderr, _)| (stdout, stderr))
     }
 }
 
@@ -1281,22 +1288,22 @@ impl ConcurrentChildOutput {
         Ok((self.stdout.finish()?, self.stderr.finish()?))
     }
 
-    /// Await both pipe readers only until the test's wall deadline. Dropped
-    /// join handles detach readers when an outer sandbox still owns a writer.
-    fn finish_until(self, deadline: Instant) -> Result<Option<(String, String)>, String> {
-        let Some(stdout) = self.stdout.finish_until(deadline)? else {
-            return Ok(None);
-        };
-        let Some(stderr) = self.stderr.finish_until(deadline)? else {
-            return Ok(None);
-        };
-        Ok(Some((stdout, stderr)))
+    /// Await both pipe readers only until the test's wall deadline, and say
+    /// whether both reached end of output. Readers still blocked (an outer
+    /// sandbox still owns a writer) are detached; what they read is kept.
+    fn finish_until(self, deadline: Instant) -> Result<(String, String, bool), String> {
+        let (stdout, stdout_complete) = self.stdout.finish_until(deadline)?;
+        let (stderr, stderr_complete) = self.stderr.finish_until(deadline)?;
+        Ok((stdout, stderr, stdout_complete && stderr_complete))
     }
 }
 
+/// A pipe drained on its own thread into a [`Captured`] that can be read
+/// before the pipe ends.
 struct ChildPipeReader {
     name: &'static str,
-    handle: JoinHandle<Result<String, String>>,
+    captured: std::sync::Arc<std::sync::Mutex<Captured>>,
+    handle: JoinHandle<Result<(), String>>,
 }
 
 impl ChildPipeReader {
@@ -1304,59 +1311,100 @@ impl ChildPipeReader {
     where
         T: Read + Send + 'static,
     {
+        let captured = std::sync::Arc::default();
+        let sink = std::sync::Arc::clone(&captured);
         Self {
             name,
-            handle: std::thread::spawn(move || drain_pipe(stream, name)),
+            captured,
+            handle: std::thread::spawn(move || drain_pipe(stream, name, &sink)),
         }
     }
 
     fn finish(self) -> Result<String, String> {
-        self.handle
+        let Self {
+            name,
+            captured,
+            handle,
+        } = self;
+        handle
             .join()
-            .map_err(|_| format!("child {} reader panicked", self.name))?
+            .map_err(|_| format!("child {name} reader panicked"))??;
+        let text = captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .text();
+        Ok(text)
     }
 
-    fn finish_until(self, deadline: Instant) -> Result<Option<String>, String> {
+    /// What was read by `deadline`, and whether that was all of it.
+    fn finish_until(self, deadline: Instant) -> Result<(String, bool), String> {
         while !self.handle.is_finished() {
             if Instant::now() >= deadline {
-                return Ok(None);
+                return Ok((self.text(), false));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.finish().map(Some)
+        self.finish().map(|text| (text, true))
+    }
+
+    fn text(&self) -> String {
+        self.captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .text()
     }
 }
 
-/// Read `stream` to EOF, keeping its first [`MAX_CAPTURED_OUTPUT_BYTES`] and
-/// last [`CAPTURED_OUTPUT_TAIL_BYTES`], with a marker for what lies between.
-fn drain_pipe<T: Read>(mut stream: T, name: &str) -> Result<String, String> {
-    let mut head = Vec::new();
-    let mut tail = std::collections::VecDeque::<u8>::new();
-    let mut omitted = 0usize;
-    let mut chunk = [0; OUTPUT_READ_CHUNK_BYTES];
+/// A stream's first [`MAX_CAPTURED_OUTPUT_BYTES`] and last
+/// [`CAPTURED_OUTPUT_TAIL_BYTES`], with a count of what lies between.
+#[derive(Default)]
+struct Captured {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    omitted: usize,
+}
 
+impl Captured {
+    fn push(&mut self, bytes: &[u8]) {
+        let keep = MAX_CAPTURED_OUTPUT_BYTES
+            .saturating_sub(self.head.len())
+            .min(bytes.len());
+        self.head.extend_from_slice(&bytes[..keep]);
+        self.tail.extend(&bytes[keep..]);
+        let excess = self.tail.len().saturating_sub(CAPTURED_OUTPUT_TAIL_BYTES);
+        self.tail.drain(..excess);
+        self.omitted += excess;
+    }
+
+    fn text(&self) -> String {
+        let mut bytes = self.head.clone();
+        if self.omitted > 0 {
+            bytes.extend_from_slice(omission_marker(self.omitted).as_bytes());
+        }
+        bytes.extend(&self.tail);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// Read `stream` to EOF into `captured`.
+fn drain_pipe<T: Read>(
+    mut stream: T,
+    name: &str,
+    captured: &std::sync::Mutex<Captured>,
+) -> Result<(), String> {
+    let mut chunk = [0; OUTPUT_READ_CHUNK_BYTES];
     loop {
         let read = stream
             .read(&mut chunk)
             .map_err(|e| format!("cannot read child {name}: {e}"))?;
         if read == 0 {
-            break;
+            return Ok(());
         }
-        let keep = MAX_CAPTURED_OUTPUT_BYTES
-            .saturating_sub(head.len())
-            .min(read);
-        head.extend_from_slice(&chunk[..keep]);
-        tail.extend(&chunk[keep..read]);
-        let excess = tail.len().saturating_sub(CAPTURED_OUTPUT_TAIL_BYTES);
-        tail.drain(..excess);
-        omitted += excess;
+        captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(&chunk[..read]);
     }
-
-    if omitted > 0 {
-        head.extend_from_slice(omission_marker(omitted).as_bytes());
-    }
-    head.extend(tail);
-    Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
 fn omission_marker(omitted: usize) -> String {
@@ -2008,6 +2056,33 @@ mod tests {
     }
 
     #[test]
+    fn an_inherited_group_keeps_the_report_of_a_timed_out_program() {
+        const TEST: &str =
+            "process::tests::an_inherited_group_keeps_the_report_of_a_timed_out_program";
+        if std::env::var_os("HEW_REPORT_FIXTURE").is_some() {
+            report_fixture();
+        }
+        // Only the program itself is killed in an inherited group, so its
+        // output is not proven closed; the report must still be kept.
+        let mut command = report_fixture_command(TEST, true);
+        let outcome = capture_command(
+            &mut command,
+            Duration::ZERO,
+            true,
+            false,
+            Some(Duration::from_mins(1)),
+        )
+        .expect("captured run");
+        let BinaryRunOutcome::Timeout { stderr, .. } = outcome else {
+            panic!("an exit after the report request is still a timeout: {outcome:?}");
+        };
+        assert!(
+            stderr.contains("hew: held open by 1 actor\n"),
+            "report missing from {stderr:?}"
+        );
+    }
+
+    #[test]
     fn a_termination_request_while_a_report_is_awaited_ends_the_run_by_its_signal() {
         const TEST: &str = "process::tests::\
             a_termination_request_while_a_report_is_awaited_ends_the_run_by_its_signal";
@@ -2197,8 +2272,8 @@ mod tests {
     fn inherited_test_group_times_out_when_descendant_retains_output_pipe() {
         let dir = tempfile::tempdir().unwrap();
         for (index, script) in [
-            "sleep 5 & echo $! > \"$PID_FILE\"",
-            "sleep 5 & echo $! > \"$PID_FILE\"; sleep 5",
+            "echo started; sleep 5 & echo $! > \"$PID_FILE\"",
+            "echo started; sleep 5 & echo $! > \"$PID_FILE\"; sleep 5",
         ]
         .into_iter()
         .enumerate()
@@ -2218,7 +2293,11 @@ mod tests {
             // SAFETY: this PID was published by the child just started above;
             // signal only that descendant, never our inherited process group.
             unsafe { libc::kill(pid, libc::SIGKILL) };
-            assert!(matches!(outcome, BinaryRunOutcome::Timeout { .. }));
+            let BinaryRunOutcome::Timeout { stdout, .. } = outcome else {
+                panic!("expected a timeout, got {outcome:?}");
+            };
+            // What was written before the pipe was abandoned is kept.
+            assert_eq!(stdout, "started\n");
             assert!(started.elapsed() < Duration::from_secs(2));
         }
     }

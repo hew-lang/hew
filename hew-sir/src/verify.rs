@@ -1920,9 +1920,9 @@ fn verify_callable_table<'a>(
                     }));
                 }
             }
-            CallableInstance::ActorMember => {
+            CallableInstance::ActorMember { type_args } => {
                 let valid = if let SemCallableKind::HewActor(actor) = callable.kind {
-                    actor_members.insert((actor, callable.declaration))
+                    actor_members.insert((actor, callable.declaration, type_args))
                         && module
                             .actor(actor)
                             .is_some_and(|actor| actor.bodies().any(|body| body == callable.id))

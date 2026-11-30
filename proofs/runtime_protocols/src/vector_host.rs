@@ -138,7 +138,8 @@ pub mod trait_object {
 pub mod release_walker {
     use super::*;
     use hew_cabi::{string::HewString, vec::HewVec};
-    pub const STEP_ELEMENTS: usize = 64;
+    // The executed histories hold few elements, so a step takes fewer still.
+    pub const STEP_ELEMENTS: usize = if cfg!(kani) { 64 } else { 2 };
     pub enum ReleaseItem {
         Vector {
             vec: *mut HewVec,

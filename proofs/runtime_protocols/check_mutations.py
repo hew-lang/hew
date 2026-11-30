@@ -1602,6 +1602,14 @@ MUTATIONS = [
         None,
     ),
     (
+        "vector_width_release_rest",
+        "vector_width",
+        "vec.rs",
+        "        if stop < end {\n            pending.push(ReleaseItem::VectorElements {",
+        "        if false && stop < end {\n            pending.push(ReleaseItem::VectorElements {",
+        None,
+    ),
+    (
         "vector_width_narrowing",
         "vector_width",
         "vec/bounds.rs",

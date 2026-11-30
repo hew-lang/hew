@@ -2718,62 +2718,34 @@ fn main() {
 
 #[test]
 fn struct_init_explicit_type_arg_on_enum_variant_synthesize_seeds_correctly() {
-    // `Keeper::Holding<i64> { value: 42 }` in the synthesize path — the explicit
-    // `i64` annotation should pre-seed the type_arg_map so the synthesised type
-    // is `Keeper<i64>`, not `Keeper<i64>` or an unconstrained type var.
-    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    // Register `Keeper<T>` enum with struct variant `Holding { value: T }`
-    let mut variant_fields_map = HashMap::new();
-    variant_fields_map.insert(
-        "Keeper::Holding".to_string(),
-        VariantDef::Struct(vec![(
-            "value".to_string(),
-            Ty::param(crate::ParamHead::for_test("T")),
-        )]),
-    );
-    let __id = checker.test_declaration("Keeper");
-    checker.type_defs.insert(
-        __id,
-        TypeDef {
-            kind: TypeDefKind::Enum,
-            name: "Keeper".to_string(),
-            type_params: vec![crate::ParamHead::for_test("T")],
-            bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::new(),
-            variants: variant_fields_map,
-            implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
-            doc_comment: None,
-            field_order: vec![],
-            is_indirect: false,
-        },
-    );
+    // Without an expected type, `Keeper.Holding<i32> { .. }` takes its
+    // argument from the explicit `i32`, not from the literal's default `i64`.
+    let source = |result: &str| {
+        r"enum Keeper<T> {
+    Holding { value: T; }
+}
 
-    let span = 0..30_usize;
-    let type_args = Some(vec![(
-        TypeExpr::Named {
-            path: hew_parser::ast::Path::single(hew_parser::ast::Ident::new("i64"), 0..0),
-            type_args: None,
-        },
-        0..3_usize,
-    )]);
-    let init = Expr::StructInit {
-        path: hew_parser::ast::Path::single(hew_parser::ast::Ident::new("Keeper::Holding"), 0..0),
-        fields: vec![(Ident::new("value"), make_int_literal(42, 10..12))],
-        field_labels: Vec::new(),
-        type_args,
-        base: None,
+fn make() -> Keeper<RESULT> {
+    let k = Keeper.Holding<i32> { value: 42 };
+    k
+}
+"
+        .replace("RESULT", result)
     };
-    let result = checker.synthesize(&init, &span);
+    let seeded = check_source(&source("i32"));
     assert!(
-        checker.errors.is_empty(),
+        seeded.errors.is_empty(),
         "enum variant explicit type arg should synthesize without errors: {:?}",
-        checker.errors
+        seeded.errors
     );
-    // The synthesised type should be Keeper<i64> (IntLiteral coerces to i64 / i64)
+    let widened = check_source(&source("i64"));
     assert!(
-        matches!(result, Ty::Named { head: name_head, .. } if name_head.spelling() == "Keeper"),
-        "synthesised type should be Keeper<…>, got: {result}"
+        widened
+            .errors
+            .iter()
+            .any(|error| error.message.contains("found `Keeper<i32>`")),
+        "the explicit argument must fix the variant's type: {:?}",
+        widened.errors
     );
 }
 

@@ -1,0 +1,18 @@
+pub machine Gate {
+    events {
+        Open;
+    }
+    state Closed;
+    state Opened { n: i64; }
+    on Open: Closed => Opened { n: 2 }
+    default { state }
+}
+
+pub fn label() -> string {
+    var g: Gate = .Closed;
+    let _ = g.step(.Open);
+    match g {
+        .Closed => "plain closed",
+        .Opened { n } => f"plain opened {n}",
+    }
+}

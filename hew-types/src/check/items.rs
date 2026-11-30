@@ -1401,13 +1401,6 @@ impl Checker {
                 .collect(),
         );
 
-        // Record the per-actor `#[max_heap(N)]` budget if present. The parser
-        // already converted suffixes (kb, mb) to bytes; an actor without the
-        // annotation stays absent (unbounded).
-        if let Some(cap) = ad.max_heap_bytes {
-            self.actor_max_heap.insert(identity.clone(), cap);
-        }
-
         let previous_function = self.current_function.replace(format!("{identity}::init"));
         let previous_effect_body = self.enter_named_effect_body(&identity);
         self.check_actor_field_defaults(ad);

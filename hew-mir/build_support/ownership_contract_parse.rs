@@ -6,6 +6,10 @@
 // own imports.
 
 /// One `[[ownership.contracts]]` row from the FFI classification TOML.
+///
+/// A row answers the ownership axes, the call-effects axis, or both. An empty
+/// `result` means the row answers no ownership question: it states only the
+/// effects codegen may declare, and generates no ownership contract.
 struct ContractRow {
     result: String,
     params: Vec<String>,
@@ -31,6 +35,19 @@ struct ContractRow {
     /// source table for auditability; it is validated but need not enter the
     /// generated compiler table.
     result_retention_basis: String,
+    /// What the runtime body promises codegen about every call to it:
+    /// `"unwind-free"`, `"returns"` or `"reads"`, and empty when the row makes
+    /// no codegen claim. See the `call-effects` section of
+    /// `scripts/runtime-export-classification.toml`.
+    call_effects: String,
+}
+
+impl ContractRow {
+    /// Whether this row answers the ownership axes, and so generates an
+    /// ownership contract.
+    fn has_ownership(&self) -> bool {
+        !self.result.is_empty()
+    }
 }
 
 fn quoted_value(line: &str) -> Option<&str> {
@@ -69,6 +86,30 @@ fn quoted_list(body: &str) -> Vec<String> {
 /// owned-result couplings are checked here so the generated compiler table
 /// can never carry an inconsistent row.
 fn validate_contract_row(symbol: &str, row: &ContractRow) {
+    assert!(
+        ["", "unwind-free", "returns", "reads"].contains(&row.call_effects.as_str()),
+        "unknown call-effects for {symbol}: {}",
+        row.call_effects
+    );
+    if !row.has_ownership() {
+        // An effects-only row answers no ownership question, so it may carry
+        // no ownership axis that a reader could mistake for an answer.
+        assert!(
+            !row.call_effects.is_empty(),
+            "ownership contract for {symbol} answers neither ownership nor call effects"
+        );
+        assert!(
+            row.params.is_empty()
+                && row.resource_param_types.is_empty()
+                && row.resource_result_type.is_none()
+                && row.release_symbol.is_empty()
+                && row.discharge_depth.is_empty()
+                && row.result_retention.is_empty()
+                && row.result_retention_basis.is_empty(),
+            "effects-only row for {symbol} carries an ownership axis without a result"
+        );
+        return;
+    }
     assert!(
         ["fresh", "retained", "owned", "borrowed", "none"].contains(&row.result.as_str()),
         "unknown ownership result for {symbol}: {}",
@@ -274,6 +315,7 @@ fn parse_ownership_contracts(
                     discharge_depth: String::new(),
                     result_retention: String::new(),
                     result_retention_basis: String::new(),
+                    call_effects: String::new(),
                 },
             ));
             continue;
@@ -345,6 +387,10 @@ fn parse_ownership_contracts(
             quoted_value(line)
                 .expect("contract result-retention-basis must be quoted")
                 .clone_into(&mut row.result_retention_basis);
+        } else if line.starts_with("call-effects =") {
+            quoted_value(line)
+                .expect("contract call-effects must be quoted")
+                .clone_into(&mut row.call_effects);
         }
     }
     finish(current.take(), &mut contracts);

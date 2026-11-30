@@ -1580,7 +1580,7 @@ fn typecheck_struct_variant_tuple_field_destructure_is_exhaustive() {
 }
 
 fn main() {
-    let p: Packet = Data { value: (1, 2) };
+    let p: Packet = .Data { value: (1, 2) };
     let r = match p {
         .Data { value: (a, b) } => a + b,
         .Empty => 0,
@@ -1607,7 +1607,7 @@ fn typecheck_struct_variant_tuple_field_with_literal_still_non_exhaustive() {
 }
 
 fn main() {
-    let p: Packet = Data { value: (1, 2) };
+    let p: Packet = .Data { value: (1, 2) };
     match p {
         .Data { value: (1, b) } => b,
         .Empty => 0,

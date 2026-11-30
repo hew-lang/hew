@@ -1592,6 +1592,20 @@ impl Checker {
                         if owner_head == *expected_head
                 );
                 let short = named_path.last().map_or("", |ident| ident.name.as_str());
+                // An unbound bare name that the expected type declares as a
+                // struct variant or state is the bare spelling, which the
+                // expected type lets the fix-it write contextually.
+                if resolution.is_none()
+                    && named_path.segments.len() == 1
+                    && self
+                        .head_type_def(*expected_head)
+                        .is_some_and(|definition| {
+                            matches!(definition.variants.get(short), Some(VariantDef::Struct(_)))
+                        })
+                {
+                    self.report_bare_variant_expr(short, &format!(".{short}"), span);
+                    return Ty::Error;
+                }
                 // Fail-closed: explicit type args on enum variant struct forms are not
                 // yet supported in the check_against path.  The expected type already
                 // provides the type args from the binding site, so there is no safe

@@ -884,53 +884,26 @@ else needs `impl Display for {rendered}`)"
         }
     }
 
+    /// The struct variant a resolved constructor path names, read from the
+    /// owner the resolver selected. Two declarations that share a leaf
+    /// spelling, such as a root `Gate.Opened` and a module's `Gate.Opened`,
+    /// never compete here.
     #[expect(
         clippy::type_complexity,
         reason = "exact variant-owner lookup carries the owner, fields, and type parameters together"
     )]
-    pub(super) fn lookup_struct_variant_init(
+    pub(super) fn resolved_struct_variant_init(
         &self,
-        surface_name: &str,
+        owner: crate::TypeHead,
+        path: &hew_parser::ast::Path,
     ) -> Option<(crate::NominalId, Vec<(String, Ty)>, Vec<crate::ParamHead>)> {
-        let variant_name = surface_name.rsplit("::").next().unwrap_or(surface_name);
-        let candidates: Vec<_> = self
-            .type_defs
-            .iter()
-            .filter_map(|(&owner, td)| {
-                let expected = self.variant_nominal_ty(owner, Vec::new());
-                if !self.variant_surface_owner_matches(surface_name, &expected) {
-                    return None;
-                }
-                match td
-                    .variants
-                    .get(variant_name)
-                    .or_else(|| td.variants.get(surface_name))
-                {
-                    Some(VariantDef::Struct(fields)) => {
-                        Some((owner, fields.clone(), td.type_params.clone()))
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
-
-        if !surface_name.contains("::") {
-            let mut local = candidates
-                .iter()
-                .filter(|(owner, _, _)| {
-                    let type_name = self.defs.path(owner.declaration());
-                    self.local_type_defs.contains(type_name)
-                        || self.source_type_defs.contains(type_name)
-                })
-                .cloned();
-            let first = local.next();
-            if first.is_some() && local.next().is_none() {
-                return first;
+        let owner = owner.declaration(&self.defs)?;
+        let variant = path.last()?;
+        let type_def = self.type_defs.get(&owner)?;
+        match type_def.variants.get(variant.name.as_str())? {
+            VariantDef::Struct(fields) => {
+                Some((owner, fields.clone(), type_def.type_params.clone()))
             }
-        }
-
-        match candidates.as_slice() {
-            [only] => Some(only.clone()),
             _ => None,
         }
     }

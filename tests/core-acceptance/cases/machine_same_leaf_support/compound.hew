@@ -1,0 +1,23 @@
+pub machine Gate {
+    events {
+        Open;
+        Widen;
+    }
+    state Closed;
+    state Opened {
+        n: i64;
+        state Narrow;
+        state Wide;
+        initial Narrow;
+    }
+    on Open: Closed => Opened { n: 5 }
+    on Widen: Narrow => Wide { n: state.n + 1 }
+    default { state }
+}
+
+pub fn label() -> string {
+    var g: Gate = .Closed;
+    let _ = g.step(.Open);
+    let _ = g.step(.Widen);
+    g.state_name()
+}

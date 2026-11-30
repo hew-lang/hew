@@ -128,6 +128,46 @@ impl ExternOwnershipFact {
 
 include!(concat!(env!("OUT_DIR"), "/ffi_ownership_contracts.rs"));
 
+/// How far a runtime body's promise about every call to it reaches.
+///
+/// Every runtime symbol with a row is `extern "C"`: a panic aborts at its
+/// boundary, so no call unwinds. Each row holds only while the body it names
+/// keeps the promise; a body that changes moves to the row it now satisfies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeCallEffect {
+    /// No call unwinds. The body may wait on another thread or run code it
+    /// does not own, such as value drop thunks, terminate functions and
+    /// callbacks.
+    UnwindFree,
+    /// No call unwinds, and the body finishes in bounded steps without
+    /// waiting on another thread or running code it does not own.
+    Returns,
+    /// The body returns and only reads, through its first argument and the
+    /// memory that argument reaches.
+    Reads,
+}
+
+/// The effects codegen may declare on one runtime symbol.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeCallEffects {
+    pub effect: RuntimeCallEffect,
+    /// The row's result is `fresh`: storage the body allocated and has not
+    /// published to any other owner.
+    pub fresh_result: bool,
+}
+
+include!(concat!(env!("OUT_DIR"), "/runtime_call_effects.rs"));
+
+/// Return the call effects the classification row for `symbol` states, or
+/// `None` when the row makes no codegen claim.
+#[must_use]
+pub fn runtime_call_effects(symbol: &str) -> Option<RuntimeCallEffects> {
+    RUNTIME_CALL_EFFECTS
+        .binary_search_by(|(row, _)| (*row).cmp(symbol))
+        .ok()
+        .map(|index| RUNTIME_CALL_EFFECTS[index].1)
+}
+
 /// Return the contract for `symbol`, or the explicit fail-closed absence fact.
 #[must_use]
 pub fn extern_ownership_contract(symbol: &str) -> ExternOwnershipFact {

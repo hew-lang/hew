@@ -1769,9 +1769,12 @@ impl Checker {
             let result = Ty::named_head(head, type_args);
             self.check_record_init_field_visibility(fields, site.field_labels, &result);
             result
-        } else if let Some((owner, variant_fields, enum_type_params)) =
-            self.lookup_struct_variant_init(name)
-        {
+        } else if let Some((owner, variant_fields, enum_type_params)) = match resolution {
+            Some(scope::Resolution::Variant(owner, _)) => {
+                self.resolved_struct_variant_init(owner, site.path)
+            }
+            _ => None,
+        } {
             if let Some(base) = base {
                 self.report_error_with_suggestions(TypeErrorKind::InvalidOperation, &base.1,
                     "enum variant constructors do not support record update syntax".to_string(),
@@ -1853,7 +1856,8 @@ impl Checker {
                 }
             }
             let provided: HashSet<&str> = fields.iter().map(|(n, _)| n.name.as_str()).collect();
-            let variant_name = name.rsplit("::").next().unwrap_or(name);
+            let variant = site.path.last().expect("a resolved variant path names it");
+            let variant_name = variant.name.as_str();
             for (index, (declared, _)) in variant_fields.iter().enumerate() {
                 if !provided.contains(declared.as_str())
                     && !self.is_implicit_variant_field(
@@ -1891,6 +1895,18 @@ impl Checker {
             self.record_variant_constructor_plan(variant_name, &result, fields, span);
             result
         } else {
+            // Outside its declaration a struct variant or state is spelled
+            // `Type.Variant { .. }` or `.Variant { .. }`, so a bare name the
+            // resolver left unbound names no constructor.
+            if let Some((ident, _)) = name_span.and(site.path.segments.first()) {
+                let variant = ident.name.as_str();
+                if let Some((_, _, spelling)) = self.bare_variant_owner(variant, |_, definition| {
+                    matches!(definition, VariantDef::Struct(_))
+                }) {
+                    self.report_bare_variant_expr(variant, &format!("{spelling}.{variant}"), span);
+                    return Ty::Error;
+                }
+            }
             let similar = crate::error::find_similar(
                 name,
                 self.type_defs

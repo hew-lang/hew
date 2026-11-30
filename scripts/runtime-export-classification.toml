@@ -12,7 +12,10 @@
 # (absence is the fail-closed "no mint" default), and a handful of
 # runtime-call families look up rows by C symbol (see hew-sir/src/resource.rs,
 # hew-types/src/runtime_call.rs, hew-types/src/runtime_call/file_resources.rs,
-# hew-types/src/check/registration.rs). Do not add a row just to lower a count.
+# hew-types/src/check/registration.rs). Codegen reads the call-effects axis
+# by C symbol for every runtime declaration it emits
+# (hew-codegen-rs/src/physical/c_abi.rs). Do not add a row just to lower a
+# count.
 #
 #   result = "fresh" | "owned" | "retained" | "borrowed" | "none"
 #   params = ["borrow" | "consume" | "retain", ...]
@@ -23,6 +26,25 @@
 #                      (optional; owned results only)
 #   result-retention-basis = "<runtime-body handoff evidence>"
 #                            (required for resource-transfer)
+#   call-effects = "unwind-free" | "returns" | "reads" (optional)
+#
+# A row may answer the ownership axes, the call-effects axis, or both. A row
+# without `result` answers only call effects, carries no other ownership key,
+# and generates no ownership contract.
+#
+# `call-effects` is what the runtime body promises about every call to it, and
+# codegen declares exactly that on the symbol. Each runtime export is
+# `extern "C"`, so a panic aborts at its boundary: `unwind-free` says no call
+# unwinds (`nounwind`) and nothing more, for a body that may wait on another
+# thread or run code it does not own, such as value drop thunks, terminate
+# functions and caller-supplied callbacks. `returns` adds that the body
+# finishes in bounded steps without either (`willreturn`). `reads` adds to
+# `returns` that the body only reads, through its first argument and the
+# memory that argument reaches (`nosync`, `nofree`, a `readonly` first
+# argument and `memory(read)`). On a row that states call effects, a `fresh`
+# result also promises the storage is unpublished (`noalias`). A row holds
+# only while the body it names keeps the promise; a body that changes moves to
+# the row it now satisfies.
 #
 # `fresh` transfers a newly owned allocation to the caller. `retained`
 # transfers an additional reference to an existing ref-counted allocation.
@@ -2346,12 +2368,14 @@ params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
+# A null vector records a C-ABI guard error, so its length is no pure read.
 [[ownership.contracts]]
 symbol = "hew_vec_len"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
+call-effects = "returns"
 
 [[ownership.contracts]]
 symbol = "hew_vec_join_str"
@@ -2775,13 +2799,15 @@ params = ["borrow", "borrow"]
 release-symbol = "hew_vec_free"
 discharge-depth = "shallow"
 
-# hew-runtime/src/vec.rs:2636-2650 allocates an owned-element vector.
+# hew-runtime/src/vec.rs:2636-2650 allocates an owned-element vector. Its
+# element layout acquires a code lease.
 [[ownership.contracts]]
 symbol = "hew_vec_new_with_elem_layout"
 result = "fresh"
 params = ["borrow"]
 release-symbol = "hew_vec_free_owned"
 discharge-depth = "deep"
+call-effects = "unwind-free"
 
 # hew-runtime/src/vec.rs:929-954 allocates an i32 slice.
 [[ownership.contracts]]
@@ -7072,7 +7098,8 @@ resource-param-types = ["", ""]
 release-symbol = ""
 discharge-depth = "none"
 
-# Private native status-ABI fault owners, not public embedding handles.
+# Private native status-ABI fault owners, not public embedding handles. The
+# constructors capture a failure origin while allocating.
 [[ownership.contracts]]
 symbol = "hew_fault_new"
 result = "fresh"
@@ -7080,6 +7107,15 @@ params = ["borrow"]
 release-symbol = "hew_fault_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_fault_new_bounds"
+result = "fresh"
+params = ["borrow", "borrow", "borrow", "borrow"]
+release-symbol = "hew_fault_drop"
+discharge-depth = "deep"
+call-effects = "unwind-free"
 
 [[ownership.contracts]]
 symbol = "hew_fault_new_assertion"
@@ -7135,12 +7171,14 @@ params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
+# Takes the fault's record lock while it stamps the site.
 [[ownership.contracts]]
 symbol = "hew_fault_set_site_in_image"
 result = "none"
-params = ["borrow", "borrow", "borrow", "borrow"]
+params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
+call-effects = "unwind-free"
 
 [[ownership.contracts]]
 symbol = "hew_fault_report_entry"
@@ -7665,3 +7703,209 @@ params = ["borrow", "borrow"]
 release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
+
+# Compiler-emitted protocol calls. Codegen declares their call effects. Rows
+# that answer no ownership question omit the ownership axes.
+
+# Reads the primary diagnostic code behind the fault's `Arc`.
+[[ownership.contracts]]
+symbol = "hew_fault_code"
+call-effects = "reads"
+
+# Allocate unpublished storage, or return null on refusal.
+[[ownership.contracts]]
+symbol = "hew_actor_payload_try_alloc"
+result = "fresh"
+params = ["borrow"]
+release-symbol = "hew_actor_payload_free"
+discharge-depth = "shallow"
+call-effects = "returns"
+
+[[ownership.contracts]]
+symbol = "hew_cont_frame_alloc"
+result = "fresh"
+params = ["borrow"]
+release-symbol = "hew_cont_frame_free"
+discharge-depth = "shallow"
+call-effects = "returns"
+
+# Wrap the caller's unique payload wrapper, or copy an inline one, into an
+# unpublished admission. Retaining the caller's waker runs its retain
+# callback, code the body does not own, so neither call `returns`.
+[[ownership.contracts]]
+symbol = "hew_actor_send_wait_new"
+result = "fresh"
+params = [
+  "borrow",
+  "borrow",
+  "consume",
+  "borrow",
+  "borrow",
+  "retain",
+  "borrow",
+  "borrow",
+  "borrow",
+  "borrow",
+]
+release-symbol = "hew_actor_send_wait_free"
+discharge-depth = "shallow"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_send_wait_new_inline"
+result = "fresh"
+params = [
+  "borrow",
+  "borrow",
+  "borrow",
+  "borrow",
+  "borrow",
+  "retain",
+  "borrow",
+  "borrow",
+  "borrow",
+  "borrow",
+]
+release-symbol = "hew_actor_send_wait_free"
+discharge-depth = "shallow"
+call-effects = "unwind-free"
+
+# Free a wrapper or frame from the allocators above.
+[[ownership.contracts]]
+symbol = "hew_actor_payload_free"
+result = "none"
+params = ["consume"]
+release-symbol = ""
+discharge-depth = "none"
+call-effects = "returns"
+
+[[ownership.contracts]]
+symbol = "hew_cont_frame_free"
+result = "none"
+params = ["consume"]
+release-symbol = ""
+discharge-depth = "none"
+call-effects = "returns"
+
+# Plain reads, stamps and stores into caller storage.
+[[ownership.contracts]]
+symbol = "hew_coro_state_waker"
+call-effects = "returns"
+
+[[ownership.contracts]]
+symbol = "hew_coro_state_request_deadline"
+call-effects = "returns"
+
+[[ownership.contracts]]
+symbol = "hew_coro_state_token"
+call-effects = "returns"
+
+[[ownership.contracts]]
+symbol = "hew_stack_check"
+call-effects = "returns"
+
+[[ownership.contracts]]
+symbol = "hew_coro_state_sender"
+call-effects = "returns"
+
+[[ownership.contracts]]
+symbol = "hew_local_sender"
+call-effects = "returns"
+
+[[ownership.contracts]]
+symbol = "hew_coro_safepoint_budget"
+call-effects = "returns"
+
+# Cancel expired tokens, fire timers, take locks, publish objects, drop
+# payloads or free actors.
+[[ownership.contracts]]
+symbol = "hew_coro_state_is_cancelled"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_coro_state_cancel_code"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_call_failure"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_coro_safepoint"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_wait_edge_prepare"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_wait_edge_pending"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_wait_edge_free"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_wait_edge_new_for_call"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_timer_new"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_timer_new_inline"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_call_init_in_place"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_call_init_inline"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_call_resume_in_place"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_submit_init_in_place"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_submit_init_inline"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_call_poll"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_call_free"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_submit_native"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_submit_native_inline"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_submit_native_terminal"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_submit_native_terminal_inline"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_handle_retain"
+call-effects = "unwind-free"
+
+[[ownership.contracts]]
+symbol = "hew_actor_handle_release"
+call-effects = "unwind-free"

@@ -193,9 +193,9 @@ struct Inner {
 pub struct ChannelCore {
     inner: Mutex<Inner>,
     /// A shutdown request wakes this pipe's parked waits: one of its ends has
-    /// parked. See `close`.
+    /// parked, and it has this listing. See `close`.
     #[cfg(not(hew_protocol_host))]
-    listed: std::sync::atomic::AtomicBool,
+    listed: std::sync::atomic::AtomicU64,
     /// A shutdown request leaves this pipe's waits alone.
     #[cfg(not(hew_protocol_host))]
     outlives_close: bool,
@@ -257,7 +257,7 @@ impl ChannelCore {
                 unsent: false,
             }),
             #[cfg(not(hew_protocol_host))]
-            listed: std::sync::atomic::AtomicBool::new(false),
+            listed: std::sync::atomic::AtomicU64::new(0),
             #[cfg(not(hew_protocol_host))]
             outlives_close: false,
             #[cfg(all(not(target_arch = "wasm32"), not(hew_protocol_host)))]

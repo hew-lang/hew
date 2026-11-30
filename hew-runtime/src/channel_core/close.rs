@@ -3,38 +3,43 @@
 //!
 //! A pipe is listed the first time one of its ends parks and stays listed
 //! until it is dropped. A request that takes effect wakes the waits on every
-//! listed pipe; each then finds its own wait ended. Listing precedes that
-//! check, so a wait that parks as the request takes effect is either woken or
-//! sees it.
+//! listed pipe, in the order they were listed; each then finds its own wait
+//! ended. Listing precedes that check, so a wait that parks as the request
+//! takes effect is either woken or sees it.
 
 use super::ChannelCore;
 use crate::util::MutexExt;
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-const SHARDS: usize = 16;
+const SHARDS: u8 = 16;
 
-static LISTED: [Mutex<BTreeMap<usize, Weak<ChannelCore>>>; SHARDS] =
-    [const { Mutex::new(BTreeMap::new()) }; SHARDS];
+static LISTED: [Mutex<BTreeMap<u64, Weak<ChannelCore>>>; SHARDS as usize] =
+    [const { Mutex::new(BTreeMap::new()) }; SHARDS as usize];
 
-fn shard(address: usize) -> &'static Mutex<BTreeMap<usize, Weak<ChannelCore>>> {
-    &LISTED[address / std::mem::align_of::<ChannelCore>().max(64) % SHARDS]
+/// The listing of the last pipe that was listed; zero is none.
+static LAST_LISTING: AtomicU64 = AtomicU64::new(0);
+
+fn shard(listing: u64) -> &'static Mutex<BTreeMap<u64, Weak<ChannelCore>>> {
+    &LISTED[usize::from(u8::try_from(listing % u64::from(SHARDS)).unwrap_or(0))]
 }
 
 /// Wake every wait parked on a pipe; a request has taken effect.
 pub(crate) fn wake_parked_waits() {
+    let mut listed = BTreeMap::new();
     for shard in &LISTED {
         // Upgrade under the lock, wake and release outside it: dropping the
         // last reference takes this lock.
-        let cores: Vec<_> = shard
-            .lock_or_recover()
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect();
-        for core in cores {
-            core.wake_ends();
-        }
+        listed.extend(
+            shard
+                .lock_or_recover()
+                .iter()
+                .filter_map(|(listing, core)| Some((*listing, core.upgrade()?))),
+        );
+    }
+    for core in listed.into_values() {
+        core.wake_ends();
     }
 }
 
@@ -117,10 +122,16 @@ impl ChannelCore {
         if self.outlives_close {
             return false;
         }
-        if !self.listed.swap(true, Ordering::AcqRel) {
-            shard(Arc::as_ptr(self) as usize)
-                .lock_or_recover()
-                .insert(Arc::as_ptr(self) as usize, Arc::downgrade(self));
+        if self.listed.load(Ordering::Acquire) == 0 {
+            let listing = LAST_LISTING.fetch_add(1, Ordering::AcqRel) + 1;
+            // A wait that finds the pipe listed is in the reach of the sweep.
+            let mut listings = shard(listing).lock_or_recover();
+            let listed =
+                self.listed
+                    .compare_exchange(0, listing, Ordering::AcqRel, Ordering::Acquire);
+            if listed.is_ok() {
+                listings.insert(listing, Arc::downgrade(self));
+            }
         }
         crate::program_end::request_took_effect() && parked(&self.locked())
     }
@@ -141,9 +152,9 @@ impl ChannelCore {
 
     /// Withdraw a dropped pipe.
     pub(super) fn unlist(&mut self) {
-        if *self.listed.get_mut() {
-            let address = std::ptr::from_ref(self) as usize;
-            shard(address).lock_or_recover().remove(&address);
+        let listing = *self.listed.get_mut();
+        if listing != 0 {
+            shard(listing).lock_or_recover().remove(&listing);
         }
     }
 }

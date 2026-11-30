@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -152,51 +153,48 @@ pub(crate) async fn initialized(server: &HewLanguageServer) {
 
 pub(crate) fn shutdown(_: &HewLanguageServer) {}
 
-pub(crate) async fn did_open(server: &HewLanguageServer, params: DidOpenTextDocumentParams) {
-    let _analysis = server.analysis_jobs.lock().await;
-    let uri = params.text_document.uri;
-    let source = params.text_document.text;
-    let open_uris: Vec<Url> = if let Ok(mut open) = server.open_documents.write() {
-        open.insert(
-            uri.clone(),
-            OpenDocument {
-                source: source.clone(),
-                version: params.text_document.version,
-            },
-        );
-        server.advance_open_generation();
-        open.keys().cloned().collect()
-    } else {
-        vec![uri.clone()]
+/// Record what an editor event says the open documents are. A handler calls
+/// this before it first waits, so a request that follows the event on the wire
+/// reads the new text even while an analysis holds `analysis_jobs`.
+fn update_open_documents(
+    server: &HewLanguageServer,
+    update: impl FnOnce(&mut HashMap<Url, OpenDocument>),
+) -> Vec<Url> {
+    let Ok(mut open) = server.open_documents.write() else {
+        return Vec::new();
     };
+    update(&mut open);
+    server.advance_open_generation();
+    open.keys().cloned().collect()
+}
+
+fn record_open_text(server: &HewLanguageServer, uri: &Url, source: &str, version: i32) {
+    let document = OpenDocument {
+        source: source.to_owned(),
+        version,
+    };
+    let open_uris = update_open_documents(server, |open| {
+        open.insert(uri.clone(), document);
+    });
     server
         .workspace_index
-        .upsert_open_document(&uri, &source, &open_uris);
-    server.suspend_context_source(&uri);
-    server.reanalyze(&uri, &source);
+        .upsert_open_document(uri, source, &open_uris);
+}
+
+pub(crate) async fn did_open(server: &HewLanguageServer, params: DidOpenTextDocumentParams) {
+    let document = params.text_document;
+    record_open_text(server, &document.uri, &document.text, document.version);
+    let _analysis = server.analysis_jobs.lock().await;
+    server.suspend_context_source(&document.uri);
+    server.reanalyze(&document.uri, &document.text);
 }
 
 pub(crate) async fn did_change(server: &HewLanguageServer, params: DidChangeTextDocumentParams) {
-    let _analysis = server.analysis_jobs.lock().await;
-    let uri = params.text_document.uri;
+    let document = params.text_document;
     if let Some(change) = params.content_changes.into_iter().last() {
-        let open_uris: Vec<Url> = if let Ok(mut open) = server.open_documents.write() {
-            open.insert(
-                uri.clone(),
-                OpenDocument {
-                    source: change.text.clone(),
-                    version: params.text_document.version,
-                },
-            );
-            server.advance_open_generation();
-            open.keys().cloned().collect()
-        } else {
-            vec![uri.clone()]
-        };
-        server
-            .workspace_index
-            .upsert_open_document(&uri, &change.text, &open_uris);
-        server.reanalyze(&uri, &change.text);
+        record_open_text(server, &document.uri, &change.text, document.version);
+        let _analysis = server.analysis_jobs.lock().await;
+        server.reanalyze(&document.uri, &change.text);
     }
 }
 
@@ -212,18 +210,13 @@ pub(crate) fn did_save(server: &HewLanguageServer, params: DidSaveTextDocumentPa
 }
 
 pub(crate) async fn did_close(server: &HewLanguageServer, params: DidCloseTextDocumentParams) {
-    let analysis = server.analysis_jobs.lock().await;
-    let open_uris: Vec<Url> = if let Ok(mut open) = server.open_documents.write() {
-        if open.remove(&params.text_document.uri).is_some() {
-            server.advance_open_generation();
-        }
-        open.keys().cloned().collect()
-    } else {
-        Vec::new()
-    };
+    let open_uris = update_open_documents(server, |open| {
+        open.remove(&params.text_document.uri);
+    });
     server
         .workspace_index
         .close_document(&params.text_document.uri, &open_uris);
+    let analysis = server.analysis_jobs.lock().await;
     // Retain a monotonically increasing generation across close/reopen so a
     // sleeping task from a previous open cannot match the reopened document.
     if let Some(mut generation) = server.analysis_versions.get_mut(&params.text_document.uri) {
@@ -268,4 +261,68 @@ pub(crate) async fn did_close(server: &HewLanguageServer, params: DidCloseTextDo
     }
     drop(analysis);
     server.refresh_pull_diagnostics().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// Run a handler up to the analysis lock the test holds.
+    macro_rules! run_to_lock {
+        ($handler:expr) => {
+            assert!(pin!($handler)
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending())
+        };
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn document_events_are_readable_while_an_analysis_runs() {
+        let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+        let server = service.inner();
+        let root = std::env::temp_dir().join("hew-lsp-document-events");
+        let uri = Url::from_checked_file_path(root.join("main.hew")).unwrap();
+        let defines = |word| {
+            server
+                .workspace_index
+                .find_definition_in_root(&root, word, &HashSet::new(), &[])
+                .is_some()
+        };
+
+        let _analysis = server.analysis_jobs.lock().await;
+        run_to_lock!(did_open(
+            server,
+            serde_json::from_value(json!({"textDocument": {
+                "uri": uri, "languageId": "hew", "version": 1, "text": "fn first() {}\n",
+            }}))
+            .unwrap(),
+        ));
+        assert!(defines("first"));
+
+        run_to_lock!(did_change(
+            server,
+            serde_json::from_value(json!({
+                "textDocument": {"uri": uri, "version": 2},
+                "contentChanges": [{"text": "fn second() {}\n"}],
+            }))
+            .unwrap(),
+        ));
+        assert!(defines("second") && !defines("first"));
+        assert_eq!(server.open_documents.read().unwrap()[&uri].version, 2);
+
+        run_to_lock!(did_close(
+            server,
+            serde_json::from_value(json!({"textDocument": {"uri": uri}})).unwrap(),
+        ));
+        assert!(!defines("second"));
+        assert!(server.open_documents.read().unwrap().is_empty());
+    }
 }

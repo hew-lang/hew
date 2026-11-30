@@ -154,9 +154,10 @@ impl StreamState {
         match &self.backing {
             // SAFETY: this operation owns the live async request.
             Backing::Io(io) => unsafe { io.ended_by_shutdown() },
-            // SAFETY: the operation retains the exclusive stream loan.
             Backing::Generator { stream, .. } => {
-                unsafe { (**stream).inner.generator() }.is_some_and(|generator| generator.ended())
+                // SAFETY: the operation retains the exclusive stream loan.
+                let generator = unsafe { (**stream).inner.generator() };
+                generator.is_some_and(|generator| generator.ended())
             }
             _ => false,
         }

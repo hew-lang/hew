@@ -504,7 +504,7 @@ impl DescriptorWatch {
         let kind = file.metadata().ok().map(|metadata| metadata.file_type());
         // kqueue does not report the end of a FIFO there.
         let watched = |kind: fs::FileType| {
-            !kind.is_file() && !(cfg!(target_vendor = "apple") && kind.is_fifo())
+            !(kind.is_file() || cfg!(target_vendor = "apple") && kind.is_fifo())
         };
         if !kind.is_none_or(watched) {
             return None;

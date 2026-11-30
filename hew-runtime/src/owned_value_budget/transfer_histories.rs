@@ -41,12 +41,14 @@
 //! release their slots.
 
 use super::transfer::{
-    destination_binding, destination_owner, is_inert, transfer_identity, transfer_waker,
-    DestinationBinding, ValueTransfer,
+    current_binding, destination_binding, destination_owner, is_inert, transfer_identity,
+    transfer_waker, DestinationBinding, ValueTransfer,
 };
 use super::ValueOwner;
+use crate::execution_context::{HewExecutionContext, TestExecutionContext};
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::rc::RcAllocations;
+use crate::task_scope::checked::{hew_checked_scope_close, hew_checked_scope_new};
 use crate::test_actor::{stub_actor, TrackedTestActor};
 use crate::wake::{HewWaker, OwnedWaker};
 use core::ffi::c_void;
@@ -1585,6 +1587,47 @@ fn a_commit_whose_source_lacks_the_value_changes_nothing() {
     assert!(slot.providers[0].rebinds.take().is_empty());
     world.check_at_rest("refused commit");
     world.release();
+}
+
+/// The identity a receiver supplies names the running task scope, even one
+/// that names none, else the running actor.
+#[test]
+fn a_receiver_supplies_the_identity_of_its_running_scope_or_actor() {
+    let actors = Actors::install();
+    let current = || current_binding().map(Identity::from);
+    let run = |task_scope| {
+        TestExecutionContext::install(HewExecutionContext {
+            actor: actors.owner.0.ptr(),
+            task_scope,
+            ..HewExecutionContext::default()
+        })
+    };
+    assert_eq!(current(), None);
+    let owner = actors.owner.identity();
+    let scope = {
+        let _running = run(core::ptr::null_mut());
+        assert_eq!(current(), Some(owner));
+        // SAFETY: a scope without a parent.
+        unsafe { hew_checked_scope_new(core::ptr::null_mut()) }
+    };
+    // SAFETY: the scope is live and this test's alone until it closes.
+    unsafe {
+        assert_eq!((*scope).actor_turn, owner.turn);
+        let binding = actors.bound.binding();
+        ((*scope).actor_turn, (*scope).rc_owner) = (binding.actor_turn, binding.rc_owner);
+    }
+    let running = run(scope);
+    assert_eq!(current(), Some(actors.bound.identity()));
+    // SAFETY: as above.
+    unsafe { ((*scope).actor_turn, (*scope).rc_owner) = (ActorIncarnation::NONE, None) };
+    let none = Identity {
+        turn: ActorIncarnation::NONE,
+        rc: None,
+    };
+    assert_eq!(current(), Some(none));
+    drop(running);
+    // SAFETY: the scope has no tasks.
+    unsafe { hew_checked_scope_close(scope) };
 }
 
 #[test]

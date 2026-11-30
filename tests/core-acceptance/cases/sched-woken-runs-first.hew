@@ -1,0 +1,39 @@
+// An actor woken during a turn runs on that worker before the turn's own
+// actor runs again: the listener's message is handled while the worker is
+// still computing, even though the worker yields many times.
+actor Listener {
+    receive fn hit() {
+        println("listener ran");
+    }
+}
+
+fn spin(rounds: i64) -> i64 {
+    var state = 1;
+    for _ in 0..rounds {
+        state = (state * 48271) % 2147483647;
+    }
+    state
+}
+
+actor Worker {
+    let peer: Listener;
+
+    receive fn work(rounds: i64) -> i64 {
+        let _ = mailbox(peer).hit();
+        // Many compute budgets: the worker yields at each and is requeued.
+        let result = spin(rounds);
+        println("worker finished");
+        result
+    }
+}
+
+fn main() -> i64 {
+    let listener = spawn Listener;
+    let worker = spawn Worker { peer: listener };
+    worker.work(50000000).expect("work");
+    stop(worker);
+    stopped(worker);
+    stop(listener);
+    stopped(listener);
+    0
+}

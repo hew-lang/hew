@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-transient-terminate-answer"
+intent = "On one worker, a call to a role whose child was just terminated reports Restarting for permanent and transient children, which then answer, and Dead for a temporary child, which stays away."
+source = "cases/supervisor-transient-terminate-answer.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "1"
+
+[case.expected]
+stdout = "Restarting, then Ok(1)\nRestarting, then Ok(1)\nDead, then Dead\n"
+exit = 0

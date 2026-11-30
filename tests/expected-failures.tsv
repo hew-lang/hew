@@ -3,7 +3,7 @@
 # The one expected-failure ledger for every ratcheted suite (nextest,
 # core-acceptance, hew-suite, corpus). One row per (suite, id); sorted
 # globally by (suite, id); no section headers, no wildcard platform on
-# core-acceptance rows (there are none here yet). `xtask ratchet check`
+# core-acceptance rows. `xtask ratchet check`
 # refuses an unlisted failure, an id that no longer exists in its suite,
 # and a row whose expect kind no longer matches. A row whose test now
 # passes is reported for cleanup, never a blocking failure (D555
@@ -11,3 +11,15 @@
 #
 # Policy (D574): no per-row issues. A row cites an issue only when it needs a
 # design decision or is a real defect; ledger-cleanup PRs carry `Fixes #N`.
+acceptance	linux,macos,windows,freebsd	link-cleanly-stopped-peer	failure	-	finding 4: a link to a peer that already stopped cleanly crashes the linker; fixed by lane A6
+acceptance	linux,macos,windows,freebsd	link-cleanly-stopped-peer-driver	failure	-	finding 4: a link to a peer that already stopped cleanly crashes the linker; fixed by lane A6
+acceptance	linux,macos,windows,freebsd	sched-starved-victim	timeout	-	finding 1: one worker pops its own queue newest first and never serves an evicted actor; fixed by lane 4053-finish-rt (A5)
+acceptance	linux,macos,windows,freebsd	supervisor-transient-terminate-answer	failure	-	finding 3: two restart tables answer Dead for a terminated transient child that is coming back; fixed by lane A6
+acceptance	linux,macos,windows,freebsd	supervisor-transient-terminate-answer-driver	failure	-	finding 3: two restart tables answer Dead for a terminated transient child that is coming back; fixed by lane A6
+acceptance	linux,macos,windows,freebsd	wait-cycle-fork-handler-wake	timeout	-	finding 2: waking a handler disarms its forked calls' wait edges, so a cycle through one is never reported; fixed by lane 4053-finish-wait
+acceptance	linux,macos,windows,freebsd	wait-cycle-fork-handler-wake-driver	failure	-	finding 2: waking a handler disarms its forked calls' wait edges, so a cycle through one is never reported; fixed by lane 4053-finish-wait
+acceptance	linux,macos,windows,freebsd	wait-cycle-fork-lost-edge-driver	failure	-	finding 2: a wait slot holds only the latest forked call, so a cycle through an earlier one is never reported; fixed by lane 4053-finish-wait
+acceptance	linux,macos,windows,freebsd	wait-cycle-fork-lost-edge-one-worker	timeout	-	finding 2: a wait slot holds only the latest forked call, so a cycle through an earlier one is never reported; fixed by lane 4053-finish-wait
+acceptance	linux,macos,windows,freebsd	wait-cycle-fork-lost-edge-two-workers	timeout	-	finding 2: a wait slot holds only the latest forked call, so a cycle through an earlier one is never reported; fixed by lane 4053-finish-wait
+acceptance	linux,macos,windows,freebsd	wait-cycle-fork-stale-edge	failure	-	finding 2: a task wake leaves its forked call's wait edge armed, so a call back faults as a false cycle; fixed by lane 4053-finish-wait
+acceptance	linux,macos,windows,freebsd	wait-cycle-fork-stale-edge-driver	failure	-	finding 2: a task wake leaves its forked call's wait edge armed, so a call back faults as a false cycle; fixed by lane 4053-finish-wait

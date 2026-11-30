@@ -1,0 +1,76 @@
+// A real wait cycle through the later of two forked calls: `a` forks a call
+// to `c`, then one to `b`, and awaits both; `b` calls back into `a`. Once `c`
+// has answered, `a` can finish its turn only after `b` answers and `b` only
+// after `a` does, so the cycle persists and some member must report it.
+//
+// The pipes fix the order on every schedule: `c` holds its call before the
+// second task makes the one to `b`, and `c` answers only once `b` is calling
+// back. They wake tasks, never `a`'s handler.
+import std.stream;
+
+// Calls `b` once `c` holds its call.
+fn call_b(c_holds: Stream<i64>, b: B, a: A, consume calling: Sink<i64>) -> Result<i64, ActorError> {
+    c_holds.recv().expect("c holds its call");
+    b.call_back(a, calling)
+}
+
+actor A {
+    receive fn run(b: B, c: C) -> string {
+        let (c_began, c_holds): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("c's pipe");
+        let (calling, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate pipe");
+        let other = fork c.get(c_began, gate);
+        let looped = fork call_b(c_holds, b, self, calling);
+        let second = match await other {
+            .Ok(v) => f"c={v}",
+            .Err(_) => "c failed",
+        };
+        let first = match await looped {
+            .Ok(v) => f"b={v}",
+            .Err(_) => "b failed",
+        };
+        f"{first} {second}"
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor B {
+    receive fn call_back(a: A, calling: Sink<i64>) -> i64 {
+        calling.send(1).expect("c waits for the call back");
+        a.ping().expect("a cannot answer while it waits on b")
+    }
+}
+
+actor C {
+    receive fn get(began: Sink<i64>, gate: Stream<i64>) -> i64 {
+        began.send(1).expect("the second task waits for the call");
+        gate.recv().expect("b is calling back");
+        7
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    let b = spawn B;
+    let c = spawn C;
+    // Whichever member reports the cycle, `a`'s run fails or reports that
+    // its call to `b` failed.
+    let reported = match a.run(b, c) {
+        .Ok(text) => text == "b failed c=7",
+        .Err(.Trapped(_)) => true,
+        .Err(_) => false,
+    };
+    if reported {
+        println("wait cycle reported");
+    } else {
+        println("wait cycle missed");
+    }
+    stop(a);
+    stopped(a);
+    stop(b);
+    stopped(b);
+    stop(c);
+    stopped(c);
+}

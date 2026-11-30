@@ -1,0 +1,110 @@
+// A handle to an actor that has ended stays dead while many successors come
+// and go after the actor's storage is reclaimed: a call reports `Dead`,
+// `stop` and `terminate` touch no successor, `stopped` returns at once, a late monitor
+// still reports how its own actor ended, and the handle is never equal to a
+// successor's. An identity is issued once: every successor's end is reported
+// under an identity no earlier actor had.
+import std.link_monitor;
+
+actor Counter {
+    var hits: i64 = 0;
+
+    receive fn hit() -> i64 {
+        hits += 1;
+        hits
+    }
+}
+
+actor Observer {
+    var ends: Vec<u64> = [];
+    var terminated: i64 = 0;
+
+    receive fn watch(target: Counter) -> link_monitor.MonitorRef {
+        monitor(target).expect("observe the actor")
+    }
+
+    receive fn ended() -> i64 {
+        ends.len()
+    }
+
+    receive fn terminated() -> i64 {
+        terminated
+    }
+
+    receive fn distinct() -> i64 {
+        var seen: HashSet<u64> = HashSet.new();
+        for id in ends {
+            seen.insert(id);
+        }
+        seen.len()
+    }
+
+    #[on(down)]
+    fn down(note: link_monitor.DownNotification) {
+        match note.target {
+            .Local(id) => ends.push(id),
+            _ => panic("every observed actor is local"),
+        }
+        if let .Terminated = note.reason {
+            terminated += 1;
+        }
+    }
+}
+
+fn main() -> i64 {
+    let observer = spawn Observer;
+    let first = spawn Counter;
+    assert(first.hit().expect("first answers") == 1);
+    terminate(first);
+    stopped(first);
+
+    // Successors come and go while main still holds the retired handle.
+    for i in 0..1000 {
+        let passing = spawn Counter;
+        assert(passing.hit().expect("passing answers") == 1);
+        let observation = observer.watch(passing).expect("watch a live actor");
+        stop(passing);
+        stopped(passing);
+        while observer.ended().expect("observer answers") != i + 1 {}
+        observation.close();
+    }
+    println(f"{observer.distinct().expect("observer answers")} successors under their own identities");
+    var successors: Vec<Counter> = [];
+    for _ in 0..64 {
+        let next = spawn Counter;
+        assert(next.hit().expect("successor answers") == 1);
+        successors.push(next);
+    }
+    match first.hit() {
+        .Err(ActorError.Dead) => println("a retired handle reports Dead"),
+        .Ok(n) => {
+            println(f"a retired handle reached a live actor ({n} hits)");
+            return 1;
+        }
+        .Err(_) => {
+            println("a retired handle reported something other than Dead");
+            return 1;
+        }
+    }
+    stop(first);
+    terminate(first);
+    stopped(first);
+    println("stop, terminate and stopped on a retired handle return at once");
+    let late = observer.watch(first).expect("watch an ended actor");
+    while observer.ended().expect("observer answers") != 1001 {}
+    late.close();
+    println(f"{observer.terminated().expect("observer answers")} terminated end reported");
+    var untouched = 0;
+    for next in successors {
+        assert(!(next is first));
+        if next.hit().expect("successor still answers") == 2 {
+            untouched += 1;
+        }
+        stop(next);
+        stopped(next);
+    }
+    println(f"{untouched} successors untouched");
+    stop(observer);
+    stopped(observer);
+    0
+}

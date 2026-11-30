@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-fork-lost-edge-two-workers"
+intent = "On two workers, a wait cycle through the earlier of two forked calls is reported by a member; the other call is answered while the cycle forms."
+source = "cases/wait-cycle-fork-lost-edge.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_WORKERS = "2"
+
+[case.expected]
+stdout = "wait cycle reported\n"
+exit = 1

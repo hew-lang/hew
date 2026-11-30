@@ -1,0 +1,55 @@
+// One restart table (spec 5.2) decides both what a terminated child's role
+// does and what its callers are told: permanent and transient children come
+// back after `Terminated`, so a call made while the role is away reports
+// `Restarting`; a temporary child does not, so it reports `Dead`. The caller
+// asks in the turn that terminated the child, before its supervisor, on the
+// same thread, can run.
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child kept: Worker restart: permanent;
+    child returning: Worker restart: transient;
+    child once: Worker restart: temporary;
+}
+
+fn answer(result: Result<i64, ActorError>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+actor Caller {
+    receive fn after_terminate(role: Worker) -> string {
+        assert(role.ping().expect("live") == 1);
+        terminate(role);
+        answer(role.ping())
+    }
+
+    receive fn after_restarted(role: Worker) -> string {
+        restarted(role);
+        answer(role.ping())
+    }
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let caller = spawn Caller;
+    for role in [tree.kept, tree.returning, tree.once] {
+        let away = caller.after_terminate(role).expect("caller answers");
+        let back = caller.after_restarted(role).expect("caller answers");
+        println(f"{away}, then {back}");
+    }
+    stop(caller);
+    stopped(caller);
+    stop(tree);
+    stopped(tree);
+}

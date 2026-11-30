@@ -1,0 +1,13 @@
+[[case]]
+id = "sched-fair-bystander-one-worker"
+intent = "With one worker saturated by relay pairs, a bystander asked from main through the global queue is served at least 500 times while no relay falls below a sixteenth of the fastest."
+source = "cases/sched-fair-bystander.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+
+[case.env]
+HEW_WORKERS = "1"
+
+[case.expected]
+stdout = "bystander served; every relay kept its share\n"
+exit = 0

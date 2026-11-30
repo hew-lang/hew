@@ -1,0 +1,41 @@
+// Memory follows the actors alive at once: after a warm-up, 200000 actors
+// that each answer once and stop leave less than one machine word apiece
+// behind, so no per-actor residue survives an actor's end.
+import std.observe;
+
+actor Job {
+    let id: i64;
+
+    receive fn run() -> i64 {
+        id * 2
+    }
+}
+
+fn live_bytes() -> i64 {
+    let allocated = observe.read("heap.allocated_total").expect("heap counters are collected");
+    let freed = observe.read("heap.freed_total").expect("heap counters are collected");
+    allocated - freed
+}
+
+fn churn(count: i64) {
+    for i in 0..count {
+        let job = spawn Job { id: i };
+        assert(job.run().expect("job answers") == i * 2);
+        stop(job);
+        stopped(job);
+    }
+}
+
+fn main() -> i64 {
+    // Fill the caches before measuring.
+    churn(1000);
+    let before = live_bytes();
+    churn(200000);
+    let grown = live_bytes() - before;
+    if grown >= 8 * 200000 {
+        println(f"200000 finished actors left {grown} bytes behind");
+        return 1;
+    }
+    println("finished actors are reclaimed");
+    0
+}

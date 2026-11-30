@@ -1,0 +1,46 @@
+// A clean stop is not a failure, whenever the link is made: an actor linked
+// to a peer that then stops cleanly keeps running, and so does an actor that
+// links to a peer which has already stopped cleanly. A link to an ended peer
+// delivers that peer's end at once, exactly as if it had ended after the
+// call (spec 5.7.1).
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Linked {
+    receive fn arm(peer: Peer) {
+        link(peer).expect("link peer");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn survives(linked: Linked) -> bool {
+    match linked.ping() {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let before = spawn Linked;
+    before.arm(peer).expect("arm before the stop");
+    stop(peer);
+    stopped(peer);
+    // A clean end must leave `before` running.
+    println(f"linked, then the peer stopped: survives={survives(before)}");
+    let after = spawn Linked;
+    after.arm(peer).expect("arm after the stop");
+    // The link delivers the ended peer's clean end at once, inside `arm`,
+    // so this call queues behind it.
+    println(f"linked after the peer stopped: survives={survives(after)}");
+    stop(before);
+    stopped(before);
+    stop(after);
+    stopped(after);
+}

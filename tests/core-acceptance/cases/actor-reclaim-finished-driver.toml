@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-reclaim-finished-driver"
+intent = "On the deterministic driver, 200000 actors that answer once and stop leave less than one machine word apiece of live heap behind after a warm-up."
+source = "cases/actor-reclaim-finished.hew"
+suites = ["acceptance"]
+timeout_seconds = 120
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+HEW_OBSERVE = "1"
+
+[case.expected]
+stdout = "finished actors are reclaimed\n"
+exit = 0

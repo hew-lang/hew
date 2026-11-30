@@ -2427,17 +2427,24 @@ fn ampersand_expression_is_rejected() {
 /// `clone` on a type with no clone method fails closed, exactly as the
 /// equivalent `.clone()` call would — no silent success.
 #[test]
-fn clone_on_unsupported_scalar_fails_closed() {
+fn clone_on_unsupported_type_fails_closed() {
     require_codegen();
 
     let dir = support::tempdir();
     let path = dir.path().join("clone_unsupported.hew");
     std::fs::write(
         &path,
-        "fn main() {\n\
-         \x20   let n = 5;\n\
-         \x20   let m = clone n;\n\
-         \x20   println(m);\n\
+        "#[resource]\n\
+         type Handle {\n\
+         \x20   fd: i64;\n\
+         }\n\
+         impl Handle {\n\
+         \x20   fn close(consume self) {}\n\
+         }\n\
+         fn main() {\n\
+         \x20   let handle = Handle { fd: 5 };\n\
+         \x20   let copy = clone handle;\n\
+         \x20   println(copy.fd);\n\
          }\n",
     )
     .unwrap();
@@ -2455,8 +2462,8 @@ fn clone_on_unsupported_scalar_fails_closed() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        combined.contains("clone") && combined.contains("i64"),
-        "expected a fail-closed `clone`-on-`i64` diagnostic; got: {combined}"
+        combined.contains("clone") && combined.contains("Handle"),
+        "expected a fail-closed `clone`-on-`Handle` diagnostic; got: {combined}"
     );
 }
 

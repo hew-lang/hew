@@ -36,7 +36,7 @@ fn completed_source_forms_execute_at_both_optimization_levels() {
         ),
         (
             "generic-numeric-bounds",
-            "9 24\n9 24\n9 24\n0 1\n43\nfirst\nsecond\n",
+            "9 24\n9 24\n9 24\n0 1\n43\n3 3.5\nfirst\nsecond\n",
         ),
         (
             "guarded-aggregate-match",

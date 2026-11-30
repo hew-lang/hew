@@ -7387,6 +7387,39 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Direct,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::ProcessShutdown { within, code } => RuntimeOpRow {
+                authority: RuntimeAuthority::Ambient,
+                symbol: "hew_shutdown_request",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: match (within, code) {
+                        (false, false) => &[],
+                        (true, false) => &[A {
+                            ty: K::Duration,
+                            effect: E::Copy,
+                        }],
+                        (false, true) => &[A {
+                            ty: K::I32,
+                            effect: E::Copy,
+                        }],
+                        (true, true) => &[
+                            A {
+                                ty: K::Duration,
+                                effect: E::Copy,
+                            },
+                            A {
+                                ty: K::I32,
+                                effect: E::Copy,
+                            },
+                        ],
+                    },
+                    result: R::Unit,
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::StderrWrite => RuntimeOpRow {
                 authority: RuntimeAuthority::Ambient,
                 symbol: "hew_report_stderr",

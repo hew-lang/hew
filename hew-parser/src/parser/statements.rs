@@ -209,7 +209,7 @@ impl Parser<'_> {
             }
         }
 
-        self.expect(&Token::RightBrace)?;
+        self.close_body()?;
 
         Some(Block {
             stmts,
@@ -239,15 +239,10 @@ impl Parser<'_> {
                     self.advance();
                     break;
                 }
-                Some(
-                    Token::Let
-                    | Token::Var
-                    | Token::For
-                    | Token::While
-                    | Token::Loop
-                    | Token::Defer
-                    | Token::Fn,
-                ) if brace_depth == 0 && self.pos > stmt_start_pos => {
+                _ if brace_depth == 0
+                    && self.pos > stmt_start_pos
+                    && self.peek_starts_statement_only() =>
+                {
                     break;
                 }
                 _ => {
@@ -341,6 +336,9 @@ impl Parser<'_> {
                     ParseDiagnosticKind::SeparatorAfterBody,
                 );
             }
+            let span = expr.1.clone();
+            stmts.push((Stmt::Expression(expr), span));
+        } else if self.after_unfinished_call() && self.peek_starts_statement_only() {
             let span = expr.1.clone();
             stmts.push((Stmt::Expression(expr), span));
         } else if Self::is_block_expr(&expr.0) && self.peek() != Some(&Token::RightBrace) {

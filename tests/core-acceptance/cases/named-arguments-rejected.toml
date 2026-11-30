@@ -10,19 +10,19 @@ kind = "check"
 severity = "error"
 code = "E_NAMED_ARG_DUPLICATE"
 line = 19
-column = 26
+column = 23
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_NAMED_ARG_DUPLICATE"
 line = 20
-column = 23
+column = 20
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_NAMED_ARG_UNKNOWN"
 line = 21
-column = 20
+column = 17
 
 [[case.expected.diagnostics]]
 severity = "error"
@@ -34,28 +34,28 @@ column = 13
 severity = "error"
 code = "E_NAMED_ARG_UNNAMED_CALLEE"
 line = 23
-column = 22
+column = 19
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_NAMED_ARG_UNNAMED_CALLEE"
 line = 24
-column = 36
+column = 29
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_NAMED_ARG_UNNAMED_CALLEE"
 line = 25
-column = 24
+column = 18
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_NAMED_ARG_UNNAMED_CALLEE"
 line = 26
-column = 22
+column = 15
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_NAMED_ARG_UNKNOWN"
 line = 27
-column = 31
+column = 25

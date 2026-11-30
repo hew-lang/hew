@@ -1,0 +1,24 @@
+// A local binding or parameter hides a builtin callable of the same spelling.
+fn run(stop: fn(i64) -> i64, mailbox: fn(i64) -> i64) -> i64 {
+    stop(3) + mailbox(4)
+}
+
+fn add(x: i64) -> i64 {
+    x + 1
+}
+
+fn main() {
+    println(run(add, add));
+    let stop = |x: i64| x + 10;
+    println(stop(1));
+    let sleep = |x: i64| x + 20;
+    println(sleep(1));
+    let exit = |x: i64| x + 30;
+    println(exit(1));
+    let shutdown = |x: i64| x + 40;
+    println(shutdown(1));
+    let link = |x: i64| x + 50;
+    println(link(1));
+    let supervisor_child = |x: i64| x + 60;
+    println(supervisor_child(1));
+}

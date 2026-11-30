@@ -372,6 +372,7 @@ impl Checker {
     /// Record owning task inputs after invocation checking has resolved their
     /// types and consumption. Rechecking expressions here would repeat moves.
     pub(super) fn record_fork_call_inputs(&mut self, branch: &Spanned<Expr>) {
+        self.refuse_concurrent_actor_method(&branch.1);
         match &branch.0 {
             Expr::Call { function, args, .. } => {
                 if let Some(ty) = self.callee_value_type(function) {

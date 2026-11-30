@@ -1,0 +1,49 @@
+[[case]]
+id = "actor-member-names-refused"
+intent = "An actor declares each field, method, handler and hook name once, and a method does not take a field's name; a handler or hook may."
+source = "cases/actor-member-names-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "DuplicateDefinition"
+line = 9
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "DuplicateDefinition"
+line = 19
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "DuplicateDefinition"
+line = 31
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "DuplicateDefinition"
+line = 42
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "DuplicateDefinition"
+line = 48
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "DuplicateDefinition"
+line = 59
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "DuplicateDefinition"
+line = 62
+column = 5

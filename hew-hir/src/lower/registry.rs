@@ -1,210 +1,9 @@
-//! Function, extern and stdlib registry seeding.
+//! Function and extern registration.
 
 use super::*;
 
 impl LowerCtx<'_> {
-    pub(super) fn seed_stdlib_fn_registry(&mut self) {
-        for (index, builtin) in stdlib_catalog::entries().iter().enumerate() {
-            // W4.001 Stage C0b: `LayoutDescriptorSymbol` rows declare
-            // `#[no_mangle] pub static` descriptors in `hew-runtime/src/
-            // layout_intrinsics.rs`, not callable functions. Skip them
-            // here so a user-written `hew_layout_key_i32()` is rejected at
-            // HIR resolution (no fn_registry entry) rather than silently
-            // resolving and disappearing at MIR (where the descriptor
-            // symbol is correctly absent from `module_fn_names`). The
-            // catalog rows themselves stay intact for ABI enumeration +
-            // `stdlib_catalog_layout_descriptor_coverage`.
-            if matches!(
-                builtin.linkage,
-                stdlib_catalog::BuiltinLinkage::LayoutDescriptorSymbol { .. }
-            ) {
-                continue;
-            }
-            // Keep catalog IDs out of the source-item sequence so existing HIR
-            // item IDs remain stable while builtin callees still carry Item refs.
-            let index = u32::try_from(index).expect("stdlib catalog fits in u32");
-            let id = ItemId(u32::MAX - index);
-            let param_tys = builtin
-                .params
-                .iter()
-                .map(|ty| hew_types::CallableParameter::borrowed(ty.to_resolved()))
-                .collect();
-            let return_ty = builtin.return_ty.to_resolved();
-            let entry = FnEntry {
-                id,
-                return_ty,
-                params: param_tys,
-                linkage: Some(builtin.linkage),
-                type_params: Vec::new(),
-                builtin_family: None,
-            };
-            // Catalog rows whose NAME is itself a codegen `Terminator::Call`
-            // intercept identity resolve to `ResolvedRef::Builtin(family)`
-            // when their endpoint has a closed runtime family.  Other catalog
-            // rows remain catalog-builtin endpoints (for example print
-            // intercepts), which are carried through `CallTarget::Builtin`.
-            // No admitted catalog entry may fall through to an unsupported
-            // synthetic call target merely because it is not a runtime family.
-            //
-            // The lift must NOT apply to the `runtime_symbol()` alias
-            // insert below: the alias callee name (e.g.
-            // `hew_node_api_lookup_location`) is a different callee identity than
-            // the family's `c_symbol()`, and carrying the family there
-            // would break the `Terminator::Call` builtin↔callee invariant.
-            let primary_family =
-                hew_types::runtime_call::RuntimeCallFamily::from_catalog_endpoint(builtin.name)
-                    .or_else(|| {
-                        hew_types::runtime_call::RuntimeCallFamily::from_c_symbol(builtin.name)
-                    })
-                    .or_else(|| {
-                        builtin
-                            .linkage
-                            .runtime_symbol()
-                            .and_then(hew_types::runtime_call::RuntimeCallFamily::from_c_symbol)
-                    });
-            self.fn_registry.insert(
-                builtin.name.to_string(),
-                FnEntry {
-                    builtin_family: primary_family,
-                    ..entry.clone()
-                },
-            );
-            if let Some(symbol) = builtin.linkage.runtime_symbol() {
-                self.fn_registry.insert(symbol.to_string(), entry);
-            }
-        }
-        self.seed_typed_builtin_fn_registry();
-        self.seed_channel_recv_fn_registry();
-    }
-
-    /// Seeds the checker-registered runtime builtins that have no
-    /// `stdlib_catalog` entry and no AST `fn` item (`supervisor_stop`,
-    /// `link`, `monitor`, `unlink`). See the per-entry comments for the
-    /// resolution contracts.
-    pub(super) fn seed_typed_builtin_fn_registry(&mut self) {
-        use hew_types::runtime_call::RuntimeCallFamily;
-        // Checker-registered runtime-builtin functions that have no stdlib_catalog
-        // entry and no AST `fn` item. `builtin_family: Some(...)` makes
-        // `lower_identifier` resolve them to `ResolvedRef::Builtin(family)`;
-        // MIR's `runtime_symbol_for_call_expr` reads `family.c_symbol()`
-        // directly off the catalog bijection. The `id` is a registry
-        // placeholder only (the `u32::MAX / 2` band keeps it clear of both
-        // stdlib catalog IDs and the source-item sequence) — nothing
-        // resolves through it anymore.
-        //
-        // `supervisor_stop(sup: S) -> ()`, where `S` is the supervisor's own
-        // type. This seed carries arity only: MIR passes the sup place
-        // opaquely, so the entry names the handle discriminator and nothing
-        // resolves the supervisor from it.
-        self.fn_registry.insert(
-            "supervisor_stop".to_string(),
-            FnEntry {
-                id: ItemId(u32::MAX / 2),
-                return_ty: ResolvedTy::Unit,
-                params: vec![hew_types::CallableParameter::borrowed(
-                    ResolvedTy::named_builtin(
-                        hew_types::BuiltinType::ActorHandle,
-                        vec![ResolvedTy::Unit],
-                    ),
-                )],
-                linkage: None,
-                type_params: Vec::new(),
-                builtin_family: Some(RuntimeCallFamily::SupervisorStop),
-            },
-        );
-        // Actor `link(target)` / `monitor(target)` / `unlink(target)`
-        // builtins.  The checker (`Checker::register_builtins`) registers
-        // them as **1-arg** actor-handle — the linking/monitoring subject
-        // is the implicit calling actor (`self`), matching Erlang/OTP
-        // `link(Pid)` / `monitor(process, Pid)`.  They have no AST `fn`
-        // item; `builtin_family` resolves them to `ResolvedRef::Builtin`,
-        // and MIR's runtime-call producer synthesizes `hew_actor_self()`
-        // as ABI arg0 with the user target as arg1.  The exact inner
-        // actor-handle arg matters only for arity; MIR passes the target
-        // place opaquely.
-        for (name, id, family) in [
-            ("link", SYNTHETIC_LINK_ITEM, RuntimeCallFamily::ActorLink),
-            (
-                "monitor",
-                SYNTHETIC_MONITOR_ITEM,
-                RuntimeCallFamily::ActorMonitor,
-            ),
-            (
-                "unlink",
-                SYNTHETIC_UNLINK_ITEM,
-                RuntimeCallFamily::ActorUnlink,
-            ),
-        ] {
-            self.fn_registry.insert(
-                name.to_string(),
-                FnEntry {
-                    id,
-                    return_ty: ResolvedTy::Unit,
-                    params: vec![hew_types::CallableParameter::borrowed(
-                        ResolvedTy::named_builtin(
-                            hew_types::BuiltinType::ActorHandle,
-                            vec![ResolvedTy::Unit],
-                        ),
-                    )],
-                    linkage: None,
-                    type_params: Vec::new(),
-                    builtin_family: Some(family),
-                },
-            );
-        }
-    }
-
-    /// Seeds `fn_registry` entries for the pipe layout-witness recv/send
-    /// symbols (`hew_stream_next_layout`, `hew_stream_try_next_layout`,
-    /// `hew_stream_send_layout`, `hew_stream_try_send_layout`).
-    ///
-    /// These carry an out-parameter and/or element-layout-witness ABI and are
-    /// not extern-declarable in `.hew` source. Return types are placeholders
-    /// (MIR reads the actual `Option<T>` type from `expr_types` at the call
-    /// site); param types carry only arity. See
-    /// `SYNTHETIC_STREAM_NEXT_LAYOUT_ITEM` for the full rationale.
-    pub(super) fn seed_channel_recv_fn_registry(&mut self) {
-        for (name, id) in [
-            ("hew_stream_next_layout", SYNTHETIC_STREAM_NEXT_LAYOUT_ITEM),
-            (
-                "hew_stream_try_next_layout",
-                SYNTHETIC_STREAM_TRY_NEXT_LAYOUT_ITEM,
-            ),
-            ("hew_stream_send_layout", SYNTHETIC_STREAM_SEND_LAYOUT_ITEM),
-            (
-                "hew_stream_try_send_layout",
-                SYNTHETIC_STREAM_TRY_SEND_LAYOUT_ITEM,
-            ),
-        ] {
-            // The registry name IS the catalog `c_symbol`, so the bijection
-            // lift cannot fail. Carrying the family here covers the stdlib
-            // impl bodies (`std/channel/channel.hew` calls these entries as
-            // bare identifiers inside `unsafe {}`) — the call inside the
-            // body must reach codegen's family-keyed `Terminator::Call`
-            // intercept exactly like a checker-rewritten call site does.
-            let builtin_family = hew_types::runtime_call::RuntimeCallFamily::from_c_symbol(name);
-            debug_assert!(
-                builtin_family.is_some(),
-                "layout entry `{name}` not in catalog"
-            );
-            self.fn_registry.insert(
-                name.to_string(),
-                FnEntry {
-                    id,
-                    return_ty: ResolvedTy::Unit,
-                    params: Vec::new(),
-                    linkage: None,
-                    type_params: Vec::new(),
-                    builtin_family,
-                },
-            );
-        }
-    }
-
     pub(super) fn register_fn_entry(&mut self, name: &str, func: &FnDecl) -> ItemId {
-        // A later ordinary function registration must not inherit a stale
-        // extern privilege merely by reusing its symbol spelling.
-        self.extern_fn_names.remove(name);
         let id = self.ids.item();
         let return_ty = func
             .return_type
@@ -227,9 +26,7 @@ impl LowerCtx<'_> {
                 id,
                 return_ty,
                 params: param_tys,
-                linkage: None,
                 type_params,
-                builtin_family: None,
             },
         );
         id
@@ -357,12 +154,9 @@ impl LowerCtx<'_> {
                 id,
                 return_ty,
                 params: param_tys,
-                linkage: None,
                 type_params: Vec::new(),
-                builtin_family: None,
             },
         );
-        self.extern_fn_names.insert(decl.name.to_string());
         id
     }
 

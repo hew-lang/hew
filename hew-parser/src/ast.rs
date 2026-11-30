@@ -421,8 +421,11 @@ pub enum StringPart {
 pub enum CallArg {
     /// A positional argument: just an expression.
     Positional(Spanned<Expr>),
-    /// A named argument: `name: expr`.
-    Named { name: Ident, value: Spanned<Expr> },
+    /// A named argument: `name: expr`, with the label's own source span.
+    Named {
+        name: Spanned<Ident>,
+        value: Spanned<Expr>,
+    },
 }
 
 impl CallArg {
@@ -443,13 +446,19 @@ impl CallArg {
         }
     }
 
+    /// The label of a named argument, at the span it was written.
+    #[must_use]
+    pub fn label(&self) -> Option<&Spanned<Ident>> {
+        match self {
+            CallArg::Positional(_) => None,
+            CallArg::Named { name, .. } => Some(name),
+        }
+    }
+
     /// Get the name if this is a named argument.
     #[must_use]
     pub fn name(&self) -> Option<Ident> {
-        match self {
-            CallArg::Positional(_) => None,
-            CallArg::Named { name, .. } => Some(*name),
-        }
+        self.label().map(|(name, _)| *name)
     }
 }
 

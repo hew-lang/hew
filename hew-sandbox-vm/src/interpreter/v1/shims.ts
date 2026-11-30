@@ -316,6 +316,7 @@ export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
           }
         : refused(`Encoding::${entry.detail.format}`);
     case "VecScalar":
+    case "ProcessShutdown":
       return refused(entry.family);
     case "Vector":
       switch (entry.detail) {

@@ -102,7 +102,6 @@ pub fn lower_program(
             }
         }
     }
-    ctx.seed_stdlib_fn_registry();
     let builtin_program = type_check_output.selected_builtin_program.as_deref();
     let embedded_builtin_index = span_indices
         .module_base(&hew_parser::module::ModulePath::new(["std", "builtins"]))

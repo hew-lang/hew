@@ -5,12 +5,12 @@
 //! occurrence, and declaration identity comes from the checker rather than
 //! from a rendered name.
 
-use hew_parser::ast::{Item, RecordKind, TraitItem, TypeBodyItem};
+use hew_parser::ast::{Item, RecordKind, Symbol, TraitItem, TypeBodyItem};
 use hew_parser::ParseResult;
 use hew_types::check::scope::{Binding, Resolution};
-use hew_types::check::SpanKey;
+use hew_types::check::{FnSig, SpanKey};
 use hew_types::TypeCheckOutput;
-use hew_types::{DeclarationKind, DeclarationOccurrence};
+use hew_types::{DeclarationKind, DeclarationOccurrence, DefId};
 use std::path::PathBuf;
 
 use crate::OffsetSpan;
@@ -103,20 +103,67 @@ pub fn resolution_at(
         .map(|(key, resolution)| (span_of(key), *resolution))
 }
 
-/// The declaration signature attributed to a checked callee span.
-pub(crate) fn callable_signature_at(
+/// What the checker resolved a written callee to.
+pub(crate) fn resolved_callee(
     output: &TypeCheckOutput,
     start: usize,
     end: usize,
-) -> Option<&hew_types::check::FnSig> {
+) -> Option<Resolution> {
     let (span, resolution) = resolution_at(output, 0, end.checked_sub(1)?)?;
-    if span.start < start || span.end > end {
-        return None;
-    }
+    (start <= span.start && span.end <= end).then_some(resolution)
+}
+
+/// The signature of the declaration a resolved callee names.
+pub(crate) fn declaration_signature(
+    output: &TypeCheckOutput,
+    resolution: Resolution,
+) -> Option<&FnSig> {
     let (Resolution::Def(id) | Resolution::Member(id)) = resolution else {
         return None;
     };
-    output.sigs().of(id)
+    output.sigs().of(output.defs.callable(id))
+}
+
+/// The signature of a callee the checker resolved to no declaration. A value
+/// has none. A name it recorded nothing for, as in a statement that does not
+/// parse, is the method of the actor around it before the file's callable of
+/// that spelling.
+pub(crate) fn lexical_signature<'a>(
+    output: &'a TypeCheckOutput,
+    resolved: Option<Resolution>,
+    spelling: &str,
+    offset: usize,
+) -> Option<&'a FnSig> {
+    if let Some(Resolution::Local(_) | Resolution::Field(..) | Resolution::Param(_)) = resolved {
+        return None;
+    }
+    enclosing_actor_method(output, spelling, offset)
+        .and_then(|method| output.sigs().of(method))
+        .or_else(|| output.visible_callable_signature(spelling))
+}
+
+/// The method a bare name denotes in the bodies of the actor around `offset`.
+fn enclosing_actor_method(
+    output: &TypeCheckOutput,
+    spelling: &str,
+    offset: usize,
+) -> Option<DefId> {
+    let name = Symbol::intern(spelling);
+    let file = output.viewed_source();
+    output
+        .defs
+        .ids()
+        .filter(|id| output.defs.kind(*id) == DeclarationKind::Actor)
+        .find(|id| {
+            output.defs.site(*id).is_some_and(|site| {
+                site.module() == file && site.span().start <= offset && offset < site.span().end
+            })
+        })
+        .and_then(|actor| {
+            output
+                .defs
+                .member_of_kind(actor, name, DeclarationKind::ActorMethod)
+        })
 }
 
 /// Whether a checked source segment is exactly one authored identifier token.
@@ -128,6 +175,29 @@ pub fn is_identifier_span(source: &str, span: OffsetSpan) -> bool {
     };
     matches!(hew_lexer::lex(text).as_slice(), [(hew_lexer::Token::Identifier(_), token)]
         if token.start == 0 && token.end == text.len())
+}
+
+/// Whether two resolutions name one declaration. A bare call of an actor's
+/// method names it as an item and its declaration token as a member.
+fn same_declaration(left: Resolution, right: Resolution) -> bool {
+    match (left, right) {
+        (
+            Resolution::Def(left) | Resolution::Member(left),
+            Resolution::Def(right) | Resolution::Member(right),
+        ) => left == right,
+        _ => left == right,
+    }
+}
+
+/// Whether a resolution names an actor's method. Only the actor's own bodies
+/// can, so every reference to it is in the file that declares it.
+#[must_use]
+pub fn is_actor_method(output: &TypeCheckOutput, resolution: Resolution) -> bool {
+    matches!(
+        resolution,
+        Resolution::Def(id) | Resolution::Member(id)
+            if output.defs.kind(id) == DeclarationKind::ActorMethod
+    )
 }
 
 /// Every resolved source segment in one file that names the same declaration.
@@ -145,7 +215,9 @@ pub fn reference_spans(
         .resolutions
         .iter()
         .filter(|(key, value)| {
-            key.module_idx == module_idx && key.start < key.end && **value == resolution
+            key.module_idx == module_idx
+                && key.start < key.end
+                && same_declaration(**value, resolution)
         })
         .map(|(key, _)| span_of(key))
         .collect();
@@ -163,7 +235,7 @@ pub fn all_reference_spans(
     let mut spans: Vec<_> = output
         .resolutions
         .iter()
-        .filter(|(key, value)| key.start < key.end && **value == resolution)
+        .filter(|(key, value)| key.start < key.end && same_declaration(**value, resolution))
         .map(|(key, _)| (key.module_idx, span_of(key)))
         .collect();
     spans.sort_by_key(|(module, span)| (*module, span.start, span.end));

@@ -84,6 +84,7 @@ impl<'src> Parser<'src> {
             contextual_keyword_starts: Vec::new(),
             depth: Rc::new(Cell::new(0)),
             depth_error: None,
+            unfinished_call: None,
             angle_mutations: Vec::new(),
             allow_implicit_self_params: false,
             struct_literal_rule: Rc::new(Cell::new(StructLiteralRule::Allowed)),
@@ -158,6 +159,14 @@ impl<'src> Parser<'src> {
                 return Some(span);
             }
         }
+        if self.after_unfinished_call()
+            && matches!(
+                expected,
+                Token::RightParen | Token::RightBracket | Token::Semicolon
+            )
+        {
+            return Some(self.last_token_end..self.last_token_end);
+        }
         let found = match self.peek() {
             Some(tok) => format!("{tok}"),
             None => "end of file".to_string(),
@@ -173,6 +182,33 @@ impl<'src> Parser<'src> {
             self.error_unexpected_token(format!("{expected}"), &found);
         }
         None
+    }
+
+    /// Whether the parser stands where an unfinished call was reported.
+    pub(crate) fn after_unfinished_call(&self) -> bool {
+        self.unfinished_call == Some(self.pos)
+    }
+
+    /// Whether the current token begins a statement and no expression.
+    pub(crate) fn peek_starts_statement_only(&self) -> bool {
+        matches!(
+            self.peek(),
+            Some(
+                Token::Let
+                    | Token::Var
+                    | Token::For
+                    | Token::While
+                    | Token::Loop
+                    | Token::Defer
+                    | Token::Fn
+            )
+        )
+    }
+
+    /// Take a body's closing `}`. A body the input ends in is reported and keeps
+    /// what it holds.
+    pub(crate) fn close_body(&mut self) -> Option<()> {
+        (self.expect(&Token::RightBrace).is_some() || self.at_end()).then_some(())
     }
 
     pub(crate) fn eat(&mut self, expected: &Token<'_>) -> bool {
@@ -1299,6 +1335,7 @@ impl<'src> Parser<'src> {
             angle_mutation_count: self.angle_mutations.len(),
             contextual_keyword_count: self.contextual_keyword_starts.len(),
             last_token_end: self.last_token_end,
+            unfinished_call: self.unfinished_call,
         }
     }
 
@@ -1312,6 +1349,7 @@ impl<'src> Parser<'src> {
         self.contextual_keyword_starts
             .truncate(saved.contextual_keyword_count);
         self.last_token_end = saved.last_token_end;
+        self.unfinished_call = saved.unfinished_call;
         // Undo any token mutations made by eat_closing_angle since this save point
         while self.angle_mutations.len() > saved.angle_mutation_count {
             let (idx, tok) = self.angle_mutations.pop().unwrap();

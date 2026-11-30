@@ -1,0 +1,61 @@
+[[case]]
+id = "shutdown-arguments-refused"
+intent = "A shutdown call with a positional, unknown or repeated argument, a mistyped one, type arguments or no call at all is refused at the argument or label it names."
+source = "cases/shutdown-arguments-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_SHUTDOWN_ARG"
+line = 4
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_SHUTDOWN_ARG"
+line = 5
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_SHUTDOWN_ARG"
+line = 6
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_SHUTDOWN_ARG"
+line = 7
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_SHUTDOWN_ARG"
+line = 8
+column = 23
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_SHUTDOWN_ARG"
+line = 9
+column = 35
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "Mismatch"
+line = 10
+column = 22
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 11
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 12
+column = 13

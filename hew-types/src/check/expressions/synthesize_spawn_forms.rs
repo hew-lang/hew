@@ -213,7 +213,7 @@ impl Checker {
                             );
                             self.record_call_edge(&qualified_key);
                             return self.instantiate_function_value(
-                                declaration,
+                                self.defs.callable(declaration),
                                 type_args,
                                 span,
                                 None,

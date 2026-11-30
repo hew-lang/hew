@@ -144,10 +144,15 @@ pub fn build_signature_help(
 }
 
 fn find_call_sig(context: &CallContext, tc: &TypeCheckOutput) -> Option<FnSig> {
-    crate::identity::callable_signature_at(tc, context.callee_start, context.callee_end)
+    let (start, end) = (context.callee_start, context.callee_end);
+    let resolved = crate::identity::resolved_callee(tc, start, end);
+    resolved
+        .and_then(|resolution| crate::identity::declaration_signature(tc, resolution))
         .cloned()
         .or_else(|| find_receiver_method_sig(context, tc))
-        .or_else(|| tc.visible_callable_signature(&context.callee).cloned())
+        .or_else(|| {
+            crate::identity::lexical_signature(tc, resolved, &context.callee, start).cloned()
+        })
 }
 
 /// Find the call the cursor is inside and its arguments up to the cursor.
@@ -421,6 +426,127 @@ mod tests {
             named_argument_completions(inside_value, &tc, inside_value.len()).is_empty(),
             "no labels are offered inside an argument's value"
         );
+    }
+
+    fn check(source: &str) -> TypeCheckOutput {
+        let parsed = hew_parser::parse(source);
+        hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]))
+            .check_program(&parsed.program)
+    }
+
+    /// The parameter labels of a signature, as its label spells them.
+    fn parameter_labels(help: &SignatureHelpResult) -> Vec<&str> {
+        let signature = &help.signatures[0];
+        signature
+            .parameters
+            .iter()
+            .map(|param| &signature.label[param.label_start as usize..param.label_end as usize])
+            .collect()
+    }
+
+    #[test]
+    fn shutdown_offers_the_labels_it_has_not_been_given() {
+        for (written, offered) in [
+            ("fn main() { shutdown(", &["within:", "code:"][..]),
+            ("fn main() { shutdown(within: 1s, ", &["code:"][..]),
+            ("fn main() { shutdown(code: 2, w", &["within:"][..]),
+        ] {
+            let labels: Vec<_> =
+                named_argument_completions(written, &check(written), written.len())
+                    .into_iter()
+                    .map(|item| item.label)
+                    .collect();
+            assert_eq!(labels, offered, "{written}");
+        }
+    }
+
+    #[test]
+    fn sig_help_shows_the_shutdown_parameters() {
+        let source = "fn main() { shutdown(code: 2, within: 1s); }";
+        let output = check(source);
+        for (label, active) in [("code", 1), ("within", 0)] {
+            let offset = source.find(label).expect("a written label") + label.len() + 1;
+            let help = build_signature_help(source, &output, offset).expect("signature help");
+            assert_eq!(parameter_labels(&help), ["within: duration", "code: i32"]);
+            assert_eq!(help.active_parameter, Some(active), "{label}");
+        }
+    }
+
+    #[test]
+    fn sig_help_in_an_actor_shows_its_method_before_a_module_function() {
+        let source = "fn tidy(wide: i64) {}
+            actor Svc {
+                fn tidy(name: string, count: i64) {}
+                receive fn go() { tidy(\"x\", 1); }
+            }
+            fn main() { tidy(2); }";
+        let output = check(source);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        for (call, labels) in [
+            ("tidy(\"x\", ", &["name: string", "count: i64"][..]),
+            ("tidy(2", &["wide: i64"][..]),
+        ] {
+            let offset = source.find(call).expect("a call") + call.len();
+            let help = build_signature_help(source, &output, offset).expect("signature help");
+            assert_eq!(parameter_labels(&help), labels, "{call}");
+        }
+    }
+
+    #[test]
+    fn an_unfinished_call_in_an_actor_offers_its_method_before_a_hidden_function() {
+        for (before, module, method) in [
+            ("shutdown(", "", "fn shutdown(name: string, count: i64) {}"),
+            (
+                "tidy(",
+                "fn tidy(wide: i64) {}",
+                "fn tidy(name: string, count: i64) {}",
+            ),
+            (
+                "let held = [tidy(",
+                "fn tidy(wide: i64) {}",
+                "fn tidy(name: string, count: i64) -> i64 { count }",
+            ),
+            (
+                "match held { 1 => tidy(",
+                "fn tidy(wide: i64) {}",
+                "fn tidy(name: string, count: i64) {}",
+            ),
+        ] {
+            for after in [
+                "",
+                "\n}\n}\nfn main() {}\n",
+                "\nlet next = 1;\n}\n}\n",
+                ")\n}\n}\n",
+            ] {
+                let written =
+                    format!("{module}\nactor Svc {{ {method} receive fn go() {{ {before}");
+                let source = format!("{written}{after}");
+                let output = check(&source);
+                let labels: Vec<_> = named_argument_completions(&source, &output, written.len())
+                    .into_iter()
+                    .map(|item| item.label)
+                    .collect();
+                assert_eq!(labels, ["name:", "count:"], "{source}");
+                let help = build_signature_help(&source, &output, written.len())
+                    .unwrap_or_else(|| panic!("signature help: {source}"));
+                assert_eq!(
+                    parameter_labels(&help),
+                    ["name: string", "count: i64"],
+                    "{source}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_local_callee_takes_no_signature_from_a_function_it_hides() {
+        let source = "fn tidy(wide: i64) {}
+            fn main() { let tidy = |x: i64| x; tidy(1); }";
+        let output = check(source);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        let offset = source.find("tidy(1").expect("the call") + "tidy(".len();
+        assert!(build_signature_help(source, &output, offset).is_none());
+        assert!(named_argument_completions(source, &output, offset).is_empty());
     }
 
     #[test]

@@ -178,6 +178,53 @@ mod wasm_rejects {
         );
     }
 
+    /// Lines of `source` the checker warned about, in order.
+    fn timer_warning_lines(source: &str) -> Vec<usize> {
+        let mut lines: Vec<_> = check_wasm_with_registry(source)
+            .warnings
+            .iter()
+            .filter(|warning| warning.kind == TypeErrorKind::PlatformLimitation)
+            .map(|warning| source[..warning.span.start].matches('\n').count() + 1)
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    #[test]
+    fn every_spelling_of_a_timer_wait_warns() {
+        let source = "import std.builtins;
+import std.builtins.{sleep as nap, sleep_until as nap_until};
+fn main() {
+    nap(1ms);
+    builtins.sleep(1ms);
+    sleep(1ms);
+    nap_until(instant.now());
+    builtins.sleep_until(instant.now());
+    let wait = nap;
+    wait(1ms);
+}
+";
+        assert_eq!(timer_warning_lines(source), [4, 5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn a_source_function_named_sleep_does_not_stand_in_for_the_timer() {
+        let source = "import std.builtins;
+import std.builtins.{sleep as nap};
+fn sleep(x: i64) -> i64 { x }
+actor Clock {
+    fn sleep_until(x: i64) -> i64 { x }
+    receive fn run() -> i64 { sleep_until(1) }
+}
+fn main() {
+    println(sleep(1));
+    builtins.sleep(1ms);
+    nap(1ms);
+}
+";
+        assert_eq!(timer_warning_lines(source), [10, 11]);
+    }
+
     /// `sleep_ms` was removed in the `sleep(duration)` migration. Calling it
     /// must produce an undefined-function error, not silently compile.
     #[test]

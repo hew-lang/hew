@@ -385,17 +385,9 @@ impl RuntimeDropDescriptor {
 /// enum's own `EnumIter`; adding a payload variant makes that match
 /// non-exhaustive (a compile error) until it is expanded here.
 ///
-/// This is what closes focal-7's pre-staged-family gap: a family that rides
-/// `Terminator::Call` (its `c_symbol()` absent from
-/// `known_runtime_symbols`, so untouched by
-/// `every_allowlist_symbol_has_a_family`) is still counted by this catalog,
-/// hence by the corpus-coverage and bijection tests below. No hand-maintained
-/// row to forget.
-///
-/// The bijection / round-trip tests in `tests` below and in
-/// `hew-mir/tests/runtime_call_allowlist.rs` iterate this list to assert
-/// every variant has a unique `c_symbol()` and (where applicable) lies in
-/// `known_runtime_symbols`.
+/// The round-trip tests in `family_tests` iterate this list: every operation
+/// lifts back out of its own `c_symbol()`, except the print and shutdown
+/// operations, whose detail rides beside a shared symbol.
 #[must_use]
 pub fn all_runtime_call_families() -> Vec<RuntimeCallFamily> {
     use RuntimeCallFamily as F;
@@ -405,6 +397,11 @@ pub fn all_runtime_call_families() -> Vec<RuntimeCallFamily> {
             F::Print { .. } => {
                 for kind in PrintKind::iter() {
                     out.extend([false, true].map(|newline| F::Print { kind, newline }));
+                }
+            }
+            F::ProcessShutdown { .. } => {
+                for within in [false, true] {
+                    out.extend([false, true].map(|code| F::ProcessShutdown { within, code }));
                 }
             }
             F::Semaphore(_) => out.extend(super::SemaphoreOp::iter().map(F::Semaphore)),

@@ -885,6 +885,7 @@ impl RuntimeCallFamily {
             | F::StringByteLen
             | F::StringConcat
             | F::ProcessExit
+            | F::ProcessShutdown { .. }
             | F::StderrWrite
             | F::BoolToString
             | F::StringEquals

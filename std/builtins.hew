@@ -1424,7 +1424,25 @@ pub fn sleep_until(target: instant) {}
 /// This function never returns and does not run scope cleanup. Return from
 /// `main` for orderly cleanup. An unrecovered fault instead reports its
 /// diagnostic and exits with status 1 on the native path.
-pub fn exit(code: i32) {}
+pub fn exit(code: i64) {}
+
+/// Request an orderly stop and return at once.
+///
+/// New outside work is refused, accepted work finishes, and then the program
+/// stops in order and exits. Both labelled arguments are optional:
+/// `within: duration` bounds the remaining work, which is cancelled and
+/// reported when the deadline arrives (exit status 1); `code: i32` sets the
+/// exit status unless `main` returns a non-zero one. Repeated requests keep
+/// the earliest deadline and the first non-zero code.
+///
+/// # Examples
+///
+/// ```hew,no_run
+/// fn main() {
+///     shutdown(within: 25s, code: 2);
+/// }
+/// ```
+pub fn shutdown(within: duration, code: i32) {}
 
 /// Terminate the program with an error message.
 ///

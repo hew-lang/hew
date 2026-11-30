@@ -321,6 +321,10 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
             (*raw).local_pid_id = token;
             #[cfg(all(test, not(target_arch = "wasm32")))]
             run_spawn_publication_hook();
+            // Shutdown can free the actor as soon as it is tracked and this
+            // publication ends, so the profiler learns of it first.
+            #[cfg(feature = "profiler")]
+            crate::profiler::actor_registry::register(raw);
             // The reserved slot belongs to this spawn, so tracking cannot collide.
             // SAFETY: caller guarantees raw is valid and fully initialised.
             let tracked = live_actors::track_actor(raw);
@@ -332,13 +336,7 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
         actors.release_reservation(identity.serial);
         return false;
     }
-    let actor_id = identity.id;
-    #[cfg(feature = "profiler")]
-    // SAFETY: `raw` was just allocated by `Box::into_raw` and is valid.
-    unsafe {
-        crate::profiler::actor_registry::register(raw);
-    };
-    crate::tracing::hew_trace_lifecycle(actor_id, crate::tracing::SPAN_SPAWN);
+    crate::tracing::hew_trace_lifecycle(identity.id, crate::tracing::SPAN_SPAWN);
     true
 }
 
@@ -863,7 +861,11 @@ pub unsafe extern "C" fn hew_actor_construct_native(
                 owner.bind_incarnation(raw_actor);
             }
             let construction = &mut *construction;
-            construction.execution_mut().actor_turn = live_actors::ActorIncarnation::of(raw_actor);
+            let execution = construction.execution_mut();
+            execution.actor_turn = live_actors::ActorIncarnation::of(raw_actor);
+            if let Some(construction) = &execution.construction {
+                construction.begin(execution.actor_turn);
+            }
             if let Some(native) = actor.native.as_ref() {
                 *native.construction.lock_or_recover() =
                     Some(crate::coro_state::RetainedCancellation::new(construction));
@@ -964,7 +966,11 @@ pub unsafe extern "C" fn hew_actor_publish_native(
         }
         // SAFETY: successful construction transfers the exact Rc list to the actor.
         unsafe {
-            (*construction).execution_mut().rc_owner = None;
+            let execution = (*construction).execution_mut();
+            execution.rc_owner = None;
+            if let Some(construction) = &execution.construction {
+                construction.end();
+            }
         }
         registration.take();
         actor
@@ -1023,6 +1029,9 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
             let execution = (*construction).execution_mut();
             execution.rc_owner = None;
             execution.actor_turn = live_actors::ActorIncarnation::NONE;
+            if let Some(construction) = &execution.construction {
+                construction.end();
+            }
             mailbox::mailbox_close(actor.mailbox.cast());
             mailbox::mailbox_request_terminate(actor.mailbox.cast());
             mailbox::mailbox_request_stop(actor.mailbox.cast());

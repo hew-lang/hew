@@ -1,36 +1,187 @@
-/** Pending strict actor turns. Keys identify incarnations, never role handles. */
-export class ActorWaits<T> {
-  private readonly edges = new Map<T, readonly T[]>();
+/** One frame context's part in an actor's turn. */
+export interface TurnContext<T> {
+  /** Scheduler identity of the context's frames. */
+  readonly id: string;
+  /** The actor whose turn it belongs to. A producer follows its consumer. */
+  actor: T | null;
+  /** Executing or queued, parked outside the graph, or parked on this wait. */
+  state: "running" | "outside" | "ended" | TurnWait<T>;
+  /** The context whose frame this one runs for. */
+  invoker: TurnContext<T> | null;
+  /** Contexts that run for this one, which may be suspended until they end. */
+  readonly invoked: Set<TurnContext<T>>;
+}
 
-  ready(owner: T): void {
-    this.edges.delete(owner);
+export interface TurnWait<T> {
+  readonly operation: string;
+  /** Actors whose reply, termination or mailbox admission it awaits. */
+  readonly targets: readonly T[];
+  /** Producers of the same turn whose next item it awaits. */
+  readonly producers: readonly TurnContext<T>[];
+  /** Fault the wait. One on tasks or producers alone never faults itself. */
+  readonly fail?: (path: readonly T[]) => void;
+}
+
+/** A stuck turn's dependencies, and the waits of it that a report can fault. */
+interface StuckTurn<T> {
+  readonly targets: T[];
+  readonly waits: TurnWait<T>[];
+}
+
+/**
+ * Actor turns and what they wait on. A turn is stuck once its handler and every
+ * task it forked wait for other actors or for each other, and a wait cycle is a
+ * set of stuck turns whose dependencies all lie in it. The step that closes one
+ * faults its own wait, or another wait of the cycle when it has none that can.
+ * Keys identify incarnations, never role handles.
+ */
+export class ActorTurns<T> {
+  private readonly turns = new Map<T, Set<TurnContext<T>>>();
+
+  constructor(
+    /** Whether a context's frame is executing or queued to execute. */
+    private readonly scheduled: (context: TurnContext<T>) => boolean,
+  ) {}
+
+  context(
+    id: string,
+    actor: T | null,
+    invoker: TurnContext<T> | null,
+  ): TurnContext<T> {
+    while (invoker?.state === "ended") invoker = invoker.invoker;
+    const context: TurnContext<T> = {
+      id,
+      actor,
+      state: "running",
+      invoker,
+      invoked: new Set(),
+    };
+    invoker?.invoked.add(context);
+    return context;
   }
 
-  pending(owner: T, targets: readonly T[]): T[] | null {
-    this.edges.set(owner, targets);
-    const blocked = new Set(
-      [...this.edges]
-        .filter(([, targets]) => targets.length > 0)
-        .map(([owner]) => owner),
-    );
-    for (;;) {
-      const escaped = [...blocked].filter((actor) =>
-        this.edges.get(actor)!.some((target) => !blocked.has(target)),
+  /** Make a context a continuation of its actor's turn: a handler or a task. */
+  join(context: TurnContext<T>): void {
+    if (context.actor === null || context.state === "ended") return;
+    const turn = this.turns.get(context.actor);
+    if (turn) turn.add(context);
+    else this.turns.set(context.actor, new Set([context]));
+  }
+
+  /** Nothing awaits this context's frame. */
+  detach(context: TurnContext<T>): void {
+    context.invoker?.invoked.delete(context);
+    context.invoker = null;
+  }
+
+  /** End a context, after everything that awaited it was woken. */
+  end(context: TurnContext<T>): void {
+    context.state = "ended";
+    context.invoker?.invoked.delete(context);
+    if (context.actor !== null) {
+      const turn = this.turns.get(context.actor);
+      if (turn?.delete(context) && turn.size === 0)
+        this.turns.delete(context.actor);
+    }
+    this.reportFrom(context);
+  }
+
+  /** Park a context on a wait of its turn, and report a cycle it closes. */
+  park(context: TurnContext<T>, wait: TurnWait<T>): void {
+    context.state = wait;
+    this.reportFrom(context, wait);
+  }
+
+  /** A step of `context` can close a cycle through its turn, or through that
+   * of a frame it runs for. */
+  private reportFrom(context: TurnContext<T>, closing?: TurnWait<T>): void {
+    for (
+      let running: TurnContext<T> | null = context;
+      running !== null;
+      running = running.invoker
+    )
+      if (running.actor !== null && this.report(running.actor, closing)) return;
+  }
+
+  /** The stuck turns reachable from `start`, or null when one can proceed. A
+   * turn's next continuation is read only when no dependency found so far
+   * refutes the set. */
+  private closedSet(start: T): Map<T, StuckTurn<T>> | null {
+    const stuck = new Map<T, StuckTurn<T>>();
+    const open: Array<{
+      contexts: Iterator<TurnContext<T>>;
+      actor: T;
+      read: StuckTurn<T>;
+      visited: number;
+    }> = [];
+    const visit = (actor: T): boolean => {
+      if (stuck.has(actor)) return true;
+      const turn = this.turns.get(actor);
+      if (!turn) return false;
+      const read: StuckTurn<T> = { targets: [], waits: [] };
+      stuck.set(actor, read);
+      open.push({ contexts: turn.values(), actor, read, visited: 0 });
+      return true;
+    };
+    if (!visit(start)) return null;
+    for (let turn = open.at(-1); turn !== undefined; turn = open.at(-1)) {
+      if (turn.visited < turn.read.targets.length) {
+        if (!visit(turn.read.targets[turn.visited++]!)) return null;
+        continue;
+      }
+      const context = turn.contexts.next();
+      if (context.done) open.pop();
+      else if (!this.collect(context.value, turn.actor, turn.read)) return null;
+    }
+    return stuck.get(start)!.targets.length > 0 ? stuck : null;
+  }
+
+  /** Add a context's dependencies. False when it can proceed on its own. */
+  private collect(
+    context: TurnContext<T>,
+    actor: T,
+    read: StuckTurn<T>,
+  ): boolean {
+    const { state } = context;
+    if (state === "outside" || state === "ended") return false;
+    // A frame that runs another actor's construction awaits that actor's turn.
+    if (context.actor !== null && context.actor !== actor)
+      read.targets.push(context.actor);
+    if (state === "running")
+      return (
+        !this.scheduled(context) &&
+        context.invoked.size > 0 &&
+        [...context.invoked].every((invoked) =>
+          this.collect(invoked, actor, read),
+        )
       );
-      if (escaped.length === 0) break;
-      for (const actor of escaped) blocked.delete(actor);
-    }
-    if (!blocked.has(owner)) return null;
-    const path: T[] = [];
-    const seen = new Set<T>();
-    let next = owner;
-    while (!seen.has(next)) {
-      seen.add(next);
+    read.targets.push(...state.targets);
+    if (state.fail) read.waits.push(state);
+    // A selection that can fault reports for the producers it awaits.
+    const producers = state.fail ? { ...read, waits: [] } : read;
+    return state.producers.every((producer) =>
+      this.collect(producer, actor, producers),
+    );
+  }
+
+  /** Whether a cycle through `actor`'s turn was reported. */
+  private report(actor: T, closing?: TurnWait<T>): boolean {
+    const stuck = this.closedSet(actor);
+    if (!stuck) return false;
+    const turns = [...stuck.values()];
+    const wait =
+      closing && turns.some((turn) => turn.waits.includes(closing))
+        ? closing
+        : turns.flatMap((turn) => turn.waits)[0];
+    if (!wait) return false;
+    const [start] = [...stuck].find(([, turn]) => turn.waits.includes(wait))!;
+    const path = [start];
+    let next = wait.targets[0] ?? stuck.get(start)!.targets[0]!;
+    while (!path.includes(next)) {
       path.push(next);
-      next = this.edges.get(next)![0]!;
+      next = stuck.get(next)!.targets[0]!;
     }
-    path.push(next);
-    this.ready(owner);
-    return path;
+    wait.fail!([...path, next]);
+    return true;
   }
 }

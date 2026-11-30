@@ -2,6 +2,7 @@
 
 use super::group::RaceGroup;
 use super::{checked, complete, release_task_ref, CheckedTaskInvocation, HewTask};
+use crate::actor_native::wait_graph::{self, TaskWait};
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
 use crate::coro_state::{
     hew_coro_state_free, hew_coro_state_new, hew_coro_state_private_status, hew_coro_state_status,
@@ -25,6 +26,8 @@ pub(crate) struct TaskExecution {
     phase: ReadyState,
     driver: UnsafeCell<Driver>,
     transfer: Mutex<TransferGate>,
+    /// What this task waits on as part of its actor's turn.
+    wait: Arc<TaskWait>,
 }
 
 #[derive(Default)]
@@ -61,9 +64,12 @@ impl TaskExecution {
     /// Caller transfers one execution reference, independent of scope/handle.
     pub(super) unsafe fn spawn(task: *mut HewTask) {
         LIVE_TASKS.fetch_add(1, Ordering::Release);
+        // SAFETY: the scope retains the exact actor incarnation.
+        let actor_turn = unsafe { (*(*task).scope).actor_turn };
         let execution = Arc::new(Self {
             phase: ReadyState::queued(),
             transfer: Mutex::new(TransferGate::default()),
+            wait: wait_graph::fork(actor_turn),
             driver: UnsafeCell::new(Driver {
                 code: None,
                 task,
@@ -71,8 +77,7 @@ impl TaskExecution {
                 frame: ptr::null_mut(),
                 group: None,
                 fault: ptr::null_mut(),
-                // SAFETY: the scope retains the exact actor incarnation.
-                actor_turn: unsafe { (*(*task).scope).actor_turn },
+                actor_turn,
                 // SAFETY: the scope outlives every submitted child.
                 rc_owner: unsafe { (*(*task).scope).rc_owner.clone() },
                 // SAFETY: the lexical drain retains the incarnation account.
@@ -80,12 +85,14 @@ impl TaskExecution {
                 request_deadline: crate::request_deadline::RequestDeadline::current(),
             }),
         });
+        let _ = execution.wait.root.set(Arc::downgrade(&execution));
         // SAFETY: the unpublished task owns its executor association.
         unsafe { checked(task) }.lock_or_recover().execution = Arc::downgrade(&execution);
         enqueue(execution);
     }
 
-    fn notify(self: &Arc<Self>) {
+    pub(crate) fn notify(self: &Arc<Self>) {
+        self.wait.wake();
         if self.phase.notify() {
             enqueue(self.clone());
         }
@@ -166,6 +173,7 @@ impl TaskExecution {
                 {
                     driver.actor_turn = binding.actor_turn;
                     driver.rc_owner = binding.rc_owner;
+                    wait_graph::rehome(&self.wait, binding.actor_turn);
                 }
             }
         }
@@ -205,6 +213,7 @@ impl ReadyWork for TaskExecution {
             task_scope: unsafe { (*driver.task).scope },
             request_deadline: driver.request_deadline,
             prev_context: previous,
+            task_wait: Arc::as_ptr(&self.wait),
             ..HewExecutionContext::default()
         };
         let _ = set_current_context(&raw mut context);
@@ -216,6 +225,7 @@ impl ReadyWork for TaskExecution {
         let requeue = self.phase.finish(finished);
         self.wake_frozen_owner();
         if finished {
+            wait_graph::finish(&self.wait);
             LIVE_TASKS.fetch_sub(1, Ordering::Release);
         } else if requeue {
             enqueue(self.clone());
@@ -306,7 +316,10 @@ impl Driver {
                 hew_cont_resume(self.frame);
             }
             if let Some(group) = &mut self.group {
-                group.poll(self.state, &raw mut self.fault);
+                let seq = wait_graph::hew_actor_turn_wait_prepare(self.state);
+                if group.poll(self.state, &raw mut self.fault) {
+                    wait_graph::hew_actor_turn_wait_pending(self.state, seq);
+                }
             }
             let status = hew_coro_state_status(self.state);
             if status == CoroStatus::Pending as i32 {

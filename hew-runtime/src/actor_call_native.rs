@@ -176,13 +176,6 @@ impl HewActorCall {
         }
     }
 
-    pub(crate) fn has_deadline(&self) -> bool {
-        match &self.route {
-            CallRoute::Local(local) => !local.timer.is_null(),
-            CallRoute::Imported(imported) => imported.has_deadline(),
-        }
-    }
-
     /// Expiry prevents fresh admission; an already published reply retains its
     /// terminal outcome even when the caller resumes after the deadline.
     unsafe fn poll(&mut self) -> i32 {

@@ -88,6 +88,11 @@ export class FrameScheduler {
     return this.ready.length > 0;
   }
 
+  /** Whether a frame of `id` is queued. */
+  isQueued(id: string): boolean {
+    return this.ready.some((frame) => frame.id === id);
+  }
+
   advanceSlice(): void {
     this.trace.advanceVirtualClock(
       this.trace.replay.virtual_clock.tick_ms,

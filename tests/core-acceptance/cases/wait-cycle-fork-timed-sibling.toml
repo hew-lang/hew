@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-fork-timed-sibling"
+intent = "On the deterministic driver, a forked call in a wait cycle is reported when the sibling task that could still wake has ended, and not before."
+source = "cases/wait-cycle-fork-timed-sibling.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "nap ended\nwait cycle reported\n"
+exit = 1

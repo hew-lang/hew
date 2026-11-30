@@ -1608,6 +1608,36 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_actor_turn_wait_pending( *const HewCoroState, u64)",
+        "wasm32-wasip1": "fn hew_actor_turn_wait_pending( *const HewCoroState, u64)"
+      },
+      "symbol": "hew_actor_turn_wait_pending"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_actor_turn_wait_prepare( *const HewCoroState) -> u64",
+        "wasm32-wasip1": "fn hew_actor_turn_wait_prepare( *const HewCoroState) -> u64"
+      },
+      "symbol": "hew_actor_turn_wait_prepare"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -1643,8 +1673,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_wait_edge_free( *const HewActorWaitEdge)",
-        "wasm32-wasip1": "fn hew_actor_wait_edge_free( *const HewActorWaitEdge)"
+        "native": "fn hew_actor_wait_edge_free( *mut HewActorWaitEdge)",
+        "wasm32-wasip1": "fn hew_actor_wait_edge_free( *mut HewActorWaitEdge)"
       },
       "symbol": "hew_actor_wait_edge_free"
     },
@@ -1658,8 +1688,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_wait_edge_new( *const HewCoroState, local_handles::HewLocalPidId, i32, ) -> *const HewActorWaitEdge",
-        "wasm32-wasip1": "fn hew_actor_wait_edge_new( *const HewCoroState, local_handles::HewLocalPidId, i32, ) -> *const HewActorWaitEdge"
+        "native": "fn hew_actor_wait_edge_new( *const HewCoroState, local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge",
+        "wasm32-wasip1": "fn hew_actor_wait_edge_new( *const HewCoroState, local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge"
       },
       "symbol": "hew_actor_wait_edge_new"
     },
@@ -1673,8 +1703,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_wait_edge_new_for_call( *const HewCoroState, *const HewActorCall, i32, ) -> *const HewActorWaitEdge",
-        "wasm32-wasip1": "fn hew_actor_wait_edge_new_for_call( *const HewCoroState, *const HewActorCall, i32, ) -> *const HewActorWaitEdge"
+        "native": "fn hew_actor_wait_edge_new_for_call( *const HewCoroState, *const HewActorCall, i32, ) -> *mut HewActorWaitEdge",
+        "wasm32-wasip1": "fn hew_actor_wait_edge_new_for_call( *const HewCoroState, *const HewActorCall, i32, ) -> *mut HewActorWaitEdge"
       },
       "symbol": "hew_actor_wait_edge_new_for_call"
     },
@@ -1688,8 +1718,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, *const HewNativeActorWait, i32, ) -> *const HewActorWaitEdge",
-        "wasm32-wasip1": "fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, *const HewNativeActorWait, i32, ) -> *const HewActorWaitEdge"
+        "native": "fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, *const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge",
+        "wasm32-wasip1": "fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, *const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge"
       },
       "symbol": "hew_actor_wait_edge_new_for_wait"
     },
@@ -1703,8 +1733,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_wait_edge_pending( *const HewActorWaitEdge) -> i32",
-        "wasm32-wasip1": "fn hew_actor_wait_edge_pending( *const HewActorWaitEdge) -> i32"
+        "native": "fn hew_actor_wait_edge_pending( *mut HewActorWaitEdge) -> i32",
+        "wasm32-wasip1": "fn hew_actor_wait_edge_pending( *mut HewActorWaitEdge) -> i32"
       },
       "symbol": "hew_actor_wait_edge_pending"
     },
@@ -1718,8 +1748,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_wait_edge_prepare( *const HewActorWaitEdge)",
-        "wasm32-wasip1": "fn hew_actor_wait_edge_prepare( *const HewActorWaitEdge)"
+        "native": "fn hew_actor_wait_edge_prepare( *mut HewActorWaitEdge, *const HewCoroState, )",
+        "wasm32-wasip1": "fn hew_actor_wait_edge_prepare( *mut HewActorWaitEdge, *const HewCoroState, )"
       },
       "symbol": "hew_actor_wait_edge_prepare"
     },
@@ -4111,6 +4141,21 @@
         "wasm32-wasip1": "fn hew_checked_scope_wait_new( *mut HewTaskScope, *const HewWaker, *const HewCoroState, ) -> *mut HewCheckedScopeWait"
       },
       "symbol": "hew_checked_scope_wait_new"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_checked_scope_wait_pending( *const HewCheckedScopeWait, *const HewCoroState, u64, )",
+        "wasm32-wasip1": "fn hew_checked_scope_wait_pending( *const HewCheckedScopeWait, *const HewCoroState, u64, )"
+      },
+      "symbol": "hew_checked_scope_wait_pending"
     },
     {
       "availability": [

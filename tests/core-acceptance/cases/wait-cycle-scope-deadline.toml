@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-scope-deadline"
+intent = "On the deterministic driver, a call or selection that closes a wait cycle inside a scope with a deadline fails at once."
+source = "cases/wait-cycle-scope-deadline.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "asks: b failed\nselects: one failed\n"
+exit = 1

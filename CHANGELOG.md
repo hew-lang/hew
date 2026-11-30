@@ -27,6 +27,13 @@
 - A closure, task, generator or lambda actor inside an actor can capture state
   fields, each as an independent snapshot. Calling one of the actor's own
   methods from such code is `E_ACTOR_METHOD_OUTSIDE`.
+- A wait cycle between local actors is judged by everything a turn waits on:
+  its handler, the tasks it forked and the actors it constructs. A call back
+  into an actor whose forked call or construction was already answered no
+  longer fails, and a cycle that only forms once other calls end is reported
+  instead of hanging. A selection inside `scope within` reports a cycle at
+  once, as a plain call does. The sandbox reports the same cycles in place of
+  an internal error.
 
 ## [0.11.2] - 2026-11-23
 

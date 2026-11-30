@@ -406,7 +406,13 @@ mod symbolic {
 pub fn verify(selection: Option<&str>) {
     use loom::sync::Arc;
     use loom::thread;
-    let scenarios = ["resume_destroy", "two_resumes", "two_destroys"];
+    let scenarios = [
+        "resume_destroy",
+        "two_resumes",
+        "two_destroys",
+        "crash_destroy",
+        "two_crashes",
+    ];
     let mut models = Vec::new();
     for scenario in scenarios {
         for ready in [false, true] {
@@ -428,8 +434,20 @@ pub fn verify(selection: Option<&str>) {
                         let f = frame.clone();
                         workers.push(thread::spawn(move || {
                             let _keep_frame_live = f;
-                            if scenario == "two_destroys"
-                                || (scenario == "resume_destroy" && n == 1)
+                            let crash = scenario == "two_crashes"
+                                || (scenario == "crash_destroy" && n == 0);
+                            if crash {
+                                // The resume that began never returns.
+                                let crashed = coro_exec::begin_resume(&a).is_ok();
+                                assert!(
+                                    !crashed
+                                        || unsafe { coro_exec::abandon_resuming_after_crash(&a) }
+                                            .is_ok(),
+                                    "executor: a crash lost its own frame"
+                                );
+                                crashed
+                            } else if scenario.ends_with("_destroys")
+                                || (scenario.ends_with("_destroy") && n == 1)
                             {
                                 unsafe { coro_exec::destroy_parked(&a) }.is_ok()
                             } else {
@@ -443,7 +461,21 @@ pub fn verify(selection: Option<&str>) {
                         .sum();
                     let resumes = frame.resumes.load(Ordering::Relaxed);
                     let destroys = frame.destroys.load(Ordering::Relaxed);
+                    let raw_frees = frame.raw_frees.load(Ordering::Relaxed);
                     match scenario {
+                        "crash_destroy" | "two_crashes" => {
+                            assert_eq!(
+                                destroys + raw_frees,
+                                1,
+                                "executor: a crashed frame was not reclaimed once"
+                            );
+                            assert_eq!(successes, 1, "executor: crash lost or duplicated");
+                            assert!(
+                                destroys == 0 || scenario == "crash_destroy",
+                                "executor: crash repeated suspended cleanup"
+                            );
+                            assert_eq!(resumes, 0, "executor: crash resumed a frame");
+                        }
                         "two_destroys" => {
                             assert_eq!(successes, 1, "executor: teardown lost or duplicated");
                             assert_eq!(destroys, 1, "executor: teardown owner missing");
@@ -472,16 +504,17 @@ pub fn verify(selection: Option<&str>) {
                             );
                         }
                     }
+                    let reclaimed = destroys + raw_frees;
                     assert_eq!(
                         frame.live(),
-                        destroys == 0,
+                        reclaimed == 0,
                         "executor: frame owner diverged"
                     );
-                    if destroys == 0 {
+                    if reclaimed == 0 {
                         assert!(unsafe { coro_exec::destroy_parked(&actor) }.is_ok());
                     }
                     assert_eq!(
-                        frame.destroys.load(Ordering::Relaxed),
+                        frame.destroys.load(Ordering::Relaxed) + raw_frees,
                         1,
                         "executor: frame leaked after race"
                     );

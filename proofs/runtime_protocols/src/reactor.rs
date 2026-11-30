@@ -361,6 +361,77 @@ fn scripted(scenario: Scenario) {
     );
 }
 
+/// Records the first timeout the reactor selects, then stops it.
+struct FirstSleep {
+    shared: Arc<Shared>,
+    now: Deadline,
+    slept: Option<Duration>,
+}
+impl Driver for FirstSleep {
+    fn stopping(&self) -> bool {
+        self.slept.is_some()
+    }
+    fn next_deadline(&mut self) -> Option<Deadline> {
+        self.shared.wheel.next()
+    }
+    fn now(&self) -> Deadline {
+        self.now
+    }
+    fn wait(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.slept = timeout;
+        Ok(())
+    }
+    fn dispatch(&mut self) {}
+    fn tick(&mut self) {
+        panic!("reactor: shutdown must not claim timers");
+    }
+}
+
+/// Over both orders of every pair of timers at the edges of each wheel level,
+/// and from two cursors, the reactor sleeps until the earlier of the two.
+fn earliest_timer() {
+    const MS: u64 = 1_000_000;
+    // Two in one millisecond, two in one second-level bucket, and the first
+    // and last of each level.
+    const AFTER: [u64; 9] = [
+        MS + 37,
+        MS + 38,
+        255 * MS,
+        256 * MS,
+        256 * MS + 1,
+        300 * MS,
+        16_383 * MS,
+        16_384 * MS,
+        20_000 * MS,
+    ];
+    for now in [0, 300 * MS + 5].map(Deadline::from_nanos) {
+        for first in AFTER {
+            for second in AFTER {
+                loom::model(move || {
+                    let shared = Arc::new(Shared::new());
+                    unsafe { timer_wheel::timer_wheel_tick_at(shared.wheel.0, now) };
+                    for after in [first, second] {
+                        shared
+                            .wheel
+                            .add(Deadline::from_nanos(now.saturated_nanos() + after));
+                    }
+                    let mut driver = FirstSleep {
+                        shared: shared.clone(),
+                        now,
+                        slept: None,
+                    };
+                    reactor_wait::run(&shared.sleep_until, &mut driver).unwrap();
+                    assert_eq!(
+                        driver.slept,
+                        Some(Duration::from_nanos(first.min(second))),
+                        "reactor: slept past its earliest timer, or short of it"
+                    );
+                });
+            }
+        }
+    }
+}
+
 fn later_insert_is_quiet() {
     let sleep = AtomicU64::new(1_000_038);
     for deadline in [1_000_038, 1_000_039, u64::MAX - 1] {
@@ -385,6 +456,12 @@ pub fn verify(selection: Option<&str>) {
                 Deadline::from_nanos(1_000_038),
             )
         }),
+        ("same_millisecond_insert", || {
+            insertion_race(
+                Some(Deadline::from_nanos(1_000_039)),
+                Deadline::from_nanos(1_000_038),
+            )
+        }),
         ("saturated_insert", || {
             insertion_race(
                 Some(Deadline::from_millis(u64::MAX - 1)),
@@ -401,6 +478,7 @@ pub fn verify(selection: Option<&str>) {
     ];
     let models = checks
         .iter()
-        .map(|&(name, check)| model(name, move || loom::model(check)));
+        .map(|&(name, check)| model(name, move || loom::model(check)))
+        .chain([model("earliest_timer", earliest_timer)]);
     run("reactor", selection, models.collect());
 }

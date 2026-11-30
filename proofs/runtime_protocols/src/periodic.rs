@@ -196,38 +196,54 @@ fn late_phase() {
     let handle = unsafe { timer_periodic::schedule(Arc::as_ptr(&actor).cast_mut(), wheel.0, 7) };
     assert_ne!(handle, 0, "periodic: fixture registration must succeed");
     let probe = timer_periodic::probe(handle);
+    let due = || {
+        unsafe { timer_wheel::timer_wheel_next_deadline(wheel.0) }
+            .unwrap()
+            .saturated_nanos()
+    };
     assert_eq!(wheel.tick(6), 0, "periodic: exact deadline fired early");
-    let now = 20_000_003;
+    for slot in [7, 14] {
+        assert_eq!(wheel.tick(slot), 1, "periodic: exact deadline fired late");
+        assert_eq!(
+            due(),
+            slot + 7,
+            "periodic: an on-time callback moved its phase"
+        );
+    }
+    // Between two slots, and on one.
+    for now in [20_000_003, 40_000_002] {
+        assert_eq!(
+            wheel.tick(now),
+            1,
+            "periodic: late cursor must claim one due callback"
+        );
+        assert!(
+            due() > now,
+            "periodic: late callback replayed missed cadence slots"
+        );
+        assert!(
+            due() <= now + 7,
+            "periodic: late callback skipped a slot to come"
+        );
+        assert_eq!(
+            due() % 7,
+            0,
+            "periodic: late callback drifted from its original phase"
+        );
+        assert_eq!(
+            wheel.tick(now),
+            0,
+            "periodic: stalled cursor made more work eligible"
+        );
+    }
     assert_eq!(
-        wheel.tick(now),
-        1,
-        "periodic: late cursor must claim one due callback"
-    );
-    let next = unsafe { timer_wheel::timer_wheel_next_deadline(wheel.0) }
-        .unwrap()
-        .saturated_nanos();
-    assert!(
-        next > now,
-        "periodic: late callback replayed missed cadence slots"
-    );
-    assert_eq!(
-        (next - 7) % 7,
-        0,
-        "periodic: late callback drifted from its original phase"
-    );
-    assert_eq!(
-        wheel.tick(now),
-        0,
-        "periodic: stalled cursor made more work eligible"
-    );
-    assert_eq!(
-        wheel.tick(next),
+        wheel.tick(due()),
         1,
         "periodic: rearmed callback was stranded"
     );
     assert_eq!(
         actor.sends.load(Ordering::SeqCst),
-        2,
+        5,
         "periodic: admitted callbacks delivered the wrong number of messages"
     );
     timer_periodic::cancel(handle);

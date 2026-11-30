@@ -78,20 +78,112 @@ fn unexpected_panic(_: std::fmt::Arguments<'_>) -> ! {
     loop {}
 }
 
+fn representable(size: usize, align: usize) -> bool {
+    align.count_ones() == 1
+        && size > 0
+        && (size as u128).next_multiple_of(align as u128) <= isize::MAX as u128
+}
+
+/// What the entry point asked of the allocator: an operation and its layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Request {
+    Nothing,
+    Allocate(usize, usize),
+    Resize(usize, usize, usize),
+    Release(usize, usize),
+}
+struct Requested(UnsafeCell<Request>);
+unsafe impl Sync for Requested {}
+static REQUESTED: Requested = Requested(UnsafeCell::new(Request::Nothing));
+fn requested(request: Request) {
+    assert_eq!(
+        unsafe { REQUESTED.0.get().replace(request) },
+        Request::Nothing,
+        "heap: one call asked the allocator twice"
+    );
+}
+// A block no harness reads or writes.
+fn block() -> *mut u8 {
+    ptr::without_provenance_mut(usize::MAX)
+}
+unsafe fn allocate_request(layout: Layout) -> *mut u8 {
+    requested(Request::Allocate(layout.size(), layout.align()));
+    block()
+}
+unsafe fn resize_request(_: *mut u8, old: Layout, size: usize) -> *mut u8 {
+    requested(Request::Resize(old.size(), old.align(), size));
+    block()
+}
+unsafe fn release_request(_: *mut u8, layout: Layout) {
+    requested(Request::Release(layout.size(), layout.align()));
+}
+
+#[kani::proof]
+#[kani::stub(std::alloc::alloc, allocate_request)]
+#[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
+fn general_heap_alloc_asks_for_exactly_each_valid_layout() {
+    let size: usize = kani::any();
+    let align: usize = kani::any();
+    let valid = representable(size, align);
+    let result = unsafe { hew_alloc(size as u64, align as u64) };
+    assert_eq!(
+        result.is_null(),
+        !valid,
+        "heap: invalid layout allocated or valid layout refused"
+    );
+    assert_eq!(
+        unsafe { *REQUESTED.0.get() },
+        if valid {
+            Request::Allocate(size, align)
+        } else {
+            Request::Nothing
+        },
+        "heap: allocation layout changed on its way to the allocator"
+    );
+    kani::cover!(valid, "heap cover: valid layout allocated");
+    kani::cover!(!valid && size > 0, "heap cover: invalid layout refused");
+}
+
+#[kani::proof]
+#[kani::stub(std::alloc::realloc, resize_request)]
+#[kani::stub(std::alloc::dealloc, release_request)]
+#[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
+fn general_heap_realloc_asks_for_exactly_each_valid_layout() {
+    let old_size: usize = kani::any();
+    let size: usize = kani::any();
+    let align: usize = kani::any();
+    kani::assume(representable(old_size, align));
+    let valid = representable(size, align);
+    let result = unsafe { hew_realloc(block(), old_size as u64, size as u64, align as u64) };
+    assert_eq!(
+        result.is_null(),
+        !valid,
+        "heap: invalid layout reallocated or valid layout refused"
+    );
+    assert_eq!(
+        unsafe { *REQUESTED.0.get() },
+        if valid {
+            Request::Resize(old_size, align, size)
+        } else if size == 0 {
+            Request::Release(old_size, align)
+        } else {
+            Request::Nothing
+        },
+        "heap: reallocation layouts changed on their way to the allocator"
+    );
+    kani::cover!(valid, "heap cover: valid layout reallocated");
+    kani::cover!(!valid && size > 0, "heap cover: invalid layout refused");
+    kani::cover!(size == 0, "heap cover: empty layout released");
+}
+
 #[kani::proof]
 fn general_heap_layout_rejects_unrepresentable_extents() {
     let size: usize = kani::any();
     let align: usize = kani::any();
     let result = floor_layout(size, align);
-    let expected = if align > 0 && align.count_ones() == 1 && size > 0 {
-        let rounded = (size as u128 + align as u128 - 1) & !(align as u128 - 1);
-        rounded <= isize::MAX as u128
-    } else {
-        false
-    };
     assert_eq!(
         result.is_some(),
-        expected,
+        representable(size, align),
         "heap: invalid or unrepresentable layout accepted"
     );
     if let Some(layout) = result {

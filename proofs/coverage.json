@@ -7,11 +7,11 @@
       "One poll owner at a time.",
       "A wake during polling survives for the next poll.",
       "Frozen or completed work cannot restart.",
-      "A worker that stops looking for work sees queued work (deque, global or task queue) published before then, or is woken for it."
+      "Under the wake handshake, a worker that parks or stops spinning sees an item published before its last probe, or is woken for it."
     ],
     "basis": "Lean legal traces; Kani refinement of the production gate; bounded Loom races; Loom on the production wake handshake under the weakest publication",
     "confidence": "Strong local gate; scheduler partly covered",
-    "missing": "Queue/frame integration, the handoff slot's first wake, fairness, preemption and delivery latency.",
+    "missing": "The scheduler's own publications and probes around the handshake, queue/frame integration, the handoff slot's first wake, fairness, preemption and delivery latency.",
     "summary": "Permission to resume is exclusive; wakeups are retained."
   },
   {
@@ -22,13 +22,13 @@
       "An inherited deadline can only tighten.",
       "Deadline arithmetic cannot wrap into extra time.",
       "A timer payload goes to removal or firing once; stale handles cannot claim it.",
-      "A one-shot timer delivery starts once from its consumed token, and settlement seals later starts.",
+      "The one-shot protocol starts a delivery once, from its consumed token, and settlement seals later starts.",
       "A periodic timer keeps its phase across late ticks and stays stopped after cancellation.",
       "The reactor sleeps no later than its earliest timer and wakes for an earlier insert."
     ],
-    "basis": "All 64-bit arithmetic/registration inputs; bounded lists; Loom on the production wheel, periodic entry and reactor loop",
+    "basis": "All 64-bit arithmetic/registration inputs; bounded lists; Kani on the production one-shot protocol; Loom on the production wheel, periodic entry and reactor loop",
     "confidence": "Strong arithmetic; timer wheel partly covered",
-    "missing": "Arbitrary calendar cascades, the process ticker and real-time scheduling.",
+    "missing": "Arbitrary calendar cascades, the actors around one-shot and periodic timers, the process ticker and real-time scheduling.",
     "summary": "Time budgets only tighten; timer payloads have one terminal owner."
   },
   {
@@ -36,12 +36,12 @@
     "subsystem": "Allocation",
     "suite": "runtime",
     "rules": [
-      "Invalid or unrepresentable layouts are refused; valid ones keep their size and alignment.",
+      "The general heap refuses invalid or unrepresentable layouts and asks the allocator for exactly the valid ones.",
       "Realloc preserves or releases the exact allocation owner."
     ],
     "basis": "Full-width layout arithmetic; bounded real API lifecycles; allocator contracts",
     "confidence": "Strong arithmetic; bounded allocator lifecycles",
-    "missing": "Arbitrary allocation histories, OS allocator behavior and OOM abort execution.",
+    "missing": "Arbitrary allocation histories, sized blocks and their headers, 32-bit sizes, OS allocator behavior and OOM abort execution.",
     "summary": "Layouts are representable, and realloc preserves its owner."
   },
   {
@@ -69,12 +69,12 @@
       "Read-slot teardown preserves in-flight ownership.",
       "Closed supervisors admit no pins; final pin release authorizes drain notification.",
       "A content channel delivers each accepted message once, in the order accepted, promotes senders parked on a read slot in arrival order, holds no more than its capacity, and closing either end wakes whoever waits at the other.",
-      "A crash keeps the process failing until it is recovered or handled; an existing fault record is never overwritten, and a full table or exhausted ids fail the process rather than pass silently.",
-      "Restart windows recover once their budget expires, across clock wrap."
+      "The fault authority reports a crash from its publication until it is settled as handled; no crash overwrites another's open record, and a full table or exhausted ids leave the authority failing.",
+      "A restart history counts a crash until its window passes, across clock wrap."
     ],
-    "basis": "Full-width gate arithmetic and bounded production compositions under Loom",
+    "basis": "Full-width gate arithmetic, bounded production compositions under Loom and generated restart histories",
     "confidence": "Bounded lifecycle evidence; some unbounded scalar rules",
-    "missing": "Typed Pipe transfer, every shutdown/destructor path, OS wait loops, arbitrary populations and unbounded progress.",
+    "missing": "Typed Pipe transfer, the supervisors and process exit around the fault authority and restart histories, every shutdown/destructor path, OS wait loops, arbitrary populations and unbounded progress.",
     "summary": "Completion, resource handoff and teardown have one authority."
   },
   {
@@ -97,12 +97,12 @@
     "subsystem": "Actor execution and waits",
     "suite": "runtime",
     "rules": [
-      "A parked frame is resumed or destroyed by one worker, and a crash reclaims it once.",
+      "A parked frame is resumed by one worker at a time and destroyed once, and a frame whose resume crashed is reclaimed once.",
       "A walk reads one wait registration whole, its targets and whether it can block, or none.",
-      "A wait is pending only between its confirmation and its wake, replacement or end, and, under one owning turn, an operation on a replaced wait leaves its successor alone.",
+      "A wait is pending only between its confirmation and its wake, claim, replacement or end, and, under one owning turn, arming, confirming or ending a replaced wait leaves its successor alone.",
       "A wake between a walk's read and its claim refutes the read, even after a re-pend.",
       "A cycle claim and a wake on one wait have exactly one winner.",
-      "Two actors closing a cycle at once cannot both miss it."
+      "Of two actors whose waits pend on each other at once, at least one reads the other as pending."
     ],
     "basis": "Kani and Loom on the production executor over a hosted actor and frame; Loom on the production wait slot",
     "confidence": "Bounded per-slot and per-frame evidence",

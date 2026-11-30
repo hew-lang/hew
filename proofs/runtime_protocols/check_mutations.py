@@ -113,6 +113,14 @@ MUTATIONS = [
         "late_phase",
     ),
     (
+        "periodic_slot_not_kept",
+        "periodic_loom",
+        "timer_periodic/entry.rs",
+        "    ctx.next_fire_ns.store(next_fire_ns, Ordering::SeqCst);\n",
+        "",
+        "late_phase",
+    ),
+    (
         "reactor_wake",
         "reactor_loom",
         "reactor_wait.rs",
@@ -199,6 +207,46 @@ MUTATIONS = [
         "notify_inserted(tw, deadline.saturated_nanos().min(u64::MAX - 1));",
         "// Deliberately omit the process-wheel insert hook.",
         "earlier_insert",
+    ),
+    (
+        "reactor_insert_rounding",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "notify_inserted(tw, deadline.saturated_nanos().min(u64::MAX - 1));",
+        "notify_inserted(tw, deadline.millis.saturating_add(1).saturating_mul(1_000_000));",
+        "same_millisecond_insert",
+    ),
+    (
+        "reactor_bucket_order",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "d.min((*entry).deadline())",
+        "d",
+        "earliest_timer",
+    ),
+    (
+        "reactor_level_order",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 1);",
+        "let l1_start = (w.current_ms / L1_MS) as usize & (L1_SIZE - 1);",
+        "earliest_timer",
+    ),
+    (
+        "reactor_overflow_order",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "while !(*pp).is_null() && (**pp).deadline() <= (*entry).deadline() {",
+        "while false && !(*pp).is_null() {",
+        "earliest_timer",
+    ),
+    (
+        "worker_wake_refused_spinner",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    spinning.fetch_sub(1, Ordering::SeqCst);\n    false",
+        "    false",
+        "refused_spin",
     ),
     (
         "worker_wake_publisher_fence",
@@ -697,6 +745,46 @@ MUTATIONS = [
         None,
     ),
     (
+        "fault_slot_claim_race",
+        "fault_loom",
+        "exit_status/state.rs",
+        "            if slot\n                .compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire)\n                .is_ok()\n            {",
+        "            if slot.load(Ordering::Acquire) == 0 {\n                slot.store(id, Ordering::Release);",
+        "two_crashes",
+    ),
+    (
+        "fault_slot_overwrite",
+        "fault_records",
+        "exit_status/state.rs",
+        "            if slot\n                .compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire)\n                .is_ok()\n            {",
+        "            slot.store(id, Ordering::Release);\n            if true {",
+        "fault_table_exhaustion",
+    ),
+    (
+        "fault_shutdown_open_record",
+        "fault_loom",
+        "exit_status/state.rs",
+        "self.publication_in_flight() || self.open_count() > 0",
+        "self.publication_in_flight()",
+        "publication_shutdown",
+    ),
+    (
+        "restart_window_clock_wrap",
+        "restart",
+        "supervisor/restart_history.rs",
+        "now.wrapping_sub(stamp) <=",
+        "now.saturating_sub(stamp) <=",
+        "restart_window_full_width",
+    ),
+    (
+        "restart_window_never_expires",
+        "failure_properties",
+        "supervisor/restart_history.rs",
+        ".take_while(|time| within_window(now, **time, window_secs))",
+        ".take_while(|_| true)",
+        "generated_crash_histories",
+    ),
+    (
         "restart_budget_fixed_32",
         "restart",
         "supervisor/restart_history.rs",
@@ -767,6 +855,22 @@ MUTATIONS = [
         "        Ordering::AcqRel,\n        Ordering::Acquire,",
         "        Ordering::Relaxed,\n        Ordering::Relaxed,",
         "two_resumes",
+    ),
+    (
+        "executor_crash_teardown",
+        "executor_loom",
+        "coro_exec.rs",
+        "        _ => return ExecGuard::Refused,\n    };\n    if !won",
+        "        ContTag::Resuming => cas_tag(a, ContTag::Resuming, ContTag::Destroyed),\n        _ => return ExecGuard::Refused,\n    };\n    if !won",
+        "crash_destroy",
+    ),
+    (
+        "executor_crash_leak",
+        "executor_loom",
+        "coro_exec.rs",
+        "unsafe { cont::hew_cont_frame_free(handle) };",
+        "let _ = handle; // Deliberately leak the crashed frame.",
+        "two_crashes",
     ),
     (
         "waker",
@@ -936,6 +1040,38 @@ MUTATIONS = [
         "    new_ptr\n",
         "    ptr\n",
         "general_heap_realloc",
+    ),
+    (
+        "heap_empty_layout",
+        "heap",
+        "mem.rs",
+        "    if size == 0 {\n        return None;\n    }\n",
+        "",
+        "general_heap_layout",
+    ),
+    (
+        "heap_unchecked_layout",
+        "heap",
+        "mem.rs",
+        "    let Some(layout) = floor_layout(size, align) else {\n        return ptr::null_mut();\n    };\n    // SAFETY: layout has",
+        "    let layout = unsafe { Layout::from_size_align_unchecked(size, align) };\n    // SAFETY: layout has",
+        "general_heap_alloc_asks",
+    ),
+    (
+        "heap_rounded_layout",
+        "heap",
+        "mem.rs",
+        "    let ptr = unsafe { alloc(layout) };",
+        "    let ptr = unsafe { alloc(layout.pad_to_align()) };",
+        "general_heap_alloc_asks",
+    ),
+    (
+        "heap_unchecked_growth",
+        "heap",
+        "mem.rs",
+        "    if floor_layout(new_size, align).is_none() {",
+        "    if false {",
+        "general_heap_realloc_asks",
     ),
     (
         "read_slot_publication",
@@ -1329,10 +1465,10 @@ def check(proof, name, feature, harness):
 
         def detected(result):
             failure = result.returncode != 0 and "panicked at" in result.stderr
-            if feature == "executor_loom":
+            if name == "executor_relaxed_publication":
                 return (
                     failure
-                    and prefix in result.stderr
+                    and "Causality violation:" in result.stderr
                     and "UnsafeCell" in result.stderr
                 )
             stranded = name in STRANDED and "deadlock" in result.stderr

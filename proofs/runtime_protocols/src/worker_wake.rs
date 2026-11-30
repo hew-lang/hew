@@ -94,10 +94,27 @@ impl Shared {
     }
 }
 
-/// One worker runs out of work while one item is published. With `spin` the
-/// worker spins before it parks.
-fn park_race(spin: bool) {
+/// What a worker did before it parks.
+#[derive(Clone, Copy, PartialEq)]
+enum Before {
+    Nothing,
+    /// It spun.
+    Spun,
+    /// Another worker already spun, so the spinning set refused it.
+    RefusedSpin,
+}
+
+/// One worker runs out of work while one item is published.
+fn park_race(before: Before) {
     let shared = Arc::new(Shared::default());
+    if before == Before::RefusedSpin {
+        assert!(wake::enter_spinning(&shared.spinning, 1));
+        assert!(
+            !wake::enter_spinning(&shared.spinning, 1),
+            "worker wake: the spinning set ignored its limit"
+        );
+        wake::leave_spinning(&shared.spinning);
+    }
     let item = Arc::new(Item::new(false));
     let publisher = {
         let (shared, item) = (shared.clone(), item.clone());
@@ -107,7 +124,8 @@ fn park_race(spin: bool) {
             shared.publisher_done();
         })
     };
-    let found = (spin && shared.spin(&item) == Some(true)) || shared.park(&item, 1);
+    let spun = before == Before::Spun && shared.spin(&item) == Some(true);
+    let found = spun || shared.park(&item, 1);
     publisher.join().unwrap();
     assert!(
         found,
@@ -158,9 +176,10 @@ fn pass_on_race() {
 pub fn verify(selection: Option<&str>) {
     // Two workers and a publisher need a preemption bound; every lost wake
     // here needs at most one preemption.
-    let checks: [(_, Option<usize>, fn()); 3] = [
-        ("park", None, || park_race(false)),
-        ("spin", None, || park_race(true)),
+    let checks: [(_, Option<usize>, fn()); 4] = [
+        ("park", None, || park_race(Before::Nothing)),
+        ("spin", None, || park_race(Before::Spun)),
+        ("refused_spin", None, || park_race(Before::RefusedSpin)),
         ("pass_on", Some(4), pass_on_race),
     ];
     let models = checks.map(|(name, bound, check)| {

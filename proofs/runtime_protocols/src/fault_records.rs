@@ -190,15 +190,57 @@ pub(crate) fn verify(selection: Option<&str>) {
                     "fault: crash publication briefly reported successful process status"
                 );
                 let record = publisher.join().unwrap();
-                assert!(authority.faulted(), "fault: published crash disappeared");
+                assert!(
+                    authority.faulted() && authority.unsettled(),
+                    "fault: published crash disappeared"
+                );
                 assert!(authority.settle(record, FaultRuling::Handled));
                 assert!(
-                    !authority.faulted(),
+                    !authority.faulted() && !authority.unsettled(),
                     "fault: actual recovery failed to clear its record"
                 );
             });
         }));
     }
+    models.push(crate::models::model("two_crashes", || {
+        let mut builder = loom::model::Builder::new();
+        builder.preemption_bound = None;
+        builder.max_permutations = None;
+        builder.max_duration = None;
+        builder.checkpoint_file = None;
+        builder.expect_explicit_explore = false;
+        builder.check(|| {
+            let authority = Arc::new(ExitStatusAuthority::new());
+            authority.begin_publication();
+            authority.begin_publication();
+            let other = authority.clone();
+            let publisher = thread::spawn(move || {
+                let record = other.open_record();
+                other.end_publication();
+                record
+            });
+            let first = authority.open_record();
+            authority.end_publication();
+            let second = publisher.join().unwrap();
+            assert_ne!(first, second, "fault: two crashes at once share one record");
+            for (open, record) in [(2, first), (1, second)] {
+                assert_eq!(
+                    authority.open_count(),
+                    open,
+                    "fault: one crash overwrote another's record"
+                );
+                assert!(authority.faulted(), "fault: an unsettled crash disappeared");
+                assert!(
+                    authority.settle(record, FaultRuling::Handled),
+                    "fault: a crash lost its record"
+                );
+            }
+            assert!(
+                !authority.faulted(),
+                "fault: settled crashes stayed failing"
+            );
+        });
+    }));
     for (name, first, second) in [
         ("single_ruling", FaultRuling::Handled, FaultRuling::Handled),
         (

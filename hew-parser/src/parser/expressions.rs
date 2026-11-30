@@ -2263,7 +2263,7 @@ impl Parser<'_> {
                 && self.peek_at(self.pos + 1) == Some(&Token::Colon);
 
             if is_named_arg {
-                let name = self.expect_ident()?;
+                let name = self.expect_ident_spanned()?;
                 self.advance(); // consume ':'
                 let value = self.parse_expr()?;
                 args.push(CallArg::Named { name, value });

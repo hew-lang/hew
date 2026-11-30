@@ -61,7 +61,7 @@ impl Checker {
             [CallArg::Positional(target), CallArg::Named { name, value }] => {
                 self.named_argument_calls
                     .insert(SpanKey::in_module(span, self.current_module_idx));
-                if name.name.as_str() == "on_full" {
+                if name.0.name.as_str() == "on_full" {
                     Some((target, Some(value)))
                 } else {
                     self.report_error(
@@ -214,7 +214,7 @@ impl Checker {
                 );
                 return Ty::Error;
             };
-            let slot = match name.name.as_str() {
+            let slot = match name.0.name.as_str() {
                 "after" => &mut after,
                 "overdue" => &mut overdue,
                 "on_full" => &mut on_full,
@@ -235,7 +235,7 @@ impl Checker {
                 );
                 return Ty::Error;
             }
-            if name.name.as_str() != "on_full" {
+            if name.0.name.as_str() != "on_full" {
                 self.check_against(&value.0, &value.1, &Ty::Duration);
             }
         }

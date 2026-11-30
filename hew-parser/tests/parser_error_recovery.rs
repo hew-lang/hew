@@ -220,7 +220,10 @@ fn positional_after_named_arg_is_skipped() {
     };
     assert_eq!(args.len(), 1, "expected only named args, got {args:?}");
     match &args[0] {
-        CallArg::Named { name, .. } => assert_eq!(*name, Ident::new("a")),
+        CallArg::Named { name, .. } => {
+            assert_eq!(name.0, Ident::new("a"));
+            assert_eq!(&source[name.1.clone()], "a");
+        }
         CallArg::Positional(_) => panic!("expected named argument"),
     }
 }

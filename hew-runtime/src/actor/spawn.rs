@@ -321,6 +321,10 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
             (*raw).local_pid_id = token;
             #[cfg(all(test, not(target_arch = "wasm32")))]
             run_spawn_publication_hook();
+            // Shutdown can free the actor as soon as it is tracked and this
+            // publication ends, so the profiler learns of it first.
+            #[cfg(feature = "profiler")]
+            crate::profiler::actor_registry::register(raw);
             // The reserved slot belongs to this spawn, so tracking cannot collide.
             // SAFETY: caller guarantees raw is valid and fully initialised.
             let tracked = live_actors::track_actor(raw);
@@ -332,13 +336,7 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
         actors.release_reservation(identity.serial);
         return false;
     }
-    let actor_id = identity.id;
-    #[cfg(feature = "profiler")]
-    // SAFETY: `raw` was just allocated by `Box::into_raw` and is valid.
-    unsafe {
-        crate::profiler::actor_registry::register(raw);
-    };
-    crate::tracing::hew_trace_lifecycle(actor_id, crate::tracing::SPAN_SPAWN);
+    crate::tracing::hew_trace_lifecycle(identity.id, crate::tracing::SPAN_SPAWN);
     true
 }
 

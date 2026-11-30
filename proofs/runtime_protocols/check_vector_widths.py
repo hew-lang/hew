@@ -46,12 +46,13 @@ def check_runtime(bits, target):
     """Production Vec histories on one word width."""
     cargo = ["cargo", "build", "--manifest-path", HERE / "Cargo.toml", "--locked"]
     cargo += ["--features", "vector", "--example", "vector_width"]
+    cargo += ["--profile", "histories"]
     run(f"runtime-build-{bits}", cargo + (["--target", target] if target else []))
     metadata = ["cargo", "metadata", "--manifest-path", HERE / "Cargo.toml"]
     metadata += ["--format-version", "1", "--no-deps"]
     metadata = run(f"runtime-metadata-{bits}", metadata)
     target_dir = Path(json.loads(metadata)["target_directory"])
-    path = target_dir / (target or "") / "debug/examples/vector_width"
+    path = target_dir / (target or "") / "histories/examples/vector_width"
     invocation = wasm(path.with_suffix(".wasm")) if target else [path]
     output = run(f"runtime-{bits}", invocation)
     result = json.loads(output)

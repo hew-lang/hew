@@ -176,24 +176,44 @@ in every execution Loom explores.
 
 Kani and the vector histories run the production `vec.rs` over a host that
 supplies element callbacks and fails closed on quota accounting, strings,
-executable leases and suspending releases. Sorting, searching and comparing
-vectors are outside both.
+closures, executable leases and suspending releases. A vector whose elements
+own something is freed by the host's walker, which runs the vector's own steps
+last in, first out. Searching and comparing vectors, operations that trap or
+end the process, backings shared between threads, and the element accesses
+generated code performs itself are outside both.
 
-| Check                                                    | Checked property                                                                                                                                                                                                                | Quantification and bounds                                                                                                                                                                                                                          |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kani harnesses, [`vector.rs`](src/vector.rs)             | Reads, writes, growth, truncation and copy-on-write keep element sequences and owners; buffer extents and growth never wrap                                                                                                     | Up to six elements of arbitrary value on 64-bit words; arbitrary capacity, element width and alignment for the extents                                                                                                                             |
-| Index bounds, [`vector_bounds.rs`](src/vector_bounds.rs) | A signed 64-bit index or range is accepted exactly when it lies in the vector, and unchanged                                                                                                                                    | Every index, range and length, with the length as a 32- and a 64-bit word                                                                                                                                                                          |
-| Histories, [`vector_width`](examples/vector_width.rs)    | Both vectors hold exactly their model's elements in order; each resource has one reference per element that holds it; every block is freed once with the layout it was allocated with; an index outside the vector does nothing | Executed, not proved, on 64-bit and on 32-bit (WASI) words: every three operations on two vectors that begin as copies, from lengths 0, 1, 3 and 4, over 8-, 32- and 64-bit plain elements and elements that own a resource; seven outside indices |
+| Check                                                    | Checked property                                                                                                                                                                                                                | Quantification and bounds                                                                                                                                                                                       |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kani harnesses, [`vector.rs`](src/vector.rs)             | Reads, writes, growth, truncation and copy-on-write keep element sequences and owners; buffer extents and growth never wrap                                                                                                     | Up to six elements of arbitrary value on 64-bit words; arbitrary capacity, element width and alignment for the extents                                                                                          |
+| Index bounds, [`vector_bounds.rs`](src/vector_bounds.rs) | A signed 64-bit index or range is accepted exactly when it lies in the vector, and unchanged                                                                                                                                    | Every index, range and length, with the length as a 32- and a 64-bit word                                                                                                                                       |
+| Histories, [`vector_width`](examples/vector_width.rs)    | Both vectors hold exactly their model's elements in order; each resource has one reference per element that holds it; every block is freed once with the layout it was allocated with; an index outside the vector does nothing | Executed, not proved, on 64-bit and on 32-bit (WASI) words: every three operations on two vectors that begin as copies, from lengths 0, 1, 3 and 4, over the fifteen element kinds below; seven outside indices |
 
-A history writes to a backing the other vector shares, grows a backing and
-reclaims a consumed prefix, or the run fails. The allocator overwrites a block
-before it frees it and moves one on every growth. The run stops at the first
-history that breaks a rule, because a broken vector may no longer be safe to
-use. Run both with `python3 proofs/runtime_protocols/run.py vector`. The
-mutation runner requires a 32-bit counterexample for a write that skips the
-copy, a copy that takes no reference to the backing, an overwrite that releases
-the wrong element, a removal that leaves later elements in place, and an index
-narrowed to the target word, which 64-bit words cannot show.
+The histories call each entry point alone, as its callers do:
+
+- Vectors with a value descriptor run the entry points compiled Hew calls:
+  `push`, `set`, `append` and `get` through the wrapper that checks an
+  invocation's quota, with no invocation; `push` and `set`, copied and moved;
+  and `pop`, `take`, `remove`, `swap`, `clear`, `clone`, `slice`, the detach
+  before a write and both frees. Their elements own a counted resource, are
+  plain 96-byte records aligned to 32 bytes, or have no size.
+- Vectors of `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `i64`, `f32`, `f64` and
+  pointers run that type's entry points, with the sort, reversal and removal by
+  value it has. Records by type layout and elements by size alone run theirs.
+  These entry points serve runtime and library code.
+
+Each operation runs on a backing the other vector shares, and some history
+grows a backing and reclaims a consumed prefix, or the run fails. The allocator
+overwrites a block before it frees it and moves one on every growth. The run
+stops at the first history that breaks a rule, because a broken vector may no
+longer be safe to use. Run both with
+`python3 proofs/runtime_protocols/run.py vector`.
+
+The mutation runner requires a counterexample on both words for each site that
+detaches a shared backing before a write, with that detach gone, and for a
+wrapper that confuses a moved element with a copied one, a copy that takes no
+reference to the backing, an overwrite that releases the wrong element and a
+removal that leaves later elements in place. An index narrowed to the target
+word needs only a 32-bit counterexample, since 64-bit words cannot show it.
 
 ## Trusted boundaries
 

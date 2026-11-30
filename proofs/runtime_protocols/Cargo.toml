@@ -52,6 +52,11 @@ loom = [
   "managed_budget",
 ]
 
+# Histories run far more often than they are built.
+[profile.histories]
+inherits = "dev"
+opt-level = 1
+
 [dependencies]
 proptest = { version = "=1.11.0", optional = true }
 # The only C library item the hosted vector code calls is `abort`.

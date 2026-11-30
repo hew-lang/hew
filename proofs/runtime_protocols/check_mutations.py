@@ -874,11 +874,19 @@ MUTATIONS = [
         "vector_shared_set",
     ),
     (
-        "vector_width_cow",
+        "vector_width_push_move",
         "vector_width",
         "vec.rs",
-        "if !(*v).data.is_null() && (*buffer_owner(v)).load(Ordering::Acquire) != 1 {",
-        "if false && !(*v).data.is_null() && (*buffer_owner(v)).load(Ordering::Acquire) != 1 {",
+        "            if moved != 0 {\n                hew_vec_push_owned_move(v, data);",
+        "            if moved == 0 {\n                hew_vec_push_owned_move(v, data);",
+        None,
+    ),
+    (
+        "vector_width_set_move",
+        "vector_width",
+        "vec/managed.rs",
+        "let displaced = if moved != 0 {",
+        "let displaced = if moved == 0 {",
         None,
     ),
     (
@@ -1026,6 +1034,63 @@ MUTATIONS = [
         "vector_owned_self_overwrite",
     ),
 ]
+DETACH = "hew_vec_make_unique(v);"
+REMOVED = """
+        // Move the removed element OUT into `out` before the shift. No drop —
+        // possession transfers to the caller.
+        if idx != 0 {
+            """
+SCALARS = ".add(index).write(val);"
+SLICE = "\n        let slice = core::slice::from_raw_parts_mut((*v).data.cast"
+# Each site that detaches a shared backing before it writes, but for strings:
+# the text around the detach.
+DETACHES = {
+    "grow": ("if capacity - (*v).front >= needed {\n            ", ""),
+    "set_i32": ("", "\n        (*v).data.cast::<i32>()" + SCALARS),
+    "set_bool": ("", "\n        (*v).data.cast::<bool>()" + SCALARS),
+    "set_scalar": ("", "\n                (*v).data.cast::<$ty>()" + SCALARS),
+    "set_i64": ("", "\n        (*v).data.cast::<i64>()" + SCALARS),
+    "set_f64": ("", "\n        (*v).data.cast::<f64>()" + SCALARS),
+    "set_ptr": ("", "\n        let slot = (*v).data.cast::<*mut c_void>().add(index);"),
+    "sort_i32": ("", SLICE + "::<i32>(), len);\n        slice.sort_unstable();"),
+    "sort_i64": ("", SLICE + "::<i64>(), len);"),
+    "sort_f64": ("", SLICE + "::<f64>(), len);"),
+    "reverse_i32": ("", SLICE + "::<i32>(), len);\n        slice.reverse();"),
+    "remove_value": ("", "\n                let data = (*v).data.cast::<$ty>();"),
+    "remove_scalar": (
+        "",
+        "\n        }\n                let data = (*v).data.cast::<$ty>();",
+    ),
+    "remove_ptr": (
+        "",
+        "\n        }\n        let data = (*v).data.cast::<*mut c_void>();",
+    ),
+    "remove_layout": ("abort_layout_aware_operation();\n        }" + REMOVED, ""),
+    "remove_owned": ('require_index(index, len, "Vec.remove()");' + REMOVED, ""),
+    "swap": ("", "\n        let elem_size = (*v).elem_size;\n        let pi ="),
+    "take": ("", "\n        let src = (*v).data.add(index * layout.size);"),
+}
+MUTATIONS += [
+    (
+        f"vector_width_{name}_detach",
+        "vector_width",
+        "vec.rs",
+        before + DETACH + after,
+        before + after,
+        None,
+    )
+    for name, (before, after) in DETACHES.items()
+]
+MUTATIONS += [
+    (
+        "vector_width_managed_detach",
+        "vector_width",
+        "vec/managed.rs",
+        "else {\n            hew_vec_make_unique(vector);",
+        "else {",
+        None,
+    ),
+]
 CONCURRENT = {
     "cancellation_delivery",
     "await_race",
@@ -1112,10 +1177,13 @@ def check(proof, name, feature, harness):
     if feature == "vector_width":
         args = [sys.executable, proof / "check_vector_widths.py", "--runtime-only"]
 
+        # Only a 32-bit word narrows an index to one the vector holds.
+        widths = [32] if name == "vector_width_narrowing" else [64, 32]
+
         def detected(result):
-            return (
-                result.returncode != 0
-                and "Production Vec mismatch on 32-bit" in result.stdout
+            return result.returncode != 0 and all(
+                f"Production Vec mismatch on {bits}-bit" in result.stdout
+                for bits in widths
             )
 
         return args, detected

@@ -77,9 +77,10 @@ pub mod owned_value_budget {
         }
         pub struct MaterializationPermit;
         pub unsafe fn invocation_owner(
-            _: *const crate::coro_state::HewCoroState,
+            state: *const crate::coro_state::HewCoroState,
         ) -> Option<ValueOwner> {
-            panic!("vector: managed invocation outside proof")
+            assert!(state.is_null(), "vector: managed invocation outside proof");
+            current_owner()
         }
         impl MaterializationPermit {
             pub unsafe fn prepare(
@@ -264,11 +265,31 @@ pub mod release_walker {
             panic!("vector: asynchronous finalizer outside proof")
         }
     }
+    // Walker boundary: a step's items run last in, first out, and each value is
+    // released once. The steps that expand a vector are the runtime's own.
+    #[cfg(not(kani))]
+    pub unsafe fn release_now(item: ReleaseItem) {
+        let mut pending = vec![item];
+        while let Some(item) = pending.pop() {
+            match item {
+                ReleaseItem::Vector { vec } => crate::vec::expand_vector(vec, &mut pending),
+                ReleaseItem::VectorElements { vec, next, end } => {
+                    crate::vec::release_element_chunk(vec, next, end, &mut pending);
+                }
+                ReleaseItem::VectorStorage { vec } => crate::vec::free_vector_storage(vec),
+                ReleaseItem::Value { slot, layout } => {
+                    layout.drop_fn.expect("vector: owned release recipe")(slot);
+                }
+                ReleaseItem::String { .. } => panic!("vector: String callbacks outside proof"),
+            }
+        }
+    }
+    #[cfg(kani)]
     pub unsafe fn release_now(_: ReleaseItem) {
         panic!("vector: generic release walker outside proof")
     }
-    pub unsafe fn release_deferred(_: ReleaseItem) {
-        panic!("vector: generic release walker outside proof")
+    pub unsafe fn release_deferred(item: ReleaseItem) {
+        release_now(item);
     }
     pub unsafe extern "C-unwind" fn hew_release_sync(cursor: *mut HewReleaseCursor) {
         if !cursor.is_null() {

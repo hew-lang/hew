@@ -1,17 +1,20 @@
 //! The event loop HTTP connections run on.
 
 use std::io;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
 use tokio::runtime::{Builder, Runtime};
 
-static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+static RUNTIME: Mutex<Option<&'static Runtime>> = Mutex::new(None);
 
 /// The process's HTTP event loop, started by its first use. Its threads never
 /// run the program's code and end with the process.
 pub(super) fn runtime() -> io::Result<&'static Runtime> {
-    if let Some(runtime) = RUNTIME.get() {
+    let mut started = RUNTIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(runtime) = *started {
         return Ok(runtime);
     }
     let runtime = Builder::new_multi_thread()
@@ -19,7 +22,7 @@ pub(super) fn runtime() -> io::Result<&'static Runtime> {
         .thread_name("hew-http")
         .enable_all()
         .build()?;
-    Ok(RUNTIME.get_or_init(|| runtime))
+    Ok(started.insert(Box::leak(Box::new(runtime))))
 }
 
 /// Record why the runtime ended `operation` before it was answered, as this

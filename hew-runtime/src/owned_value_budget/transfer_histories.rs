@@ -41,8 +41,8 @@
 //! release their slots.
 
 use super::transfer::{
-    destination_binding, destination_owner, transfer_identity, transfer_waker, DestinationBinding,
-    ValueTransfer,
+    destination_binding, destination_owner, is_inert, transfer_identity, transfer_waker,
+    DestinationBinding, ValueTransfer,
 };
 use super::ValueOwner;
 use crate::lifetime::live_actors::ActorIncarnation;
@@ -1585,6 +1585,37 @@ fn a_commit_whose_source_lacks_the_value_changes_nothing() {
     assert!(slot.providers[0].rebinds.take().is_empty());
     world.check_at_rest("refused commit");
     world.release();
+}
+
+#[test]
+fn only_an_unaccounted_value_with_nothing_to_visit_skips_its_transfer() {
+    static NOTHING: HewManagedValueDescriptor = HewManagedValueDescriptor {
+        slot_bytes: 8,
+        visit: None,
+    };
+    let plain = HewValueLayout {
+        managed: &raw const NOTHING,
+        ..PROVIDER
+    };
+    let undescribed = HewValueLayout {
+        managed: core::ptr::null(),
+        ..PROVIDER
+    };
+    let account = || Some(ValueOwner::new(None));
+    for (source, destination) in [
+        (None, None),
+        (account(), None),
+        (None, account()),
+        (account(), account()),
+    ] {
+        let unaccounted = source.is_none() && destination.is_none();
+        // SAFETY: each layout is null or live.
+        let inert = |layout| unsafe { is_inert(source.as_ref(), destination.as_ref(), layout) };
+        assert_eq!(inert(&raw const plain), unaccounted);
+        assert!(!inert(&raw const PROVIDER));
+        assert!(!inert(&raw const undescribed));
+        assert!(!inert(core::ptr::null()));
+    }
 }
 
 #[test]

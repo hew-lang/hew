@@ -151,6 +151,15 @@ trait StreamBacking: Send + std::fmt::Debug {
         None
     }
 
+    /// Wait, on a pool thread, until a read would not.
+    #[cfg(target_vendor = "apple")]
+    fn wait_to_read(
+        &self,
+        _caller: &crate::async_io::library::SocketCancellation,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// The pipe this backing reads on the blocking pool, if it reads one.
     #[cfg(windows)]
     fn native_pipe_handle(&self) -> Option<usize> {
@@ -273,6 +282,15 @@ impl HewStream {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn native_read(&self) -> Option<NativeRead> {
         self.inner.native_read()
+    }
+
+    /// Wait, on a pool thread, until a read would not.
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn wait_to_read(
+        &self,
+        caller: &crate::async_io::library::SocketCancellation,
+    ) -> std::io::Result<()> {
+        self.inner.wait_to_read(caller)
     }
 
     /// The pipe this stream reads on the blocking pool, if it reads one.
@@ -481,7 +499,14 @@ struct DescriptorWatch {
 #[cfg(unix)]
 impl DescriptorWatch {
     fn of_waiting_file(file: &fs::File) -> Option<Self> {
-        if file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        use std::os::unix::fs::FileTypeExt;
+
+        let kind = file.metadata().ok().map(|metadata| metadata.file_type());
+        // kqueue does not report the end of a FIFO there.
+        let watched = |kind: fs::FileType| {
+            !kind.is_file() && !(cfg!(target_vendor = "apple") && kind.is_fifo())
+        };
+        if !kind.is_none_or(watched) {
             return None;
         }
         let duplicate = file.try_clone().ok()?;
@@ -509,6 +534,18 @@ impl StreamBacking for FileReadStream {
             .as_ref()
             .filter(|_| self.reader.buffer().is_empty())
             .map(|watch| NativeRead::WatchedFile(watch.handle))
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn wait_to_read(
+        &self,
+        caller: &crate::async_io::library::SocketCancellation,
+    ) -> std::io::Result<()> {
+        if self.reader.buffer().is_empty() {
+            crate::file_wait::wait_to_read(self.reader.get_ref(), caller)
+        } else {
+            Ok(())
+        }
     }
 
     #[cfg(windows)]

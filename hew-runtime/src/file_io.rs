@@ -112,6 +112,13 @@ pub unsafe extern "C" fn hew_file_read(path: *const HewString) -> *mut HewString
     string_from_str(&contents)
 }
 
+/// How a file is opened to replace its content.
+pub(crate) fn replacing() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    options
+}
+
 /// Write a string to a file, overwriting any existing content.
 ///
 /// Returns 0 on success, -1 on error.
@@ -127,7 +134,7 @@ pub unsafe extern "C" fn hew_file_write(path: *const HewString, content: *const 
     };
     // SAFETY: content is a borrowed managed handle; null spells empty.
     let rust_content = unsafe { string_as_str(content) };
-    match crate::file_wait::write(&rust_path, rust_content.as_bytes()) {
+    match crate::file_wait::write(&rust_path, &replacing(), rust_content.as_bytes()) {
         Ok(()) => {
             clear_file_io_error();
             0
@@ -156,14 +163,7 @@ pub unsafe extern "C" fn hew_file_append(path: *const HewString, content: *const
     let rust_content = unsafe { string_as_str(content) };
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
-    let mut file = match crate::file_wait::open_with(&rust_path, &options) {
-        Ok(file) => file,
-        Err(error) => {
-            set_file_io_error("hew_file_append", &error);
-            return -1;
-        }
-    };
-    match crate::file_wait::write_all(&mut file, rust_content.as_bytes()) {
+    match crate::file_wait::write(&rust_path, &options, rust_content.as_bytes()) {
         Ok(()) => {
             clear_file_io_error();
             0
@@ -352,7 +352,7 @@ pub unsafe extern "C" fn hew_file_write_bytes(
             std::slice::from_raw_parts(triple.ptr.add(triple.offset as usize), triple.len as usize)
         }
     };
-    match crate::file_wait::write(&rust_path, slice) {
+    match crate::file_wait::write(&rust_path, &replacing(), slice) {
         Ok(()) => {
             clear_file_io_error();
             0

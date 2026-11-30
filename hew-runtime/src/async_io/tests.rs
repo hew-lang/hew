@@ -686,6 +686,24 @@ fn shutdown_ends_the_library_job_that_waits() {
     }
 }
 
+/// Two connected sockets. What one holds changes only as its ends use it, where
+/// the system has such sockets.
+fn connected_sockets() -> (std::net::TcpStream, std::net::TcpStream) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::OwnedFd;
+
+        let (one, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        (OwnedFd::from(one).into(), OwnedFd::from(other).into())
+    }
+    #[cfg(not(unix))]
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (socket, listener.accept().unwrap().0)
+    }
+}
+
 /// A send that its peer holds up cannot look for itself: the request
 /// interrupts it at its socket. One that can still send is left alone.
 #[test]
@@ -693,10 +711,7 @@ fn shutdown_interrupts_a_library_send_its_peer_holds_up() {
     for held_up in [true, false] {
         let _runtime = crate::runtime_test_guard();
         let _reactor = StopReactor::start();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut socket =
-            std::net::TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
-        let (_peer, _) = listener.accept().unwrap();
+        let (mut socket, _peer) = connected_sockets();
         if held_up {
             socket.set_nonblocking(true).unwrap();
             let chunk = vec![0_u8; 64 * 1024];
@@ -732,6 +747,30 @@ fn shutdown_interrupts_a_library_send_its_peer_holds_up() {
             hew_async_io_free(operation);
         }
     }
+}
+
+/// A job's wait began when its caller submitted the job.
+#[test]
+fn a_request_ends_the_wait_of_a_job_submitted_before_it() {
+    let _runtime = crate::runtime_test_guard();
+    let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let begin = |submitter: library::Submitter| {
+        let woken = Arc::clone(&woken);
+        submitter.run(|| {
+            library::LibraryWait::begin(move || {
+                woken.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        })
+    };
+    let before = library::Submitter::current();
+    crate::program_end::request(crate::program_end::Origin::Program, None);
+    assert!(begin(library::Submitter::current()).began_after_close());
+    assert!(!woken.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(begin(before).ended());
+    assert!(
+        woken.load(std::sync::atomic::Ordering::SeqCst),
+        "it finds out"
+    );
 }
 
 /// A wait a library makes on its own thread is woken to find itself ended.
@@ -1630,18 +1669,44 @@ unsafe fn drain(operation: *const HewAsyncIo, signal: &Arc<ReadySignal>) {
     }
 }
 
+/// The two ends of a new pipe.
+fn pipe_ends() -> (std::fs::File, std::fs::File) {
+    #[cfg(unix)]
+    use std::os::fd::OwnedFd as Owned;
+    #[cfg(windows)]
+    use std::os::windows::io::OwnedHandle as Owned;
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    (Owned::from(reader).into(), Owned::from(writer).into())
+}
+
+/// The two ends of a new pipe that a path names.
+#[cfg(unix)]
+fn fifo_ends() -> (std::fs::File, std::fs::File) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fifo");
+    let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    // SAFETY: the name is a live C string.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let mut options = std::fs::OpenOptions::new();
+    let _open = options.read(true).write(true).open(&path).unwrap();
+    let reader = std::fs::File::open(&path).unwrap();
+    (reader, options.read(false).open(&path).unwrap())
+}
+
 /// A file stream over a pipe waits where a shutdown request, or the reader
 /// itself, can end it; a receive that begins later, or finds bytes the stream
-/// already holds, is untouched.
+/// already holds, is untouched, and the stream ends with its writer.
 #[test]
 fn a_file_stream_over_a_pipe_parks_its_reader() {
+    parks_its_reader(pipe_ends());
+    #[cfg(unix)]
+    parks_its_reader(fifo_ends());
+}
+
+fn parks_its_reader((reader, mut writer): (std::fs::File, std::fs::File)) {
     let _runtime = crate::runtime_test_guard();
     let _reactor = StopReactor::start();
-    let (reader, mut writer) = std::io::pipe().unwrap();
-    #[cfg(unix)]
-    let reader = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
-    #[cfg(windows)]
-    let reader = std::fs::File::from(std::os::windows::io::OwnedHandle::from(reader));
     let stream = crate::stream::file_stream(reader, 16);
     let signal = Arc::new(ReadySignal::default());
     // SAFETY: each operation is drained and freed before the stream closes.
@@ -1674,6 +1739,14 @@ fn a_file_stream_over_a_pipe_parks_its_reader() {
         assert_eq!(hew_async_io_status(later), AsyncIoStatus::Pending as i32);
         writer.write_all(b"late").unwrap();
         assert_eq!(take_chunk(later, &signal), b"late");
+
+        let last = start_file_stream_read(stream, &signal);
+        assert_eq!(hew_async_io_status(last), AsyncIoStatus::Pending as i32);
+        drop(writer);
+        assert_eq!(drive(last, &signal), AsyncIoStatus::Success as i32);
+        assert_eq!(take_managed_stream_item(last).0, 2, "the stream ends");
+        drain(last, &signal);
+        hew_async_io_free(last);
         crate::stream::hew_stream_close(stream);
     }
 }

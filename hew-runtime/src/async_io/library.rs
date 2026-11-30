@@ -32,38 +32,62 @@ impl std::fmt::Debug for LibraryWait {
 static PARKED_WAITS: Mutex<Vec<Arc<ParkedWait>>> = Mutex::new(Vec::new());
 
 std::thread_local! {
-    /// This pool thread runs a job of the process root.
-    static FOR_ROOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What submitted the job this pool thread runs.
+    static SUBMITTER: std::cell::Cell<Option<Submitter>> = const { std::cell::Cell::new(None) };
 }
 
-/// Run a pool job. Its waits are the process root's if `root` submitted it.
-pub(crate) fn run_for_root<R>(root: bool, job: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FOR_ROOT.with(|for_root| for_root.set(self.0));
-        }
+/// The code that waits for a pool job. A wait the job makes is its wait, and
+/// began when it submitted the job.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Submitter {
+    root: bool,
+    after_close: bool,
+}
+
+impl Submitter {
+    /// The running code, or what the running job answers to.
+    pub(crate) fn current() -> Self {
+        SUBMITTER.get().unwrap_or_else(|| Self {
+            root: crate::coro_root::current_context_is_process_root(),
+            after_close: crate::program_end::request_took_effect(),
+        })
     }
-    let _restore = Restore(FOR_ROOT.with(|for_root| for_root.replace(root)));
-    job()
+
+    /// Run a pool job that it submitted.
+    pub(crate) fn run<R>(self, job: impl FnOnce() -> R) -> R {
+        struct Restore(Option<Submitter>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                SUBMITTER.set(self.0);
+            }
+        }
+        let _restore = Restore(SUBMITTER.replace(Some(self)));
+        job()
+    }
 }
 
 impl LibraryWait {
-    /// Begin a wait on behalf of the running code. `wake` makes a wait already
-    /// parked look at [`Self::ended`] again; it must not block.
+    /// Begin a wait on behalf of the running code. `wake` makes the wait look at
+    /// [`Self::ended`] again; it must not block.
     #[must_use]
     pub fn begin(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let mut parked = PARKED_WAITS.lock_or_recover();
-        if crate::program_end::request_took_effect() {
+        let submitter = Submitter::current();
+        if submitter.after_close {
             return Self(None);
         }
+        // A request may take effect before the submitter's job runs.
+        let ended = crate::program_end::request_took_effect();
         let wait = Arc::new(ParkedWait {
-            ended: AtomicBool::new(false),
-            root: FOR_ROOT.with(std::cell::Cell::get)
-                || crate::coro_root::current_context_is_process_root(),
+            ended: AtomicBool::new(ended),
+            root: submitter.root,
             wake: Box::new(wake),
         });
-        parked.push(Arc::clone(&wait));
+        if ended {
+            (wait.wake)();
+        } else {
+            parked.push(Arc::clone(&wait));
+        }
         Self(Some(wait))
     }
 

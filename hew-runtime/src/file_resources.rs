@@ -4,7 +4,7 @@
 //! OS descriptor has only the requested access mode. Each returned box has one
 //! consuming release; the runtime retains no second handle or registry entry.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
 use std::sync::Mutex;
 
@@ -123,9 +123,7 @@ pub unsafe extern "C" fn hew_file_open_write(path: *const HewString) -> *mut Hew
     let Some(path) = (unsafe { file_path(path, "open write file", Access::Write) }) else {
         return std::ptr::null_mut();
     };
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    match crate::file_wait::open_with(&path, &options) {
+    match crate::file_wait::open_with(&path, &crate::file_io::replacing()) {
         Ok(file) => {
             clear_file_io_error();
             Box::into_raw(Box::new(HewWriteFile::new(file)))

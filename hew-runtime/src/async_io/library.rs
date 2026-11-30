@@ -31,6 +31,23 @@ impl std::fmt::Debug for LibraryWait {
 
 static PARKED_WAITS: Mutex<Vec<Arc<ParkedWait>>> = Mutex::new(Vec::new());
 
+std::thread_local! {
+    /// This pool thread runs a job of the process root.
+    static FOR_ROOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a pool job. Its waits are the process root's if `root` submitted it.
+pub(crate) fn run_for_root<R>(root: bool, job: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FOR_ROOT.with(|for_root| for_root.set(self.0));
+        }
+    }
+    let _restore = Restore(FOR_ROOT.with(|for_root| for_root.replace(root)));
+    job()
+}
+
 impl LibraryWait {
     /// Begin a wait on behalf of the running code. `wake` makes a wait already
     /// parked look at [`Self::ended`] again; it must not block.
@@ -42,7 +59,8 @@ impl LibraryWait {
         }
         let wait = Arc::new(ParkedWait {
             ended: AtomicBool::new(false),
-            root: crate::coro_root::current_context_is_process_root(),
+            root: FOR_ROOT.with(std::cell::Cell::get)
+                || crate::coro_root::current_context_is_process_root(),
             wake: Box::new(wake),
         });
         parked.push(Arc::clone(&wait));
@@ -72,6 +90,12 @@ impl Drop for LibraryWait {
                 .retain(|parked| !Arc::ptr_eq(parked, wait));
         }
     }
+}
+
+/// Whether a library wait is parked.
+#[cfg(test)]
+pub(crate) fn has_parked_waits() -> bool {
+    !PARKED_WAITS.lock_or_recover().is_empty()
 }
 
 /// End every library wait parked when a shutdown request takes effect. Returns
@@ -201,7 +225,7 @@ impl SocketCancellation {
 
     /// Run `interrupt` when the caller gives up or a shutdown request takes
     /// effect, at once if either has happened. It must not block.
-    fn on_interrupt(&self, interrupt: impl Fn() + Send + Sync + 'static) {
+    pub fn on_interrupt(&self, interrupt: impl Fn() + Send + Sync + 'static) {
         let interrupt: Arc<dyn Fn() + Send + Sync> = Arc::new(interrupt);
         *self.interrupt.lock_or_recover() = Some(Arc::clone(&interrupt));
         if self.is_cancelled() || self.wait.lock_or_recover().ended() {

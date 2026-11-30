@@ -524,15 +524,15 @@ unsafe extern "C" fn run_offload_job(context: *mut std::ffi::c_void) {
     use crate::async_io::{IoProducer, IoValue};
 
     // SAFETY: a successful submit transfers this unique Box to one callback.
-    let (operation, mut env) =
-        *unsafe { Box::from_raw(context.cast::<(IoProducer, OffloadEnv)>()) };
+    let (operation, mut env, root) =
+        *unsafe { Box::from_raw(context.cast::<(IoProducer, OffloadEnv, bool)>()) };
     if !operation.is_pending() {
         return;
     }
     if let Some(detach) = crate::blocking_pool::Detach::current() {
         operation.produced_by(detach);
     }
-    env.run();
+    crate::async_io::library::run_for_root(root, || env.run());
     crate::blocking_pool::job_finishing();
     operation.complete(Ok(IoValue::Offload(env)));
 }
@@ -545,7 +545,12 @@ pub(crate) fn try_submit_offload_job(
     let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
         return Err(Some(env));
     };
-    let job = Box::new((crate::async_io::IoProducer::new(Arc::clone(operation)), env));
+    let root = crate::coro_root::current_context_is_process_root();
+    let job = Box::new((
+        crate::async_io::IoProducer::new(Arc::clone(operation)),
+        env,
+        root,
+    ));
     // SAFETY: the pool is installed; the job is owned until its callback.
     match unsafe { crate::blocking_pool::submit_abandonable_owned(pool, run_offload_job, job) } {
         Ok(()) => Ok(()),

@@ -97,7 +97,11 @@ pub unsafe extern "C" fn hew_file_read(path: *const HewString) -> *mut HewString
     let Some(rust_path) = (unsafe { file_path(path, "hew_file_read", Access::Read) }) else {
         return std::ptr::null_mut();
     };
-    let contents = match std::fs::read_to_string(rust_path) {
+    let contents = crate::file_wait::read(&rust_path).and_then(|contents| {
+        String::from_utf8(contents)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    });
+    let contents = match contents {
         Ok(contents) => contents,
         Err(error) => {
             set_file_io_error("hew_file_read", &error);
@@ -282,7 +286,7 @@ pub unsafe extern "C" fn hew_file_read_bytes(path: *const HewString) -> crate::b
             len: 0,
         };
     };
-    match std::fs::read(rust_path) {
+    match crate::file_wait::read(&rust_path) {
         Ok(data) => {
             // Clear both the runtime LAST_ERROR and the cabi LAST_ERROR/LAST_ERRNO
             // so that stale messages and errno from a prior failed call are not

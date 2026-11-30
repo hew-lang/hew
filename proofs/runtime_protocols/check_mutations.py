@@ -895,6 +895,14 @@ MUTATIONS = [
         None,
     ),
     (
+        "vector_width_remove",
+        "vector_width",
+        "vec.rs",
+        "((*v).len - index - 1) * width,",
+        "0, // Deliberately omit the suffix shift.",
+        None,
+    ),
+    (
         "vector_width_narrowing",
         "vector_width",
         "vec/bounds.rs",

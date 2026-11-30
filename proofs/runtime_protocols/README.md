@@ -192,8 +192,8 @@ history that breaks a rule, because a broken vector may no longer be safe to
 use. Run both with `python3 proofs/runtime_protocols/run.py vector`. The
 mutation runner requires a 32-bit counterexample for a write that skips the
 copy, a copy that takes no reference to the backing, an overwrite that releases
-the wrong element, and an index narrowed to the target word, which 64-bit words
-cannot show.
+the wrong element, a removal that leaves later elements in place, and an index
+narrowed to the target word, which 64-bit words cannot show.
 
 ## Trusted boundaries
 

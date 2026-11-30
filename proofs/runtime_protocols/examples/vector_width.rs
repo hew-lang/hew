@@ -135,6 +135,8 @@ enum Op {
     Pop,
     TakeLast,
     RemoveFirst,
+    /// Remove the second element, if any, so a later one moves.
+    RemoveSecond,
     RemoveLast,
     SwapEnds,
     TruncateToOne,
@@ -367,6 +369,7 @@ impl<T: Scalar> Subject for Plain<T> {
         Op::SetLastFromFirst,
         Op::Pop,
         Op::RemoveFirst,
+        Op::RemoveSecond,
         Op::RemoveLast,
         Op::SwapEnds,
         Op::TruncateToOne,
@@ -447,11 +450,11 @@ impl<T: Scalar> Subject for Plain<T> {
                     format!("popped {popped:?}, not {expected:?}")
                 });
             }
-            Op::RemoveFirst | Op::RemoveLast => {
-                let index = if matches!(op, Op::RemoveFirst) {
-                    0
-                } else {
-                    last
+            Op::RemoveFirst | Op::RemoveSecond | Op::RemoveLast => {
+                let index = match op {
+                    Op::RemoveFirst => 0,
+                    Op::RemoveSecond => last.min(1),
+                    _ => last,
                 };
                 let removed = T::remove_at(*v, index);
                 let expected = model.remove(index as usize);
@@ -581,6 +584,7 @@ impl Subject for Owned {
         Op::Pop,
         Op::TakeLast,
         Op::RemoveFirst,
+        Op::RemoveSecond,
         Op::RemoveLast,
         Op::SwapEnds,
         Op::TruncateToOne,
@@ -675,11 +679,11 @@ impl Subject for Owned {
                 let expected = model.last_mut().unwrap().take();
                 self.moved_out(expected, report, |out| hew_vec_take_owned(*v, last, out));
             }
-            Op::RemoveFirst | Op::RemoveLast => {
-                let index = if matches!(op, Op::RemoveFirst) {
-                    0
-                } else {
-                    last
+            Op::RemoveFirst | Op::RemoveSecond | Op::RemoveLast => {
+                let index = match op {
+                    Op::RemoveFirst => 0,
+                    Op::RemoveSecond => last.min(1),
+                    _ => last,
                 };
                 let expected = model.remove(index as usize);
                 self.moved_out(expected, report, |out| {

@@ -94,7 +94,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(has_edge, prepare_edge, check_cancel)
             .llvm_ctx("arm wait edge only when registered")?;
         self.builder.position_at_end(prepare_edge);
-        self.free_handle("hew_actor_wait_edge_prepare", current_edge)?;
+        self.prepare_actor_wait_edge(current_edge)?;
         self.builder
             .build_unconditional_branch(check_cancel)
             .llvm_ctx("continue after arming wait edge")?;

@@ -380,12 +380,6 @@ impl ImportedActorCall {
         std::mem::replace(&mut self.request, std::ptr::null_mut())
     }
 
-    #[inline]
-    pub(crate) fn has_deadline(&self) -> bool {
-        // SAFETY: this call owns its optional live remote operation.
-        unsafe { self.operation.as_ref() }.is_some_and(crate::hew_node::HewRemoteCall::has_deadline)
-    }
-
     /// # Safety
     /// This call exclusively drives the imported operation.
     #[inline]

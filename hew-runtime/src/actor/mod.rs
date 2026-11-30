@@ -570,12 +570,12 @@ pub(crate) struct ActorStateLock {
     /// Slow-path waiter count and condvar synchronization (only touched under contention or poison).
     waiters: Mutex<usize>,
     available: Condvar,
-    /// Inline outgoing strict-turn wait-graph slot for this actor incarnation.
+    /// Wait-graph state of this actor incarnation's strict turn.
     /// Embedded at the tail of `ActorStateLock` (which itself sits at the tail
     /// of `HewActor`) so every `HewActor` constructor initializes it via
     /// `ActorStateLock::new()` without touching external struct literals or
     /// shifting codegen-mirrored offsets (`id`, `state`).
-    pub(crate) active_wait_edge: crate::actor_native::wait_graph::ActorWaitSlot,
+    pub(crate) turn: crate::actor_native::wait_graph::ActorTurn,
 }
 
 impl ActorStateLock {
@@ -585,7 +585,7 @@ impl ActorStateLock {
             fast_owner: AtomicU64::new(STATE_LOCK_UNLOCKED),
             waiters: Mutex::new(0),
             available: Condvar::new(),
-            active_wait_edge: crate::actor_native::wait_graph::ActorWaitSlot::default(),
+            turn: crate::actor_native::wait_graph::ActorTurn::default(),
         }
     }
 }
@@ -1497,10 +1497,10 @@ impl HewActor {
         crate::pid::hew_pid_serial(self.id)
     }
 
-    /// Inline lock-free outgoing wait-graph slot for this actor incarnation.
+    /// What this actor incarnation's turn waits on.
     #[inline]
-    pub(crate) fn active_wait_edge(&self) -> &crate::actor_native::wait_graph::ActorWaitSlot {
-        &self.state_lock.active_wait_edge
+    pub(crate) fn turn(&self) -> &crate::actor_native::wait_graph::ActorTurn {
+        &self.state_lock.turn
     }
 }
 

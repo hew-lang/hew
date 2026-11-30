@@ -299,6 +299,8 @@ pub struct HewExecutionContext {
     pub actor_message_type: i32,
     /// Linked peer whose exit is being delivered in this turn, if any.
     pub actor_link_target: Option<crate::monitor::HewNotificationTarget>,
+    /// Wait record of the task being polled, or null outside a task.
+    pub task_wait: *const crate::actor_native::wait_graph::TaskWait,
 }
 
 thread_local! {

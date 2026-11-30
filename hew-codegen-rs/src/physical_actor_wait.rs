@@ -283,6 +283,25 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         .into_pointer_value())
     }
 
+    /// Arm a wait edge with the invocation that polls its operation.
+    pub(super) fn prepare_actor_wait_edge(&self, edge: PointerValue<'ctx>) -> CodegenResult<()> {
+        let frame = self.frame.as_ref().ok_or_else(|| {
+            CodegenError::FailClosed("actor wait edge requires an invocation".into())
+        })?;
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let prepare = get_or_declare_external(
+            self.llvm,
+            "hew_actor_wait_edge_prepare",
+            self.ctx
+                .void_type()
+                .fn_type(&[pointer.into(), pointer.into()], false),
+        )?;
+        self.builder
+            .build_call(prepare, &[edge.into(), frame.state.into()], "")
+            .llvm_ctx("arm an actor wait edge")?;
+        Ok(())
+    }
+
     pub(super) fn check_actor_wait_cycle(
         &self,
         edge: PointerValue<'ctx>,
@@ -382,21 +401,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "hew_actor_wait_edge_new_for_wait",
             ptr.fn_type(&[ptr.into(), ptr.into(), self.ctx.i32_type().into()], false),
         )?;
-        let edge = if mandatory_cleanup {
-            ptr.const_null()
-        } else {
-            call_value(
-                &self.builder,
-                edge_new,
-                &[
-                    frame.state.into(),
-                    wait.into(),
-                    self.ctx.i32_type().const_int(2, false).into(),
-                ],
-                "actor.wait.edge",
-            )?
-            .into_pointer_value()
-        };
+        let operation = if mandatory_cleanup { 4 } else { 2 };
+        let edge = call_value(
+            &self.builder,
+            edge_new,
+            &[
+                frame.state.into(),
+                wait.into(),
+                self.ctx.i32_type().const_int(operation, false).into(),
+            ],
+            "actor.wait.edge",
+        )?
+        .into_pointer_value();
         let poll = self.ctx.append_basic_block(self.value, "actor.wait.poll");
         let inspect = self
             .ctx
@@ -418,7 +434,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll actor termination")?;
         self.builder.position_at_end(poll);
-        self.free_handle("hew_actor_wait_edge_prepare", edge)?;
+        self.prepare_actor_wait_edge(edge)?;
         let cancellation = if mandatory_cleanup {
             self.ctx.i32_type().const_zero()
         } else {
@@ -449,7 +465,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("inspect terminal cleanup")?;
         self.builder.position_at_end(pending);
-        if !mandatory_cleanup {
+        if mandatory_cleanup {
+            self.state_value("hew_actor_wait_edge_pending", edge)?;
+        } else {
             self.check_actor_wait_cycle(edge, cycle)?;
         }
         frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
@@ -701,7 +719,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll owned admission")?;
         self.builder.position_at_end(poll);
-        self.free_handle("hew_actor_wait_edge_prepare", edge)?;
+        self.prepare_actor_wait_edge(edge)?;
         let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
         let cancelled_now = self
             .builder
@@ -899,7 +917,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll waiting send")?;
         self.builder.position_at_end(poll);
-        self.free_handle("hew_actor_wait_edge_prepare", edge)?;
+        self.prepare_actor_wait_edge(edge)?;
         let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
         let cancelled_now = self
             .builder

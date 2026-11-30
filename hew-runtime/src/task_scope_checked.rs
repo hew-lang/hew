@@ -153,7 +153,15 @@ pub struct HewCheckedScopeWait {
     tasks: Vec<HewCheckedTaskWait>,
     cancellation: ScopeCancellation,
     subset: bool,
+    /// The last poll found a task still running. Polls are serialized.
+    awaits_tasks: AtomicBool,
     close: Mutex<ScopeResultClose>,
+}
+
+impl HewCheckedScopeWait {
+    fn awaits_tasks(&self) -> bool {
+        self.awaits_tasks.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -997,6 +1005,7 @@ pub unsafe extern "C" fn hew_checked_scope_wait_new(
         tasks,
         cancellation: ScopeCancellation::Ordinary,
         subset: false,
+        awaits_tasks: AtomicBool::new(false),
         close: Mutex::new(ScopeResultClose {
             state,
             driver: None,
@@ -1061,6 +1070,26 @@ pub unsafe extern "C" fn hew_checked_scope_wait_cancel_losers(wait: *mut HewChec
     }
 }
 
+/// Park on the drain's tasks, once its last poll found one still running. The
+/// cleanup of abandoned results registers its own waits.
+///
+/// # Safety
+/// Wait and state remain live; `state`'s invocation polled the drain after it
+/// prepared `seq`.
+#[no_mangle]
+pub unsafe extern "C" fn hew_checked_scope_wait_pending(
+    wait: *const HewCheckedScopeWait,
+    state: *const HewCoroState,
+    seq: u64,
+) {
+    // SAFETY: the caller retains the drain and its invocation.
+    unsafe {
+        if (*wait).awaits_tasks() {
+            crate::actor_native::wait_graph::hew_actor_turn_wait_pending(state, seq);
+        }
+    }
+}
+
 /// # Safety
 /// Wait and scope remain live. Returns 1 only after all child frames have
 /// completed cleanup and abandoned results have closed. An observed child fault
@@ -1098,6 +1127,7 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
             }
         };
     }
+    wait.awaits_tasks.store(pending, Ordering::Relaxed);
     if pending {
         return PENDING;
     }

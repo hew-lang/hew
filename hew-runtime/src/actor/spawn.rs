@@ -854,7 +854,11 @@ pub unsafe extern "C" fn hew_actor_construct_native(
                 owner.bind_incarnation(raw_actor);
             }
             let construction = &mut *construction;
-            construction.execution_mut().actor_turn = live_actors::ActorIncarnation::of(raw_actor);
+            let execution = construction.execution_mut();
+            execution.actor_turn = live_actors::ActorIncarnation::of(raw_actor);
+            if let Some(construction) = &execution.construction {
+                construction.begin(execution.actor_turn);
+            }
             if let Some(completion) = actor.native_completion.as_ref() {
                 *completion.construction.lock_or_recover() =
                     Some(crate::coro_state::RetainedCancellation::new(construction));
@@ -955,7 +959,11 @@ pub unsafe extern "C" fn hew_actor_publish_native(
         }
         // SAFETY: successful construction transfers the exact Rc list to the actor.
         unsafe {
-            (*construction).execution_mut().rc_owner = None;
+            let execution = (*construction).execution_mut();
+            execution.rc_owner = None;
+            if let Some(construction) = &execution.construction {
+                construction.end();
+            }
         }
         registration.take();
         actor
@@ -1014,6 +1022,9 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
             let execution = (*construction).execution_mut();
             execution.rc_owner = None;
             execution.actor_turn = live_actors::ActorIncarnation::NONE;
+            if let Some(construction) = &execution.construction {
+                construction.end();
+            }
             mailbox::mailbox_close(actor.mailbox.cast());
             mailbox::mailbox_request_terminate(actor.mailbox.cast());
             mailbox::mailbox_request_stop(actor.mailbox.cast());

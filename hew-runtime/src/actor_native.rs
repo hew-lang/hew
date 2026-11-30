@@ -29,7 +29,12 @@ pub(crate) mod wait_graph;
 
 unsafe extern "C" fn wake_actor(context: *mut std::ffi::c_void) {
     // SAFETY: each descriptor retains the immutable incarnation allocation.
-    let target = unsafe { *context.cast::<ActorIncarnation>() };
+    wake_turn(unsafe { *context.cast::<ActorIncarnation>() });
+}
+
+/// Resume an actor's parked handler.
+#[inline]
+fn wake_turn(target: ActorIncarnation) {
     wait_graph::ready(target);
     crate::resume::enqueue_resume_by_incarnation(target);
 }

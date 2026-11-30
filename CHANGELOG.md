@@ -10,6 +10,13 @@
   reaches a later actor. A stopped supervisor's identity and the roles taken
   from it likewise go with their last handle values, including pool views, so
   spawning and stopping supervisors no longer grows memory.
+- A wait cycle between local actors is judged by everything a turn waits on:
+  its handler, the tasks it forked and the actors it constructs. A call back
+  into an actor whose forked call or construction was already answered no
+  longer fails, and a cycle that only forms once other calls end is reported
+  instead of hanging. A selection inside `scope within` reports a cycle at
+  once, as a plain call does. The sandbox reports the same cycles in place of
+  an internal error.
 
 ## [0.11.2] - 2026-11-23
 

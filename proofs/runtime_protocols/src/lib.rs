@@ -231,6 +231,8 @@ pub use worker_wake::verify as verify_worker_wake;
 #[cfg(all(test, feature = "wait_slot_loom"))]
 #[path = "../../../hew-runtime/src/actor_native_wait_graph_loom.rs"]
 mod wait_slot_models;
+#[cfg(all(test, feature = "wait_slot_loom"))]
+mod wait_slot;
 
 #[cfg(feature = "periodic_loom")]
 mod periodic;

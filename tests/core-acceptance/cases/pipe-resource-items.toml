@@ -5,6 +5,11 @@ source = "cases/pipe-resource-items.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
+# Starting worker threads hold descriptors for a moment, which the case would
+# count.
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
 [case.expected]
 stdout = "received: 1\ndescriptors leaked: 0\n"
 exit = 0

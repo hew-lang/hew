@@ -14,11 +14,14 @@
 //! with nothing reserved. In flight, a destination holds the value before
 //! ownership moves while the source still holds it. A destination refuses
 //! exactly the values that cannot fit, including at its limit: a value that
-//! fills it exactly is accepted and one a byte over is refused. Every abort
-//! leaves both accounts as they were, and every account is empty once its
-//! owners release their slots.
+//! fills it exactly is accepted and one a byte over is refused. Within one
+//! account only the charge is fixed: the account may hold the value a second
+//! time in flight or not. A provider the value reaches is rebound exactly once
+//! by a commit that changes its account or supplies a binding, to that account
+//! and binding, and never otherwise. Every abort leaves both accounts as they
+//! were, and every account is empty once its owners release their slots.
 
-use super::transfer::{DestinationBinding, ValueTransfer};
+use super::transfer::{destination_binding, destination_owner, DestinationBinding, ValueTransfer};
 use super::ValueOwner;
 use core::ffi::c_void;
 use hew_cabi::managed::{
@@ -27,7 +30,7 @@ use hew_cabi::managed::{
 };
 use hew_cabi::string::{string_from_str, string_release, string_retain, HewString};
 use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -39,6 +42,13 @@ const LIMITS: [u64; 3] = [96, 80, 26];
 /// Payload bytes a provider value reports for its one backing.
 const PROVIDER_BYTES: u64 = 6;
 
+/// The account and execution identity a provider was rebound to.
+#[derive(Debug)]
+struct Rebind {
+    account: Option<ValueOwner>,
+    bound: bool,
+}
+
 /// A managed value that freezes for a transfer and may report itself pending
 /// for a number of prepare passes before it is quiescent.
 #[derive(Debug, Default)]
@@ -47,6 +57,8 @@ struct Provider {
     frozen: Cell<bool>,
     /// Commits seen while not frozen; a callback cannot unwind, so it counts.
     unfrozen_commits: Cell<u32>,
+    /// Every rebind since the last check.
+    rebinds: RefCell<Vec<Rebind>>,
 }
 
 unsafe extern "C" fn visit_provider(
@@ -74,6 +86,13 @@ unsafe extern "C" fn visit_provider(
                     .unfrozen_commits
                     .set(provider.unfrozen_commits.get() + 1);
             }
+            // SAFETY: the transfer's commit walk lends its own visitor.
+            let (account, binding) =
+                unsafe { (destination_owner(visitor), destination_binding(visitor)) };
+            provider.rebinds.borrow_mut().push(Rebind {
+                account,
+                bound: binding.is_some(),
+            });
             0
         }
         HewManagedWalkKind::ResumeTransfer | HewManagedWalkKind::AbortTransfer => {
@@ -245,8 +264,15 @@ impl Prelude {
         Self::ActorThenWaker,
     ];
 
+    /// Whether the client supplies a destination, if only to clear it.
     fn binds(self) -> bool {
         !matches!(self, Self::Nothing | Self::Waker)
+    }
+
+    /// Whether the last destination supplied names an execution identity; an
+    /// account's own identity is unset here.
+    fn bound(self) -> bool {
+        self.binds() && self != Self::Unbound
     }
 }
 
@@ -288,14 +314,13 @@ struct Plan {
     context: String,
     from: Option<usize>,
     same: bool,
-    /// Whether the transfer walks the value; a same-account transfer
-    /// without a bind does not.
-    walks: bool,
+    /// Whether the transfer waits for and rebinds the value's providers.
+    rebinds: bool,
     /// The destination's charge once it takes the value, and its limit, when
     /// the value moves into a different bounded account.
     admission: Option<(u64, u64)>,
     fits: bool,
-    /// Pending polls the provider reports while the transfer walks it.
+    /// Polls the transfer waits for a provider it rebinds.
     pending: u32,
 }
 
@@ -345,6 +370,8 @@ struct Reach {
     aborts_after_freeze: u32,
     aborts_after_acquire: u32,
     pending_polls: u32,
+    bound_rebinds: u32,
+    unbound_rebinds: u32,
     into_holder: u32,
     to_unbounded: u32,
     from_unbounded: u32,
@@ -372,6 +399,8 @@ impl Reach {
             ("abort after freeze", self.aborts_after_freeze),
             ("abort after acquisition", self.aborts_after_acquire),
             ("pending poll", self.pending_polls),
+            ("provider rebind to an identity", self.bound_rebinds),
+            ("provider rebind to no identity", self.unbound_rebinds),
             (
                 "transfer into an account holding a backing",
                 self.into_holder,
@@ -466,6 +495,16 @@ impl World {
         live + added.values().sum::<u64>()
     }
 
+    /// What `account`'s ledger holds.
+    fn holdings(&self, account: usize) -> Holdings {
+        self.accounts[account]
+            .ledger()
+            .storage
+            .iter()
+            .map(|(&identity, retention)| (identity, (retention.bytes, retention.references)))
+            .collect()
+    }
+
     /// Every account holds exactly what the oracle says, with nothing
     /// reserved. `in_flight` is a destination still holding a value it was
     /// charged for before ownership moves.
@@ -473,13 +512,12 @@ impl World {
         for (index, account) in self.accounts.iter().enumerate() {
             let extra = in_flight.and_then(|(to, slot)| (to == index).then_some(slot));
             let expected = self.expected(index, extra);
+            assert_eq!(
+                self.holdings(index),
+                expected,
+                "{context}: account {index} holdings"
+            );
             let ledger = account.ledger();
-            let actual: Holdings = ledger
-                .storage
-                .iter()
-                .map(|(&identity, retention)| (identity, (retention.bytes, retention.references)))
-                .collect();
-            assert_eq!(actual, expected, "{context}: account {index} holdings");
             assert_eq!(
                 ledger.live,
                 expected.values().map(|&(bytes, _)| bytes).sum::<u64>(),
@@ -524,8 +562,8 @@ impl World {
     fn plan(&self, step: Step) -> Plan {
         let from = self.slots[step.slot].owner;
         let same = from == step.to;
-        // A same-account transfer walks the value only once a bind re-arms it.
-        let walks = !same || (step.end != End::Prepare && step.prelude.binds());
+        // Within one account, only a supplied destination changes a provider.
+        let rebinds = !same || (step.end != End::Prepare && step.prelude.binds());
         let provider = self.slots[step.slot].provider_state().is_some();
         let admission = step
             .to
@@ -536,10 +574,10 @@ impl World {
             step,
             from,
             same,
-            walks,
+            rebinds,
             admission,
             fits: admission.is_none_or(|(charge, limit)| charge <= limit),
-            pending: if walks && provider {
+            pending: if rebinds && provider {
                 u32::from(step.pending)
             } else {
                 0
@@ -564,10 +602,47 @@ impl World {
             apply_prelude(&mut transfer, step.prelude);
             self.finish(&plan, transfer, reach)
         };
+        self.check_rebinds(&plan, committed, reach);
         if committed {
             self.record_commit(&plan, reach);
         }
         self.check_at_rest(&plan.context);
+    }
+
+    /// The moved provider was rebound once, to its new account and identity,
+    /// if the transfer committed and rebinds it; no other provider was.
+    fn check_rebinds(&self, plan: &Plan, committed: bool, reach: &mut Reach) {
+        let context = &plan.context;
+        for (index, slot) in self.slots.iter().enumerate() {
+            let Some(provider) = slot.provider_state() else {
+                continue;
+            };
+            let rebinds = provider.rebinds.take();
+            if !(committed && plan.rebinds && index == plan.step.slot) {
+                assert!(rebinds.is_empty(), "{context}: rebound {rebinds:?}");
+                continue;
+            }
+            let [rebind] = &rebinds[..] else {
+                panic!("{context}: rebound {rebinds:?}, not once");
+            };
+            assert!(
+                match (&rebind.account, plan.step.to) {
+                    (Some(account), Some(to)) => account.same_account(&self.accounts[to]),
+                    (account, to) => account.is_none() && to.is_none(),
+                },
+                "{context}: rebound to another account"
+            );
+            assert_eq!(
+                rebind.bound,
+                plan.step.prelude.bound(),
+                "{context}: rebound to another identity"
+            );
+            if rebind.bound {
+                reach.bound_rebinds += 1;
+            } else {
+                reach.unbound_rebinds += 1;
+            }
+        }
     }
 
     /// The one-call `prepare`: commit what it accepts.
@@ -664,14 +739,19 @@ impl World {
     }
 
     /// A prepared transfer: the destination holds the value beside the
-    /// source, and a provider keeps its gate while the transfer walks it.
+    /// source, and a provider keeps its gate until the transfer rebinds it.
+    /// Within one account the value is already held, once or twice.
     fn check_in_flight(&self, plan: &Plan) {
-        let charged = plan.step.to.filter(|_| plan.walks);
-        self.check_ledgers(&plan.context, charged.map(|to| (to, plan.step.slot)));
-        if let Some(provider) = self.slots[plan.step.slot].provider_state() {
+        let slot = plan.step.slot;
+        let held = plan
+            .step
+            .to
+            .filter(|&to| !plan.same || self.holdings(to) == self.expected(to, Some(slot)));
+        self.check_ledgers(&plan.context, held.map(|to| (to, slot)));
+        if let Some(provider) = self.slots[slot].provider_state() {
             assert_eq!(
                 provider.frozen.get(),
-                plan.walks,
+                plan.rebinds,
                 "{}: provider gate in flight",
                 plan.context
             );
@@ -682,7 +762,7 @@ impl World {
         let Step { slot, to, .. } = plan.step;
         reach.commits += 1;
         if plan.same && plan.from.is_some() {
-            if plan.walks {
+            if plan.rebinds {
                 reach.same_account_rebound_commits += 1;
             } else {
                 reach.same_account_unbound_commits += 1;

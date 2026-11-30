@@ -120,10 +120,15 @@ pub(super) fn edges(term: &PhysicalTerminator) -> Vec<&PhysicalEdge> {
             normal,
             closed,
             refused,
+            ended,
             cancel,
             unwind,
             ..
-        } => vec![normal, closed, refused, cancel, unwind],
+        } => [normal, closed, refused]
+            .into_iter()
+            .chain(ended.as_deref())
+            .chain([cancel, unwind])
+            .collect(),
         PhysicalTerminator::GeneratorYield {
             normal,
             cancel,

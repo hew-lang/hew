@@ -655,7 +655,7 @@ pub unsafe extern "C" fn hew_stream_read_take_native(
 
 /// Poll a write: 0 pending, 1 transferred, 2 closed, 3 failure, 4 timed out
 /// (a socket write deadline passed; [`hew_stream_write_committed_native`]
-/// reports how much of the item reached the OS).
+/// reports how much of the item reached the OS), 5 ended by a shutdown request.
 ///
 /// # Safety
 /// Operation is a live exclusive write operation.

@@ -362,13 +362,14 @@ fn a_closed_server_gives_its_address_back() {
     drop(server);
     let addr = ManagedString::new(&address);
     for _ in 0..20 {
+        let deadline = Instant::now() + Duration::from_secs(1);
         let again = loop {
             // SAFETY: addr is a live managed string.
             let again = unsafe { hew_http_server_new(addr.as_ptr()) };
-            // macOS keeps a closed listener until a poll under way has returned.
-            let polled = cfg!(target_vendor = "apple")
+            // macOS can hold the address for a moment after the close returns.
+            let held = cfg!(target_vendor = "apple")
                 && hew_http_last_listen_errno() == i64::from(libc::EADDRINUSE);
-            if !(again.is_null() && polled) {
+            if !(again.is_null() && held && Instant::now() < deadline) {
                 break again;
             }
             std::thread::yield_now();
@@ -679,17 +680,19 @@ fn finishing_a_stream_waits_until_its_client_has_taken_it() {
     let request = server.accept();
     let sink = request.respond_stream();
     let body = large_body();
-    // SAFETY: the sink is live.
-    unsafe { (*sink).write_item(body.as_bytes()) };
+    for _ in 0..2 {
+        // SAFETY: the sink is live.
+        unsafe { (*sink).write_item(body.as_bytes()) };
+    }
     let finish = start_finish(sink);
-    assert!(cfg!(windows) || finish.is_pending());
+    assert!(finish.is_pending());
     let mut response = Vec::new();
     client.read_to_end(&mut response).unwrap();
     finish.wait();
     release_sink(sink);
     let (received, ended) = chunked_body(&response);
     assert!(ended);
-    assert_eq!(received.len(), body.len());
+    assert_eq!(received.len(), 2 * body.len());
 }
 
 #[test]

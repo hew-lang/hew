@@ -492,7 +492,6 @@ impl Parser<'_> {
                     if self.peek() == Some(&Token::LeftParen) {
                         self.advance();
                         let args = self.parse_call_args()?;
-                        self.expect(&Token::RightParen)?;
                         let end = self.last_token_end;
                         lhs = (
                             Expr::Call {
@@ -2052,8 +2051,6 @@ impl Parser<'_> {
         if self.peek() == Some(&Token::LeftParen) {
             self.advance();
             let args = self.parse_call_args()?;
-
-            self.expect(&Token::RightParen)?;
             let end = self.last_token_end;
 
             Some((
@@ -2248,6 +2245,9 @@ impl Parser<'_> {
     /// positional (`expr`) and named (`name: expr`) forms.
     ///
     /// Named args must come after all positional args.
+    /// Parse call arguments and their closing `)`. A list left open where its
+    /// statement or block ends is reported once and keeps its arguments, so
+    /// an unfinished call leaves the declarations around it in the tree.
     pub(crate) fn parse_call_args(&mut self) -> Option<Vec<CallArg>> {
         // Call arguments sit inside `(...)`, so a struct literal here is
         // unambiguous even in condition position (`if f(Foo { a: 1 }) {…}`).
@@ -2255,7 +2255,7 @@ impl Parser<'_> {
         let mut args = Vec::new();
         let mut seen_named = false;
 
-        while !self.at_end() && self.peek() != Some(&Token::RightParen) {
+        while self.peek() != Some(&Token::RightParen) && !self.peek_ends_open_call() {
             // Check for named arg: identifier followed by colon.
             // We peek at the current token AND the next one to distinguish
             // `name: expr` from a plain expression that starts with an identifier.
@@ -2265,7 +2265,12 @@ impl Parser<'_> {
             if is_named_arg {
                 let name = self.expect_ident_spanned()?;
                 self.advance(); // consume ':'
-                let value = self.parse_expr()?;
+                if self.peek_ends_open_call() {
+                    break;
+                }
+                let Some(value) = self.parse_expr() else {
+                    break;
+                };
                 args.push(CallArg::Named { name, value });
                 seen_named = true;
                 if !self.eat(&Token::Comma) {
@@ -2294,7 +2299,21 @@ impl Parser<'_> {
             }
         }
 
+        if self.expect(&Token::RightParen).is_none() {
+            if !self.peek_ends_open_call() {
+                return None;
+            }
+            self.unfinished_call = Some(self.pos);
+        }
         Some(args)
+    }
+
+    /// Whether the current token ends the statement or block an open call
+    /// stands in.
+    fn peek_ends_open_call(&self) -> bool {
+        self.at_end()
+            || matches!(self.peek(), Some(Token::RightBrace | Token::Semicolon))
+            || self.peek_starts_statement_only()
     }
 
     pub(crate) fn parse_call_postfix(&mut self, lhs: Spanned<Expr>) -> Option<Spanned<Expr>> {
@@ -2302,8 +2321,6 @@ impl Parser<'_> {
         self.advance(); // consume (
 
         let args = self.parse_call_args()?;
-
-        self.expect(&Token::RightParen)?;
         let end = self.last_token_end;
 
         let (function, type_args) = match lhs {

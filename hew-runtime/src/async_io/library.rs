@@ -83,10 +83,12 @@ impl LibraryWait {
             root: submitter.root,
             wake: Box::new(wake),
         });
+        if !ended {
+            parked.push(Arc::clone(&wait));
+        }
+        drop(parked);
         if ended {
             (wait.wake)();
-        } else {
-            parked.push(Arc::clone(&wait));
         }
         Self(Some(wait))
     }

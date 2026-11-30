@@ -925,3 +925,45 @@ fn a_deadline_cuts_waits_on_a_library() {
         });
     }
 }
+
+/// A listener that leaves connection attempts unanswered, as its queue is full.
+#[cfg(target_os = "linux")]
+fn unanswering_listener() -> (std::net::TcpListener, Vec<TcpStream>) {
+    use std::os::fd::AsRawFd;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    // SAFETY: the descriptor is a live listener.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let address = listener.local_addr().expect("address");
+    let mut queued = Vec::new();
+    while let Ok(client) = TcpStream::connect_timeout(&address, Duration::from_millis(100)) {
+        queued.push(client);
+    }
+    (listener, queued)
+}
+
+/// An attempt that nothing answers holds no thread a cut needs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deadline_cuts_a_connection_attempt() {
+    let (unanswering, _queued) = unanswering_listener();
+    let source = waiter(
+        "import std.net;\n",
+        r#"
+        let listener = net.listen("127.0.0.1:0").expect("listen");
+        println(f"PORT {listener.local_port()}");
+"#,
+        &format!(
+            r#"let _ = net.connect("{}");"#,
+            unanswering.local_addr().expect("address")
+        ),
+    );
+    let env = [("HEW_SHUTDOWN_WITHIN", "50ms")];
+    each_program("net.connect", &source, &env, |server, _client, context| {
+        server.output("waiting");
+        server.await_parked("Waiter#", 1);
+        let (status, stdout, stderr) = server.terminate();
+        assert_eq!(status.code(), Some(1), "{context}: {stderr:?}");
+        assert_eq!(stdout, ["idle stopped"], "{context}: {stderr:?}");
+    });
+}

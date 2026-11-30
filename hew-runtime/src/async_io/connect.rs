@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use hew_cabi::string::{string_as_str, HewString};
 
 use super::{HewAsyncIo, IoFailure, IoProducer, IoValue};
-use crate::blocking_pool::{shared_blocking_pool_opt, submit_abandonable_owned, HewBlockingPool};
+use crate::blocking_pool::{shared_blocking_pool_opt, submit_waiting_owned, HewBlockingPool};
 use crate::wake::HewWaker;
 
 enum Address {
@@ -118,7 +118,7 @@ unsafe fn submit(
                 // SAFETY: the admitted job owns its address and any socket. A
                 // caller that gives up detaches it; adoption into the runtime
                 // handle table happens only when a live consumer takes success.
-                if let Err(job) = unsafe { submit_abandonable_owned(pool, run_connect_job, job) } {
+                if let Err(job) = unsafe { submit_waiting_owned(pool, run_connect_job, job) } {
                     drop(job);
                     operation.complete(Err(IoFailure::invalid(
                         "TCP connection pool could not accept work",

@@ -16142,19 +16142,6 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_quic_stream_recv( *mut HewQuicStream) -> BytesTriple"
-      },
-      "symbol": "hew_quic_stream_recv"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_quic_stream_recv_closed( *const HewQuicStream) -> bool"
       },
       "symbol": "hew_quic_stream_recv_closed"
@@ -16184,19 +16171,6 @@
         "native": "fn hew_quic_stream_recv_timeout_hew( *mut HewQuicStream, i32, ) -> BytesTriple"
       },
       "symbol": "hew_quic_stream_recv_timeout_hew"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_quic_stream_send( *mut HewQuicStream, *const BytesTriple, ) -> c_int"
-      },
-      "symbol": "hew_quic_stream_send"
     },
     {
       "availability": [
@@ -18786,7 +18760,7 @@
         "native",
         "wasm32-wasip1"
       ],
-      "classification": "non-declarable",
+      "classification": "stable",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",

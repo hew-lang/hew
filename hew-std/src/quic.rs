@@ -28,7 +28,7 @@ mod native_io;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
-/// Maximum bytes read in a single [`hew_quic_stream_recv`] call.
+/// Maximum bytes read in a single [`hew_quic_stream_recv_timeout`] call.
 const RECV_BUFFER_SIZE: usize = 65_536;
 
 const EVENT_CONNECTED: i32 = 0;
@@ -1256,104 +1256,9 @@ pub unsafe extern "C" fn hew_quic_conn_last_error(conn: *const HewQuicConn) -> *
 // ── Stream methods ────────────────────────────────────────────────────────────
 
 #[no_mangle]
-/// Send a `bytes` value over a QUIC stream.
-///
-/// `data` is the address of the caller's `BytesTriple` alloca, passed via the
-/// uniform by-pointer bytes-param convention.
-///
-/// # Safety
-///
-/// `stream` must be null or a live stream pointer returned by this module.
-/// `data` must be null or a valid `*const BytesTriple` for the duration of
-/// this call. Ownership of the `bytes` allocation is not transferred.
-pub unsafe extern "C" fn hew_quic_stream_send(
-    stream: *mut HewQuicStream,
-    data: *const BytesTriple,
-) -> c_int {
-    if stream.is_null() {
-        return HEW_QUIC_ERR_ABSENT_HANDLE;
-    }
-    // SAFETY: `stream` is non-null and must come from this module per caller
-    // contract.
-    let stream = unsafe { &*stream };
-    // SAFETY: data is null or a valid BytesTriple pointer per caller contract.
-    let bytes = unsafe { bytes_slice_from_triple(data) }.to_vec();
-
-    let Some(outcome) = wait_for(&stream.rt, async {
-        stream.send.lock().await.write_all(&bytes).await
-    }) else {
-        update_stream(stream, |state| CANCELLED.clone_into(&mut state.last_error));
-        return HEW_QUIC_ERR_CANCELLED;
-    };
-    match outcome {
-        Ok(()) => {
-            update_stream(stream, |state| {
-                state.bytes_sent = state.bytes_sent.saturating_add(to_i64_count(bytes.len()));
-                state.last_error.clear();
-            });
-            0
-        }
-        Err(err) => {
-            update_stream(stream, |state| state.last_error = err.to_string());
-            let _ = stream.events.push(EVENT_ERROR);
-            -1
-        }
-    }
-}
-
-#[no_mangle]
-/// Receive one chunk of data from a QUIC stream, returned as a `BytesTriple`.
-///
-/// Returns an empty triple on null stream, EOF, or error.  The caller must
-/// inspect [`hew_quic_stream_recv_closed`] or the stream event queue to
-/// distinguish EOF from an error.
-///
-/// # Safety
-///
-/// `stream` must be null or a live stream pointer returned by this module.
-pub unsafe extern "C" fn hew_quic_stream_recv(stream: *mut HewQuicStream) -> BytesTriple {
-    if stream.is_null() {
-        return empty_bytes_triple();
-    }
-    // SAFETY: `stream` is non-null and must come from this module per caller
-    // contract.
-    let stream = unsafe { &*stream };
-
-    let mut buf = vec![0u8; RECV_BUFFER_SIZE];
-    let Some(received) = wait_for(&stream.rt, async {
-        stream.recv.lock().await.read(&mut buf).await
-    }) else {
-        update_stream(stream, |state| CANCELLED.clone_into(&mut state.last_error));
-        return empty_bytes_triple();
-    };
-    match received {
-        Ok(Some(n)) => {
-            update_stream(stream, |state| {
-                state.bytes_received = state.bytes_received.saturating_add(to_i64_count(n));
-                state.last_error.clear();
-            });
-            bytes_triple_from_slice(&buf[..n])
-        }
-        Ok(None) => {
-            update_stream(stream, |state| {
-                state.recv_closed = true;
-                state.last_error.clear();
-            });
-            stream.notify_closed();
-            empty_bytes_triple()
-        }
-        Err(err) => {
-            update_stream(stream, |state| state.last_error = err.to_string());
-            let _ = stream.events.push(EVENT_ERROR);
-            empty_bytes_triple()
-        }
-    }
-}
-
-#[no_mangle]
 /// Send bytes on a QUIC stream with a per-call deadline.
 ///
-/// `deadline_ms <= 0` disables the deadline (matches `hew_quic_stream_send`).
+/// `deadline_ms <= 0` disables the deadline.
 ///
 /// Returns:
 /// - 0 on success
@@ -1442,7 +1347,7 @@ fn send_within(stream: &HewQuicStream, bytes: &[u8], deadline_ms: i32) -> c_int 
 #[no_mangle]
 /// Receive bytes on a QUIC stream with a per-call deadline.
 ///
-/// `deadline_ms <= 0` disables the deadline (matches `hew_quic_stream_recv`).
+/// `deadline_ms <= 0` disables the deadline.
 ///
 /// On success a `BytesTriple` is written through `out` (the caller owns the
 /// allocation). An empty triple (`len == 0`) represents EOF — the caller
@@ -2081,7 +1986,7 @@ mod tests {
             assert_eq!(unsafe { hew_quic_conn_accepted_streams(conn_ptr) }, 1);
 
             // SAFETY: stream_ptr is valid.
-            let data = unsafe { take_bytes(hew_quic_stream_recv(stream_ptr)) };
+            let data = unsafe { take_bytes(hew_quic_stream_recv_timeout_hew(stream_ptr, 0)) };
             assert_eq!(data, b"hello quic", "server must receive sent bytes");
             assert_eq!(
                 // SAFETY: stream observation getters are valid on a live stream.
@@ -2103,7 +2008,8 @@ mod tests {
             // the duration of the call (no transfer of ownership).
             let reply_triple = bytes_triple_from_slice(&data);
             // SAFETY: stream_ptr and reply_triple are valid; borrow only.
-            let rc = unsafe { hew_quic_stream_send(stream_ptr, &raw const reply_triple) };
+            let rc =
+                unsafe { hew_quic_stream_send_timeout_hew(stream_ptr, &raw const reply_triple, 0) };
             assert_eq!(rc, 0, "server echo send must succeed");
             // SAFETY: reply_triple was allocated by bytes_triple_from_slice;
             // drop the runtime allocation now that the send has consumed it.
@@ -2203,7 +2109,8 @@ mod tests {
         // the send call.
         let msg_triple = bytes_triple_from_slice(b"hello quic");
         // SAFETY: stream_ptr is valid; msg_triple is a valid BytesTriple.
-        let send_rc = unsafe { hew_quic_stream_send(stream_ptr, &raw const msg_triple) };
+        let send_rc =
+            unsafe { hew_quic_stream_send_timeout_hew(stream_ptr, &raw const msg_triple, 0) };
         assert_eq!(send_rc, 0);
         // SAFETY: msg_triple was allocated by bytes_triple_from_slice.
         unsafe { hew_bytes_drop(msg_triple.ptr) };
@@ -2219,7 +2126,7 @@ mod tests {
         assert!(unsafe { hew_quic_conn_bytes_sent(conn_ptr) } >= bytes_sent_before);
 
         // SAFETY: stream_ptr is valid.
-        let reply = unsafe { take_bytes(hew_quic_stream_recv(stream_ptr)) };
+        let reply = unsafe { take_bytes(hew_quic_stream_recv_timeout_hew(stream_ptr, 0)) };
         assert_eq!(reply, b"hello quic", "echoed data must match sent data");
         // SAFETY: state getters are valid on a live connection or stream.
         assert_eq!(unsafe { hew_quic_stream_bytes_received(stream_ptr) }, 10);
@@ -2235,7 +2142,7 @@ mod tests {
         // SAFETY: stream state getters are valid on a live stream.
         assert!(unsafe { hew_quic_stream_send_closed(stream_ptr) });
         // SAFETY: stream_ptr is valid.
-        let eof = unsafe { take_bytes(hew_quic_stream_recv(stream_ptr)) };
+        let eof = unsafe { take_bytes(hew_quic_stream_recv_timeout_hew(stream_ptr, 0)) };
         assert!(eof.is_empty(), "recv after peer finish must report EOF");
         // SAFETY: stream state getters are valid on a live stream.
         assert!(unsafe { hew_quic_stream_recv_closed(stream_ptr) });
@@ -2653,14 +2560,15 @@ mod tests {
     #[test]
     fn stream_send_null() {
         // SAFETY: null is explicitly handled.
-        let rc = unsafe { hew_quic_stream_send(std::ptr::null_mut(), std::ptr::null()) };
+        let rc =
+            unsafe { hew_quic_stream_send_timeout_hew(std::ptr::null_mut(), std::ptr::null(), 0) };
         assert_eq!(rc, HEW_QUIC_ERR_ABSENT_HANDLE);
     }
 
     #[test]
     fn stream_recv_null_returns_empty_vec() {
         // SAFETY: null stream is explicitly handled.
-        let data = unsafe { take_bytes(hew_quic_stream_recv(std::ptr::null_mut())) };
+        let data = unsafe { take_bytes(hew_quic_stream_recv_timeout_hew(std::ptr::null_mut(), 0)) };
         assert!(data.is_empty());
     }
 
@@ -2751,7 +2659,7 @@ mod tests {
             let stream_ptr = unsafe { hew_quic_conn_accept_stream(conn_ptr) };
             // Drain the probe byte the client sent.
             // SAFETY: stream_ptr is valid.
-            let _ = unsafe { hew_quic_stream_recv(stream_ptr) };
+            let _ = unsafe { hew_quic_stream_recv_timeout_hew(stream_ptr, 0) };
 
             // Hold the stream open: do not send. Wait for the test to release.
             barrier_server.wait();
@@ -2780,7 +2688,7 @@ mod tests {
         // the send call.
         let probe = bytes_triple_from_slice(b"x");
         // SAFETY: stream_ptr is valid; probe is a valid BytesTriple (borrow).
-        let probe_rc = unsafe { hew_quic_stream_send(stream_ptr, &raw const probe) };
+        let probe_rc = unsafe { hew_quic_stream_send_timeout_hew(stream_ptr, &raw const probe, 0) };
         assert_eq!(probe_rc, 0);
         // SAFETY: probe was allocated by bytes_triple_from_slice.
         unsafe { hew_bytes_drop(probe.ptr) };
@@ -2849,9 +2757,9 @@ mod tests {
             unsafe {
                 let conn_ptr = hew_quic_endpoint_accept(server_ep_ptr);
                 let stream_ptr = hew_quic_conn_accept_stream(conn_ptr);
-                let _ = hew_quic_stream_recv(stream_ptr);
+                let _ = hew_quic_stream_recv_timeout_hew(stream_ptr, 0);
                 let reply_triple = bytes_triple_from_slice(b"y");
-                hew_quic_stream_send(stream_ptr, &raw const reply_triple);
+                hew_quic_stream_send_timeout_hew(stream_ptr, &raw const reply_triple, 0);
                 hew_bytes_drop(reply_triple.ptr);
                 hew_quic_stream_finish(stream_ptr);
                 // Wait for the client to drain before tearing down —
@@ -2873,7 +2781,7 @@ mod tests {
             let conn_ptr = hew_quic_endpoint_connect(client_ep_ptr, addr.as_ptr(), sn.as_ptr());
             let stream_ptr = hew_quic_conn_open_stream(conn_ptr);
             let probe = bytes_triple_from_slice(b"x");
-            hew_quic_stream_send(stream_ptr, &raw const probe);
+            hew_quic_stream_send_timeout_hew(stream_ptr, &raw const probe, 0);
             hew_bytes_drop(probe.ptr);
             let mut out = BytesTriple {
                 ptr: std::ptr::null_mut(),
@@ -2954,7 +2862,7 @@ mod tests {
             let conn_ptr = hew_quic_endpoint_connect(client_ep_ptr, addr.as_ptr(), sn.as_ptr());
             let stream_ptr = hew_quic_conn_open_stream(conn_ptr);
             let probe = bytes_triple_from_slice(b"x");
-            hew_quic_stream_send(stream_ptr, &raw const probe);
+            hew_quic_stream_send_timeout_hew(stream_ptr, &raw const probe, 0);
             hew_bytes_drop(probe.ptr);
             let big = bytes_triple_from_slice(&big_payload);
             let start = std::time::Instant::now();

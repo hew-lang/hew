@@ -588,8 +588,6 @@ generate_endpoints = [
   "hew_quic_endpoint_accept",
   "hew_quic_conn_open_stream",
   "hew_quic_conn_accept_stream",
-  "hew_quic_stream_send",
-  "hew_quic_stream_recv",
   "hew_quic_stream_send_timeout_hew",
   "hew_quic_stream_recv_timeout_hew",
 ]
@@ -603,8 +601,6 @@ deterministic_endpoints = [
   "hew_quic_endpoint_accept",
   "hew_quic_conn_open_stream",
   "hew_quic_conn_accept_stream",
-  "hew_quic_stream_send",
-  "hew_quic_stream_recv",
   "hew_quic_stream_send_timeout_hew",
   "hew_quic_stream_recv_timeout_hew",
 ]

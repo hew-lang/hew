@@ -1082,10 +1082,8 @@ stable-stdlib = [
   "hew_quic_stream_last_error",
   "hew_quic_stream_last_recv_status",
   "hew_quic_stream_last_recv_timed_out",
-  "hew_quic_stream_recv",
   "hew_quic_stream_recv_closed",
   "hew_quic_stream_recv_timeout_hew",
-  "hew_quic_stream_send",
   "hew_quic_stream_send_closed",
   "hew_quic_stream_send_timeout_hew",
   "hew_quic_stream_stop",
@@ -5797,14 +5795,6 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_quic_stream_recv"
-result = "fresh"
-params = ["borrow"]
-resource-param-types = ["std.net.quic.QUICStream"]
-release-symbol = "hew_bytes_drop"
-discharge-depth = "shallow"
-
-[[ownership.contracts]]
 symbol = "hew_quic_stream_recv_closed"
 result = "none"
 params = ["borrow"]
@@ -5819,14 +5809,6 @@ params = ["borrow", "borrow"]
 resource-param-types = ["std.net.quic.QUICStream", ""]
 release-symbol = "hew_bytes_drop"
 discharge-depth = "shallow"
-
-[[ownership.contracts]]
-symbol = "hew_quic_stream_send"
-result = "none"
-params = ["borrow", "borrow"]
-resource-param-types = ["std.net.quic.QUICStream", ""]
-release-symbol = ""
-discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_quic_stream_send_closed"

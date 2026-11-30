@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1813u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1811u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1813] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -6375,11 +6375,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1813] = {
      "{\"native\": \"fn hew_quic_stream_last_recv_timed_out() -> i32\"}",
      "native", "stable-stdlib", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_quic_stream_recv",
-     "{\"native\": \"fn hew_quic_stream_recv( *mut HewQuicStream) -> "
-     "BytesTriple\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_quic_stream_recv_closed",
      "{\"native\": \"fn hew_quic_stream_recv_closed( *const HewQuicStream) -> "
      "bool\"}",
@@ -6393,11 +6388,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1813] = {
     {"hew_quic_stream_recv_timeout_hew",
      "{\"native\": \"fn hew_quic_stream_recv_timeout_hew( *mut HewQuicStream, "
      "i32, ) -> BytesTriple\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_quic_stream_send",
-     "{\"native\": \"fn hew_quic_stream_send( *mut HewQuicStream, *const "
-     "BytesTriple, ) -> c_int\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_quic_stream_send_closed",
@@ -7360,8 +7350,8 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1813] = {
     {"hew_shutdown_request",
      "{\"native\": \"fn hew_shutdown_request( i64, i32, bool)\", "
      "\"wasm32-wasip1\": \"fn hew_shutdown_request( i64, i32, bool)\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},
+     "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_shutdown_signal_stream",
      "{\"native\": \"fn hew_shutdown_signal_stream() -> *mut HewStreamPair\"}",
      "native", "stable", "not-applicable", "no-in-signature-extent",

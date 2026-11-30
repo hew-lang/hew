@@ -81,7 +81,7 @@ fn idle_actor(mailbox: *mut HewMailbox) -> *mut HewActor {
         parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
         checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
         pending_external_trap_code: AtomicI32::new(0),
-        native_completion: None,
+        native: None,
         parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
         state_lock: ActorStateLock::new(),
     }))

@@ -101,7 +101,7 @@ fn location_format_result_is_transferred() {
     assert_result_is_transferred(
         "hew_location_format",
         location,
-        "0123456789abcdeffedcba9876543210/actor:42@7",
+        "0123456789abcdeffedcba9876543210/actor:42.1@7",
         hew_location_format,
     );
 }

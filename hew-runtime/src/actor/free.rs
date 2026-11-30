@@ -339,8 +339,7 @@ pub(crate) enum FinalizeDecision {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     if !a.checked_invocation.load(Ordering::Acquire).is_null()
-        || a.native_completion
-            .as_ref()
+        || a.native_completion()
             .is_some_and(|c| c.cleanup_in_progress())
     {
         return FinalizeDecision::Skip;
@@ -486,11 +485,11 @@ pub(crate) unsafe fn cleanup_all_actors() {
             FinalizeDecision::Finalize(state) => Some(state),
             FinalizeDecision::Skip => {
                 eprintln!(
-                    "hew: runtime error: actor {:#x} was non-quiescent at \
+                    "hew: runtime error: actor {} was non-quiescent at \
                      shutdown cleanup (re-enqueued/active after a concurrent \
                      send beat the wake-proof latch, or parked at a suspend \
                      point); actor leaked to avoid UAF",
-                    a.id
+                    crate::lifetime::live_actors::ActorLabel::of(a.id)
                 );
                 // Leaking the box and the parked frame is the right fail-closed
                 // answer to a possible UAF -- but it is an answer about MEMORY,
@@ -525,10 +524,10 @@ pub(crate) unsafe fn cleanup_all_actors() {
                 }
                 if std::time::Instant::now() >= pin_deadline {
                     eprintln!(
-                        "hew: runtime error: actor {:#x} lifetime pins or dispatch \
+                        "hew: runtime error: actor {} lifetime pins or dispatch \
                          ownership did not drain during shutdown cleanup; actor \
                          leaked to avoid UAF",
-                        a.id
+                        crate::lifetime::live_actors::ActorLabel::of(a.id)
                     );
                     pinned = true;
                     break;
@@ -628,7 +627,7 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
         if now >= terminate_deadline {
             eprintln!(
                 "hew: warning: actor {} terminate callback did not finish within 5s, quarantining actor",
-                a.id
+                crate::lifetime::live_actors::ActorLabel::of(a.id)
             );
             terminate_timed_out = true;
             break;
@@ -2867,9 +2866,9 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
     }
     // SAFETY: caller guarantees a live actor allocation.
     let a = unsafe { &*actor };
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_none_or(|completion| completion.cleanup.terminal_in_progress())
+        .is_none_or(|native| native.cleanup.terminal_in_progress())
     {
         return false;
     }
@@ -2887,14 +2886,14 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
     }
     // The first request owns the diagnostic. Safepoints observe the existing
     // stop latch; only the activation owner touches its checked invocation.
-    let claimed = a.native_completion.as_ref().map_or_else(
+    let claimed = a.native.as_ref().map_or_else(
         || {
             a.pending_external_trap_code
                 .compare_exchange(0, error_code, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         },
-        |completion| {
-            completion.claim_external_trap(
+        |native| {
+            native.claim_external_trap(
                 &a.pending_external_trap_code,
                 error_code,
                 a.id,
@@ -2911,9 +2910,9 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
         mailbox::mailbox_close(a.mailbox.cast());
         mailbox::mailbox_request_stop(a.mailbox.cast());
     }
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_some_and(|completion| completion.cancel_construction(error_code))
+        .is_some_and(|native| native.cancel_construction(error_code))
     {
         return true;
     }
@@ -3294,8 +3293,8 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         supervisor_child_index,
         fault_record,
     };
-    let notice = if let Some(completion) = &a.native_completion {
-        completion.defer_terminal_notification(notice);
+    let notice = if let Some(native) = &a.native {
+        native.defer_terminal_notification(notice);
         None
     } else {
         Some(notice)

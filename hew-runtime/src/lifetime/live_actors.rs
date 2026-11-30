@@ -137,6 +137,15 @@ mod layout {
         })
     }
 
+    /// A serial naming a segment class past the last, which no slot issues.
+    #[cfg(test)]
+    pub(super) fn never_issued(n: u64) -> u64 {
+        assert!(n <= PAYLOAD_MASK);
+        let serial = ((CLASS_COUNT as u64 + 1) << PAYLOAD_BITS) | n;
+        debug_assert!(decode(serial).is_none());
+        serial
+    }
+
     /// The serial the slot issues next, or `None` once its generations are spent.
     pub(super) fn successor(serial: u64) -> Option<u64> {
         let (position, generation) = decode(serial)?;
@@ -161,6 +170,13 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn seed_next_fresh_index_for_test(index: u64) {
     FRESH_INDEX_SEED.with(|slot| slot.set(Some(index)));
+}
+
+/// A stub actor id, distinct for each `n`, that no spawn can issue, so a
+/// fixture's entries in a process-wide table never meet a real actor's.
+#[cfg(test)]
+pub(crate) fn never_issued_actor_id_for_test(n: u64) -> u64 {
+    layout::never_issued(n)
 }
 
 /// The first index past the last segment class.
@@ -188,6 +204,52 @@ fn take_fresh_position() -> Option<Position> {
 #[inline]
 fn id_serial(actor_id: u64) -> u64 {
     actor_id & ((1 << 48) - 1)
+}
+
+/// An actor identity as diagnostics, observe and traces show it: the identity
+/// slot, counted from one, and that slot's generation, as `7.2`. An id that
+/// names no slot shows as its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ActorLabel {
+    number: u64,
+    serial: u64,
+}
+
+impl ActorLabel {
+    /// The label of an actor id, whose route slot the label leaves out.
+    #[inline]
+    pub(crate) fn of(actor_id: u64) -> Self {
+        Self {
+            number: actor_id,
+            serial: id_serial(actor_id),
+        }
+    }
+
+    /// The label of a bare serial, as a location carries it.
+    #[inline]
+    pub(crate) fn of_serial(serial: u64) -> Self {
+        Self {
+            number: serial,
+            serial,
+        }
+    }
+
+    /// The slot, counted from one, and its generation, or `None` for an id
+    /// that names no slot. Arithmetic only, so a signal handler may call it.
+    #[inline]
+    pub(crate) fn parts(self) -> Option<(u64, u64)> {
+        let (position, generation) = layout::decode(self.serial)?;
+        Some((layout::index_of(position) + 1, generation))
+    }
+}
+
+impl std::fmt::Display for ActorLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.parts() {
+            Some((slot, generation)) => write!(f, "{slot}.{generation}"),
+            None => write!(f, "{}", self.number),
+        }
+    }
 }
 
 // Live-pointer lease word (portable across 32-bit wasm32 and 64-bit native).
@@ -823,7 +885,7 @@ pub(crate) unsafe fn track_test_actor(actor: *mut HewActor) -> bool {
     // SAFETY: caller guarantees `actor` is valid and exclusively owned.
     unsafe {
         (*actor).id = crate::pid::next_actor_id(serial).expect("reserved serial is representable");
-        let completion = (*actor).native_completion.clone();
+        let completion = (*actor).native_completion().cloned();
         (*actor).local_pid_id = actors.register(serial, (*actor).id, completion);
         actors.track(actor)
     }
@@ -883,6 +945,38 @@ pub(crate) fn observe_token(token: HewLocalPidId) -> Option<u64> {
 /// Whether `actor_id` still has an identity in the current runtime.
 pub(crate) fn has_actor_identity(actor_id: u64) -> bool {
     current().is_some_and(|actors| actors.has_identity(actor_id))
+}
+
+/// Name `actor_id`'s identity as a handle value does, so it and its terminal
+/// result outlive the allocation; false once the identity is reclaimed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn retain_identity(actor_id: u64) -> bool {
+    current().is_some_and(|actors| {
+        actors.retain_token(HewLocalPidId::for_actor_serial(id_serial(actor_id)))
+    })
+}
+
+/// Release a reference [`retain_identity`] took.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn release_identity(actor_id: u64) {
+    if let Some(actors) = current() {
+        let _ = actors.release_token(HewLocalPidId::for_actor_serial(id_serial(actor_id)));
+    }
+}
+
+/// The terminal completion of `actor_id` while a handle value still names its
+/// identity, live or retired. A transient reference keeps the identity from
+/// being reclaimed while the completion is read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn retained_completion(actor_id: u64) -> Option<Arc<NativeActorCompletion>> {
+    if !retain_identity(actor_id) {
+        return None;
+    }
+    let completion = token_completion(HewLocalPidId::for_actor_serial(id_serial(actor_id)))
+        .filter(|(_, incarnation)| incarnation.actor_id() == actor_id)
+        .map(|(completion, _)| completion);
+    release_identity(actor_id);
+    completion
 }
 
 /// The terminal completion a direct token names in the current runtime.
@@ -1418,6 +1512,32 @@ mod tests {
     fn retire(actors: &LiveActors, id: u64) -> bool {
         let (slot, generation) = actors.slot(id_serial(id)).expect("registered identity");
         actors.retire_identity(slot, id_serial(id), generation)
+    }
+
+    /// A label reads the slot, counted from one, and the generation from the
+    /// serial alone; the route slot above it and an unissued serial do not
+    /// change how the number reads.
+    #[test]
+    fn actor_label_reads_slot_and_generation() {
+        let second = layout::successor(7).expect("a second generation");
+        let third = layout::successor(second).expect("a third generation");
+        assert_eq!(ActorLabel::of(7).to_string(), "7.1");
+        assert_eq!(ActorLabel::of(second).to_string(), "7.2");
+        assert_eq!(ActorLabel::of(third).parts(), Some((7, 3)));
+        assert_eq!(
+            ActorLabel::of(crate::pid::hew_pid_make(3, second)).to_string(),
+            "7.2"
+        );
+        let unissued = never_issued_actor_id_for_test(5);
+        assert_eq!(ActorLabel::of(unissued).to_string(), unissued.to_string());
+        assert_eq!(ActorLabel::of(0).to_string(), "0");
+        assert_eq!(ActorLabel::of_serial(third).to_string(), "7.3");
+        let routed = crate::pid::hew_pid_make(3, 7);
+        assert_eq!(
+            ActorLabel::of_serial(routed).to_string(),
+            routed.to_string(),
+            "a number wider than a serial names no slot"
+        );
     }
 
     #[test]

@@ -913,6 +913,7 @@ impl DetachedTerminalNodes {
 /// single-consumer contract documented on [`mailbox_reclaim_queued_terminal`].
 unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTerminalNodes {
     let mut detached = DetachedTerminalNodes::new();
+    let mut retired = 0;
 
     // Do not route terminal detachment through mailbox_try_recv_with_origin:
     // its corruption fallback destroys an undecodable system node inline.
@@ -943,7 +944,7 @@ unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTermina
                 .remove(index)
                 .expect("located terminal node");
             let previous = mailbox.count.fetch_sub(1, Ordering::Release);
-            mailbox.record_loss(3);
+            retired += 1;
             debug_assert!(previous > 0, "slow user queue count underflow");
             MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
             detached.notify_not_full = true;
@@ -959,7 +960,7 @@ unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTermina
                 break;
             }
             let previous = mailbox.count.fetch_sub(1, Ordering::AcqRel);
-            mailbox.record_loss(3);
+            retired += 1;
             debug_assert!(previous > 0, "fast user queue count underflow");
             MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
             detached.notify_not_full = true;
@@ -967,6 +968,7 @@ unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTermina
             unsafe { detached.push(node) };
         }
     }
+    mailbox.record_terminal_losses(retired);
 
     detached
 }
@@ -1603,6 +1605,9 @@ pub struct HewMailbox {
     /// High-water mark: maximum `count` value observed.
     pub(crate) high_water_mark: AtomicI64,
     losses: [AtomicU64; 4],
+    /// The owning actor type's dispatch function, keying the terminal losses
+    /// that outlive this incarnation; zero until an actor adopts the mailbox.
+    pub(crate) owner_type: AtomicUsize,
     /// Whether this mailbox uses the slow (mutex) path for user messages.
     use_slow_path: bool,
 }
@@ -1610,11 +1615,38 @@ pub struct HewMailbox {
 const ADMISSION_CLOSED: usize = 1 << (usize::BITS - 1);
 const ADMISSION_COUNT: usize = ADMISSION_CLOSED - 1;
 
+/// Queued user messages retired at terminal stop, by the owning actor type's
+/// dispatch function. Each incarnation's own count goes with its allocation;
+/// this one lasts the process and is bounded by the program's actor types.
+static TERMINAL_LOSSES_BY_TYPE: crate::lifetime::PoisonSafe<Vec<(usize, u64)>> =
+    crate::lifetime::PoisonSafe::new(Vec::new());
+
+/// Every actor type's terminal losses, as `(dispatch function, count)`.
+pub(crate) fn terminal_losses_by_type() -> Vec<(usize, u64)> {
+    TERMINAL_LOSSES_BY_TYPE.access(|counts| counts.clone())
+}
+
 impl HewMailbox {
     fn record_loss(&self, policy: usize) {
         if crate::observe::observe_hot_tier_enabled() {
             self.losses[policy].fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Count the queued user messages one terminal pass retired, on this
+    /// incarnation and on its actor type.
+    fn record_terminal_losses(&self, retired: u64) {
+        if retired == 0 || !crate::observe::observe_hot_tier_enabled() {
+            return;
+        }
+        self.losses[3].fetch_add(retired, Ordering::Relaxed);
+        let owner_type = self.owner_type.load(Ordering::Relaxed);
+        TERMINAL_LOSSES_BY_TYPE.access(|counts| {
+            match counts.iter_mut().find(|(key, _)| *key == owner_type) {
+                Some((_, count)) => *count += retired,
+                None => counts.push((owner_type, retired)),
+            }
+        });
     }
 
     #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
@@ -1839,6 +1871,7 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
         not_full: Condvar::new(),
         high_water_mark: AtomicI64::new(0),
         losses: std::array::from_fn(|_| AtomicU64::new(0)),
+        owner_type: AtomicUsize::new(0),
         use_slow_path: false,
     }))
 }
@@ -1886,6 +1919,7 @@ pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailb
         not_full: Condvar::new(),
         high_water_mark: AtomicI64::new(0),
         losses: std::array::from_fn(|_| AtomicU64::new(0)),
+        owner_type: AtomicUsize::new(0),
         use_slow_path: needs_slow_path(policy),
     }))
 }
@@ -1942,6 +1976,7 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
         not_full: Condvar::new(),
         high_water_mark: AtomicI64::new(0),
         losses: std::array::from_fn(|_| AtomicU64::new(0)),
+        owner_type: AtomicUsize::new(0),
         use_slow_path: cap > 0 && needs_slow_path(policy),
     }))
 }

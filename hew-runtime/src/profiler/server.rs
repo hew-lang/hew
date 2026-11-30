@@ -422,7 +422,8 @@ pub(crate) fn actors_json(actors: &[crate::profiler::actor_registry::ActorSnapsh
         .iter()
         .map(|actor| hew_observe_protocol::ActorInfo {
             id: actor.id,
-            pid: actor.pid,
+            label: Some(crate::lifetime::live_actors::ActorLabel::of(actor.id).to_string()),
+            pid: actor.id,
             actor_type: actor.actor_type.clone(),
             state: actor.state.to_owned(),
             msgs: actor.messages_processed,
@@ -595,6 +596,7 @@ fn actor_identity(
         actor_id,
         spawn_serial,
         actor_type,
+        label: Some(crate::lifetime::live_actors::ActorLabel::of(actor_id).to_string()),
     })
 }
 
@@ -793,7 +795,6 @@ mod tests {
     fn make_snapshot(actor_type: &str, state: &'static str) -> ActorSnapshot {
         ActorSnapshot {
             id: 1,
-            pid: 0,
             actor_type: actor_type.to_owned(),
             state,
             messages_processed: 0,

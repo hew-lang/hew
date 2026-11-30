@@ -1207,11 +1207,15 @@ impl ChannelCore {
     /// ([`crate::channel_common::abort_elem_witness`]).
     fn abort_send_abandoned_at_shutdown(capacity: usize, queued: usize) -> ! {
         let actor = crate::actor::hew_actor_current_id_silent();
-        let sender = if actor < 0 {
-            "outside any actor handler".to_string()
-        } else {
-            format!("in actor {actor}")
-        };
+        let sender = u64::try_from(actor).map_or_else(
+            |_| "outside any actor handler".to_string(),
+            |actor| {
+                format!(
+                    "in actor {}",
+                    crate::lifetime::live_actors::ActorLabel::of(actor)
+                )
+            },
+        );
         eprintln!(
             "PANIC: channel send abandoned during shutdown: channel is full \
              (capacity {capacity}, {queued} queued) and the runtime drain has \
@@ -1229,7 +1233,12 @@ impl ChannelCore {
     fn faulted_message(actor_id: Option<u64>) -> String {
         let producer = actor_id.map_or_else(
             || "producer".to_string(),
-            |id| format!("producer actor {id}"),
+            |id| {
+                format!(
+                    "producer actor {}",
+                    crate::lifetime::live_actors::ActorLabel::of(id)
+                )
+            },
         );
         format!("pipe faulted: {producer} crashed while holding a sink; no more items will arrive")
     }

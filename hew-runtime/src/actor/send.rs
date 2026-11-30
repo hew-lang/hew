@@ -366,9 +366,9 @@ pub(crate) unsafe fn hew_actor_request_stop(actor: *mut HewActor) {
         unsafe { mailbox::mailbox_close(mb) };
     }
     crate::timer_periodic::cancel_all_timers_for_actor(actor);
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_some_and(|completion| completion.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
+        .is_some_and(|native| native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
     {
         return;
     }
@@ -401,9 +401,9 @@ pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
         unsafe { mailbox::mailbox_close(mb) };
     }
     crate::timer_periodic::cancel_all_timers_for_actor(actor);
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_some_and(|completion| completion.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
+        .is_some_and(|native| native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
     {
         return;
     }
@@ -459,9 +459,9 @@ pub unsafe extern "C" fn hew_actor_terminate(actor: *mut HewActor) {
         unsafe { mailbox::mailbox_request_stop(mb) };
     }
     crate::timer_periodic::cancel_all_timers_for_actor(actor);
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_some_and(|completion| completion.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
+        .is_some_and(|native| native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
     {
         return;
     }

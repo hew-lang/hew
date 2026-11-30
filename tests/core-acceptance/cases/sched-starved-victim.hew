@@ -1,0 +1,61 @@
+// Two actors pass a ball for as long as the program runs, and every turn wakes
+// a third. On one worker each turn's last wake runs next and an earlier one
+// joins the worker's queue. The victim was queued before the rally began, so
+// it must still get its turn and answer main while the rally goes on.
+actor Idler {
+    receive fn tick() {}
+}
+
+actor Chatter {
+    var peer: Option<Chatter> = .None;
+    var idler: Option<Idler> = .None;
+
+    receive fn wire(other: Chatter, third: Idler) {
+        peer = .Some(other);
+        idler = .Some(third);
+    }
+
+    receive fn ball() {
+        if let .Some(other) = peer {
+            let _ = mailbox(other).ball();
+        }
+        if let .Some(third) = idler {
+            let _ = mailbox(third).tick();
+        }
+    }
+}
+
+actor Victim {
+    var notes: i64 = 0;
+
+    receive fn note() {
+        notes += 1;
+    }
+
+    receive fn count() -> i64 {
+        notes
+    }
+}
+
+actor Starter {
+    receive fn go(victim: Victim, first: Chatter) {
+        let _ = mailbox(victim).note();
+        let _ = mailbox(first).ball();
+    }
+}
+
+fn main() {
+    let idler = spawn Idler;
+    let p = spawn Chatter;
+    let q = spawn Chatter;
+    p.wire(q, idler).expect("wire p");
+    q.wire(p, idler).expect("wire q");
+    let victim = spawn Victim;
+    let starter = spawn Starter;
+    starter.go(victim, p).expect("start the rally");
+    println(victim.count().expect("the victim answers during the rally"));
+    stop(p);
+    stopped(p);
+    stop(q);
+    stopped(q);
+}

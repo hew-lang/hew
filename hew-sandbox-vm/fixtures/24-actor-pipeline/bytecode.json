@@ -8,6 +8,7 @@
           "message_id": 0,
           "name": "process",
           "params": 2,
+          "reply": 2,
           "result_shape": null,
           "streams": false
         }
@@ -27,6 +28,7 @@
           "message_id": 0,
           "name": "collect",
           "params": 1,
+          "reply": 2,
           "result_shape": null,
           "streams": false
         }

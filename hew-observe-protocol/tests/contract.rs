@@ -13,18 +13,21 @@ fn crash_details_survive_decoding_and_recording() {
     let older: CrashEntry = serde_json::from_value(payload.clone()).expect("decode older crash");
     assert!(older.handler.is_none());
     assert!(older.spawn_serial.is_none());
+    assert_eq!(older.display_label(), "1");
 
     let mut current = payload;
+    current["actor_label"] = json!("1.1");
     current["actor_type"] = json!("Worker");
     current["handler"] = json!("Worker.crash");
     current["spawn_serial"] = json!(u64::MAX.to_string());
-    current["supervisor"] = json!("supervisor#4/alpha");
+    current["supervisor"] = json!("supervisor#4.1/alpha");
     current["message"] = json!("worker hit a poison message");
     current["file"] = json!("./showcase.hew");
     current["line"] = json!(59);
     current["col"] = json!(15);
     let crash: CrashEntry = serde_json::from_value(current.clone()).expect("decode current crash");
     assert_eq!(crash.spawn_serial, Some(u64::MAX));
+    assert_eq!(crash.display_label(), "1.1");
     assert_eq!(
         serde_json::to_value(crash).expect("record the crash"),
         current

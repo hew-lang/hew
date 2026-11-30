@@ -279,8 +279,9 @@ fn get_scheduler() -> Option<&'static Scheduler> {
 /// on no queue and not yet in `crate::activation::ACTIVE_ACTIVATIONS`; the
 /// odd epoch is what keeps shutdown from reading that gap as idle.
 ///
-/// `lifo` holds the first actor the worker's current turn woke. It runs next
-/// on this worker without a wake, which keeps a 1:1 handoff on one core. A
+/// `lifo` holds the actor the worker's current turn woke last; an earlier
+/// wake moves to the back of the worker's deque. It runs next on this worker
+/// without a wake, which keeps a 1:1 handoff on one core. A
 /// turn that then blocks (a foreign call the runtime cannot see into) would
 /// strand it, and the actors it woke earlier in the worker's deque. A worker
 /// whose epoch has not moved for a whole [`STALL_INTERVAL`] has stalled, and
@@ -1287,8 +1288,9 @@ pub(crate) fn publish_queue_entry(entry: SchedulerQueueEntry) {
 /// Push a running actor's own requeue onto the global FIFO and wake a worker.
 ///
 /// The LIFO slot belongs to the peer the actor woke during its turn. Taking it
-/// would evict that peer and run the requeuing actor again at once, and the
-/// owner deque pops LIFO, so the global queue is the only FIFO tail.
+/// would evict that peer and run the requeuing actor again at once. The global
+/// tail puts a yielding actor behind every runnable actor, including the
+/// off-worker wakes that this worker's deque never sees.
 pub(crate) fn publish_requeue_entry(mut entry: SchedulerQueueEntry) {
     let Some(sched) = get_scheduler() else {
         return;
@@ -1325,8 +1327,9 @@ pub(crate) fn sched_enqueue(actor: *mut HewActor) {
     sched_enqueue_owned_inner(sched, entry);
 }
 
-/// Maximum consecutive LIFO-slot activations before checking the stealable
-/// local/global queues for fairness (mirrors Go's `runnext` / Tokio's `lifo_slot`).
+/// Maximum consecutive LIFO-slot activations before the oldest entry of the
+/// worker's deque, or of the global queue when the deque is empty, gets a turn
+/// (mirrors Go's `runnext` / Tokio's `lifo_slot`).
 const MAX_LIFO_POLLS: u32 = 31;
 
 /// Worker iterations between forced polls of the task and global queues.
@@ -2045,12 +2048,12 @@ fn take_stalled_work(
 ///
 /// Every [`GLOBAL_QUEUE_INTERVAL`] picks, the oldest global-queue actor, or a
 /// task when that queue is empty, goes first; a LIFO-slot occupant stays put,
-/// and the next enqueue
-/// evicts it to the stealable deque. Otherwise the LIFO slot runs up to
-/// [`MAX_LIFO_POLLS`] times in a row; then, if other work is queued, its
-/// occupant joins the global FIFO and [`find_work`] searches the queues.
-/// After a watch interval, a stalled peer's run queue goes before all of it:
-/// at once for the slot watcher, at the next tick for a busy worker.
+/// and the next enqueue evicts it to the back of the worker's deque. Otherwise
+/// the LIFO slot runs up to [`MAX_LIFO_POLLS`] times in a row; then, if other
+/// work is queued, its occupant joins the global FIFO and [`find_work`] takes
+/// the oldest queued entry. After a watch interval, a stalled peer's run queue
+/// goes before all of it: at once for the slot watcher, at the next tick for a
+/// busy worker.
 fn next_work(
     sched: &Scheduler,
     id: usize,
@@ -2095,8 +2098,9 @@ fn next_work(
             pick.lifo_polls = pick.lifo_polls % MAX_LIFO_POLLS + 1;
             return Some(Work::Actor(lifo_actor));
         }
-        // Cap reached with other work queued: send the occupant to the FIFO
-        // tail. The owner deque pops LIFO and would hand it straight back.
+        // Cap reached with other work queued: send the occupant to the global
+        // tail, behind this worker's deque and the global queue alike, which
+        // `find_work` serves oldest first.
         sched.global_queue.push(lifo_actor.cast::<()>());
         wake_one_worker(sched);
     }
@@ -2123,7 +2127,7 @@ fn find_work(
     }
     *prefer_task = true;
 
-    // 1. Pop from local deque (LIFO — cache-friendly).
+    // 1. Pop the oldest entry of the local deque.
     if let Some(ptr) = local.pop() {
         return Some(Work::Actor(ptr.cast::<HewActor>()));
     }
@@ -2491,9 +2495,9 @@ pub(crate) unsafe fn release_terminal_activation_ownership_for_test(actor: *mut 
         ActivationOwnership {
             actor: a,
             _code: a
-                .native_completion
+                .native
                 .as_ref()
-                .and_then(|completion| completion.cleanup.code.clone()),
+                .and_then(|native| native.cleanup.code.clone()),
         }
     });
     drop(guard);
@@ -3739,6 +3743,57 @@ mod tests {
         assert!(
             first_pick_of(Wanted::Task, true, true, GLOBAL_QUEUE_INTERVAL).is_some(),
             "a global queue that never empties must not starve ready tasks"
+        );
+    }
+
+    /// The owner serves its deque oldest first. Each pick here follows a turn
+    /// that woke two actors: one takes the LIFO slot and the other joins the
+    /// deque. An actor queued before that stream runs at the first slot cap;
+    /// a newest-first deque hands back the latest wake every time instead.
+    #[test]
+    fn oldest_local_actor_runs_while_newer_wakes_keep_arriving() {
+        let _sched = NoWorkerSchedulerForTest::install();
+        let sched = get_scheduler().expect("worker-less scheduler installed");
+        // SAFETY: the test thread owns this deque and stands in for its worker.
+        let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
+        let _worker = CurrentWorkerDequeGuard::enter(sched, 0, &local);
+        let mut rng = Xorshift64::new(1);
+        let mut pick = PickState::new(sched);
+
+        // Picks only move these pointers between queues; nothing activates
+        // them, so they carry no queue references.
+        let handoff = stub_actor();
+        let victim = stub_actor();
+        let chatter = stub_actor();
+        let handoff_ptr: *mut HewActor = (&raw const handoff).cast_mut();
+        let victim_ptr: *mut HewActor = (&raw const victim).cast_mut();
+        let chatter_ptr: *mut HewActor = (&raw const chatter).cast_mut();
+
+        local.push(victim_ptr.cast());
+        let mut found = None;
+        for n in 1..=4 * GLOBAL_QUEUE_INTERVAL {
+            sched.workers[0].lifo.store(handoff_ptr, Ordering::SeqCst);
+            local.push(chatter_ptr.cast());
+            match next_work(sched, 0, &local, &mut rng, &mut pick) {
+                Some(Work::Actor(actor)) if actor == victim_ptr => {
+                    found = Some(n);
+                    break;
+                }
+                Some(Work::Actor(_)) => {}
+                Some(Work::Task(_)) => panic!("no task was queued"),
+                None => panic!("local work is always available"),
+            }
+        }
+
+        sched.workers[0]
+            .lifo
+            .store(ptr::null_mut(), Ordering::SeqCst);
+        while local.pop().is_some() {}
+        while sched.global_queue.steal().is_some() {}
+        assert_eq!(
+            found,
+            Some(MAX_LIFO_POLLS + 1),
+            "the oldest local actor runs at the first slot cap"
         );
     }
 
@@ -5522,7 +5577,7 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: crate::actor::ActorStateLock::new(),
         };
@@ -8013,7 +8068,7 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: crate::actor::ActorStateLock::new(),
         };

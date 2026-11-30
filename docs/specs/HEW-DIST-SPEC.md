@@ -99,7 +99,8 @@ remain distinct even when their scalar identities coincide. Role tokens retain
 all 64 bits; receiver-local actor packing never interprets them as actor slots.
 
 Source code compares complete `Location` values and may read `node_id()` and
-`incarnation()`. Display includes `actor:<serial>` or `role:<token>`; there is no
+`incarnation()`. Display includes `actor:<slot>.<generation>` or `role:<token>`,
+as diagnostics show an actor; it is text for people, with no parser and no
 public slot projection.
 
 `Location` is discovery metadata. Moving, storing or duplicating it does not

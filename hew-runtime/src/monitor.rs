@@ -801,20 +801,21 @@ mod remote {
                 reciprocal_ref: _,
             } = registration;
             let shard_index = get_shard_index(target_actor_id);
+            let refused =
+                |caller: Option<&std::sync::MutexGuard<'_, HashMap<u64, ObservationEntry>>>| {
+                    reciprocal.zip(caller).is_some_and(|(payload, entries)| {
+                        !Self::reciprocal_matches(
+                            entries,
+                            payload,
+                            publication.expect("authenticated reciprocal publication"),
+                        )
+                    })
+                };
             let register = |actor: &HewActor| {
                 self.table[shard_index].access(|shard| {
                     let caller = reciprocal
                         .map(|_| crate::util::MutexExt::lock_or_recover(&self.observations));
-                    if reciprocal
-                        .zip(caller.as_ref())
-                        .is_some_and(|(payload, entries)| {
-                            !Self::reciprocal_matches(
-                                entries,
-                                payload,
-                                publication.expect("authenticated reciprocal publication"),
-                            )
-                        })
-                    {
+                    if refused(caller.as_ref()) {
                         return RemoteWatcherSetup::Refused;
                     }
                     let terminal = shard
@@ -825,8 +826,7 @@ mod remote {
                             let state = actor.actor_state.load(Ordering::Acquire);
                             (terminal_monitor_reason(state).is_some()
                                 && actor
-                                    .native_completion
-                                    .as_ref()
+                                    .native_completion()
                                     .is_none_or(|completion| completion.is_finished()))
                             .then(|| TerminalMonitorReason {
                                 state,
@@ -849,8 +849,7 @@ mod remote {
                         return RemoteWatcherSetup::Terminal(RemoteTerminal {
                             reason,
                             close_fault: actor
-                                .native_completion
-                                .as_ref()
+                                .native_completion()
                                 .and_then(|completion| completion.close_fault_payload()),
                         });
                     }
@@ -883,8 +882,39 @@ mod remote {
             {
                 return result;
             }
+            self.retained_watcher_setup(target_actor_id, reciprocal.is_some(), refused)
+        }
 
-            RemoteWatcherSetup::TargetGone
+        /// A freed incarnation that handle values still name answers from the
+        /// terminal result its identity retains, as a local `stopped` does.
+        fn retained_watcher_setup(
+            &self,
+            target_actor_id: u64,
+            reciprocal: bool,
+            refused: impl Fn(Option<&std::sync::MutexGuard<'_, HashMap<u64, ObservationEntry>>>) -> bool,
+        ) -> RemoteWatcherSetup {
+            let Some(completion) =
+                crate::lifetime::live_actors::retained_completion(target_actor_id)
+            else {
+                return RemoteWatcherSetup::TargetGone;
+            };
+            self.table[get_shard_index(target_actor_id)].access(|shard| {
+                let caller =
+                    reciprocal.then(|| crate::util::MutexExt::lock_or_recover(&self.observations));
+                if refused(caller.as_ref()) {
+                    return RemoteWatcherSetup::Refused;
+                }
+                shard
+                    .terminal_reasons
+                    .get(&target_actor_id)
+                    .copied()
+                    .map_or(RemoteWatcherSetup::TargetGone, |reason| {
+                        RemoteWatcherSetup::Terminal(RemoteTerminal {
+                            reason,
+                            close_fault: completion.close_fault_payload(),
+                        })
+                    })
+            })
         }
 
         #[cfg(test)]
@@ -2326,7 +2356,7 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: crate::actor::ActorStateLock::new(),
         }
@@ -3297,10 +3327,11 @@ mod tests {
         // SAFETY: this test exclusively owns a message-free actor allocation.
         let actor =
             unsafe { crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch)) };
-        let completion = Arc::new(crate::actor_native::NativeActorCompletion::default());
+        let native = crate::actor_native::NativeActor::default();
+        let completion = native.completion.clone();
         // SAFETY: no scheduler activation borrows this fixture's actor.
         unsafe {
-            (*actor).native_completion = Some(completion.clone());
+            (*actor).native = Some(native);
             (*actor)
                 .actor_state
                 .store(HewActorState::Stopped as i32, Ordering::Release);
@@ -3320,7 +3351,7 @@ mod tests {
                 RemoteWatcherSetup::Registered
             );
             state.remove_remote_watcher(destination, watcher, 1);
-            completion.record_close_fault(crate::fault::HewFault::with_message(
+            completion.retain_close_fault(crate::fault::HewFault::with_message(
                 212,
                 "late cleanup failure".into(),
             ));

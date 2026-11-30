@@ -88,24 +88,52 @@ fn superseded_by(session: NodeSessionIdentity, current: NodeSessionIdentity) -> 
     session.node_id == current.node_id && session.session_incarnation < current.session_incarnation
 }
 
+/// A direct grant names its target's identity as a handle value does, so a
+/// remote observer still reads the actor's terminal result after the
+/// allocation is freed; removing the grant releases it.
+#[derive(Debug)]
+struct ExportedActor(ActorIncarnation);
+
+impl ExportedActor {
+    fn retain(target: ActorIncarnation) -> Option<Self> {
+        live_actors::retain_identity(target.actor_id()).then_some(Self(target))
+    }
+}
+
+impl Drop for ExportedActor {
+    fn drop(&mut self) {
+        live_actors::release_identity(self.0.actor_id());
+    }
+}
+
 /// A role grant owns the declared role authority, independently of its worker.
 #[derive(Debug)]
 enum ExportAuthority {
-    Direct(ActorIncarnation),
+    Direct(ExportedActor),
     Role(HewLocalPidId),
 }
 
 impl ExportAuthority {
     fn accepts(&self, selected: ActorIncarnation) -> bool {
         match self {
-            Self::Direct(target) => *target == selected,
+            Self::Direct(target) => target.0 == selected,
             Self::Role(_) => true,
         }
     }
 
+    /// Whether requests can reach the grant's target.
     fn live(&self) -> bool {
         match self {
-            Self::Direct(target) => live_actors::with_live_incarnation(*target, |_| ()).is_some(),
+            Self::Direct(target) => live_actors::with_live_incarnation(target.0, |_| ()).is_some(),
+            Self::Role(root) => crate::supervisor::actor_role_authority_live(*root),
+        }
+    }
+
+    /// Whether the grant's target can still be observed: a direct target's
+    /// retained identity always can.
+    fn observable(&self) -> bool {
+        match self {
+            Self::Direct(_) => true,
             Self::Role(root) => crate::supervisor::actor_role_authority_live(*root),
         }
     }
@@ -122,6 +150,7 @@ fn export_metadata(
                 let dispatch = unsafe { (*actor).dispatch }.ok_or(AskError::Unauthorized)? as usize;
                 // SAFETY: the same send pin retains this incarnation.
                 let target = unsafe { ActorIncarnation::of(actor) };
+                let target = ExportedActor::retain(target).ok_or(AskError::StaleRef)?;
                 Ok((ExportAuthority::Direct(target), dispatch))
             })
             .ok_or(AskError::StaleRef)?
@@ -706,7 +735,7 @@ impl ServiceExports {
         {
             return Err(AskError::Unauthorized);
         }
-        if !record.authority.live() {
+        if !record.authority.observable() {
             return Err(AskError::StaleRef);
         }
         Ok(claim())

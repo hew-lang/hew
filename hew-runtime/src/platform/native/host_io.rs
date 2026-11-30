@@ -251,9 +251,6 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
             let (Some(identity), Some(mailbox)) = (&actor.identity, &actor.mailbox) else {
                 continue;
             };
-            let Some(serial) = identity.spawn_serial else {
-                continue;
-            };
             let values = [
                 mailbox.dropped_new,
                 mailbox.dropped_old,
@@ -262,8 +259,9 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
             ];
             let _ = writeln!(
                 out,
-                "{name}{{actor=\"{}\",spawn_serial=\"{serial}\"}} {}",
-                identity.actor_id, values[index]
+                "{name}{{actor=\"{}\"}} {}",
+                crate::lifetime::live_actors::ActorLabel::of(identity.actor_id),
+                values[index]
             );
         }
     }

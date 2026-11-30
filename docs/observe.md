@@ -83,7 +83,7 @@ heap_live_bytes 32
 # TYPE actors_attributed_turns_by_handler_total counter
 actors_attributed_turns_by_handler_total{dispatch="0x...",msg_type="...",handler="Counter.increment"} 2
 # TYPE supervisor_restarts_by_child_total counter
-supervisor_restarts_by_child_total{supervisor="supervisor:1",child="store"} 1
+supervisor_restarts_by_child_total{supervisor="supervisor:1.1",child="store"} 1
 ```
 
 ## Getting started: read and scrape a small workload
@@ -222,13 +222,17 @@ exists:
 | `actors_attributed_turns_by_handler_total` | counter | `dispatch`, `msg_type`, `handler` | Actor turn count grouped by dispatch pointer, message type id, and resolved handler name. |
 | `actors_attributed_turn_duration_ns_by_handler_total` | counter | `dispatch`, `msg_type`, `handler` | Total actor turn duration in nanoseconds for the same label set. |
 | `supervisor_restarts_by_child_total` | counter | `supervisor`, `child` | Each supervised child's lifetime restart count, one row per child across every registered supervisor tree. |
-| `mailbox_dropped_new_total` | counter | `actor`, `spawn_serial` | Incoming user messages discarded by the declared policy. |
-| `mailbox_dropped_old_total` | counter | `actor`, `spawn_serial` | Queued one-way messages evicted to admit a new message. |
-| `mailbox_coalesced_total` | counter | `actor`, `spawn_serial` | Queued user messages superseded by a matching key. |
-| `mailbox_dropped_on_stop_total` | counter | `actor`, `spawn_serial` | Queued user messages retired at terminal stop, termination or fault. |
+| `mailbox_dropped_new_total` | counter | `actor` | Incoming user messages discarded by the declared policy. |
+| `mailbox_dropped_old_total` | counter | `actor` | Queued one-way messages evicted to admit a new message. |
+| `mailbox_coalesced_total` | counter | `actor` | Queued user messages superseded by a matching key. |
+| `mailbox_dropped_on_stop_total` | counter | `actor` | Queued user messages retired at terminal stop, termination or fault. |
+| `mailbox_dropped_on_stop_by_type_total` | counter | `dispatch`, `actor_type` | The same retired messages, summed over every incarnation of an actor type. |
 
-Mailbox loss counters require the hot tier. They belong to an actor incarnation
-and disappear when its retained actor allocation is freed. A refused send is
+Mailbox loss counters require the hot tier. The per-incarnation series belong
+to one actor and disappear when its allocation is freed, which for an
+unreferenced actor follows its terminal cleanup at once. The by-type series
+lasts the whole run, so the requests a terminated pool discarded stay readable
+after its workers are gone; it holds one row per actor type. A refused send is
 not a discarded message. System-lane signals and unpublished blocked senders
 are excluded. The actor API also reports capacity, policy and these exact
 counters beside depth and the high-water mark.
@@ -250,9 +254,14 @@ How to read the labelled series:
   is not meant to be hand-decoded.
 - `dispatch` is the dispatch function pointer rendered as hex. Treat it as a
   process-local grouping key, not a stable cross-run identifier.
+- `actor` names one actor incarnation as `slot.generation`, the form crash
+  reports, traces and `hew-observe` also use: `Worker#7.2` is the second actor
+  to occupy identity slot 7. A slot is reused once its previous actor is freed
+  and nothing refers to it, so the generation tells incarnations apart.
 - `child` is the declared child slot name (e.g. `store`), not the actor type.
-  `supervisor` identifies the owning supervisor by its actor id and is a
-  process-local grouping key like `dispatch`, not a stable cross-run identifier.
+  `supervisor` identifies the owning supervisor as `supervisor:` and its actor
+  label, a process-local grouping key like `dispatch`, not a stable cross-run
+  identifier.
 - The labelled series are scrape-only. Use the aggregate scalar metrics when you
   need `observe.read`.
 

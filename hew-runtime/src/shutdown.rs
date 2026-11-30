@@ -588,7 +588,7 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
                 let Some(pin) = crate::lifetime::live_actors::pin_actor_by_id(id) else {
                     continue;
                 };
-                let Some(completion) = pin.actor().native_completion.clone() else {
+                let Some(completion) = pin.actor().native_completion().cloned() else {
                     continue;
                 };
                 requested.insert(id);

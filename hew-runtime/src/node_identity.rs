@@ -375,17 +375,14 @@ impl TryFrom<HewLocation> for Location {
 
 impl fmt::Display for Location {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match self.target() {
-            Target::Direct(_) => "actor",
-            Target::Role(_) => "role",
-        };
-        write!(
-            formatter,
-            "{}/{kind}:{}@{}",
-            self.node(),
-            self.target().id(),
-            self.incarnation()
-        )
+        let node = self.node();
+        match self.target() {
+            Target::Direct(serial) => {
+                let actor = crate::lifetime::live_actors::ActorLabel::of_serial(serial.get());
+                write!(formatter, "{node}/actor:{actor}@{}", self.incarnation())
+            }
+            Target::Role(role) => write!(formatter, "{node}/role:{role}@{}", self.incarnation()),
+        }
     }
 }
 
@@ -1282,7 +1279,7 @@ mod tests {
     fn display_accessors_match_the_existing_formatters_exactly() {
         let location = sample_location();
         let expected_node = "0123456789abcdeffedcba9876543210".to_string();
-        let expected_location = "0123456789abcdeffedcba9876543210/actor:7@3".to_string();
+        let expected_location = "0123456789abcdeffedcba9876543210/actor:7.1@3".to_string();
 
         // SAFETY: both carriers are live and readable; each display returns a
         // fresh owned string that `owned_string_text` releases.

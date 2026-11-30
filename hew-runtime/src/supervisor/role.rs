@@ -134,9 +134,9 @@ unsafe fn supervisor_child_slot_is_restarting(sup: *mut HewSupervisor, slot: u32
         return false;
     }
     let native_action = actor
-        .native_completion
+        .native
         .as_ref()
-        .and_then(|c| c.crash_action());
+        .and_then(crate::actor_native::NativeActor::crash_action);
     // SAFETY: `parent` is immutable after child registration and `sup` is pinned.
     let has_parent = unsafe { !(*sup).parent.is_null() };
     match native_action {

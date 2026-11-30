@@ -12,6 +12,7 @@
           "message_id": 0,
           "name": "fail",
           "params": 0,
+          "reply": 3,
           "result_shape": null,
           "streams": false
         }

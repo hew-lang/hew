@@ -3,9 +3,14 @@
 //! Wraps [`crossbeam_deque`] to provide the three work-stealing primitives
 //! used by the scheduler:
 //!
-//! - [`WorkDeque`] — per-worker LIFO push/pop (owner thread only).
-//! - [`WorkStealer`] — handle for other threads to steal FIFO from a worker.
+//! - [`WorkDeque`] — per-worker FIFO push/pop (owner thread only).
+//! - [`WorkStealer`] — handle for other threads to steal from a worker.
 //! - [`GlobalQueue`] — shared injector queue for overflow / external submissions.
+//!
+//! The owner and its thieves both take the oldest entry, so an actor queued
+//! on a worker runs in arrival order rather than after every later wake. The
+//! actor a turn has just woken runs next from the scheduler's per-worker LIFO
+//! slot, not from this deque.
 //!
 //! All queues store `*mut ()` because we traffic in raw actor pointers.
 //! The scheduler casts them to the appropriate type.
@@ -14,8 +19,8 @@ use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 
 /// Per-worker work-stealing deque.
 ///
-/// The owning thread pushes and pops from the bottom (LIFO).
-/// Other threads steal from the top (FIFO) via [`WorkStealer`].
+/// The owning thread pushes at the back and pops from the front (FIFO).
+/// Other threads steal from the front via [`WorkStealer`].
 #[derive(Debug)]
 pub struct WorkDeque {
     worker: Worker<*mut ()>,
@@ -62,17 +67,17 @@ impl WorkDeque {
     /// remain valid until they are popped or stolen.
     #[must_use]
     pub unsafe fn new() -> (Self, WorkStealer) {
-        let worker = Worker::new_lifo();
+        let worker = Worker::new_fifo();
         let stealer = worker.stealer();
         (Self { worker }, WorkStealer { stealer })
     }
 
-    /// Pushes a raw pointer onto the bottom of the deque (owner thread only).
+    /// Pushes a raw pointer onto the back of the deque (owner thread only).
     pub fn push(&self, ptr: *mut ()) {
         self.worker.push(ptr);
     }
 
-    /// Pops a raw pointer from the bottom of the deque (owner thread, LIFO).
+    /// Pops the oldest raw pointer from the deque (owner thread, FIFO).
     ///
     /// Returns `None` if the deque is empty.
     #[must_use]
@@ -88,7 +93,7 @@ impl WorkDeque {
 }
 
 impl WorkStealer {
-    /// Steals a raw pointer from the top of the associated deque (FIFO).
+    /// Steals the oldest raw pointer from the associated deque.
     ///
     /// Returns `None` if the deque is empty or the steal was contended.
     #[must_use]
@@ -102,8 +107,8 @@ impl WorkStealer {
         }
     }
 
-    /// Steals a batch from the top of the associated deque into `dest`,
-    /// returning one item immediately.
+    /// Steals a batch of the oldest entries of the associated deque into
+    /// `dest`, returning one item immediately.
     ///
     /// Moves roughly half the deque into `dest`.
     #[must_use]
@@ -200,7 +205,7 @@ mod tests {
     use std::thread;
 
     #[test]
-    fn work_deque_push_pop_lifo() {
+    fn work_deque_owner_pops_oldest_first() {
         // SAFETY: test pointers are just integers cast to *mut ().
         let (deque, _stealer) = unsafe { WorkDeque::new() };
 
@@ -208,9 +213,9 @@ mod tests {
         deque.push(2_usize as *mut ());
         deque.push(3_usize as *mut ());
 
-        assert_eq!(deque.pop(), Some(3_usize as *mut ()));
-        assert_eq!(deque.pop(), Some(2_usize as *mut ()));
         assert_eq!(deque.pop(), Some(std::ptr::dangling_mut::<()>()));
+        assert_eq!(deque.pop(), Some(2_usize as *mut ()));
+        assert_eq!(deque.pop(), Some(3_usize as *mut ()));
         assert_eq!(deque.pop(), None);
     }
 

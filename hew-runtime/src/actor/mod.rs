@@ -1353,8 +1353,9 @@ pub struct HewActor {
     /// activation ownership. Stop requests cancel and drain this invocation
     /// before its frame can be destroyed. Null between checked turns.
     pub checked_invocation: AtomicPtr<c_void>,
-    /// Retained terminal cleanup result for checked native actor observers.
-    pub native_completion: Option<std::sync::Arc<crate::actor_native::NativeActorCompletion>>,
+    /// The native actor's cleanup owners and its terminal completion; `None`
+    /// for an actor built through the raw spawn API.
+    pub(crate) native: Option<crate::actor_native::NativeActor>,
     /// An externally requested crash deferred until a parked checked turn has
     /// drained its coroutine-owned state. Zero means no deferred terminal.
     ///
@@ -1488,6 +1489,14 @@ pub const HEW_ACTOR_OFFSET_ID: usize = std::mem::offset_of!(HewActor, id);
 pub const HEW_ACTOR_OFFSET_STATE: usize = std::mem::offset_of!(HewActor, state);
 
 impl HewActor {
+    /// The terminal completion of a native actor, shared with its observers.
+    #[inline]
+    pub(crate) fn native_completion(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::actor_native::NativeActorCompletion>> {
+        self.native.as_ref().map(|native| &native.completion)
+    }
+
     /// The serial naming this incarnation's identity slot and generation
     /// (`live_actors`): the serial half of `id`, never issued twice in a
     /// process.

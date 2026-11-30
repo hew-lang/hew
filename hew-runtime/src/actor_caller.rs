@@ -120,7 +120,7 @@ pub unsafe extern "C" fn hew_call_refusal_log(
     if context.reply_channel.is_null() {
         crate::log_core::runtime_warning(&format!(
             "actor.delivery_refused actor={} handler={handler} reason={reason:?}",
-            context.actor_id
+            crate::lifetime::live_actors::ActorLabel::of(context.actor_id)
         ));
     }
 }

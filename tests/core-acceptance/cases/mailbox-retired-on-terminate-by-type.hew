@@ -1,0 +1,48 @@
+// One worker runs Driver's whole turn, so each pool member is still queued
+// behind five requests when Driver terminates it. Terminate discards queued
+// requests; the scrape counts them on the pool's actor type, and that count
+// stays readable after the pool's incarnations are gone.
+import std.observe;
+
+actor Pool {
+    mailbox 64 overflow drop_new;
+    receive fn serve(request: i64) {}
+}
+
+actor Driver {
+    receive fn flood(a: Pool, b: Pool, c: Pool) {
+        for request in 0..5 {
+            let _ = mailbox(a).serve(request);
+            let _ = mailbox(b).serve(request);
+            let _ = mailbox(c).serve(request);
+        }
+        terminate(a);
+        terminate(b);
+        terminate(c);
+    }
+}
+
+fn retired(scrape: string) -> string {
+    for line in scrape.lines() {
+        if line.starts_with("mailbox_dropped_on_stop_by_type_total{")
+            && line.contains("actor_type=\"Pool\"") {
+            let fields = line.split(" ");
+            return fields[fields.len() - 1];
+        }
+    }
+    "absent"
+}
+
+fn main() {
+    let a = spawn Pool;
+    let b = spawn Pool;
+    let c = spawn Pool;
+    let driver = spawn Driver;
+    driver.flood(a, b, c).expect("flood the pool");
+    stopped(a);
+    stopped(b);
+    stopped(c);
+    stop(driver);
+    stopped(driver);
+    println(retired(observe.scrape()));
+}

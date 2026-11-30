@@ -637,9 +637,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
     let _activation_ownership = activation_ownership;
 
     if a.checked_invocation.load(Ordering::Acquire).is_null()
-        || a.native_completion
+        || a.native
             .as_ref()
-            .is_some_and(|completion| completion.cleanup.is_driving())
+            .is_some_and(|native| native.cleanup.is_driving())
     {
         // SAFETY: this worker owns the Running activation. Cleanup resumes
         // through the same incarnation wake protocol before another handler.
@@ -781,7 +781,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         eprintln!(
                             "[scheduler] actor {} received system signal {kind:?} but \
                              registered no system dispatch; dropping",
-                            a.id
+                            crate::lifetime::live_actors::ActorLabel::of(a.id)
                         );
                         // SAFETY: `msg` is exclusively owned by this worker.
                         unsafe { hew_msg_node_free(msg) };
@@ -1177,9 +1177,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                             unsafe {
                                 crate::reply_channel::publish_crash_fallback_with_failure(
                                     crash_reply.cast(),
-                                    a.native_completion
+                                    a.native
                                         .as_ref()
-                                        .and_then(|completion| completion.fault_snapshot()),
+                                        .and_then(crate::actor_native::NativeActor::fault_snapshot),
                                 );
                             }
                         }
@@ -1416,7 +1416,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             // path runs this from `hew_actor_trap`; the self-stop finalize is the
             // only place the Stopping → Stopped transition completes, so it must
             // run it too.
-            if a.native_completion.is_none() {
+            if a.native.is_none() {
                 // Native completion publishes DOWN after typed state cleanup.
                 crate::actor::notify_monitors_on_death(
                     a.id,
@@ -1450,9 +1450,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
 
     // After processing: check for remaining messages.
     let cleanup_ready = a
-        .native_completion
+        .native
         .as_ref()
-        .is_some_and(|completion| completion.cleanup.has_work());
+        .is_some_and(|native| native.cleanup.has_work());
     let has_more = cleanup_ready
         || if mailbox.is_null() {
             false
@@ -1493,7 +1493,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             if !mailbox.is_null()
                 // SAFETY: mailbox pointer is valid for the actor's lifetime.
                 && (unsafe { hew_mailbox_has_messages(mailbox) != 0 }
-                || a.native_completion.as_ref().is_some_and(|completion| completion.cleanup.has_work()))
+                || a.native.as_ref().is_some_and(|native| native.cleanup.has_work()))
             {
                 // Messages appeared → IDLE → RUNNABLE, re-enqueue.
                 if a.actor_state
@@ -1883,9 +1883,9 @@ unsafe fn finish_failed_resume(
         unsafe {
             crate::reply_channel::publish_crash_fallback_with_failure(
                 crash_reply.cast(),
-                a.native_completion
+                a.native
                     .as_ref()
-                    .and_then(|completion| completion.fault_snapshot()),
+                    .and_then(crate::actor_native::NativeActor::fault_snapshot),
             );
         }
     }
@@ -1970,7 +1970,7 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
             // Clean self-stop on the resume path: notify monitors with the
             // Stopped reason, mirroring the crash trap and the non-resume
             // finalize. See the companion comment in `activate_actor`.
-            if a.native_completion.is_none() {
+            if a.native.is_none() {
                 // Native completion publishes DOWN after typed state cleanup.
                 crate::actor::notify_monitors_on_death(
                     a.id,
@@ -1997,9 +1997,9 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
     actor::update_hibernation_state(a, msgs_processed);
 
     let cleanup_ready = a
-        .native_completion
+        .native
         .as_ref()
-        .is_some_and(|completion| completion.cleanup.has_work());
+        .is_some_and(|native| native.cleanup.has_work());
     let has_more = cleanup_ready
         || if mailbox.is_null() {
             false
@@ -2033,7 +2033,7 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
         if !mailbox.is_null()
             // SAFETY: mailbox pointer is valid for the actor's lifetime.
             && (unsafe { hew_mailbox_has_messages(mailbox) != 0 }
-                || a.native_completion.as_ref().is_some_and(|completion| completion.cleanup.has_work()))
+                || a.native.as_ref().is_some_and(|native| native.cleanup.has_work()))
         {
             if a.actor_state
                 .compare_exchange(
@@ -2140,9 +2140,9 @@ impl<'a> ActivationOwnership<'a> {
             .map(|_| Self {
                 actor,
                 _code: actor
-                    .native_completion
+                    .native
                     .as_ref()
-                    .and_then(|completion| completion.cleanup.code.clone()),
+                    .and_then(|native| native.cleanup.code.clone()),
             })
     }
 
@@ -2230,10 +2230,7 @@ impl Drop for ActivationOwnership<'_> {
             );
         }
         let actor = self.actor;
-        if terminal
-            && actor.native_completion.is_some()
-            && !actor.dispatch_active.load(Ordering::Acquire)
-        {
+        if terminal && actor.native.is_some() && !actor.dispatch_active.load(Ordering::Acquire) {
             // SAFETY: the terminal state excludes future handler execution;
             // the activation's reference retains the allocation after
             // ownership release. All mailbox locks have been released before

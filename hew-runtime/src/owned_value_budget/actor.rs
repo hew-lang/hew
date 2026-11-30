@@ -10,7 +10,7 @@ pub(crate) struct ConstructionBudget {
     transfer: ValueTransfer,
     backing: Option<Acquisition>,
 }
-// SAFETY: construction pins state; the completion mutex serializes preparation.
+// SAFETY: construction pins state; the budget mutex serializes preparation.
 unsafe impl Send for ConstructionBudget {}
 
 /// Poll the frozen initial-state handoff before init/start can execute.
@@ -32,12 +32,12 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
         // SAFETY: reservation and registry guard pin state and its descriptor.
         unsafe {
             let actor = &*raw;
-            let completion = actor.native_completion.as_ref().expect("native completion");
-            let cleanup = &completion.cleanup;
+            let native = actor.native.as_ref().expect("native actor");
+            let cleanup = &native.cleanup;
             if cleanup.state_source_owner.lock_or_recover().is_none() {
                 return 1;
             }
-            let mut pending = completion.construction_budget.lock_or_recover();
+            let mut pending = native.construction_budget.lock_or_recover();
             if pending.is_none() {
                 let layout_pointer = cleanup
                     .state_layout

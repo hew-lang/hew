@@ -339,10 +339,12 @@ fn wait_for_actor_freed(
     base_url: &str,
     identity: &ActorIdentity,
 ) {
-    let serial = identity.spawn_serial.expect("observed actor has a serial");
     let label = format!(
-        "{{actor=\"{}\",spawn_serial=\"{serial}\"}}",
-        identity.actor_id
+        "{{actor=\"{}\"}}",
+        identity
+            .label
+            .as_deref()
+            .expect("observed actor has a label")
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
@@ -362,6 +364,25 @@ fn wait_for_actor_freed(
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("stopped actor {identity:?} remained observable");
+}
+
+/// The actor row, its identity and its loss series carry one label.
+fn validate_loss_label(
+    client: &reqwest::blocking::Client,
+    base_url: &str,
+    lossy: &ActorInfo,
+    identity: &ActorIdentity,
+) -> Result<(), String> {
+    let label = identity.label.as_deref().ok_or("missing Lossy label")?;
+    let scrape = fetch_text(client, base_url, "/api/observe/scrape")?;
+    if lossy.label.as_deref() != Some(label)
+        || !scrape.contains(&format!(
+            "mailbox_dropped_new_total{{actor=\"{label}\"}} 1\n"
+        ))
+    {
+        return Err(format!("Lossy {label} is not labelled alike: {scrape}"));
+    }
+    Ok(())
 }
 
 /// Validate the drill-down and return the identity of the live `Lossy` actor
@@ -446,6 +467,7 @@ fn validate_supervisor_drill_down(
         .as_ref()
         .map(|origin| origin.identity.clone())
         .ok_or("missing Lossy identity")?;
+    validate_loss_label(client, base_url, lossy, &identity)?;
     let metrics: Metrics = fetch_json(client, base_url, "/api/metrics")?;
     let series = metrics.runtime_series.ok_or("missing runtime series")?;
     for name in [

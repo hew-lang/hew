@@ -69,7 +69,7 @@ import {
   sharedOperation,
   type ValueProgram,
 } from "./value-operations.js";
-import { Pipes } from "./pipes.js";
+import { Pipes, SEND_CANCELLED } from "./pipes.js";
 import { Semaphores, type Acquisition } from "./semaphores.js";
 import { FrameScheduler } from "./scheduler.js";
 import { DeterministicIds } from "../../scheduler/ids.js";
@@ -143,6 +143,13 @@ type CallerStamp =
   | { kind: "Task" | "Timer" }
   | { kind: "Actor"; identity: bigint };
 
+/// How a cut or a stall ends `main`.
+const CANCELLED_MAIN: Fault = {
+  kind: "panic",
+  message: "main cancelled",
+  cancelled: true,
+};
+
 /// Deepest activation a task may reach below its root before a call fails
 /// with `StackOverflow`. HEW-SPEC-2026 §2.2 guarantees 10,000 frames. Twice
 /// that matches what a native stack admits for small frames and leaves an
@@ -157,6 +164,8 @@ interface FrameContext {
   rcOwner?: RcOwner | null;
   pollBudget?: { remaining: number };
   pollSuppression?: number;
+  /// Constructs a replacement for a child whose supervisor already runs.
+  restart?: boolean;
   pendingCancellation?: Fault;
   requestDeadline?: number;
   caller?: CallerStamp;
@@ -259,6 +268,8 @@ interface ActorInstance {
   admission: Array<() => void>;
   busy: boolean;
   constructing: boolean;
+  /// Constructed by a supervisor's restart rather than by a running `spawn`.
+  restarting: boolean;
   alive: boolean;
   completed: boolean;
   closing: boolean;
@@ -537,26 +548,31 @@ class ExecutorV1 {
   private readonly closingResources = new WeakSet<object>();
   private readonly consumedResources = new WeakSet<object>();
   private running = false;
+  private readonly root: FrameContext;
   private rootComplete = false;
   private rootReturnedAt = 0;
   private terminating = false;
   private rootFault: Fault | null = null;
-  /// Program end, mirroring the native runtime. `running` lasts until a
-  /// shutdown request; `requested` closes admission and finishes accepted
-  /// work; `stopping` runs the stop order once no work remains or the
-  /// request's deadline cut what did.
+  /// Program end (HEW-SPEC-2026 §5.9), mirroring the native runtime. `running`
+  /// lasts until a shutdown request; `requested` closes admission and finishes
+  /// accepted work; `stopping` runs the stop order.
   private phase: "running" | "requested" | "stopping" = "running";
-  private shutdownDeadline: {
-    at: number;
-    within: bigint;
-    cancel: () => void;
-  } | null = null;
+  /// The remaining work was cut or reported as a stall, or the stop order has
+  /// begun: no supervisor restarts and no deadline applies from here on.
+  private ended = false;
+  private shutdownDeadline: { at: number; within: bigint } | null = null;
+  /// Waits a shutdown request ends: parked selections over a stream, and
+  /// sends queued behind a busy encoder.
+  private readonly endedByRequest = new Set<() => void>();
+  /// A cut or a stall cancelled `main`.
+  private mainCancelled = false;
   /// The first non-zero `shutdown(code:)`.
-  private shutdownCode = 0;
-  /// `main`'s returned status, before §2.5 combines it with the run's faults.
-  private mainCode = 0;
+  private shutdownCode = 0n;
+  /// `main`'s returned status, before the run's faults join it.
+  private mainCode = 0n;
   /// A stall or a deadline cut ended work that was never finished.
   private workLost = false;
+  /// A stall is reported once while work finishes and once while it stops.
   private stallReported = false;
 
   private readonly pkg: PackageV1;
@@ -691,6 +707,32 @@ class ExecutorV1 {
       }),
     };
     // `entry` is present: admission refused the package otherwise.
+    this.root = {
+      id: "actor:root",
+      actor: null,
+      returned: (value, released) => {
+        this.completeRoot();
+        this.mainCode =
+          pkg.entry?.exit === "status" && value.kind === "i64"
+            ? value.value
+            : 0n;
+        released();
+      },
+      failed: (fault) => {
+        // A `main` the program's own ending cancelled is not a fault; the cut
+        // or the stall fails the run on its own record. A fault its cleanup
+        // raised is, and follows the cancellation.
+        if (!this.mainCancelled) this.rootFault = fault;
+        else if (fault.kind !== "panic" || !fault.cancelled) {
+          this.rootFault = fault;
+          this.reportFault({
+            ...CANCELLED_MAIN,
+            secondary: [fault.primary ?? fault, ...(fault.secondary ?? [])],
+          });
+        }
+        this.completeRoot();
+      },
+    };
     this.current = this.activate(
       this.functionAt(pkg.entry!.function),
       [],
@@ -698,37 +740,21 @@ class ExecutorV1 {
       null,
       undefined,
       null,
-      {
-        id: "actor:root",
-        actor: null,
-        returned: (value, released) => {
-          this.completeRoot();
-          this.mainCode =
-            pkg.entry?.exit === "status" && value.kind === "i64"
-              ? Number(value.value)
-              : 0;
-          released();
-        },
-        failed: (fault) => {
-          this.rootFault = fault;
-          this.completeRoot();
-        },
-      },
+      this.root,
     );
   }
 
   /// One instruction or terminator executed is one step, ownership ops
   /// included: the package's ops are what the program does.
   async run(): Promise<void> {
-    const root = this.current.context;
     const cancel = () => {
       const fault: Fault = {
         kind: "panic",
         message: "execution cancelled",
         cancelled: true,
       };
-      if (root.cancel) root.cancel(fault);
-      else root.pendingCancellation ??= fault;
+      if (this.root.cancel) this.root.cancel(fault);
+      else this.root.pendingCancellation ??= fault;
     };
     this.options.signal?.addEventListener("abort", cancel, { once: true });
     if (this.options.signal?.aborted) cancel();
@@ -737,8 +763,6 @@ class ExecutorV1 {
       // Returning from `main` is not a request to stop: the program runs
       // until no work remains, or until work that remains can never wake.
       await this.settle(() => this.workRemains());
-      this.shutdownDeadline?.cancel();
-      this.shutdownDeadline = null;
       await this.stopProgram();
       if (this.rootFault) this.haltWithFault(this.rootFault);
       this.trace.exitCode = this.finalStatus(this.mainCode);
@@ -2595,7 +2619,7 @@ class ExecutorV1 {
             const code = this.boundary(act, term.args[0]!);
             if (code.kind !== "i64")
               throw new Error("exit code is not an integer");
-            this.trace.exit(this.finalStatus(Number(code.value)), null);
+            this.trace.exit(this.finalStatus(code.value), null);
             throw new Halt("ok");
           }
           case "process_shutdown": {
@@ -2620,7 +2644,7 @@ class ExecutorV1 {
                   ? 0n
                   : within.value
                 : null,
-              code?.kind === "i64" ? Number(code.value) : 0,
+              code?.kind === "i64" ? code.value : 0n,
             );
             this.completeShim(act, term, UNIT);
             return;
@@ -2948,6 +2972,7 @@ class ExecutorV1 {
 
       case "suspend":
         this.suspend(act, term);
+        this.deliverLatched(act, term.kind === "Join");
         return;
 
       case "unreachable":
@@ -3907,10 +3932,12 @@ class ExecutorV1 {
           if (!resume) throw new Error("generator has no suspended yield");
           resume();
         } else {
-          generator.started = true;
-          this.scheduler.enqueue(generator.id, () =>
-            this.runFrame(generator.frame),
-          );
+          // A consumer cancelled before this body runs closes it unstarted.
+          this.scheduler.enqueue(generator.id, () => {
+            if (generator.done) return;
+            generator.started = true;
+            this.runFrame(generator.frame);
+          });
         }
         return;
       }
@@ -3948,6 +3975,7 @@ class ExecutorV1 {
           sink,
           value,
           term.detail.park,
+          term.resumes.length > SEND_CANCELLED,
           act.context.actor,
           (status, fault) => {
             if (status === 0)
@@ -4158,6 +4186,20 @@ class ExecutorV1 {
             });
           }
         });
+        const pipe = sources.findIndex(
+          (value) =>
+            value.kind === "stream" &&
+            !this.generatorStreams.has(value.channelId),
+        );
+        if (pipe >= 0) {
+          const end = () => {
+            cancelTimer?.();
+            if (wake({ kind: "i64", value: BigInt(pipe) }))
+              this.pipes.endNextReceive(sources[pipe]!);
+          };
+          this.endedByRequest.add(end);
+          unwatch.push(() => this.endedByRequest.delete(end));
+        }
         choose();
         return;
       }
@@ -4369,10 +4411,6 @@ class ExecutorV1 {
         let cancelTimer = () => {};
         const wake = this.park(act, term, () => cancelTimer());
         cancelTimer = this.scheduler.after(nanos, () => wake(UNIT));
-        // Admission can publish a fault synchronously before this sleep parks.
-        // Deliver that latch after arming, so cancellation also removes the timer.
-        if (act.context.pendingCancellation)
-          act.context.cancel?.(act.context.pendingCancellation);
         return;
       }
       default: {
@@ -4380,6 +4418,62 @@ class ExecutorV1 {
         throw new Error(`unknown suspension handler ${String(exhaustive)}`);
       }
     }
+  }
+
+  /// A cancellation latched while the frame ran reaches it at its next
+  /// suspension. The suspension is armed first, so cancelling it withdraws
+  /// the wait and retires what it owns. A join answers for a failed member of
+  /// its own scope, and cleanup runs to completion.
+  private deliverLatched(act: Activation, join = false): void {
+    const fault = act.context.pendingCancellation;
+    if (
+      fault &&
+      act.context.parked &&
+      !act.fault &&
+      !act.context.pollSuppression &&
+      !(join && !(fault.kind === "panic" && fault.cancelled))
+    )
+      act.context.cancel?.(fault);
+  }
+
+  /// Park an actor operation, which has no suspension terminator of its own.
+  /// `withdraw` releases what the wait owns when it is cancelled; the call
+  /// then unwinds. The returned wake resumes the frame after `complete`, unless
+  /// the wait was cancelled first.
+  private parkCall(
+    act: Activation,
+    term: { unwind: Edge | null },
+    withdraw: (done: (fault: Fault | null) => void) => void,
+  ): (complete: () => void) => void {
+    this.running = false;
+    act.context.parked = true;
+    const latch = act.context.cancel;
+    let waiting = true;
+    const claim = () => {
+      const first = waiting;
+      waiting = false;
+      if (first) {
+        act.context.parked = false;
+        act.context.cancel = latch;
+      }
+      return first;
+    };
+    const { unwind } = term;
+    act.context.cancel = (
+      fault = { kind: "panic", message: "task cancelled", cancelled: true },
+    ) => {
+      if (!unwind || !claim()) return;
+      withdraw((closeFault) => {
+        this.raiseFault(act, combineFaults(fault, closeFault)!, unwind);
+        this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+      });
+    };
+    this.deliverLatched(act);
+    return (complete) => {
+      if (!claim()) return;
+      complete();
+      this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+    };
   }
 
   private pendingActorWait(
@@ -4546,6 +4640,7 @@ class ExecutorV1 {
     sink: VmValue,
     value: VmValue,
     park: boolean,
+    cancellable: boolean,
     actor: ActorInstance | null,
     complete: (status: number, fault: Fault | null) => void,
     rcOwner: RcOwner | null,
@@ -4593,9 +4688,11 @@ class ExecutorV1 {
       } else done();
     };
     const start = () => {
+      withdraw();
+      withdraw = () => {};
       if (stopped || finished || closing) return;
       if (!endpoint) {
-        withdraw = this.pipes.send(sink, value, park, (status) => {
+        withdraw = this.pipes.send(sink, value, park, cancellable, (status) => {
           if (status === 0) owned = false;
           finish(status);
         });
@@ -4611,9 +4708,15 @@ class ExecutorV1 {
           finish(2);
           return;
         }
+        const end = () => {
+          withdraw();
+          finish(SEND_CANCELLED);
+        };
         owner.waiting.add(start);
+        if (cancellable) this.endedByRequest.add(end);
         withdraw = () => {
           owner.waiting.delete(start);
+          this.endedByRequest.delete(end);
         };
         return;
       }
@@ -4639,6 +4742,7 @@ class ExecutorV1 {
               owner.sink,
               encoded,
               park,
+              cancellable,
               actor,
               (status, fault) => {
                 child = null;
@@ -4650,7 +4754,7 @@ class ExecutorV1 {
         },
         (fault) => {
           encoder = null;
-          finish(3, fault);
+          finish(1, fault);
         },
         rcOwner,
       );
@@ -5636,6 +5740,7 @@ class ExecutorV1 {
           admission: [],
           busy: true,
           constructing: true,
+          restarting: act.context.restart ?? false,
           alive: true,
           completed: false,
           closing: false,
@@ -5902,25 +6007,76 @@ class ExecutorV1 {
         const [target, payload] = args;
         const fields = fieldsOf(payload!);
         this.running = false;
+        let withdrawn = false;
+        let wake: ((complete: () => void) => void) | null = null;
+        const wait = () => {
+          wake ??= this.parkCall(act, term, (done) => {
+            withdrawn = true;
+            this.closeValueAsync(
+              payload!,
+              null,
+              done,
+              act.context.actor,
+              act.rcOwner,
+            );
+          });
+        };
+        const finish = (complete: () => void) => {
+          if (wake) wake(complete);
+          else {
+            complete();
+            this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+          }
+        };
         const admit = () => {
+          if (withdrawn) return;
+          // A refused root stream call has no outcome to report it through.
+          if (!act.context.actor && this.phase !== "running") {
+            this.closeValueAsync(
+              payload!,
+              null,
+              (fault) =>
+                finish(() =>
+                  this.raiseFault(
+                    act,
+                    combineFaults(
+                      {
+                        kind: "panic",
+                        actorSendFailed: true,
+                        message: "actor stream admission is closed",
+                      },
+                      fault,
+                    )!,
+                    term.unwind,
+                  ),
+                ),
+              act.context.actor,
+              act.rcOwner,
+            );
+            return;
+          }
           const role = "id" in target! ? this.roles.get(target.id) : undefined;
           if (role && this.rolePending(role)) {
+            wait();
             role.waiting.push(admit);
             return;
           }
           const actor = this.actorFor(target!);
           if (!actor.alive || actor.closing) {
             this.closeValue(payload!, "stream producer is closed");
-            this.raiseFault(
-              act,
-              { kind: "panic", message: "stream producer is closed" },
-              term.unwind,
+            finish(() =>
+              this.raiseFault(
+                act,
+                { kind: "panic", message: "stream producer is closed" },
+                term.unwind,
+              ),
             );
           } else {
             if (
               actor.layout.mailbox_capacity != null &&
               actor.mailbox.length >= actor.layout.mailbox_capacity
             ) {
+              wait();
               actor.admission.push(admit);
               return;
             }
@@ -5941,8 +6097,7 @@ class ExecutorV1 {
                 handler,
               );
               this.closeValue(payload!, error.message);
-              this.completeShim(act, term, UNIT);
-              this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+              finish(() => this.completeShim(act, term, UNIT));
               return;
             }
             actor.mailbox.push({
@@ -5958,9 +6113,8 @@ class ExecutorV1 {
               },
             });
             this.dispatchActor(actor);
-            this.completeShim(act, term, UNIT);
+            finish(() => this.completeShim(act, term, UNIT));
           }
-          this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
         };
         admit();
         return;
@@ -6070,13 +6224,14 @@ class ExecutorV1 {
               },
             ]),
           ]);
-        let parked = false;
+        let wake: ((complete: () => void) => void) | null = null;
+        let withdrawn = false;
         const finish = (value: VmValue) => {
-          this.completeShim(act, term, value);
-          if (parked)
-            this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+          if (wake) wake(() => this.completeShim(act, term, value));
+          else this.completeShim(act, term, value);
         };
         const submit = () => {
+          if (withdrawn) return;
           if (!act.context.actor && this.phase !== "running") {
             finish(rejected("LocalShutdown"));
             return;
@@ -6139,15 +6294,17 @@ class ExecutorV1 {
                 (fault) => {
                   act.fault ??= fault;
                   settled = true;
-                  if (waiting) finish(accepted(true));
-                  else this.completeShim(act, term, accepted(true));
+                  this.completeShim(act, term, accepted(true));
+                  if (waiting)
+                    this.scheduler.enqueue(act.context.id, () =>
+                      this.runFrame(act),
+                    );
                 },
                 act.context.actor,
                 act.rcOwner,
               );
               if (!settled) {
                 waiting = true;
-                parked = true;
                 this.running = false;
               }
               return;
@@ -6158,8 +6315,16 @@ class ExecutorV1 {
             }
             if (operation.policy !== "wait")
               throw new Error("submission has no admitted policy");
-            parked = true;
-            this.running = false;
+            wake ??= this.parkCall(act, term, (done) => {
+              withdrawn = true;
+              this.closeValueAsync(
+                payload,
+                this.pipeFault(act),
+                done,
+                act.context.actor,
+                act.rcOwner,
+              );
+            });
             actor.admission.push(submit);
             return;
           }
@@ -6291,6 +6456,9 @@ class ExecutorV1 {
           } else {
             act.context.cancel = undefined;
             owner.restartBusy = false;
+            // The supervisor's own actor takes the identity after its
+            // children's, as natively.
+            this.actorIdentity += 1n;
             this.completeShim(act, term, { kind: "supervisor", id: owner.id });
             this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
             const pending = owner.pendingRestarts.shift();
@@ -6341,14 +6509,10 @@ class ExecutorV1 {
           return;
         }
         if (this.roleRestartPending(role)) {
-          this.running = false;
+          const wake = this.parkCall(act, term, (done) => done(null));
           const settled = () => {
-            if (this.roleRestartPending(role)) {
-              role.waiting.push(settled);
-              return;
-            }
-            this.completeShim(act, term, UNIT);
-            this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+            if (this.roleRestartPending(role)) role.waiting.push(settled);
+            else wake(() => this.completeShim(act, term, UNIT));
           };
           role.waiting.push(settled);
         } else this.completeShim(act, term, UNIT);
@@ -6391,21 +6555,17 @@ class ExecutorV1 {
           };
           if (actor.completed) complete();
           else {
-            this.running = false;
-            actor.closed.push(() => {
-              complete();
-              this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
-            });
+            const wake = this.parkCall(act, term, (done) => done(null));
+            actor.closed.push(() => wake(complete));
           }
         } else if (target.kind === "supervisor") {
           const owner = this.supervisorFor(target);
           if (owner.completed) this.completeShim(act, term, UNIT);
           else {
-            this.running = false;
-            owner.closed.push(() => {
-              this.completeShim(act, term, UNIT);
-              this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
-            });
+            const wake = this.parkCall(act, term, (done) => done(null));
+            owner.closed.push(() =>
+              wake(() => this.completeShim(act, term, UNIT)),
+            );
           }
         } else
           throw new Error("stopped requires an actor or supervisor handle");
@@ -7412,10 +7572,10 @@ class ExecutorV1 {
     debts: number[],
     delayElapsed = false,
   ): void {
-    // Once the program stops, a child that ends stays down.
+    // Once the program's work has ended, a child that ends stays down.
     if (
       !owner.alive ||
-      this.phase === "stopping" ||
+      this.ended ||
       owner.specs[child]!.restart === "temporary" ||
       owner.spent.has(child)
     ) {
@@ -7513,6 +7673,21 @@ class ExecutorV1 {
         this.wakeRoles();
         return;
       }
+      if (this.ended) {
+        // The program's work ended under this restart: what it has not
+        // started stays down, as do the crashes queued behind it.
+        for (const down of [
+          ...starting,
+          ...owner.pendingRestarts.splice(0).map((pending) => pending.child),
+        ]) {
+          owner.spent.add(down);
+          owner.recovering.delete(down);
+        }
+        owner.restartBusy = false;
+        owner.groupSettling.clear();
+        this.wakeRoles();
+        return;
+      }
       const index = starting.shift();
       if (index === undefined) {
         for (const debt of debts) this.faultDebts.delete(debt);
@@ -7549,11 +7724,17 @@ class ExecutorV1 {
           start();
         },
         () => {
+          if (this.ended) {
+            starting.unshift(index);
+            start();
+            return;
+          }
           owner.restartBusy = false;
           owner.groupSettling.clear();
           this.restartChild(owner, index, debts);
         },
       );
+      if (owner.constructor) owner.constructor.restart = true;
     };
     stop();
   }
@@ -7631,16 +7812,8 @@ class ExecutorV1 {
     owner.alive = false;
     for (const cancel of owner.restartTimers.values()) cancel();
     owner.restartTimers.clear();
-    if (owner.constructor) {
-      owner.constructor.pendingCancellation ??= {
-        kind: "panic",
-        message: "supervisor construction cancelled",
-        cancelled: true,
-      };
-      owner.constructor.cancel?.(owner.constructor.pendingCancellation);
-      return;
-    }
-    this.finishSupervisorStop(owner);
+    if (owner.constructor) this.cancelConstruction(owner.constructor);
+    else this.finishSupervisorStop(owner);
   }
 
   private finishSupervisorStop(owner: SupervisorInstance): void {
@@ -7856,14 +8029,15 @@ class ExecutorV1 {
 
   // ── program end ──────────────────────────────────────────────────────────
 
-  /// Work holds the program open (§2.1): a turn queued, running or
-  /// suspended, a construction or stop in progress, or a pending one-shot
-  /// delivery. An idle actor and a periodic handler between ticks are not.
+  /// Work holds the program open (HEW-SPEC-2026 §5.9.1): a turn queued,
+  /// running or suspended, a stop in progress, or a pending one-shot delivery.
+  /// An idle actor and a periodic handler between ticks are not. A `spawn` in
+  /// progress is the work of the turn that runs it; a restart has no such turn.
   private actorHasWork(actor: ActorInstance): boolean {
     return (
       !actor.completed &&
+      (!actor.constructing || actor.restarting) &&
       (actor.busy ||
-        actor.constructing ||
         actor.closing ||
         !actor.alive ||
         actor.mailbox.length > 0 ||
@@ -7897,123 +8071,189 @@ class ExecutorV1 {
   }
 
   /// `shutdown(within:, code:)` requests an orderly stop and returns at once.
-  /// Repeats keep the earliest deadline and the first non-zero code. The
-  /// first request closes admission: root calls are refused and everything
-  /// future-dated is cancelled, so only accepted work remains to finish.
-  private requestShutdown(within: bigint | null, code: number): void {
-    if (code !== 0 && this.shutdownCode === 0) this.shutdownCode = code;
-    if (this.phase === "stopping") return;
-    if (within !== null) {
+  /// Repeats keep the earliest deadline and the first non-zero code.
+  private requestShutdown(within: bigint | null, code: bigint): void {
+    if (code !== 0n && this.shutdownCode === 0n) this.shutdownCode = code;
+    if (within !== null && !this.ended) {
       const at = this.trace.virtualTimeMs + Number(within) / 1_000_000;
       if (!this.shutdownDeadline || at < this.shutdownDeadline.at) {
-        this.shutdownDeadline?.cancel();
-        this.shutdownDeadline = {
-          at,
-          within,
-          cancel: this.scheduler.after(within, () => this.cutAtDeadline()),
-        };
+        this.shutdownDeadline = { at, within };
+        this.scheduler.setDeadline(at, () => this.cutAtDeadline());
       }
     }
-    if (this.phase === "requested") return;
+    if (this.phase !== "running") return;
     this.phase = "requested";
+    this.closeAdmission();
+  }
+
+  /// The first request refuses root calls, cancels everything future-dated
+  /// and ends the stream waits already parked. A wait that begins after this
+  /// runs as before.
+  private closeAdmission(): void {
     for (const actor of this.actors.values()) {
       this.cancelActorTimers(actor);
       // Parked root senders retry and are refused; others park again.
       for (const admit of actor.admission.splice(0)) admit();
     }
+    for (const owner of this.supervisors.values()) this.cancelBackoffs(owner);
+    for (const end of [...this.endedByRequest]) end();
+    this.pipes.endParked();
+  }
+
+  /// A cancelled backoff leaves its fault unrecovered (HEW-SPEC-2026 §5.8).
+  private cancelBackoffs(owner: SupervisorInstance): void {
+    if (owner.restartTimers.size === 0) return;
+    for (const [child, cancel] of owner.restartTimers) {
+      cancel();
+      owner.spent.add(child);
+      owner.recovering.delete(child);
+    }
+    owner.restartTimers.clear();
+    this.wakeRoles();
+  }
+
+  /// The request's deadline arrived. The work that remains is cancelled and
+  /// the run fails: `main` at its next suspension or safepoint, before the
+  /// loss of an actor it waits for can wake it, then each actor with work,
+  /// with terminate semantics, and each restart under way. With no work left
+  /// the deadline changes nothing.
+  private cutAtDeadline(): void {
+    const { within } = this.shutdownDeadline!;
+    if (!this.workRemains()) return;
+    this.ended = true;
+    this.workLost = true;
+    const cut = this.actorsWithWork();
+    this.writeReport(
+      `shutdown deadline (${literalDuration(within)}) reached; cancelled ${actorCount(cut.length)}`,
+      !this.rootComplete,
+      cut,
+    );
+    this.cancelMain();
+    for (const actor of cut) this.requestActorTerminate(actor);
     for (const owner of this.supervisors.values()) {
-      if (owner.restartTimers.size === 0) continue;
-      // A cancelled backoff leaves its fault unrecovered (§5.8).
-      for (const [child, cancel] of owner.restartTimers) {
-        cancel();
-        owner.spent.add(child);
-        owner.recovering.delete(child);
-      }
-      owner.restartTimers.clear();
-      this.wakeRoles();
+      this.cancelBackoffs(owner);
+      if (owner.constructor) this.cancelConstruction(owner.constructor);
     }
   }
 
-  /// The request's deadline arrived with work remaining: each actor with
-  /// work is cancelled with terminate semantics, and the run fails.
-  private cutAtDeadline(): void {
-    const within = this.shutdownDeadline!.within;
-    this.shutdownDeadline = null;
-    this.phase = "stopping";
-    const cut = this.actorsWithWork();
-    if (cut.length === 0) return;
-    this.workLost = true;
-    this.trace.writeStderr(
-      `hew: shutdown deadline (${literalDuration(within)}) reached; cancelled ${actorCount(cut.length)}\n` +
-        cut.map((actor) => this.workLine(actor)).join(""),
-      null,
-    );
-    for (const actor of cut) this.requestActorTerminate(actor);
+  /// Cancel `main` at its next suspension or safepoint. Its deferred actions
+  /// run and its resources close.
+  private cancelMain(): boolean {
+    if (this.rootComplete || this.mainCancelled) return false;
+    this.mainCancelled = true;
+    this.root.pendingCancellation ??= { ...CANCELLED_MAIN };
+    this.root.cancel?.(this.root.pendingCancellation);
+    return true;
   }
 
-  /// Work remains that nothing can wake (§2.4). Report it, cancel each stuck
-  /// handler turn so the stop order can run, and fail the run. The actor
-  /// itself stops in order with its hooks; one stuck elsewhere, or whose
-  /// turn ignored an earlier cancellation, is terminated. False when nothing
-  /// is left to cancel.
-  private cancelStalledWork(): boolean {
-    const stuck = this.actorsWithWork().filter((actor) => !actor.terminating);
-    const main = !this.rootComplete && !this.stallReported;
-    if (stuck.length === 0 && !main) return false;
+  /// Run until `pending` clears, or until what it waits for can neither wake
+  /// nor be cancelled. A stall, work that remains with nothing to wake it, is
+  /// reported once and cancelled so the program can still stop in order.
+  private async settle(pending: () => boolean): Promise<void> {
+    while ((await this.scheduler.run(pending)) === "stalled") {
+      if (!this.stallReported) this.reportStall();
+      if (!this.cancelStalledWork()) return;
+    }
+  }
+
+  private reportStall(): void {
+    const stuck = this.actorsWithWork();
     this.stallReported = true;
+    this.ended = true;
     this.workLost = true;
-    const waiting = main
-      ? stuck.length > 0
-        ? `main and ${actorCount(stuck.length)} wait`
-        : "main waits"
-      : actorCount(stuck.length, "waits", "wait");
-    this.trace.writeStderr(
-      `hew: program cannot finish: ${waiting} on work that cannot arrive\n` +
-        stuck.map((actor) => this.workLine(actor)).join(""),
-      null,
+    this.writeReport(
+      `program cannot finish: ${actorCount(stuck.length, "waits", "wait")} on work that cannot arrive`,
+      !this.rootComplete,
+      stuck,
     );
+  }
+
+  /// Cancel what can never wake. `main` unwinds. A stuck turn is cancelled and
+  /// its actor's queue discarded; the actor itself still stops in order with
+  /// its hooks. An actor stuck in its own stop, or whose turn already ignored
+  /// its cancellation, is terminated. False when nothing is left to cancel.
+  private cancelStalledWork(): boolean {
+    let cancelled = this.cancelMain();
+    const stuck = this.actorsWithWork().reverse();
+    const emptied: ActorInstance[] = [];
     for (const actor of stuck) {
       const turn = actor.turn ? actor.active : null;
-      if (turn && !turn.pendingCancellation) {
+      const stopping = this.phase === "stopping" && actor.closing;
+      if (turn && !turn.pendingCancellation && !stopping) {
         turn.pendingCancellation = {
           kind: "panic",
           message: "task cancelled",
           cancelled: true,
         };
         turn.cancel?.(turn.pendingCancellation);
-      } else this.requestActorTerminate(actor);
+        emptied.push(actor);
+      } else if (!actor.terminating) this.requestActorTerminate(actor);
+      else continue;
+      cancelled = true;
     }
-    return stuck.length > 0;
+    for (const actor of emptied)
+      this.drainMailbox(actor, null, (fault) => {
+        actor.closingFault = combineFaults(actor.closingFault, fault);
+        this.dispatchActor(actor);
+      });
+    for (const owner of this.supervisors.values())
+      if (owner.constructor && !owner.constructor.pendingCancellation) {
+        this.cancelConstruction(owner.constructor);
+        cancelled = true;
+      }
+    return cancelled;
   }
 
-  /// What holds the program open (M1), for an exhausted step budget.
+  private cancelConstruction(constructor: FrameContext): void {
+    constructor.pendingCancellation ??= {
+      kind: "panic",
+      message: "supervisor construction cancelled",
+      cancelled: true,
+    };
+    constructor.cancel?.(constructor.pendingCancellation);
+  }
+
+  /// What holds the program open, for an exhausted step budget.
   private reportHeldOpen(): void {
     const holding = this.actorsWithWork();
-    const since = this.rootComplete
-      ? `main returned ${elapsedDuration(this.trace.virtualTimeMs - this.rootReturnedAt)} ago; held open by ${actorCount(holding.length)}`
-      : `main is running; ${actorCount(holding.length, "holds", "hold")} work`;
+    this.writeReport(
+      this.rootComplete
+        ? `main returned ${elapsedDuration(this.trace.virtualTimeMs - this.rootReturnedAt)} ago; held open by ${actorCount(holding.length)}`
+        : `main is running; ${actorCount(holding.length, "holds", "hold")} work`,
+      false,
+      holding,
+    );
+  }
+
+  /// One report, in the native runtime's form: its heading, a `main` that the
+  /// end of the program cancels, then the actors the heading counts. A cut and
+  /// a stall both take effect between frames, so that `main` is suspended.
+  private writeReport(
+    heading: string,
+    main: boolean,
+    actors: ActorInstance[],
+  ): void {
     this.trace.writeStderr(
-      `hew: ${since}\n` + holding.map((actor) => this.workLine(actor)).join(""),
+      `hew: ${heading}\n` +
+        (main ? "hew:   main: suspended\n" : "") +
+        actors.map((actor) => `hew:   ${this.workLine(actor)}\n`).join(""),
       null,
     );
   }
 
-  /// One actor in a report, as the native runtime writes it:
   /// `Type#id[ handler name]: activity[, N queued][, timer pending]`. Only a
   /// running turn names its handler; phase 2 adds the handler and what it
-  /// waits on for a suspended turn.
+  /// waits on for a suspended turn. The VM runs every turn on one thread,
+  /// where the native runtime names the process thread.
   private workLine(actor: ActorInstance): string {
     const running = this.running && this.current.context.actor === actor;
-    const frame = actor.terminalHook ?? actor.active;
     const activity = running
-      ? "running"
-      : actor.terminalHook || !actor.alive || (actor.closing && !actor.turn)
-        ? "stopping"
-        : frame?.parked
+      ? "running on the main thread"
+      : this.scheduler.isReady(actor.id)
+        ? "runnable"
+        : actor.busy || !actor.alive || actor.closing
           ? "suspended"
-          : actor.busy
-            ? "runnable"
-            : null;
+          : null;
     const parts = [
       ...(activity ? [activity] : []),
       ...(actor.mailbox.length > 0 ? [`${actor.mailbox.length} queued`] : []),
@@ -8022,48 +8262,54 @@ class ExecutorV1 {
         : []),
     ];
     const handler = running && actor.turn ? ` handler ${actor.turn.name}` : "";
-    return `hew:   ${actor.layout.name}#${actor.identity}${handler}: ${parts.join(", ")}\n`;
+    return `${actor.layout.name}#${actor.identity}${handler}: ${parts.join(", ")}`;
   }
 
-  /// §2.3, once no work remains or the Finish phase ends. Unsupervised
-  /// actors stop first, in reverse spawn order and awaited together, so their
-  /// stop hooks can still call supervised services; then each top-level
-  /// supervisor, in reverse spawn order. Stop hooks may spawn, so the order
-  /// repeats until nothing is left.
+  /// The stop order (HEW-SPEC-2026 §5.9.4), once no work remains or what
+  /// remained was cancelled. Unsupervised actors stop first, in reverse spawn
+  /// order and awaited together, so their stop hooks can still call supervised
+  /// services; then each top-level supervisor, in reverse spawn order. Stop
+  /// hooks may spawn, so the order repeats until nothing is left.
   private async stopProgram(): Promise<void> {
     this.phase = "stopping";
+    this.ended = true;
+    this.stallReported = false;
+    this.scheduler.clearDeadline();
+    for (const actor of this.actors.values()) this.cancelActorTimers(actor);
+    const seen = new Set<ActorInstance | SupervisorInstance>();
+    const next = <T extends ActorInstance | SupervisorInstance>(
+      all: Map<string, T>,
+    ): T[] =>
+      [...all.values()]
+        .filter(
+          (each) => !each.supervisor && !each.completed && !seen.has(each),
+        )
+        .reverse();
     for (;;) {
-      const actors = [...this.actors.values()]
-        .filter((actor) => !actor.supervisor && !actor.completed)
-        .reverse();
-      const roots = [...this.supervisors.values()]
-        .filter((owner) => !owner.supervisor && !owner.completed)
-        .reverse();
+      const actors = next(this.actors);
+      const roots = next(this.supervisors);
       if (actors.length === 0 && roots.length === 0) return;
-      for (const actor of actors) this.requestActorStop(actor);
-      if (!(await this.settle(() => actors.some((actor) => !actor.completed))))
-        return;
+      for (const actor of actors) {
+        seen.add(actor);
+        this.requestActorStop(actor);
+      }
+      await this.settle(() => actors.some((actor) => !actor.completed));
       for (const owner of roots) {
+        seen.add(owner);
         this.stopSupervisor(owner);
-        if (!(await this.settle(() => !owner.completed))) return;
+        await this.settle(() => !owner.completed);
       }
     }
   }
 
-  /// Run until `pending` clears. A stall cancels the work that cannot wake;
-  /// false when nothing more could be cancelled.
-  private async settle(pending: () => boolean): Promise<boolean> {
-    while ((await this.scheduler.run(pending)) === "stalled")
-      if (!this.cancelStalledWork()) return false;
-    return true;
-  }
-
-  /// §2.5: `main`'s status, else the first non-zero `shutdown(code:)`. A
-  /// zero becomes 1 when a fault went unrecovered or work was lost.
-  private finalStatus(main: number): number {
-    const status = main !== 0 ? main : this.shutdownCode;
-    if (status !== 0) return status;
-    return this.faultDebts.size > 0 || this.workLost ? 1 : 0;
+  /// The process status (HEW-SPEC-2026 §5.8): `main`'s, else the first
+  /// non-zero `shutdown(code:)`. A zero becomes 1 when a fault went
+  /// unrecovered or work was lost. A status is one byte on every target, and a
+  /// non-zero code whose low byte is zero is 1, so it never reads as success.
+  private finalStatus(main: bigint): number {
+    const code = main !== 0n ? main : this.shutdownCode;
+    if (code === 0n) return this.faultDebts.size > 0 || this.workLost ? 1 : 0;
+    return Number(BigInt.asUintN(8, code)) || 1;
   }
 
   // ── exit and faults ──────────────────────────────────────────────────────
@@ -8192,7 +8438,10 @@ const TRAP_FAULTS = {
 
 function faultApplicationMessage(fault: Fault): string | undefined {
   return fault.kind === "panic" &&
-    (fault.cancelled || fault.deadline || fault.timerOverdue)
+    (fault.cancelled ||
+      fault.deadline ||
+      fault.timerOverdue ||
+      fault.actorSendFailed)
     ? undefined
     : fault.message;
 }

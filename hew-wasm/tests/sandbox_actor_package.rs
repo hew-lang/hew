@@ -2503,8 +2503,8 @@ fn generic_cleanup_effect_composition_executes() {
 
 // ── Program end ─────────────────────────────────────────────────────────────
 //
-// A program runs until its accepted work is done (docs/plans/main-exit-semantics.md
-// §2). The numbered oracles are §7's; each runs on the VM's virtual clock.
+// A program runs until its accepted work is done (HEW-SPEC-2026 §5.9), on the
+// VM's virtual clock. Report text is the native runtime's, to the letter.
 
 fn stderr(trace: &serde_json::Value) -> String {
     trace["final_state"]["stderr"]
@@ -2527,7 +2527,7 @@ fn exit_code(trace: &serde_json::Value) -> i64 {
 
 #[test]
 fn queued_one_way_work_finishes_after_main_returns() {
-    // Oracle 1: no time limit; every queued sleep runs on the virtual clock.
+    // There is no time limit; every queued sleep runs on the virtual clock.
     let trace = execute(
         r#"
 actor Sink {
@@ -2559,7 +2559,7 @@ fn main() {
 
 #[test]
 fn sleeping_handlers_and_pending_one_shot_timers_hold_the_program_open() {
-    // Oracle 2: a handler sleeping an hour after `main` returns still wakes.
+    // A handler sleeping an hour after `main` returns still wakes.
     let trace = execute(
         r#"
 actor Sleeper {
@@ -2578,7 +2578,7 @@ fn main() {
     assert_eq!(stdout(&trace), "woke\n");
     assert_eq!(exit_code(&trace), 0);
     assert_eq!(virtual_ms(&trace), 3_600_000);
-    // Oracle 3: a one-shot delivery pending when `main` returns is work.
+    // A one-shot delivery pending when `main` returns is work.
     let trace = execute(
         r#"
 actor Later {
@@ -2603,7 +2603,7 @@ fn main() {
 
 #[test]
 fn periodic_handlers_tick_beside_work_but_do_not_hold_the_program_open() {
-    // Oracle 4: idle actors end the program at once, a periodic one
+    // Idle actors end the program at once, a periodic one
     // included, and stop in reverse spawn order.
     let trace = execute(
         r#"
@@ -2635,7 +2635,7 @@ fn main() {
     assert_eq!(stdout(&trace), "main done\nidle stop\nticker stop\n");
     assert_eq!(exit_code(&trace), 0);
     assert_eq!(virtual_ms(&trace), 0);
-    // Oracle 5: while other work remains, periodic handlers keep ticking.
+    // While other work remains, periodic handlers keep ticking.
     let trace = execute(
         r#"
 actor Flusher {
@@ -2704,9 +2704,9 @@ fn main() {
 
 #[test]
 fn work_that_nothing_can_wake_is_reported_and_stops_in_order() {
-    // Oracle 9: the consumer waits on a producer that is idle. The stall is
-    // reported at once, without moving the clock, and the run fails after
-    // the stop order runs every hook.
+    // The consumer waits on a producer that is idle. The stall is reported at
+    // once, without moving the clock, and the run fails after the stop order
+    // runs every hook.
     let trace = execute(&STALLED_CONSUMER.replace("PRODUCE", ""));
     assert_eq!(
         stderr(&trace),
@@ -2722,31 +2722,309 @@ fn work_that_nothing_can_wake_is_reported_and_stops_in_order() {
     assert_eq!(exit_code(&trace), 0);
 }
 
+/// Asserts a run's output, report and status together.
+fn ends(trace: &serde_json::Value, out: &str, report: &str, status: i64) {
+    assert_eq!(
+        (
+            stdout(trace).as_str(),
+            stderr(trace).as_str(),
+            exit_code(trace)
+        ),
+        (out, report, status)
+    );
+}
+
 #[test]
-fn a_main_that_can_never_finish_is_a_stall() {
+fn a_stall_discards_what_waits_behind_the_stuck_turn() {
+    // One report for the program, however much is queued: the stuck turn is
+    // cancelled, its queue is discarded, and the actor stops with its hooks.
+    let stuck = |body: &str, main: &str| {
+        execute(&format!(
+            r#"
+import std.stream;
+
+actor Keep {{
+    let o: stream.Sink<i64>;
+}}
+
+actor Holder {{
+    let input: stream.Stream<i64>;
+    receive fn wait(n: i64) {{
+        {body}
+        let _ = input.recv();
+        println("woke");
+    }}
+    #[on(stop)]
+    fn done() {{
+        println("holder stop");
+    }}
+}}
+
+fn main() {{
+    let (o, i): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _k = spawn Keep {{ o: o }};
+    let h = spawn Holder {{ input: i }};
+    {main}
+}}
+"#
+        ))
+    };
+    let queued = stuck(
+        "println(f\"turn {n}\");",
+        "for n in 1..4 { let _ = mailbox(h).wait(n); }",
+    );
+    ends(
+        &queued,
+        "turn 1\nholder stop\n",
+        "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+         hew:   Holder#2: suspended, 2 queued\n",
+        1,
+    );
+    // A turn that queues its own successor before it parks is no different.
+    let resending = stuck(
+        "let _ = mailbox(self).wait(n + 1);",
+        "let _ = mailbox(h).wait(1);",
+    );
+    ends(
+        &resending,
+        "holder stop\n",
+        "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+         hew:   Holder#2: suspended, 1 queued\n",
+        1,
+    );
+    // A requested code outranks the stall's failure status.
+    let coded = stuck("", "let _ = mailbox(h).wait(1); shutdown(code: 7);");
+    assert_eq!(stdout(&coded), "holder stop\n");
+    assert_eq!(exit_code(&coded), 7);
+}
+
+#[test]
+fn a_stall_cancels_a_turn_parked_on_admission() {
+    // The feeder waits for a seat in the stuck actor's mailbox. Both turns
+    // unwind, and the message the feeder was admitting is never delivered.
     let trace = execute(
         r#"
 import std.stream;
 
+actor Keep {
+    let o: stream.Sink<i64>;
+}
+
+actor Holder {
+    mailbox 1;
+    let input: stream.Stream<i64>;
+    receive fn wait(n: i64) {
+        println(f"turn {n}");
+        let _ = input.recv();
+    }
+    #[on(stop)]
+    fn done() {
+        println("holder stop");
+    }
+}
+
+actor Feeder {
+    let h: Holder;
+    receive fn feed() {
+        defer println("feeder deferred");
+        for n in 1..6 {
+            let _ = mailbox(h, on_full: .Wait).wait(n);
+            println(f"fed {n}");
+        }
+    }
+    #[on(stop)]
+    fn done() {
+        println("feeder stop");
+    }
+}
+
 fn main() {
-    let (_output, input): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    let _ = input.recv();
-    println("unreachable");
+    let (o, i): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _k = spawn Keep { o: o };
+    let h = spawn Holder { input: i };
+    let f = spawn Feeder { h: h };
+    let _ = mailbox(f).feed();
 }
 "#,
     );
-    assert_eq!(
-        stderr(&trace),
-        "hew: program cannot finish: main waits on work that cannot arrive\n"
+    ends(
+        &trace,
+        "fed 1\nturn 1\nfed 2\nfeeder deferred\nfeeder stop\nholder stop\n",
+        "hew: program cannot finish: 2 actors wait on work that cannot arrive\n\
+         hew:   Holder#2: suspended, 1 queued\n\
+         hew:   Feeder#3: suspended\n",
+        1,
     );
-    assert_eq!(stdout(&trace), "");
-    assert_eq!(exit_code(&trace), 1);
+}
+
+#[test]
+fn a_stop_hook_that_can_never_finish_is_a_stall_of_its_own() {
+    let trace = execute(
+        r#"
+import std.stream;
+
+actor Holder {
+    let input: stream.Stream<i64>;
+    let o: stream.Sink<i64>;
+    receive fn wait() {
+        println("turn");
+        let _ = input.recv();
+    }
+    #[on(stop)]
+    fn done() {
+        println("hook start");
+        let _ = input.recv();
+        println("unreachable");
+    }
+}
+
+fn main() {
+    let (o, i): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let h = spawn Holder { input: i, o: o };
+    let _ = mailbox(h).wait();
+}
+"#,
+    );
+    let report = "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                  hew:   Holder#1: suspended\n";
+    ends(&trace, "turn\nhook start\n", &report.repeat(2), 1);
+}
+
+const STALLED_MAIN: &str = r#"
+import std.stream;
+
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(f"lease {self.id} closed");
+    }
+}
+
+actor Keep {
+    let o: stream.Sink<i64>;
+}
+
+actor Holder {
+    let input: stream.Stream<i64>;
+    receive fn wait() -> i64 {
+        let _ = input.recv();
+        1
+    }
+    #[on(stop)]
+    fn done() {
+        println("holder stop");
+    }
+}
+
+actor Starter {
+    let input: stream.Stream<i64>;
+    #[on(start)]
+    fn begin() {
+        println("begin");
+        let _ = input.recv();
+    }
+    #[on(stop)]
+    fn done() {
+        println("starter stop");
+    }
+}
+
+fn main() {
+    let lease = Lease { id: 1 };
+    defer println("main deferred");
+    let (o, i): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _k = spawn Keep { o: o };
+    WAIT
+    println(f"unreachable {lease.id}");
+}
+"#;
+
+#[test]
+fn a_main_that_can_never_finish_is_a_stall() {
+    // `main` is reported, uncounted, and unwinds before the actors stop.
+    let trace = execute(&STALLED_MAIN.replace("WAIT", "let _ = i.recv();"));
+    ends(
+        &trace,
+        "main deferred\nlease 1 closed\n",
+        "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+         hew:   main: suspended\n",
+        1,
+    );
+    // Its own cancellation reaches it before the loss of the actor it calls.
+    let trace = execute(&STALLED_MAIN.replace(
+        "WAIT",
+        "let h = spawn Holder { input: i }; let _ = h.wait();",
+    ));
+    ends(
+        &trace,
+        "main deferred\nlease 1 closed\nholder stop\n",
+        "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+         hew:   main: suspended\n\
+         hew:   Holder#2: suspended\n",
+        1,
+    );
+    // An actor it is still starting is its own wait, not an actor's.
+    let trace = execute(&STALLED_MAIN.replace("WAIT", "let _ = spawn Starter { input: i };"));
+    ends(
+        &trace,
+        "begin\nmain deferred\nlease 1 closed\n",
+        "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+         hew:   main: suspended\n",
+        1,
+    );
+}
+
+#[test]
+fn an_armed_deadline_is_a_timer_that_a_stuck_program_waits_for() {
+    // The work can never wake, but the deadline will cut it: terminate
+    // semantics, so the stuck actor's stop hook does not run.
+    let trace = execute(
+        r#"
+import std.stream;
+
+actor Keep {
+    let o: stream.Sink<i64>;
+}
+
+actor Holder {
+    let input: stream.Stream<i64>;
+    receive fn wait() {
+        println("turn");
+        let _ = input.recv();
+    }
+    #[on(stop)]
+    fn done() {
+        println("unreachable");
+    }
+}
+
+fn main() {
+    let (o, i): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _k = spawn Keep { o: o };
+    let h = spawn Holder { input: i };
+    let _ = mailbox(h).wait();
+    shutdown(within: 10s);
+}
+"#,
+    );
+    ends(
+        &trace,
+        "turn\n",
+        "hew: shutdown deadline (10s) reached; cancelled 1 actor\n\
+         hew:   Holder#2: suspended\n",
+        1,
+    );
+    assert_eq!(virtual_ms(&trace), 10_000);
 }
 
 #[test]
 fn unsupervised_actors_stop_before_the_services_they_call() {
-    // Oracle 10: the client's stop hook still reaches the supervised
-    // journal, and the tree then stops in reverse declaration order.
+    // The client's stop hook still reaches the supervised journal, and the
+    // tree then stops in reverse declaration order.
     let trace = execute(
         r#"
 actor Journal {
@@ -2858,7 +3136,7 @@ fn main() {
 
 #[test]
 fn an_armed_restart_backoff_is_work_until_a_shutdown_cancels_it() {
-    // Oracle 12: the restart takes effect after `main` returns.
+    // The restart takes effect after `main` returns.
     let trace = execute(&BACKOFF_RESTART.replace("REQUEST", ""));
     assert_eq!(stdout(&trace), "flaky started\nflaky started\n");
     assert_eq!(exit_code(&trace), 0);
@@ -2873,7 +3151,7 @@ fn an_armed_restart_backoff_is_work_until_a_shutdown_cancels_it() {
 
 #[test]
 fn exit_ends_the_run_at_once_without_cleanup() {
-    // Oracle 13: queued work and stop hooks do not run.
+    // Queued work and stop hooks do not run.
     let trace = execute(
         r#"
 actor Worker {
@@ -2973,9 +3251,9 @@ fn main() {
 
 #[test]
 fn a_shutdown_deadline_cancels_unfinished_work_and_fails_the_run() {
-    // Oracle 6: the cut names each busy actor and what waits behind it. A
-    // cancelled actor skips its stop hook but still closes its resources;
-    // the idle actor stops in order.
+    // The cut names each busy actor and what waits behind it. A cancelled
+    // actor skips its stop hook but still closes its resources; the idle
+    // actor stops in order.
     let trace = execute(&DEADLINE_CUT.replace("WITHIN", "2s"));
     assert_eq!(
         stderr(&trace),
@@ -2999,7 +3277,7 @@ fn a_shutdown_deadline_cancels_unfinished_work_and_fails_the_run() {
 
 #[test]
 fn a_zero_deadline_with_nothing_unfinished_stops_cleanly() {
-    // Oracle 7: the cut alone does not fail a run.
+    // The deadline alone does not fail a run.
     let trace = execute(
         r#"
 actor Idle {
@@ -3019,6 +3297,840 @@ fn main() {
     assert_eq!(stderr(&trace), "");
     assert_eq!(stdout(&trace), "idle stop\nidle stop\n");
     assert_eq!(exit_code(&trace), 0);
+}
+
+#[test]
+fn a_due_deadline_comes_before_ready_work() {
+    // `within: 0s` cancels now: turns already queued do not run first,
+    // whether `main` has returned or waits, or a handler made the request.
+    let zero = |request: &str, main: &str| {
+        execute(&format!(
+            r#"
+actor Worker {{
+    receive fn work(n: i64) {{
+        println(f"work {{n}}");
+        {request}
+    }}
+    #[on(stop)]
+    fn done() {{
+        println("worker stop");
+    }}
+}}
+
+fn main() {{
+    let w = spawn Worker;
+    for n in 0..3 {{
+        let _ = mailbox(w).work(n);
+    }}
+    {main}
+}}
+"#
+        ))
+    };
+    ends(
+        &zero("", "shutdown(within: 0s);"),
+        "",
+        "hew: shutdown deadline (0s) reached; cancelled 1 actor\n\
+         hew:   Worker#1: runnable, 3 queued\n",
+        1,
+    );
+    // A negative deadline has already passed.
+    ends(
+        &zero("", "shutdown(within: 0s - 5s);"),
+        "",
+        "hew: shutdown deadline (0s) reached; cancelled 1 actor\n\
+         hew:   Worker#1: runnable, 3 queued\n",
+        1,
+    );
+    ends(
+        &zero(
+            "",
+            "shutdown(within: 0s); sleep(1s); println(\"unreachable\");",
+        ),
+        "",
+        "hew: shutdown deadline (0s) reached; cancelled 1 actor\n\
+         hew:   main: suspended\n\
+         hew:   Worker#1: runnable, 3 queued\n",
+        1,
+    );
+    ends(
+        &zero("if n == 0 { shutdown(within: 0s); }", ""),
+        "work 0\n",
+        "hew: shutdown deadline (0s) reached; cancelled 1 actor\n\
+         hew:   Worker#1: runnable, 2 queued\n",
+        1,
+    );
+    // Work that renews itself is cut as well.
+    ends(
+        &zero(
+            "if n == 2 { shutdown(within: 0s); } let _ = mailbox(self).work(n + 1);",
+            "",
+        ),
+        "work 0\nwork 1\nwork 2\n",
+        "hew: shutdown deadline (0s) reached; cancelled 1 actor\n\
+         hew:   Worker#1: runnable, 3 queued\n",
+        1,
+    );
+}
+
+#[test]
+fn a_turn_woken_at_the_deadline_is_cut_before_it_runs() {
+    // The sleep and the deadline are due together, whichever was armed first.
+    for (before, within) in [("", "1s"), ("sleep(1ms);", "999ms")] {
+        let trace = execute(&format!(
+            r#"
+actor S {{
+    receive fn nap() {{
+        sleep(1s);
+        println("unreachable");
+    }}
+}}
+
+fn main() {{
+    let s = spawn S;
+    let _ = mailbox(s).nap();
+    {before}
+    shutdown(within: {within});
+}}
+"#
+        ));
+        ends(
+            &trace,
+            "",
+            &format!(
+                "hew: shutdown deadline ({within}) reached; cancelled 1 actor\n\
+                 hew:   S#1: runnable\n"
+            ),
+            1,
+        );
+        assert_eq!(virtual_ms(&trace), 1_000);
+    }
+}
+
+#[test]
+fn a_cut_takes_a_spinning_turn_and_a_stopping_actor() {
+    // A turn that only reaches safepoints is cut at one of them.
+    let trace = execute(
+        r#"
+actor Busy {
+    receive fn spin() {
+        defer println("busy deferred");
+        var i: i64 = 0;
+        while i >= 0 {
+            i += 1;
+        }
+    }
+    #[on(stop)]
+    fn done() {
+        println("unreachable");
+    }
+}
+
+fn main() {
+    let b = spawn Busy;
+    let _ = mailbox(b).spin();
+    shutdown(within: 3ms);
+}
+"#,
+    );
+    ends(
+        &trace,
+        "busy deferred\n",
+        "hew: shutdown deadline (3ms) reached; cancelled 1 actor\n\
+         hew:   Busy#1: runnable\n",
+        1,
+    );
+    // A stop hook the program asked for is Finish's work: the deadline bounds
+    // it, and an actor parked in it is suspended like any other.
+    let trace = execute(
+        r#"
+actor Slow {
+    #[on(stop)]
+    fn done() {
+        println("hook start");
+        sleep(10s);
+        println("unreachable");
+    }
+}
+
+fn main() {
+    let s = spawn Slow;
+    stop(s);
+    shutdown(within: 1s);
+}
+"#,
+    );
+    ends(
+        &trace,
+        "hook start\n",
+        "hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
+         hew:   Slow#1: suspended\n",
+        1,
+    );
+}
+
+const CUT_MAIN: &str = r#"
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(f"lease {self.id} closed");
+    }
+}
+
+actor Idle {
+    #[on(stop)]
+    fn done() {
+        println("idle stop");
+    }
+}
+
+actor Slow {
+    #[on(start)]
+    fn begin() {
+        println("slow begin");
+        sleep(1h);
+    }
+}
+
+fn nap(n: i64) {
+    defer println(f"child {n} deferred");
+    sleep(1h);
+}
+
+fn spin() {
+    var i: i64 = 0;
+    while i >= 0 {
+        i += 1;
+    }
+}
+
+fn main() -> i32 {
+    let lease = Lease { id: 1 };
+    defer println("main deferred");
+    let idle = spawn Idle;
+    WAIT
+    println(f"unreachable {lease.id}");
+    4
+}
+"#;
+
+#[test]
+fn a_cut_cancels_main_wherever_it_waits() {
+    // `main` is listed first and uncounted, and unwinds as an expired scope
+    // does: deferred actions run and resources close. Actors then stop.
+    let alone = "hew: shutdown deadline (1s) reached; cancelled 0 actors\n\
+                 hew:   main: suspended\n";
+    let unwound = "main deferred\nlease 1 closed\nidle stop\n";
+    for (wait, out) in [
+        ("shutdown(within: 1s); sleep(1h);", unwound.to_owned()),
+        // `stopped` waits for an actor nobody stops.
+        ("shutdown(within: 1s); stopped(idle);", unwound.to_owned()),
+        // So does a scope for the tasks it joins, which it cancels.
+        (
+            "shutdown(within: 1s); scope { fork nap(1); fork nap(2); }",
+            format!("child 1 deferred\nchild 2 deferred\n{unwound}"),
+        ),
+        // An actor it is starting is abandoned.
+        (
+            "shutdown(within: 1s); let _ = spawn Slow;",
+            format!("slow begin\n{unwound}"),
+        ),
+    ] {
+        ends(&execute(&CUT_MAIN.replace("WAIT", wait)), &out, alone, 1);
+    }
+    // A requested code outranks the failure status, and a cut `main` returns
+    // none of its own.
+    let coded = CUT_MAIN.replace("WAIT", "shutdown(within: 1s, code: 3); sleep(1h);");
+    ends(&execute(&coded), unwound, alone, 3);
+    // Spinning through safepoints is no escape.
+    let spun = execute(&CUT_MAIN.replace("WAIT", "shutdown(within: 10ms); spin();"));
+    ends(
+        &spun,
+        unwound,
+        "hew: shutdown deadline (10ms) reached; cancelled 0 actors\n\
+         hew:   main: suspended\n",
+        1,
+    );
+    assert_eq!(virtual_ms(&spun), 10);
+}
+
+#[test]
+fn a_cut_main_does_not_wake_on_the_loss_of_the_actor_it_calls() {
+    let trace = execute(
+        r#"
+actor W {
+    receive fn work() -> i64 {
+        sleep(10s);
+        1
+    }
+}
+
+actor R {
+    receive fn go() {
+        sleep(1s);
+        shutdown(within: 1s);
+    }
+}
+
+fn main() {
+    let w = spawn W;
+    let r = spawn R;
+    let _ = mailbox(r).go();
+    match w.work() {
+        .Ok(_) => println("ok"),
+        .Err(e) => println(f"err {e}"),
+    }
+    println("unreachable");
+}
+"#,
+    );
+    ends(
+        &trace,
+        "",
+        "hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
+         hew:   main: suspended\n\
+         hew:   W#1: suspended\n",
+        1,
+    );
+    assert_eq!(virtual_ms(&trace), 2_000);
+}
+
+#[test]
+fn a_fault_in_a_cut_mains_cleanup_is_reported_after_its_cancellation() {
+    let trace = execute_expected(
+        r#"
+fn cleanup() {
+    panic("cleanup boom");
+}
+
+fn main() {
+    defer cleanup();
+    shutdown(within: 1s);
+    sleep(1h);
+}
+"#,
+        "panic",
+    );
+    assert_eq!(
+        stderr(&trace),
+        "hew: shutdown deadline (1s) reached; cancelled 0 actors\n\
+         hew:   main: suspended\n\
+         hew: failure: Cancelled (-1)\n\
+         hew: secondary failure: UserPanic (212): cleanup boom\n"
+    );
+}
+
+const PARKED_AT_CLOSE: &str = r#"
+import std.stream;
+
+actor Keep {
+    let o: stream.Sink<i64>;
+}
+
+actor Stopper {
+    receive fn go() {
+        sleep(1s);
+        shutdown();
+    }
+}
+
+actor Feeder {
+    let o: stream.Sink<i64>;
+    receive fn go() {
+        sleep(2s);
+        let _ = o.send(5);
+    }
+}
+
+actor Reader {
+    let input: stream.Stream<i64>;
+    receive fn run() {
+        match input.recv() {
+            .Some(n) => println(f"got {n}"),
+            .None => println("ended"),
+        }
+    }
+    #[on(stop)]
+    fn done() {
+        println("reader stop");
+    }
+}
+
+actor Writer {
+    let o: stream.Sink<i64>;
+    receive fn run() {
+        for n in 0..2 {
+            match o.send(n) {
+                .Ok(_) => println(f"sent {n}"),
+                .Err(e) => println(f"{e}"),
+            }
+        }
+    }
+}
+
+actor Holder {
+    let i: stream.Stream<i64>;
+}
+
+fn main() {
+    let (o, i): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (p, j): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let stopper = spawn Stopper;
+    let _ = mailbox(stopper).go();
+    MAIN
+}
+"#;
+
+#[test]
+fn a_shutdown_request_ends_the_stream_waits_already_parked() {
+    let quiet = |main: &str, out: &str| {
+        let trace = execute(&PARKED_AT_CLOSE.replace("MAIN", main));
+        ends(&trace, out, "", 0);
+        trace
+    };
+    // A receive ends with `None`, in an actor and in `main`.
+    quiet(
+        "let _k = spawn Keep { o: o }; let r = spawn Reader { input: i }; let _ = mailbox(r).run();",
+        "ended\nreader stop\n",
+    );
+    quiet(
+        "let _k = spawn Keep { o: o }; println(match i.recv() { .Some(_) => \"item\", .None => \"ended\" });",
+        "ended\n",
+    );
+    // A send reports that it was cancelled.
+    quiet(
+        "let _h = spawn Holder { i: i }; let w = spawn Writer { o: o }; let _ = mailbox(w).run();",
+        "sent 0\nCancelled: the caller cancelled the send before it completed\n",
+    );
+    // A selection ends with one of its streams, and only that one.
+    let picked = quiet(
+        r#"let _k = spawn Keep { o: o };
+    let _l = spawn Keep { o: p };
+    for _ in 0..2 {
+        println(select {
+            x from i.recv() => match x { .Some(_) => "i item", .None => "i ended" },
+            x from j.recv() => match x { .Some(_) => "j item", .None => "j ended" },
+            after 1h => "timeout",
+        });
+    }"#,
+        "i ended\ntimeout\n",
+    );
+    assert_eq!(virtual_ms(&picked), 3_601_000);
+    // A wait that begins after the request runs as before.
+    let later = quiet(
+        r#"let f = spawn Feeder { o: o };
+    let _ = mailbox(f).go();
+    println(match i.recv() { .Some(_) => "item", .None => "ended" });
+    println(match i.recv() { .Some(n) => f"then {n}", .None => "ended" });"#,
+        "ended\nthen 5\n",
+    );
+    assert_eq!(virtual_ms(&later), 2_000);
+}
+
+#[test]
+fn a_request_ends_sends_that_wait_for_a_shared_encoder() {
+    // One send fills the pipe, one parks on it and one waits for the codec.
+    let trace = execute(
+        r#"
+import std.stream;
+
+actor Keep {
+    let i: stream.Stream<bytes>;
+}
+
+actor Sender {
+    let o: stream.Sink<string>;
+    receive fn push(n: i64) {
+        match o.send(f"line {n}") {
+            .Ok(_) => println(f"sent {n}"),
+            .Err(SendError.Cancelled) => println("cancelled"),
+            .Err(e) => println(f"{e}"),
+        }
+    }
+}
+
+actor Stopper {
+    receive fn go() {
+        sleep(1s);
+        shutdown();
+    }
+}
+
+fn main() {
+    let (o, i): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(1).expect("pipe");
+    let _k = spawn Keep { i: i };
+    let lines: stream.Sink<string> = o.framed(stream.Lines {});
+    let one = spawn Sender { o: lines.clone() };
+    let two = spawn Sender { o: lines.clone() };
+    let three = spawn Sender { o: lines };
+    let _ = mailbox(one).push(1);
+    let _ = mailbox(two).push(2);
+    let _ = mailbox(three).push(3);
+    let s = spawn Stopper;
+    let _ = mailbox(s).go();
+}
+"#,
+    );
+    ends(&trace, "sent 1\ncancelled\ncancelled\n", "", 0);
+}
+
+#[test]
+fn a_request_lets_a_producer_turn_finish_its_parked_yield() {
+    // A yield has no outcome to report a cancelled wait through: it belongs
+    // to an accepted turn, whose reader still takes every item.
+    let trace = execute(
+        r#"
+actor Counter {
+    receive gen fn items() -> i64 {
+        for n in 0..40 {
+            yield n;
+        }
+        println("produced");
+    }
+}
+
+actor Reader {
+    let c: Counter;
+    receive fn run() {
+        var total: i64 = 0;
+        for n in c.items() {
+            total += 1;
+            sleep(10ms);
+        }
+        println(f"read {total}");
+    }
+}
+
+fn main() {
+    let c = spawn Counter;
+    let r = spawn Reader { c: c };
+    let _ = mailbox(r).run();
+    sleep(15ms);
+    shutdown();
+}
+"#,
+    );
+    assert!(stdout(&trace).ends_with("read 40\n"), "{}", stdout(&trace));
+    assert!(stdout(&trace).contains("produced\n"), "{}", stdout(&trace));
+    assert_eq!(stderr(&trace), "");
+    assert_eq!(exit_code(&trace), 0);
+}
+
+const FINISH_CRASH: &str = r#"
+import std.restart;
+
+actor Flaky {
+    receive fn boom() {
+        sleep(500ms);
+        panic("boom");
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+    #[on(start)]
+    fn begin() {
+        println("flaky started");
+        START
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child flaky: Flaky BACKOFF;
+}
+
+actor Caller {
+    let f: Flaky;
+    receive fn go() {
+        sleep(2s);
+        match f.ping() {
+            .Ok(_) => println("ping ok"),
+            .Err(e) => println(f"{e}"),
+        }
+    }
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = mailbox(tree.flaky).boom();
+    MAIN
+}
+"#;
+
+#[test]
+fn a_supervisor_recovers_a_crash_while_accepted_work_finishes() {
+    // A crash after the request restarts within the budget, backoff included,
+    // so the calls queued behind it can be answered.
+    let crash = "hew: failure: UserPanic (212): boom\n\
+                 hew: actor crash in Flaky.boom (actor 1): UserPanic\n";
+    let finish = |backoff: &str, main: &str| {
+        execute(
+            &FINISH_CRASH
+                .replace("START", "")
+                .replace("BACKOFF", backoff)
+                .replace("MAIN", main),
+        )
+    };
+    ends(
+        &finish(
+            "",
+            "let c = spawn Caller { f: tree.flaky }; let _ = mailbox(c).go(); shutdown();",
+        ),
+        "flaky started\nflaky started\nping ok\n",
+        crash,
+        0,
+    );
+    let backoff = "backoff: restart.exponential(initial: 1h, maximum: 1h)";
+    let restarted = finish(backoff, "shutdown();");
+    ends(&restarted, "flaky started\nflaky started\n", crash, 0);
+    assert_eq!(virtual_ms(&restarted), 3_600_500);
+    // A deadline bounds it: the armed backoff is cancelled, and the crash it
+    // would have recovered stays unrecovered.
+    let cut = finish(backoff, "shutdown(within: 1s);");
+    ends(
+        &cut,
+        "flaky started\n",
+        &format!("{crash}hew: shutdown deadline (1s) reached; cancelled 0 actors\n"),
+        1,
+    );
+    assert_eq!(virtual_ms(&cut), 1_000);
+}
+
+#[test]
+fn a_restart_in_progress_is_work_that_a_deadline_cuts() {
+    let start = |main: &str| {
+        execute(
+            &FINISH_CRASH
+                .replace("START", "sleep(10s); println(\"flaky ready\");")
+                .replace("BACKOFF", "")
+                .replace("MAIN", main),
+        )
+    };
+    let crash = "hew: failure: UserPanic (212): boom\n\
+                 hew: actor crash in Flaky.boom (actor 1): UserPanic\n";
+    // The program waits for the replacement to start.
+    ends(
+        &start(""),
+        "flaky started\nflaky ready\nflaky started\nflaky ready\n",
+        crash,
+        0,
+    );
+    // The replacement being started is what the deadline cuts; the restart
+    // does not try again.
+    let cut = start("shutdown(within: 1s);");
+    ends(
+        &cut,
+        "flaky started\nflaky ready\nflaky started\n",
+        &format!(
+            "{crash}hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
+             hew:   Flaky#3: suspended\n"
+        ),
+        1,
+    );
+    assert_eq!(virtual_ms(&cut), 11_000);
+}
+
+#[test]
+fn a_cut_leaves_the_rest_of_a_group_restart_down() {
+    // The group is stopping a sibling when the deadline arrives. The sibling
+    // is cut, and no member starts again.
+    let trace = execute(
+        r#"
+actor Other {
+    #[on(start)]
+    fn begin() {
+        println("other start");
+    }
+    #[on(stop)]
+    fn done() {
+        println("other stop");
+        sleep(1h);
+    }
+}
+
+actor Boom {
+    receive fn boom() {
+        panic("boom");
+    }
+    #[on(start)]
+    fn begin() {
+        println("boom start");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child a: Other;
+    child b: Boom;
+}
+
+fn main() {
+    let t = spawn Tree;
+    let _ = mailbox(t.b).boom();
+    sleep(1s);
+    shutdown(within: 1s);
+}
+"#,
+    );
+    ends(
+        &trace,
+        "other start\nboom start\nother stop\n",
+        "hew: failure: UserPanic (212): boom\n\
+         hew: actor crash in Boom.boom (actor 2): UserPanic\n\
+         hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
+         hew:   Other#1: suspended\n",
+        1,
+    );
+    assert_eq!(virtual_ms(&trace), 2_000);
+}
+
+#[test]
+fn a_requested_status_is_one_byte_and_never_reads_as_success() {
+    for (body, status) in [
+        ("exit(256);", 1),
+        ("exit(0 - 256);", 1),
+        ("exit(300);", 44),
+        ("shutdown(code: 256);", 1),
+        ("shutdown(code: 0 - 1);", 255),
+        (
+            "shutdown(code: 0); shutdown(code: 512); shutdown(code: 2);",
+            1,
+        ),
+    ] {
+        let trace = execute(&format!("fn main() {{ {body} }}"));
+        assert_eq!(exit_code(&trace), status, "{body}");
+    }
+    for (code, status) in [(512, 1), (300, 44), (7, 7), (0, 0)] {
+        let trace = execute(&format!("fn main() -> i32 {{ {code} }}"));
+        assert_eq!(exit_code(&trace), status, "main returns {code}");
+    }
+}
+
+#[test]
+fn a_supervisor_takes_an_identity_after_its_children() {
+    // Reports name an actor by the identity the native runtime gives it,
+    // where each supervisor is an actor of its own.
+    let trace = execute(
+        r"
+actor A {
+    receive fn nap() {
+        sleep(10s);
+    }
+}
+
+supervisor Inner {
+    child a: A;
+}
+
+supervisor Outer {
+    child inner: Inner;
+    child a: A;
+}
+
+fn main() {
+    let outer = spawn Outer;
+    let a = spawn A;
+    let _ = mailbox(outer.a).nap();
+    let _ = mailbox(a).nap();
+    shutdown(within: 1s);
+}
+",
+    );
+    assert_eq!(
+        stderr(&trace),
+        "hew: shutdown deadline (1s) reached; cancelled 2 actors\n\
+         hew:   A#3: suspended\n\
+         hew:   A#5: suspended\n"
+    );
+}
+
+#[test]
+fn main_may_spawn_after_a_request_but_not_call() {
+    // `main` observes a request only through refused calls and cancelled
+    // waits; an actor it spawns late stops with the rest.
+    let trace = execute(
+        r#"
+actor W {
+    receive fn work() {
+        println("worked");
+    }
+    #[on(stop)]
+    fn done() {
+        println("w stop");
+    }
+}
+
+fn main() {
+    shutdown();
+    let w = spawn W;
+    match mailbox(w).work() {
+        .Ok(_) => println("sent"),
+        .Err(ActorError.Rejected(failure)) => println(f"{failure.reason}"),
+        .Err(_) => println("failed"),
+    }
+}
+"#,
+    );
+    ends(
+        &trace,
+        "LocalShutdown: the local node is shutting down before the send could complete\nw stop\n",
+        "",
+        0,
+    );
+    // A stream call has no outcome to report the refusal through.
+    let refused = execute_expected(
+        r#"
+actor Counter {
+    receive gen fn items() -> i64 {
+        yield 1;
+    }
+}
+
+fn main() {
+    let c = spawn Counter;
+    shutdown();
+    for n in c.items() {
+        println(f"unreachable {n}");
+    }
+}
+"#,
+        "panic",
+    );
+    assert_eq!(stdout(&refused), "");
+    assert_eq!(stderr(&refused), "hew: failure: ActorSendFailed (206)\n");
+}
+
+#[test]
+fn a_scope_deadline_ends_a_wait_for_an_actor_to_stop() {
+    let trace = execute_expected(
+        r#"
+actor Idle {
+    #[on(stop)]
+    fn done() {
+        println("idle stop");
+    }
+}
+
+fn main() {
+    let idle = spawn Idle;
+    scope within 1s {
+        stopped(idle);
+        println("unreachable");
+    }
+    println("unreachable");
+}
+"#,
+        "panic",
+    );
+    assert_eq!(stdout(&trace), "idle stop\n");
+    assert_eq!(stderr(&trace), "hew: failure: Deadline (-2)\n");
+    assert_eq!(virtual_ms(&trace), 1_000);
 }
 
 const REQUESTED_CODE: &str = r#"
@@ -3056,8 +4168,8 @@ fn main() -> i32 {
 
 #[test]
 fn a_shutdown_request_refuses_root_calls_and_sets_the_status() {
-    // Oracle 8: once a handler requests shutdown, new root work is refused
-    // with `LocalShutdown`, and the request's code is the exit status.
+    // Once a handler requests shutdown, new root work is refused with
+    // `LocalShutdown`, and the request's code is the exit status.
     let trace = execute(&REQUESTED_CODE.replace("STATUS", "0"));
     let reason = "LocalShutdown: the local node is shutting down before the send could complete";
     assert_eq!(
@@ -3098,16 +4210,16 @@ fn main() {
         header.starts_with("hew: main returned ") && header.ends_with(" ago; held open by 1 actor"),
         "{report}"
     );
-    assert!(
-        actors.starts_with("hew:   Echo#1 handler again: running"),
-        "{report}"
+    assert_eq!(
+        actors,
+        "hew:   Echo#1 handler again: running on the main thread\n"
     );
 }
 
 #[test]
 fn a_requested_code_outranks_the_failure_status_of_a_cut() {
     // Both labelled arguments, and the earliest of two deadlines. The cut
-    // still reports, but a non-zero requested code is the status (§2.5).
+    // still reports, but a non-zero requested code is the status (§5.8).
     let trace = execute(
         r#"
 actor Sleeper {

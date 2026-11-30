@@ -12,6 +12,7 @@ interface ReadyFrame {
 export class FrameScheduler {
   private readonly ready: ReadyFrame[] = [];
   private readonly timers: Array<{ at: number; wake(): void }> = [];
+  private deadline: { at: number; arrived(): void } | null = null;
   private readonly random: SeededPrng;
   private readonly replaySteps: Array<{ id: string; ticket: number }>;
   private nextTicket = 0;
@@ -84,8 +85,24 @@ export class FrameScheduler {
     };
   }
 
+  /// The program's one shutdown deadline. Unlike a timer it does not wait for
+  /// the ready frames: it arrives before any of them once it is due.
+  setDeadline(at: number, arrived: () => void): void {
+    this.deadline = { at, arrived };
+  }
+
+  clearDeadline(): void {
+    this.deadline = null;
+  }
+
+  /// Whether a frame that yields would let something else go first.
   hasRunnableWork(): boolean {
-    return this.ready.length > 0;
+    return this.ready.length > 0 || this.deadlineDue();
+  }
+
+  /// Whether `id` waits for its turn to run rather than for a wake.
+  isReady(id: string): boolean {
+    return this.ready.some((frame) => frame.id === id);
   }
 
   advanceSlice(): void {
@@ -94,6 +111,19 @@ export class FrameScheduler {
       null,
     );
     this.fireTimers();
+  }
+
+  private deadlineDue(): boolean {
+    return (
+      this.deadline !== null && this.deadline.at <= this.trace.virtualTimeMs
+    );
+  }
+
+  private fireDeadline(): void {
+    if (!this.deadlineDue()) return;
+    const { arrived } = this.deadline!;
+    this.deadline = null;
+    arrived();
   }
 
   private fireTimers(): void {
@@ -109,13 +139,17 @@ export class FrameScheduler {
   /// Run frames until `pending` reports nothing left to wait for, or until
   /// it still does and nothing can wake a frame. `pending` is consulted only
   /// when no frame is ready, so it never preempts a runnable turn, and a
-  /// finished wait ends without moving the clock to a later timer.
+  /// finished wait ends without moving the clock to a later timer. The timers
+  /// due at an instant fire before a deadline at that instant.
   async run(pending: () => boolean): Promise<"done" | "stalled"> {
     for (;;) {
+      this.fireDeadline();
       if (this.ready.length === 0) {
         if (!pending()) return "done";
-        if (this.timers.length > 0) {
-          const next = Math.min(...this.timers.map((timer) => timer.at));
+        const instants = this.timers.map((timer) => timer.at);
+        if (this.deadline) instants.push(this.deadline.at);
+        if (instants.length > 0) {
+          const next = Math.min(...instants);
           this.trace.advanceVirtualClock(next - this.trace.virtualTimeMs, null);
           this.fireTimers();
         } else if (this.pendingHostOperations.size > 0) {

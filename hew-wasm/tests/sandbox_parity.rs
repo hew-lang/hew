@@ -2128,9 +2128,12 @@ fn comparable_stderr(stderr: &str) -> Vec<String> {
             }
             if let Some(context) = line.strip_prefix("hew:   in actor ") {
                 if let Some((actor, handler)) = context.split_once(" handler ") {
-                    if let (Some((_, id)), Some((handler, _))) =
-                        (actor.rsplit_once('#'), handler.split_once(" (thread "))
-                    {
+                    // The deterministic driver runs every turn on one thread,
+                    // which it does not name.
+                    let handler = handler
+                        .split_once(" (thread ")
+                        .map_or(handler, |part| part.0);
+                    if let Some((_, id)) = actor.rsplit_once('#') {
                         return Some(format!("hew: actor crash in {handler} (actor {id})"));
                     }
                 }
@@ -2186,6 +2189,10 @@ user stderr\nhew: exiting 1: 1 unrecovered actor crashes\n";
     let sandbox = "hew: failure: UserPanic (212): bad: value\n\
 hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
     assert_eq!(comparable_stderr(native), comparable_stderr(sandbox));
+    assert_eq!(
+        comparable_stderr(&native.replace(" (thread hew-worker-1)", "")),
+        comparable_stderr(sandbox)
+    );
     assert_ne!(
         comparable_stderr(native),
         comparable_stderr(&sandbox.replace("bad: value", "different"))

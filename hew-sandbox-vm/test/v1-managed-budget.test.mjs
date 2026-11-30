@@ -202,9 +202,9 @@ test("managed stream admission faults the recipient without consuming refused in
   const accepted = stringValue("a");
   const second = stringValue("b");
   const refused = stringValue("c");
-  pipes.send(sink, accepted, false, (status) => statuses.push(status));
-  pipes.send(sink, second, false, (status) => statuses.push(status));
-  pipes.send(sink, refused, false, (status) => statuses.push(status));
+  pipes.send(sink, accepted, false, false, (status) => statuses.push(status));
+  pipes.send(sink, second, false, false, (status) => statuses.push(status));
+  pipes.send(sink, refused, false, false, (status) => statuses.push(status));
   assert.deepEqual(statuses, [0, 0, 1]);
   assert.equal(faults, 1);
   assert.equal(refused.value, "c");
@@ -238,8 +238,12 @@ test("managed stream waiting admission keeps producer ownership until a slot ope
     refused: () => assert.fail("admitted values fit the receiver"),
   });
   const statuses = [];
-  pipes.send(sink, stringValue("a"), true, (status) => statuses.push(status));
-  pipes.send(sink, stringValue("b"), true, (status) => statuses.push(status));
+  pipes.send(sink, stringValue("a"), true, true, (status) =>
+    statuses.push(status),
+  );
+  pipes.send(sink, stringValue("b"), true, true, (status) =>
+    statuses.push(status),
+  );
   assert.deepEqual(statuses, [0]);
   assert.equal(acquisitions, 1);
   assert.equal(budget.liveBytes, 9n);

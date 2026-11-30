@@ -8,6 +8,7 @@
           "message_id": 0,
           "name": "increment",
           "params": 1,
+          "reply": 0,
           "result_shape": null,
           "streams": false
         }

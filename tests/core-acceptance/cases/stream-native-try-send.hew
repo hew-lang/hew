@@ -79,10 +79,11 @@ fn socket_finish(mode: i64) {
 }
 
 fn cancelled_writer(consume connection: net.Connection, during_finish: bool) -> string {
+    let item = "a".repeat(8 * 1024 * 1024).to_bytes();
     scope within 50ms {
         let (input, output) = connection.split();
         input.close();
-        output.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial item accepted");
+        output.try_send(item).expect("partial item accepted");
         if !during_finish {
             sleep(1s);
         }

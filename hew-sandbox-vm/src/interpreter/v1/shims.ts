@@ -161,10 +161,18 @@ export type RuntimeContinuation =
         | "context_actor_id"
         | "context_supervisor"
         | "context_trace_span"
+        | "process_exit"
         | "actor_refusal_log"
         | "structural_format"
         | "utf8_decode"
         | "close";
+    }
+  | {
+      handler: "process_shutdown";
+      operation: Extract<
+        RuntimeFamilyEntry,
+        { family: "ProcessShutdown" }
+      >["detail"];
     }
   | {
       handler: "supervisor_pool";
@@ -272,6 +280,11 @@ export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
   switch (entry.family) {
     case "SupervisorPool":
       return resumable({ handler: "supervisor_pool", operation: entry.detail });
+    case "ProcessShutdown":
+      return resumable({
+        handler: "process_shutdown",
+        operation: entry.detail,
+      });
     case "Print":
       return ordinary(printShim(entry.detail));
     case "FileRead":
@@ -316,7 +329,6 @@ export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
           }
         : refused(`Encoding::${entry.detail.format}`);
     case "VecScalar":
-    case "ProcessShutdown":
       return refused(entry.family);
     case "Vector":
       switch (entry.detail) {
@@ -1044,7 +1056,7 @@ const UNIT_FAMILIES = {
   StreamTrySendLayout: refused("StreamTrySendLayout"),
   StructuralFormat: resumable({ handler: "structural_format" }),
   StringLines: refused("StringLines"),
-  ProcessExit: refused("ProcessExit"),
+  ProcessExit: resumable({ handler: "process_exit" }),
   SupervisorDirectId: refused("SupervisorDirectId"),
   SupervisorChildGet: refused("SupervisorChildGet"),
   LocalPidSupervisorChildGet: refused("LocalPidSupervisorChildGet"),

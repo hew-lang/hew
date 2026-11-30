@@ -4,7 +4,8 @@ use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex};
 
 use hew_runtime::async_io::{
-    hew_async_io_cancel, hew_async_io_free, hew_async_io_status, HewAsyncIo,
+    hew_async_io_cancel, hew_async_io_cleanup_status, hew_async_io_free, hew_async_io_status,
+    HewAsyncIo,
 };
 use hew_runtime::wake::HewWaker;
 
@@ -86,6 +87,14 @@ impl Pending {
     pub(crate) fn cancel(&self) {
         // SAFETY: this owner keeps the operation live.
         assert_eq!(unsafe { hew_async_io_cancel(self.operation) }, 1);
+    }
+
+    /// Wait until nothing uses what a given up operation borrowed.
+    pub(crate) fn drain(&self) {
+        // SAFETY: this owner keeps the operation live.
+        while unsafe { hew_async_io_cleanup_status(self.operation, std::ptr::null()) } == 0 {
+            std::thread::yield_now();
+        }
     }
 }
 

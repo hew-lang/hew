@@ -2996,4 +2996,55 @@ mod tests {
         let client_ep_ptr = unsafe { hew_quic_new_client_with_ca(cert_pem.as_ptr()) };
         run_loopback(server_ep_ptr, client_ep_ptr);
     }
+
+    /// Giving a request up ends the call it made, which then no longer uses
+    /// its endpoint; a shutdown request ends the call with its answer.
+    #[test]
+    fn a_wait_ends_with_its_caller_or_a_shutdown_request() {
+        extern "C" {
+            fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
+        }
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "quic::tests::a_wait_ends_with_its_caller_or_a_shutdown_request",
+            &[],
+            || {
+                use crate::test_operation::Pending;
+
+                let _runtime = crate::net_error_slot_test_support::NetErrorSlotRuntimeGuard::new();
+                let addr = ManagedString::new("127.0.0.1:0");
+                // SAFETY: addr is a live managed string.
+                let endpoint = unsafe { hew_quic_new_server(addr.as_ptr()) };
+                assert!(!endpoint.is_null());
+                // SAFETY: the endpoint outlives each request, which drains.
+                unsafe {
+                    let accept = || {
+                        Pending::start(|waker| native_io::hew_async_quic_accept(endpoint, waker))
+                    };
+                    let event = || {
+                        Pending::start(|waker| {
+                            native_io::hew_async_quic_endpoint_event(endpoint, waker)
+                        })
+                    };
+                    for given_up in [accept(), event()] {
+                        given_up.cancel();
+                        given_up.drain();
+                    }
+                    let (accept, event) = (accept(), event());
+                    hew_shutdown_request(-1, 0, false);
+                    let connection = accept.take(
+                        std::ptr::null_mut(),
+                        native_io::hew_async_quic_take_connection,
+                    );
+                    assert!(connection.is_null());
+                    assert_eq!(hew_quic_stream_last_recv_status(), HEW_QUIC_ERR_CANCELLED);
+                    let event =
+                        event.take(std::ptr::null_mut(), native_io::hew_async_quic_take_event);
+                    assert_eq!(hew_quic_event_kind(event), EVENT_ERROR);
+                    hew_quic_event_free(event);
+                    accept.drain();
+                    hew_quic_endpoint_close(endpoint);
+                }
+            },
+        );
+    }
 }

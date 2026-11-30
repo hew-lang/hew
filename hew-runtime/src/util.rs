@@ -7,7 +7,6 @@
 use std::alloc::Layout;
 use std::cell::Cell;
 use std::io::Write as _;
-use std::marker::PhantomData;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -240,17 +239,14 @@ impl ShardedGauge {
     }
 }
 
-/// Released blocks a runtime object pool retains per thread.
-pub(crate) const TLS_POOL_CAP: u32 = 128;
-
 /// One thread's cache of released blocks of a single layout, linked through
 /// each block's first word.
 ///
-/// Every runtime object pool is a `TlsPool` in a `thread_local!`, reached only
-/// through [`alloc_block`] and [`free_block`] (or [`TlsBoxPoolKey`] for a
-/// typed pool). Those use the global allocator instead once the thread's
-/// storage is torn down, and on every call in a sanitizer build, so a use
-/// after free or double free still reaches the sanitizer. Allocator accounting
+/// Coroutine frames and message envelopes are pooled this way, in a
+/// `thread_local!` reached only through [`alloc_block`] and [`free_block`].
+/// Those use the global allocator instead once the thread's storage is torn
+/// down, and on every call in a sanitizer build, so a use after free or double
+/// free still reaches the sanitizer. Allocator accounting
 /// sees the blocks a pool takes from the allocator and returns to it, so a
 /// retained block stays live and its reuse is no heap event.
 pub(crate) struct TlsPool {
@@ -376,56 +372,6 @@ pub(crate) unsafe fn free_block<K>(
     }
     // SAFETY: the caller hands over a live `layout` block from the allocator.
     unsafe { std::alloc::dealloc(block, layout) }; // ALLOCATOR-PAIRING: GlobalAlloc
-}
-
-/// A thread's pool of released `T` allocations, used through [`TlsBoxPoolKey`].
-pub(crate) struct TlsBoxPool<T> {
-    pool: TlsPool,
-    _marker: PhantomData<*mut T>,
-}
-
-impl<T> TlsBoxPool<T> {
-    pub(crate) const fn new() -> Self {
-        Self {
-            pool: TlsPool::new(Layout::new::<T>(), TLS_POOL_CAP),
-            _marker: PhantomData,
-        }
-    }
-}
-
-/// Allocation of `T` values through a thread's [`TlsBoxPool`].
-pub(crate) trait TlsBoxPoolKey<T> {
-    /// Move `value` into a reused or fresh allocation, aborting when the
-    /// allocator refuses, as `Box::new` does.
-    fn alloc(&'static self, value: T) -> *mut T;
-
-    /// Drop the value and release its allocation.
-    ///
-    /// # Safety
-    /// `ptr` is an exclusively owned value from [`TlsBoxPoolKey::alloc`] or
-    /// `Box::into_raw`, and is not used again.
-    unsafe fn free(&'static self, ptr: *mut T);
-}
-
-impl<T: 'static> TlsBoxPoolKey<T> for LocalKey<TlsBoxPool<T>> {
-    fn alloc(&'static self, value: T) -> *mut T {
-        let layout = Layout::new::<T>();
-        let block = alloc_block(self, |pools| &pools.pool, layout).cast::<T>();
-        if block.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
-        // SAFETY: `block` is a fresh exclusively owned `T` allocation.
-        unsafe { block.write(value) };
-        block
-    }
-
-    unsafe fn free(&'static self, ptr: *mut T) {
-        // SAFETY: the caller hands over the value. Dropping it before the pool
-        // is touched lets `T::drop` release nested values into this pool.
-        unsafe { ptr::drop_in_place(ptr) };
-        // SAFETY: the allocation has `T`'s layout and its value is dropped.
-        unsafe { free_block(self, |pools| &pools.pool, ptr.cast(), Layout::new::<T>()) };
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -657,114 +603,38 @@ mod tests {
         assert_eq!(parsed, "hew");
     }
 
-    #[test]
-    fn tls_box_pool_recycles_lifo_caps_depth_and_handles_reentrant_drop() {
-        static DROPS: AtomicUsize = AtomicUsize::new(0);
-
-        struct Item {
-            word0: usize,
-            nested: Option<*mut Item>,
-        }
-
-        std::thread_local! {
-            static POOL: TlsBoxPool<Item> = const { TlsBoxPool::new() };
-        }
-
-        impl Drop for Item {
-            fn drop(&mut self) {
-                DROPS.fetch_add(1, Ordering::Relaxed);
-                if let Some(child) = self.nested.take() {
-                    // SAFETY: `child` was uniquely allocated from `POOL`; this
-                    // re-enters the pool from inside `T::drop`.
-                    unsafe { POOL.free(child) };
-                }
-            }
-        }
-
-        let cached = || POOL.with(|pool| pool.pool.cached());
-        DROPS.store(0, Ordering::Relaxed);
-        let leaf = POOL.alloc(Item {
-            word0: 0xDEAD_BEEF,
-            nested: None,
-        });
-        let root = POOL.alloc(Item {
-            word0: 0xCAFE_BABE,
-            nested: Some(leaf),
-        });
-        // SAFETY: `root` owns `leaf` and both came from `POOL.alloc`.
-        unsafe { POOL.free(root) };
-        assert_eq!(DROPS.load(Ordering::Relaxed), 2);
-
-        if !cfg!(hew_sanitized) {
-            assert_eq!(cached(), 2);
-            // `free(root)` runs `root.drop()` first (caching `leaf`), then
-            // caches `root`, so LIFO reuse returns `root` and then `leaf`.
-            let reused_root = POOL.alloc(Item {
-                word0: 42,
-                nested: None,
-            });
-            assert_eq!(reused_root, root);
-            let reused_leaf = POOL.alloc(Item {
-                word0: 43,
-                nested: None,
-            });
-            assert_eq!(reused_leaf, leaf);
-            // SAFETY: both values are uniquely owned and freed once.
-            unsafe {
-                assert_eq!((*reused_root).word0, 42);
-                POOL.free(reused_leaf);
-                POOL.free(reused_root);
-            }
-        }
-
-        // Releases beyond the cap return to the allocator.
-        let cap = TLS_POOL_CAP as usize;
-        let items: Vec<_> = (0..cap + 16)
-            .map(|word0| {
-                POOL.alloc(Item {
-                    word0,
-                    nested: None,
-                })
-            })
-            .collect();
-        for item in items {
-            // SAFETY: each pointer came from `POOL.alloc` and is freed once.
-            unsafe { POOL.free(item) };
-        }
-        assert_eq!(cached(), if cfg!(hew_sanitized) { 0 } else { TLS_POOL_CAP });
-    }
-
     /// A release after the thread's pool is torn down, from a thread-local
     /// destructor that runs later, goes to the allocator instead of aborting.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_release_after_pool_teardown_uses_the_allocator() {
+        const BLOCK: Layout = Layout::new::<[usize; 4]>();
         static RELEASED_AFTER_TEARDOWN: AtomicUsize = AtomicUsize::new(0);
 
         std::thread_local! {
-            static POOL: TlsBoxPool<[usize; 4]> = const { TlsBoxPool::new() };
+            static POOL: TlsPool = const { TlsPool::new(BLOCK, 4) };
             static HOLDER: Holder = const { Holder(Cell::new(ptr::null_mut())) };
         }
 
-        struct Holder(Cell<*mut [usize; 4]>);
+        struct Holder(Cell<*mut u8>);
 
         impl Drop for Holder {
             fn drop(&mut self) {
                 if POOL.try_with(|_| ()).is_err() {
                     RELEASED_AFTER_TEARDOWN.fetch_add(1, Ordering::Relaxed);
                 }
-                // SAFETY: the holder owns this one value from `POOL.alloc`.
-                unsafe { POOL.free(self.0.get()) };
+                // SAFETY: the holder owns this one block from `alloc_block`.
+                unsafe { free_block(&POOL, |pool| pool, self.0.get(), BLOCK) };
             }
         }
 
         std::thread::spawn(|| {
             // Register the holder's destructor first, then the pool's: thread
             // locals are destroyed in reverse order, so the pool goes first.
-            HOLDER.with(|holder| holder.0.set(POOL.alloc([1, 2, 3, 4])));
-            let warm = POOL.alloc([0; 4]);
-            // SAFETY: `warm` came from `POOL.alloc` and is freed once.
-            unsafe { POOL.free(warm) };
+            HOLDER.with(|holder| holder.0.set(alloc_block(&POOL, |pool| pool, BLOCK)));
+            let warm = alloc_block(&POOL, |pool| pool, BLOCK);
+            // SAFETY: `warm` came from `alloc_block` and is freed once.
+            unsafe { free_block(&POOL, |pool| pool, warm, BLOCK) };
         })
         .join()
         .expect("thread exits after releasing into a torn-down pool");

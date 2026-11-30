@@ -152,9 +152,12 @@ pub type EnvelopeAlloc = fn() -> *mut HewMsgEnvelope;
 
 const ENVELOPE_STORAGE: std::alloc::Layout = std::alloc::Layout::new::<HewMsgEnvelope>();
 
+/// Released envelopes each thread keeps for reuse.
+const ENVELOPE_POOL_DEPTH: u32 = 128;
+
 std::thread_local! {
     static ENVELOPE_POOL: crate::util::TlsPool =
-        const { crate::util::TlsPool::new(ENVELOPE_STORAGE, crate::util::TLS_POOL_CAP) };
+        const { crate::util::TlsPool::new(ENVELOPE_STORAGE, ENVELOPE_POOL_DEPTH) };
 }
 
 /// Storage for one envelope, or null when the allocator refuses.

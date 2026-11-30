@@ -142,13 +142,6 @@ impl std::fmt::Debug for HewReplyChannel {
 
 // ── Constructors ────────────────────────────────────────────────────────
 
-use crate::util::TlsBoxPoolKey as _;
-
-std::thread_local! {
-    static REPLY_CHANNEL_POOL: crate::util::TlsBoxPool<HewReplyChannel> =
-        const { crate::util::TlsBoxPool::new() };
-}
-
 /// Create a new reply channel.
 ///
 /// # Safety
@@ -158,7 +151,7 @@ std::thread_local! {
 pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    REPLY_CHANNEL_POOL.alloc(HewReplyChannel {
+    Box::into_raw(Box::new(HewReplyChannel {
         refs: AtomicUsize::new(1),
         ready: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
@@ -183,7 +176,7 @@ pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
         native_request: None,
         native_layout: ptr::null(),
         native_code: None,
-    })
+    }))
 }
 
 /// Construct a native reply channel with its initial owner state populated
@@ -197,7 +190,7 @@ fn new_native_channel(
 ) -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    REPLY_CHANNEL_POOL.alloc(HewReplyChannel {
+    Box::into_raw(Box::new(HewReplyChannel {
         refs: AtomicUsize::new(1),
         ready: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
@@ -222,7 +215,7 @@ fn new_native_channel(
         native_request: None,
         native_layout,
         native_code,
-    })
+    }))
 }
 
 /// Construct the complete immutable request state before publishing either owner.
@@ -1073,7 +1066,7 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_free(ch: *mut HewReplyChannel)
         }
         #[cfg(test)]
         ACTIVE_CHANNELS.fetch_sub(1, Ordering::Relaxed);
-        REPLY_CHANNEL_POOL.free(ch);
+        drop(Box::from_raw(ch));
     }
 }
 
@@ -1366,46 +1359,6 @@ mod tests {
     // — so holding it here excludes all other allocating tests across
     // every module.  The only exempt test is
     // `select_first_null_returns_negative_one`, which never allocates.
-
-    /// A destructor that runs after its thread's runtime pools are gone,
-    /// as an `atexit` or later thread-local drop does, still allocates and
-    /// frees channels and envelopes through the global allocator.
-    #[test]
-    fn pooled_objects_outlive_their_threads_pools() {
-        struct LateRelease;
-        impl Drop for LateRelease {
-            fn drop(&mut self) {
-                // SAFETY: each object is created and released exactly once here.
-                unsafe {
-                    hew_reply_channel_free(hew_reply_channel_new());
-                    crate::cow_envelope::release(crate::mailbox::hew_msg_envelope_new(
-                        ptr::null_mut(),
-                        0,
-                        None,
-                    ));
-                }
-            }
-        }
-        std::thread_local! {
-            static LATE: LateRelease = const { LateRelease };
-        }
-        let _guard = crate::runtime_test_guard();
-        std::thread::spawn(|| {
-            // Registered first, so dropped after the pools first used below.
-            LATE.with(|_| {});
-            // SAFETY: as above.
-            unsafe {
-                hew_reply_channel_free(hew_reply_channel_new());
-                crate::cow_envelope::release(crate::mailbox::hew_msg_envelope_new(
-                    ptr::null_mut(),
-                    0,
-                    None,
-                ));
-            }
-        })
-        .join()
-        .unwrap();
-    }
 
     #[test]
     fn cancel_then_owner_release_leaves_sender_reference_for_late_reply() {

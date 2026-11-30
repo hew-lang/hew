@@ -306,11 +306,7 @@ pub struct HewActorWaitEdge {
     diagnostic: Option<Box<str>>,
 }
 
-use crate::util::TlsBoxPoolKey as _;
-
 std::thread_local! {
-    static WAIT_EDGE_POOL: crate::util::TlsBoxPool<HewActorWaitEdge> =
-        const { crate::util::TlsBoxPool::new() };
     /// The innermost selection polling its arms on this thread.
     static SELECTING: Cell<*mut Arm> = const { Cell::new(ptr::null_mut()) };
 }
@@ -466,7 +462,7 @@ impl HewActorWaitEdge {
         extra_targets: Box<[ActorIncarnation]>,
         operation: i32,
     ) -> *mut Self {
-        WAIT_EDGE_POOL.alloc(Self {
+        Box::into_raw(Box::new(Self {
             primary_target,
             extra_targets,
             operation,
@@ -475,7 +471,7 @@ impl HewActorWaitEdge {
             seq: 0,
             binding: None,
             diagnostic: None,
-        })
+        }))
     }
 
     fn targets(&self) -> impl Iterator<Item = ActorIncarnation> + '_ {
@@ -931,8 +927,7 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *mut HewActorWaitEdge) {
     if edge.is_null() {
         return;
     }
-    // SAFETY: this call consumes the operation's unique edge ownership, and
-    // `WAIT_EDGE_POOL` allocated it.
+    // SAFETY: this call consumes the operation's unique boxed edge.
     unsafe {
         let handler = (*edge).handler;
         if handler.is_none() {
@@ -940,7 +935,7 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *mut HewActorWaitEdge) {
         } else {
             let _ = with_turn(handler, |turn| turn.handler.retire((*edge).seq));
         }
-        WAIT_EDGE_POOL.free(edge);
+        drop(Box::from_raw(edge));
     }
 }
 

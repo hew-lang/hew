@@ -63,7 +63,7 @@ pub const HEW_ACTOR_CALL_SLOT_ALIGN: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallBacking {
-    Pooled,
+    Boxed,
     InPlace,
 }
 
@@ -564,7 +564,7 @@ pub unsafe extern "C" fn hew_actor_call_init_inline(
     }
 }
 
-/// Start a pooled call for a remote inbound request.
+/// Start a boxed call for a remote inbound request.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::too_many_arguments,
@@ -693,7 +693,7 @@ pub unsafe extern "C" fn hew_actor_call_resume_in_place(
 }
 
 #[inline]
-unsafe fn write_or_pool_call(
+unsafe fn write_or_box_call(
     slot: Option<*mut HewActorCall>,
     mut value: HewActorCall,
 ) -> *mut HewActorCall {
@@ -708,8 +708,8 @@ unsafe fn write_or_pool_call(
         unsafe { ptr::write(slot_ptr, value) };
         slot_ptr
     } else {
-        value.backing = CallBacking::Pooled;
-        ACTOR_CALL_POOL.alloc(value)
+        value.backing = CallBacking::Boxed;
+        Box::into_raw(Box::new(value))
     }
 }
 
@@ -749,7 +749,7 @@ unsafe fn actor_call_resume_into(
     } {
         // SAFETY: `slot` (if present) is writable frame storage.
         let operation = unsafe {
-            write_or_pool_call(
+            write_or_box_call(
                 slot,
                 HewActorCall {
                     route: CallRoute::Imported(imported),
@@ -761,7 +761,7 @@ unsafe fn actor_call_resume_into(
                     cleanup_started: false,
                     cleanup: None,
                     rejected_payload: ptr::null_mut(),
-                    backing: CallBacking::Pooled,
+                    backing: CallBacking::Boxed,
                 },
             )
         };
@@ -814,7 +814,7 @@ unsafe fn actor_call_resume_into(
     };
     // SAFETY: `slot` (if present) is writable frame storage.
     let operation = unsafe {
-        write_or_pool_call(
+        write_or_box_call(
             slot,
             HewActorCall {
                 route: CallRoute::Local(LocalCall {
@@ -831,7 +831,7 @@ unsafe fn actor_call_resume_into(
                 cleanup_started: false,
                 cleanup: None,
                 rejected_payload: ptr::null_mut(),
-                backing: CallBacking::Pooled,
+                backing: CallBacking::Boxed,
             },
         )
     };
@@ -1149,15 +1149,8 @@ pub unsafe extern "C" fn hew_actor_call_cleanup_fault(
         .map_or(ptr::null_mut(), |driver| driver.take_fault())
 }
 
-use crate::util::TlsBoxPoolKey as _;
-
-std::thread_local! {
-    static ACTOR_CALL_POOL: crate::util::TlsBoxPool<HewActorCall> =
-        const { crate::util::TlsBoxPool::new() };
-}
-
 /// Release an owned call, withdrawing a queued loser or tombstoning a late reply.
-/// Dispatches automatically between pool-backed and in-place coroutine-frame slots.
+/// Dispatches automatically between boxed and in-place coroutine-frame slots.
 ///
 /// # Safety
 /// `operation` is null or the unique live call, with no active poll or take.
@@ -1166,9 +1159,9 @@ pub unsafe extern "C" fn hew_actor_call_free(operation: *mut HewActorCall) {
     if !operation.is_null() {
         // SAFETY: the caller transfers its one operation owner.
         match unsafe { (*operation).backing } {
-            CallBacking::Pooled => {
-                // SAFETY: `operation` was allocated from `ACTOR_CALL_POOL` and is uniquely owned.
-                unsafe { ACTOR_CALL_POOL.free(operation) };
+            CallBacking::Boxed => {
+                // SAFETY: the operation was boxed at construction and is uniquely owned.
+                drop(unsafe { Box::from_raw(operation) });
             }
             CallBacking::InPlace => {
                 // SAFETY: `operation` was initialized in-place in a live caller slot and is uniquely owned.
@@ -1301,7 +1294,7 @@ mod tests {
                     cleanup_started: false,
                     cleanup: None,
                     rejected_payload: ptr::null_mut(),
-                    backing: CallBacking::Pooled,
+                    backing: CallBacking::Boxed,
                 }));
                 let payload = crate::mem::buf_try_alloc(size_of::<*const AtomicUsize>())
                     .cast::<*const AtomicUsize>();
@@ -1392,7 +1385,7 @@ mod tests {
                 cleanup_started: false,
                 cleanup: None,
                 rejected_payload: ptr::null_mut(),
-                backing: CallBacking::Pooled,
+                backing: CallBacking::Boxed,
             }));
             hew_reply_channel_retain(channel);
             let mut reply = Arc::into_raw(drops.clone());

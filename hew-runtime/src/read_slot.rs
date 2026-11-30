@@ -81,6 +81,7 @@ pub(crate) fn read_slot_free_probe_count(probe: &ReadSlotFreeProbe) -> usize {
 /// lock-step with the codegen literals.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum ReadStatus {
     /// No deposit yet — the reactor has not fired (only observed transiently;
     /// the resume edge never sees this because it runs after `enqueue_resume`).

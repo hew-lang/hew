@@ -49,8 +49,6 @@ mod coro_status;
 #[cfg(all(test, feature = "failure_properties"))]
 #[path = "timer_deadline_properties.rs"]
 mod deadline_failure_properties;
-#[cfg(any(feature = "cancellation", feature = "await", feature = "read_slot"))]
-mod domains;
 mod environment;
 #[cfg(any(
     feature = "loom",

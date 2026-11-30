@@ -110,12 +110,9 @@ fn core_waker_retains_clones_and_releases_exactly_once() {
 fn core_cancellation_preserves_the_first_nonzero_reason() {
     use crate::cancel_state::request;
     use crate::cancel_state::HewCancellationState;
-    use crate::domains::cancellation::STATES;
     use crate::runtime_sync::AtomicI32;
     use std::sync::atomic::Ordering;
-    let index: usize = kani::any();
-    kani::assume(index < STATES.len());
-    let old_state = STATES[index];
+    let old_state: i32 = kani::any();
     let old_reason: i32 = kani::any();
     let first: i32 = kani::any();
     let second: i32 = kani::any();
@@ -164,12 +161,9 @@ fn core_cancellation_preserves_the_first_nonzero_reason() {
 #[kani::proof]
 fn core_await_settlement_authorizes_cleanup_once() {
     use crate::await_state::{cancellation_status, settle, AwaitCancelStatus};
-    use crate::domains::settlement::STATES;
     use crate::runtime_sync::AtomicI32;
     use std::sync::atomic::Ordering;
-    let index: usize = kani::any();
-    kani::assume(index < STATES.len());
-    let previous = STATES[index];
+    let previous: i32 = kani::any();
     let raw_cancel: i32 = kani::any();
     let complete: bool = kani::any();
     let wake_actor: bool = kani::any();
@@ -380,9 +374,9 @@ fn read_slot_teardown_preserves_terminal_status_and_retained_lifetime() {
     use crate::read_slot::*;
     let cancel_first: bool = kani::any();
     let raw_reason: i32 = kani::any();
-    let choice: usize = kani::any();
-    kani::assume(choice < crate::domains::read::DEPOSITS.len());
-    let status = crate::domains::read::DEPOSITS[choice];
+    // A deposit publishes any status but the one that means no deposit.
+    let status: ReadStatus = kani::any();
+    kani::assume(status != ReadStatus::Pending);
     // A cancellation reason names a timeout by the await timed-out code.
     let cancelled = if raw_reason == crate::await_state::AwaitCancelStatus::TimedOut as i32 {
         ReadStatus::TimedOut

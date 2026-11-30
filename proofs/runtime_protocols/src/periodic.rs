@@ -192,8 +192,10 @@ fn late_phase() {
         live: AuditBool::new(true),
         sends: AuditCounter::new(0),
     });
+    const INTERVAL: u64 = 7;
     let wheel = Wheel::new();
-    let handle = unsafe { timer_periodic::schedule(Arc::as_ptr(&actor).cast_mut(), wheel.0, 7) };
+    let handle =
+        unsafe { timer_periodic::schedule(Arc::as_ptr(&actor).cast_mut(), wheel.0, INTERVAL) };
     assert_ne!(handle, 0, "periodic: fixture registration must succeed");
     let probe = timer_periodic::probe(handle);
     let due = || {
@@ -201,32 +203,33 @@ fn late_phase() {
             .unwrap()
             .saturated_nanos()
     };
-    assert_eq!(wheel.tick(6), 0, "periodic: exact deadline fired early");
-    for slot in [7, 14] {
-        assert_eq!(wheel.tick(slot), 1, "periodic: exact deadline fired late");
+    let mut ticks = 0;
+    // On time; late by less than an interval, by one, by two and by many, on a
+    // slot and beside one.
+    for late in [0, 0, 1, 6, 7, 8, 13, 14, 15, 20_000_001, 20_000_002] {
+        let slot = due();
         assert_eq!(
-            due(),
-            slot + 7,
-            "periodic: an on-time callback moved its phase"
+            wheel.tick(slot - 1),
+            0,
+            "periodic: exact deadline fired early"
         );
-    }
-    // Between two slots, and on one.
-    for now in [20_000_003, 40_000_002] {
+        let now = slot + late;
         assert_eq!(
             wheel.tick(now),
             1,
             "periodic: late cursor must claim one due callback"
         );
+        ticks += 1;
         assert!(
             due() > now,
             "periodic: late callback replayed missed cadence slots"
         );
         assert!(
-            due() <= now + 7,
+            due() <= now + INTERVAL,
             "periodic: late callback skipped a slot to come"
         );
         assert_eq!(
-            due() % 7,
+            due() % INTERVAL,
             0,
             "periodic: late callback drifted from its original phase"
         );
@@ -237,13 +240,8 @@ fn late_phase() {
         );
     }
     assert_eq!(
-        wheel.tick(due()),
-        1,
-        "periodic: rearmed callback was stranded"
-    );
-    assert_eq!(
         actor.sends.load(Ordering::SeqCst),
-        5,
+        ticks,
         "periodic: admitted callbacks delivered the wrong number of messages"
     );
     timer_periodic::cancel(handle);

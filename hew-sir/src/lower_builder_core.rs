@@ -346,7 +346,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 if !ty.contains_inferred_generator() {
                     continue;
                 }
-                let ty = ResolvedTy::from_ty(&ty.materialize_literal_defaults())
+                let ty = ResolvedTy::from_ty(&ty)
                     .map_err(|error| SirLoweringError::from(error.to_string()))?;
                 self.service.generator_send_obligations.push((
                     self.callable.id,

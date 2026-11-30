@@ -13,3 +13,7 @@ pub fn narrow() -> Cell<i32> {
     let built = cell(42);
     built
 }
+
+pub fn amount() -> _ {
+    9
+}

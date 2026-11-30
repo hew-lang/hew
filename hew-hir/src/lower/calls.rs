@@ -947,10 +947,7 @@ impl LowerCtx<'_> {
             args: lowered_args,
             evaluation_order,
         } = self.lower_call_args(args, span);
-        let checked_ret_ty = self
-            .checked_expr_type(&key)
-            .map(|ty| ty.materialize_literal_defaults())
-            .and_then(|ty| ResolvedTy::from_ty(&ty).ok());
+        let checked_ret_ty = self.checked_resolved_type(&key).map(Cow::into_owned);
         let dispatch_ty = checked_ret_ty
             .as_ref()
             .filter(|ty| stdlib_catalog::generic_math_intrinsic_callee(op, ty).is_some())

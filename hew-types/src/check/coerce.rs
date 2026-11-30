@@ -4,6 +4,19 @@
 )]
 use super::*;
 
+pub(super) fn numeric_mismatch(actual: &Ty, expected: &Ty, span: &Span) -> TypeError {
+    let from = actual.user_facing().to_string();
+    let to = expected.user_facing().to_string();
+    TypeError::new(
+        TypeErrorKind::Mismatch {
+            actual: from.clone(),
+            expected: to.clone(),
+        },
+        span.clone(),
+        format!("cannot implicitly convert `{from}` to `{to}`; use an explicit `as {to}` cast"),
+    )
+}
+
 /// Resolve the common integer type for two operands, or `None` when they cannot
 /// implicitly combine.
 ///
@@ -455,10 +468,9 @@ impl Checker {
         let actual_projected = self.normalize_for_use(actual);
         let expected = &expected_projected;
         let actual = &actual_projected;
-        if self.convert_integer_result(expected, actual, span) {
-            return;
-        }
-        if self.specialize_callable_value(expected, actual, span) {
+        if self.constrain_num_literal(expected, actual, span)
+            || self.specialize_callable_value(expected, actual, span)
+        {
             return;
         }
         if self.reject_callable_erasure(expected, actual, span) {
@@ -475,18 +487,18 @@ impl Checker {
             self.subst.restore(snapshot);
         }
         let expected_resolved = self.subst.resolve(expected);
-        let actual_resolved = self.subst.resolve(actual);
+        let mut actual_resolved = self.subst.resolve(actual);
         // Allow concrete type → dyn Trait coercion when the type implements all traits.
         // Records a `DynCoercion` side-table entry for the downstream MIR and LLVM
         // vtable emitters, and rejects non-object-safe traits at the coercion site
         // with `E_TRAIT_NOT_OBJECT_SAFE` (v0.5 predicate: no generic methods, no
         // `Self`-returning methods).
         if let Ty::TraitObject { traits } = &expected_resolved {
-            let defaulted_concrete = actual_resolved.materialize_literal_defaults();
-            if concrete_type_name_for_dyn(&defaulted_concrete).is_some()
-                && self.try_record_dyn_trait_coercion(traits, &defaulted_concrete, span)
+            actual_resolved =
+                self.literal_lookup_type(&actual_resolved, span, super::literals::WidthUse::Dyn);
+            if concrete_type_name_for_dyn(&actual_resolved).is_some()
+                && self.try_record_dyn_trait_coercion(traits, &actual_resolved, span)
             {
-                self.commit_literal_defaults(&actual_resolved);
                 return;
             }
         }
@@ -558,39 +570,12 @@ impl Checker {
                 }
             }
         }
-        // Integer width mismatch: emit a targeted diagnostic that names both
-        // widths and directs the user to an explicit `as` cast.  This covers
-        // same-sign widening (i32 → i64) and narrowing alike.  Neither is
-        // allowed implicitly; the LLVM IR verifier rejects the silent widen.
-        if actual_resolved.is_integer() && expected_resolved.is_integer() {
-            self.report_error(
-                TypeErrorKind::Mismatch {
-                    expected: expected_resolved.user_facing().to_string(),
-                    actual: actual_resolved.user_facing().to_string(),
-                },
-                span,
-                format!(
-                    "cannot implicitly convert `{}` to `{}`; use an explicit `as {}` cast",
-                    actual_resolved.user_facing(),
-                    expected_resolved.user_facing(),
-                    expected_resolved.user_facing(),
-                ),
-            );
-            return;
-        }
-        if expected_resolved.is_numeric() && actual_resolved.is_numeric() {
-            self.report_error(
-                    TypeErrorKind::Mismatch {
-                        expected: expected_resolved.user_facing().to_string(),
-                        actual: actual_resolved.user_facing().to_string(),
-                    },
-                    span,
-                    format!(
-                        "implicit numeric coercion from `{}` to `{}` is not allowed; use an explicit conversion",
-                        actual_resolved.user_facing(),
-                        expected_resolved.user_facing()
-                    ),
-                );
+        if (expected_resolved.is_numeric() || self.is_numeric_parameter(&expected_resolved))
+            && (actual_resolved.is_numeric() || self.is_numeric_parameter(&actual_resolved))
+        {
+            let mut error = numeric_mismatch(&actual_resolved, &expected_resolved, span);
+            error.source_module = self.current_diagnostic_source_module();
+            self.errors.push(error);
             return;
         }
         self.report_type_mismatch(&expected_resolved, &actual_resolved, span);
@@ -880,7 +865,7 @@ impl Checker {
         target: &Ty,
         span: &Span,
     ) -> bool {
-        let source = self.subst.resolve(source);
+        let mut source = self.subst.resolve(source);
         let target = self.subst.resolve(target);
         if matches!(source, Ty::Error) || matches!(target, Ty::Error) {
             return true;
@@ -890,10 +875,10 @@ impl Checker {
             Some(ErrorConversion::Same)
         } else {
             self.subst.restore(snapshot);
+            source = self.literal_lookup_type(&source, span, super::literals::WidthUse::Failure);
             if let Ty::TraitObject { traits } = &target {
-                let concrete = source.materialize_literal_defaults();
-                concrete_type_name_for_dyn(&concrete)
-                    .and_then(|_| self.build_dyn_trait_coercion(traits, &concrete, span))
+                concrete_type_name_for_dyn(&source)
+                    .and_then(|_| self.build_dyn_trait_coercion(traits, &source, span))
                     .map(|coercion| ErrorConversion::Erase(Box::new(coercion)))
             } else {
                 self.declared_from_impl(&target, &source)
@@ -931,9 +916,6 @@ impl Checker {
                 .map(ErrorConversion::Binder)
         });
         if let Some(conversion) = conversion {
-            if !matches!(conversion, ErrorConversion::Same) {
-                self.commit_literal_defaults(&source);
-            }
             self.error_conversions.insert(
                 SpanKey::in_module(span, self.current_module_idx),
                 conversion,

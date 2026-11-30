@@ -218,19 +218,26 @@ fn scalar_unary(
     Ok(value)
 }
 
+/// Round an integer literal directly to its checked float width. The shared
+/// f64 carrier holds every f32 exactly, including values rounded up to the
+/// next f32 that would round down if first converted to f64.
+#[must_use]
 #[allow(
     clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    reason = "checked numeric operand coercions explicitly convert integers to floating point"
+    reason = "numeric context selects the float precision at which the integer is rounded"
 )]
+pub fn integer_literal_as_float(value: i128, ty: &ResolvedTy) -> Option<f64> {
+    match ty {
+        ResolvedTy::F32 => Some(f64::from(value as f32)),
+        ResolvedTy::F64 => Some(value as f64),
+        _ => None,
+    }
+}
+
 fn coerce_scalar(value: ConstantValue, ty: &ResolvedTy) -> ConstantValue {
     match value {
-        ConstantValue::Integer(value) if *ty == ResolvedTy::F32 => {
-            ConstantValue::Float(f64::from(value as f32))
-        }
-        ConstantValue::Integer(value) if *ty == ResolvedTy::F64 => {
-            ConstantValue::Float(value as f64)
-        }
+        ConstantValue::Integer(value) => integer_literal_as_float(value, ty)
+            .map_or(ConstantValue::Integer(value), ConstantValue::Float),
         ConstantValue::Float(value) => ConstantValue::Float(round_float(value, ty)),
         value => value,
     }

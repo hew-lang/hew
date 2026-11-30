@@ -663,9 +663,9 @@ impl Checker {
             self.place_base_depth -= 1;
             ty
         });
-        self.commit_receiver_instance(&receiver_ty, method);
+        let dispatch_receiver = self.method_receiver_type(&receiver_ty, method, span);
         // Resolve projections before lookup without erasing an alias's own impl.
-        let resolved = self.project_assoc_types(&self.subst.resolve(&receiver_ty));
+        let resolved = self.project_assoc_types(&dispatch_receiver);
         let resolved = self
             .register_projection_bound_subject(&resolved)
             .map_or(resolved, Ty::param);
@@ -1033,20 +1033,19 @@ impl Checker {
                 self.check_primitive_receiver_method_fallback(&Ty::Char, "char", method, args, span)
             }
             (resolved, "try_to_char") if resolved.is_integer() => {
-                let resolved = self.commit_literal_defaults(resolved);
                 let name =
-                    Self::dispatch_primitive_pattern_name(&resolved).expect("integer receiver");
+                    Self::dispatch_primitive_pattern_name(resolved).expect("integer receiver");
                 if let Some(result) = self.dispatch_monomorphic_extern_symbol_method(
                     name,
                     &[],
                     method,
                     args,
                     span,
-                    &resolved,
+                    resolved,
                 ) {
                     return result;
                 }
-                self.check_primitive_receiver_method_fallback(&resolved, name, method, args, span)
+                self.check_primitive_receiver_method_fallback(resolved, name, method, args, span)
             }
             // Exact fallible numeric conversion: `.try_to_<W>() -> Option<W>`.
             (resolved, method) if resolved.is_numeric() && method.starts_with("try_to_") => {
@@ -1262,9 +1261,8 @@ impl Checker {
             // Integer bit-manipulation methods: each lowers to one LLVM
             // intrinsic (ctpop/ctlz/cttz/bswap/bitreverse/fshl/fshr) carried
             // as `RuntimeCallFamily::IntMethod`, at every integer width Hew
-            // has. `int_method_width` only misses an open literal
-            // receiver (no concrete width yet to pick a row for); that case
-            // reports `UndefinedMethod` rather than silently guessing one.
+            // has. The selected width identifies the intrinsic; a method returning
+            // the receiver's width keeps its inference identity.
             (resolved, method)
                 if resolved.is_integer()
                     && matches!(
@@ -1327,7 +1325,7 @@ impl Checker {
                     IntBitOp::SwapBytes
                     | IntBitOp::ReverseBits
                     | IntBitOp::RotateLeft
-                    | IntBitOp::RotateRight => resolved.clone(),
+                    | IntBitOp::RotateRight => self.integer_result(&receiver_ty),
                 };
                 self.record_runtime_method_family_rewrite(
                     span,
@@ -1396,18 +1394,19 @@ impl Checker {
                     return Ty::Error;
                 };
                 self.check_arity(args, 1, &format!("`{method}`"), span);
+                let operand_ty = self.integer_result(&receiver_ty);
                 if let Some(arg) = args.first() {
                     let (expr, sp) = arg.expr();
-                    self.check_against(expr, sp, resolved);
+                    self.check_against(expr, sp, &operand_ty);
                 }
                 self.record_runtime_method_family_rewrite(
                     span,
                     crate::runtime_call::RuntimeCallFamily::IntArith(kind, width),
                 );
                 if is_checked {
-                    Ty::option(resolved.clone())
+                    Ty::option(operand_ty)
                 } else {
-                    resolved.clone()
+                    operand_ty
                 }
             }
             // Local actor-reference methods first check the concrete reference
@@ -2617,7 +2616,7 @@ impl Checker {
                 // Bytes) consult the same table at their own not-found
                 // branches so dispatch is exhaustive.
                 if let Some(ret_ty) =
-                    self.try_dispatch_primitive_trait_method(&resolved, method, args, span)
+                    self.try_dispatch_primitive_trait_method(&receiver_ty, method, args, span)
                 {
                     return ret_ty;
                 }
@@ -2658,7 +2657,7 @@ impl Checker {
                                 .to_string(),
                         );
                         self.record_method_call_rewrite(span, MethodCallRewrite::CopyCloneNoop);
-                        return resolved;
+                        return receiver_ty;
                     }
                 }
                 for arg in args {

@@ -14,6 +14,12 @@ fn product<T: Num>(values: Vec<T>) -> T {
 
 fn combine<T: Num>(a: T, b: T) -> T { a * b + 1 }
 
+fn split_cost<T: Num>(price: T) -> T {
+    let fee = 1;
+    let total = price + fee;
+    total / 2
+}
+
 fn smaller<T: PartialOrd + Clone>(a: T, b: T) -> T {
     if a < b { a.clone() } else { b.clone() }
 }
@@ -29,6 +35,9 @@ fn main() {
     println(f"{sum(empty)} {product(empty)}");
     let answer: u8 = combine(6, 7);
     println(answer);
+    let cents: u8 = split_cost(6);
+    let price: f64 = split_cost(6);
+    println(f"{cents} {price}");
     let a = RankedLabel { rank: 2, label: "second" };
     let b = RankedLabel { rank: 1, label: "first" };
     println(smaller(a, b).label);

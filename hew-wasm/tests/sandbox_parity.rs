@@ -49,10 +49,12 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-field-capture-move.hew",
     },
     ParityCase {
-        // A literal's width follows its first constraining use through every
-        // value built from it.
         test_name: "literal_inference",
         source_rel: "tests/core-acceptance/cases/literal-inference.hew",
+    },
+    ParityCase {
+        test_name: "literal_binding_overflow",
+        source_rel: "tests/core-acceptance/cases/literal-binding-overflow.hew",
     },
     ParityCase {
         test_name: "task_race",
@@ -2195,6 +2197,12 @@ hew: actor crash in Worker.run (actor 2.1): UserPanic\nuser stderr\n";
 #[cfg(unix)]
 fn assert_exact_stdout(case: &ParityCase, native: &Output) {
     let manifest = match case.test_name {
+        "literal_inference" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-inference.toml"
+        )),
+        "literal_binding_overflow" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-binding-overflow.toml"
+        )),
         "error_display" => Some(include_str!(
             "../../tests/core-acceptance/cases/error-display.toml"
         )),

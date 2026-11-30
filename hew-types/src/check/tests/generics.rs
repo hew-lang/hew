@@ -2048,46 +2048,187 @@ fn open_literals_are_checked_against_the_width_they_settle_on() {
 }
 
 #[test]
-fn derived_literal_binding_takes_its_first_width() {
-    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    let source_stmt = Stmt::Let {
-        pattern: (Pattern::Identifier(Ident::new("n")), 4..5),
-        ty: None,
-        value: Some((
-            Expr::binary(
-                make_int_literal(1, 8..9),
-                BinaryOp::Add,
-                make_int_literal(2, 12..13),
-                8..13,
-            ),
-            8..13,
-        )),
-        else_block: None,
-    };
-    checker.check_stmt(&source_stmt, &(0..14));
+fn arithmetic_operands_and_result_share_the_required_width() {
+    for (context, ty) in [("i32", Ty::I32), ("f32", Ty::F32)] {
+        let source = format!("fn value() -> {context} {{ let n = 3 + 2; n }}");
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        for expr in ["3", "2;", "3 + 2"] {
+            let start = source.rfind(expr).unwrap();
+            let key = SpanKey::from(&(start..start + expr.trim_end_matches(';').len()));
+            assert_eq!(output.expr_types[&key], ty, "{expr}");
+        }
+    }
+}
 
-    let target_stmt = Stmt::Let {
-        pattern: (Pattern::Identifier(Ident::new("y")), 20..21),
-        ty: Some((
-            TypeExpr::Named {
-                path: hew_parser::ast::Path::single(hew_parser::ast::Ident::new("i32"), 0..0),
-                type_args: None,
-            },
-            23..26,
-        )),
-        value: Some((Expr::Ident(Ident::new("n")), 29..30)),
-        else_block: None,
-    };
-    checker.check_stmt(&target_stmt, &(20..30));
+#[test]
+fn immutable_literal_reads_choose_the_narrowest_required_width() {
+    let lookup = "let _ = k.tag(); let _ = erase(k);";
+    let narrow = "let n: u8 = k;";
+    let wide = "let w: i32 = k;";
+    for uses in [
+        [lookup, narrow, wide],
+        [lookup, wide, narrow],
+        [narrow, lookup, wide],
+        [narrow, wide, lookup],
+        [wide, narrow, lookup],
+        [wide, lookup, narrow],
+    ] {
+        let source = format!(
+            r"
+            trait Tag {{ fn tag(self) -> i32; }}
+            impl Tag for u8 {{ fn tag(self) -> i32 {{ 8 }} }}
+            impl Tag for i64 {{ fn tag(self) -> i32 {{ 64 }} }}
+            fn erase(x: dyn Tag) -> i32 {{ x.tag() }}
+            fn main() {{ let k = 51; {} }}",
+            uses.join(" ")
+        );
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        let start = source.find("51").unwrap();
+        assert_eq!(
+            output.expr_types[&SpanKey::from(&(start..start + 2))],
+            Ty::U8
+        );
+        let start = source.find(wide).unwrap() + wide.find("= k").unwrap() + 2;
+        assert_eq!(
+            output.numeric_operand_coercions[&SpanKey::from(&(start..start + 1))],
+            Ty::I32
+        );
+        assert!(output
+            .dyn_trait_coercions
+            .values()
+            .any(|c| c.concrete_type == Ty::U8));
+        assert!(output.method_call_receiver_kinds.values().any(|kind|
+            matches!(kind, MethodCallReceiverKind::PrimitiveTraitImpl { canonical_receiver, .. }
+                if canonical_receiver == "u8")));
+    }
+}
 
+#[test]
+fn lookup_can_select_an_impl_missing_at_the_default_width() {
+    let source = r"
+        trait Label { fn label(self) -> bool; }
+        impl Label for i16 { fn label(self) -> bool { true } }
+        fn main() {
+            let n: _ = 7;
+            let erased: dyn Label = n;
+            let shown = n.label();
+            let required: i16 = n;
+            let wide: i64 = n;
+        }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert!(output
+        .dyn_trait_coercions
+        .values()
+        .any(|c| c.concrete_type == Ty::I16));
+    let absent = check_source(&source.replace("impl Label for i16", "impl Label for i64"));
+    assert!(absent.errors.iter().any(|e| matches!(&e.kind,
+        TypeErrorKind::Mismatch { actual, expected } if actual == "i16" && expected.contains("Label")
+    )), "{:?}", absent.errors);
+}
+
+#[test]
+fn a_trait_self_slot_relates_its_argument_and_result_to_the_literal_receiver() {
+    let source = r"
+        trait Echo { fn echo(self, other: Self) -> Option<Self>; }
+        impl Echo for i32 { fn echo(self, other: i32) -> Option<i32> { Option.Some(other) } }
+        impl Echo for i64 { fn echo(self, other: i64) -> Option<i64> { Option.Some(other) } }
+        fn run(arg: i32) {
+            let from_result = 17;
+            let expected: Option<i32> = from_result.echo(2);
+            let from_argument = 23;
+            let inferred = Echo.echo(from_argument, arg);
+        }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    for written in ["17", "23"] {
+        let start = source.find(written).unwrap();
+        assert_eq!(
+            output.expr_types[&SpanKey::from(&(start..start + 2))],
+            Ty::I32
+        );
+    }
+}
+
+#[test]
+fn arithmetic_propagates_width_through_open_operands() {
+    for expressions in [
+        "let a = k + j; let b = j + h;",
+        "let b = j + h; let a = k + j;",
+    ] {
+        let source = format!(
+            "fn main() {{ let h = 3; let j = 4; let k = 5; {expressions} let n: i16 = h; }}"
+        );
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        for expr in ["3", "4", "5", "k + j", "j + h"] {
+            let start = source.find(expr).unwrap();
+            assert_eq!(
+                output.expr_types[&SpanKey::from(&(start..start + expr.len()))],
+                Ty::I16,
+                "{expr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_arithmetic_peer_does_not_fix_a_mutable_binding_before_its_exact_uses() {
+    let peer = "let sum = m + wide;";
+    let exact = "take(m);";
+    for uses in [[peer, exact], [exact, peer]] {
+        let source = format!(
+            "fn take(x: i32) {{}} fn calc(wide: i64) {{ var m = 5; {} m += 1; }}",
+            uses.join(" ")
+        );
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        let start = source.find('5').unwrap();
+        assert_eq!(
+            output.expr_types[&SpanKey::from(&(start..start + 1))],
+            Ty::I32
+        );
+        let start = source.find("m + wide").unwrap();
+        assert_eq!(
+            output.numeric_operand_coercions[&SpanKey::from(&(start..start + 1))],
+            Ty::I64
+        );
+    }
+}
+
+#[test]
+fn a_wider_enclosing_operation_preserves_its_narrow_prefix() {
+    let source =
+        "fn main() { let k = 127; let j = 1; let a: i8 = k; let b: i64 = j; let _ = k + 1 + j; }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let start = source.find("k + 1").unwrap();
+    let key = SpanKey::from(&(start..start + 5));
+    assert_eq!(output.expr_types[&key], Ty::I8);
+    assert_eq!(output.numeric_operand_coercions[&key], Ty::I64);
+}
+
+#[test]
+fn incompatible_open_operands_require_a_cast() {
+    let mixed = check_source("fn half(x: i32) -> f64 { let fraction = 0.5; x * fraction }");
     assert!(
-        checker.errors.is_empty(),
-        "unexpected errors: {:?}",
-        checker.errors
+        mixed.errors.iter().any(|e| e.message.contains("cast")),
+        "{:?}",
+        mixed.errors
     );
-    for operand in [8..9, 12..13, 8..13] {
-        let recorded = &checker.expr_types[&SpanKey::in_module(&operand, 0)];
-        assert_eq!(checker.subst.resolve(recorded), Ty::I32, "{operand:?}");
+    for use_width in ["u32", "f64"] {
+        let source = format!("fn main() {{ let k = 1; let j = 2; let _ = k + j; let a: i32 = k; let b: {use_width} = j; }}");
+        let output = check_source(&source);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| e.message.contains("explicit cast")),
+            "{source}: {:?}",
+            output.errors
+        );
     }
 }
 

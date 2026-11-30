@@ -4,15 +4,27 @@ use super::*;
 
 impl LowerCtx<'_> {
     pub(super) fn lower_expr(&mut self, expr: &Spanned<Expr>, intent: IntentKind) -> HirExpr {
-        let lowered = hew_parser::stack::ensure_sufficient_stack(|| {
-            self.lower_expr_with_tail_coercion(expr, intent)
-        });
+        let lowered =
+            hew_parser::stack::ensure_sufficient_stack(|| self.lower_expr_inner(expr, intent));
         self.finish_lowered_expr(lowered, &expr.1, intent)
     }
 
-    /// The checker's type-declaration facts, callable specialization and
-    /// numeric widening for a lowered expression at `span`.
+    /// Convert a value at its use before wrapping a failing return's success payload.
     pub(super) fn finish_lowered_expr(
+        &mut self,
+        lowered: HirExpr,
+        span: &Span,
+        intent: IntentKind,
+    ) -> HirExpr {
+        let value = self.coerce_expr_value(lowered, span, intent);
+        if self.tail_ok_coercions.contains(&self.mk_key(span)) {
+            self.wrap_tail_ok(value, span)
+        } else {
+            value
+        }
+    }
+
+    fn coerce_expr_value(
         &mut self,
         mut lowered: HirExpr,
         span: &Span,
@@ -64,31 +76,6 @@ impl LowerCtx<'_> {
             }
         }
         lowered
-    }
-
-    /// Apply the checker's explicit function-tail Result coercion.
-    pub(super) fn lower_expr_with_tail_coercion(
-        &mut self,
-        expr: &Spanned<Expr>,
-        intent: IntentKind,
-    ) -> HirExpr {
-        let lowered = self.lower_expr_inner(expr, intent);
-        self.apply_tail_coercion(lowered, &expr.1)
-    }
-
-    pub(super) fn apply_tail_coercion(&mut self, lowered: HirExpr, span: &Span) -> HirExpr {
-        // Function-tail Ok-coercion: the checker marked this tail expression's
-        // span when a `Result<Ok, Err>`-returning function's tail yields the
-        // `Ok` payload (e.g. `db.find(id)?` typed `User` under
-        // `-> Result<User, E>`). Wrap the lowered value in `Ok(..)` so the
-        // function returns the declared `Result`. The marker is keyed by the
-        // tail span and is set only at genuine tail positions, so this fires
-        // exactly once per coerced tail and never on a non-tail sub-expression.
-        if self.tail_ok_coercions.contains(&self.mk_key(span)) {
-            self.wrap_tail_ok(lowered, span)
-        } else {
-            lowered
-        }
     }
 
     pub(super) fn subsumed_value(

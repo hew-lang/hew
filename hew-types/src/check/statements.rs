@@ -302,8 +302,10 @@ impl Checker {
         receiver: &Ty,
         required_trait: crate::DefId,
         method: &str,
+        span: &Span,
     ) -> Option<super::types::CheckedForMethod> {
         let receiver = self.normalize_for_use(receiver);
+        let receiver = self.method_receiver_type(&receiver, method, span);
         let (signature, target, parameter, trait_args) =
             if let Some(parameter) = self.register_projection_bound_subject(&receiver) {
                 let (bounds, hits) = self.bound_receiver_method_candidates(
@@ -353,7 +355,6 @@ impl Checker {
                     Vec::new(),
                 )
             } else {
-                self.commit_receiver_instance(&receiver, method);
                 let (head, instance) = self.dispatch_receiver(&receiver)?;
                 let super::dispatch_table::MethodSelection::Unique(_, declaration) =
                     self.dispatch.select_trait(
@@ -419,7 +420,7 @@ impl Checker {
         let into_iterator = self.lang_trait(crate::LangItem::IntoIterator)?;
         let into_iter = if self.type_satisfies_trait(&resolved, into_iterator) {
             self.defer_inferred_receiver_bound(&resolved, into_iterator, span);
-            Some(self.checked_for_method(&resolved, into_iterator, "into_iter")?)
+            Some(self.checked_for_method(&resolved, into_iterator, "into_iter", span)?)
         } else {
             None
         };
@@ -429,7 +430,7 @@ impl Checker {
         if !self.type_satisfies_trait(&cursor_type, iterator) {
             return None;
         }
-        let next = self.checked_for_method(&cursor_type, iterator, "next")?;
+        let next = self.checked_for_method(&cursor_type, iterator, "next", span)?;
         if !next.requires_mutable_receiver {
             return None;
         }
@@ -1262,6 +1263,14 @@ impl Checker {
                     self.check_shadowing(*name, &pattern.1);
                     self.env
                         .define_with_span(*name, val_ty.clone(), false, pattern.1.clone());
+                    if val_ty.is_numeric_literal()
+                        && value.as_ref().is_some_and(|(expr, _)| {
+                            is_integer_literal(expr) || is_float_literal(expr)
+                        })
+                    {
+                        let binding = self.env.lookup_ref(*name).expect("just bound");
+                        self.literal_inference.bindings.insert(binding.id);
+                    }
                     if value.is_none() {
                         self.env.mark_unassigned(*name);
                     }

@@ -927,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn integer_arithmetic_does_not_become_a_float() {
+    fn integer_only_operators_cannot_adopt_a_float_width() {
         for (swapped, other) in [
             (false, Ty::F64),
             (true, Ty::F64),

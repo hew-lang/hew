@@ -92,7 +92,11 @@ impl DependencyAnalysisCache {
         program: &Program,
         normalized_program: Option<std::sync::Arc<machine_normalize::NormalizedProgram>>,
     ) {
-        let mut recorder = dependency_checker.fork_dependency_state();
+        let mut recorder = dependency_checker.fork_input_state();
+        recorder.settle_literal_constraints();
+        if recorder.revised_lookup_widths().is_some() {
+            return;
+        }
         recorder.finalization_memo = FinalizationMemo::Record(Box::default());
         let output = recorder.finish_program(program, normalized_program);
         if !output.errors.is_empty() {
@@ -163,7 +167,7 @@ impl DependencyAnalysisCache {
         let index = if let Some(index) = seed_index {
             index
         } else {
-            let mut dependency_checker = checker.fork_dependency_state();
+            let mut dependency_checker = checker.fork_input_state();
             // The root is explicitly empty and source-less. This bootstrap is
             // never published, and is not direct shipped-stdlib compilation.
             self.bootstraps += 1;
@@ -248,7 +252,7 @@ impl DependencyAnalysisCache {
         let program = normalized_program
             .as_ref()
             .map_or(program, |normalized| &normalized.program);
-        let mut fork = dependency_checker.fork_dependency_state();
+        let mut fork = dependency_checker.fork_input_state();
         fork.input_provider.clone_from(&checker.input_provider);
         if let Some(provider) = &fork.input_provider {
             fork.module_registry
@@ -286,6 +290,10 @@ impl DependencyAnalysisCache {
         fork.current_module = None;
         fork.current_module_idx = 0;
         fork.check_root_bodies(program);
+        fork.settle_literal_constraints();
+        if fork.revised_lookup_widths().is_some() {
+            return checker.check_program(source_program);
+        }
         let output = fork.finish_program(source_program, normalized_program);
         if let FinalizationMemo::Reuse(_, reused) = &fork.finalization_memo {
             self.reuse.add(*reused);

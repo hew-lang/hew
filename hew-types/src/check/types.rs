@@ -4405,6 +4405,7 @@ pub struct Checker {
     /// resolution passes don't emit duplicate diagnostics.
     /// Method rewrites recorded while a type they carry was open.
     pub(super) open_rewrites: Vec<super::literals::OpenRewrite>,
+    pub(super) literal_inference: super::literals::LiteralInference,
     /// Literals whose types were open when they were checked.
     pub(super) open_literals: HashMap<SpanKey, super::literals::OpenLiteral>,
     /// Source constants are owned by their declarations, independently of lexical aliases.
@@ -4883,6 +4884,7 @@ impl Checker {
             wasm_warning_spans: HashSet::new(),
             wasm_reject_spans: HashSet::new(),
             open_rewrites: Vec::new(),
+            literal_inference: super::literals::LiteralInference::default(),
             open_literals: HashMap::new(),
             source_constants: HashMap::new(),
             call_type_args: HashMap::new(),

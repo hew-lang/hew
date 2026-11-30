@@ -617,7 +617,11 @@ impl Checker {
             return false;
         };
         // The endpoint spells the element's width.
-        let resolved_type_arg = self.commit_literal_defaults(type_arg);
+        let resolved_type_arg = self.literal_lookup_type(
+            type_arg,
+            span,
+            super::super::literals::WidthUse::ExternSymbol,
+        );
         let expanded = match spec
             .template
             .expand(&resolved_type_arg, self.type_def_view())

@@ -1,5 +1,4 @@
-// A literal written without a type takes the type its first constraining use
-// selects, through every binding, aggregate, call and closure that carries it.
+// An untyped literal takes its type from all its uses, through every binding, aggregate, call and closure that carries it.
 // A literal no use constrains is an `i64` or an `f64`.
 enum Keeper<T> {
     Holding { value: T; }
@@ -30,6 +29,12 @@ impl Named for i32 {
     }
 }
 
+impl Named for i64 {
+    fn name(self) -> string {
+        "i64"
+    }
+}
+
 impl Named for Cell<i64> {
     fn name(self) -> string {
         "cell of i64"
@@ -46,6 +51,8 @@ actor Store<T: Clone> {
 
 const LIMIT: i64 = 3;
 const SCALE: f64 = 0.5;
+const HALF: f32 = 7 / 2;
+const ROUNDED: f32 = 9007199791611905;
 
 fn narrow(value: i32) -> i32 {
     value
@@ -222,7 +229,55 @@ fn widths() {
     println(count.name());
 }
 
+fn wide(value: i64) -> i64 {
+    value
+}
+
+fn promised() -> i64 fails string {
+    let k = -7;
+    let _ = narrow(k);
+    k
+}
+
+fn conversions() {
+    let k = -5;
+    let named: dyn Named = k;
+    println(f"{k.name()} {named.name()} {wide(k)} {narrow(k)}");
+    let j = -5;
+    let small = narrow(j);
+    let large = wide(j);
+    let erased: dyn Named = j;
+    println(f"{j.name()} {erased.name()} {small} {large}");
+    let x: i64 = 4294967296;
+    println(f"{k + x} {x + j} {narrow(k + 2)}");
+    println(f"{narrow(inferred())} {promised().expect("promised")}");
+    let octet = 250;
+    let signed: i32 = octet;
+    let unsigned: u8 = octet;
+    println(f"{signed} {unsigned}");
+    let defaulted = 5;
+    println(defaulted.name());
+}
+
+fn uses_in_aggregates() {
+    let k = 3;
+    let record: Cell<i64> = Cell { value: k };
+    let items: Vec<i64> = [identity(k)];
+    let bounds: Range<i64> = 0..k;
+    let add = || narrow(k) + 1;
+    var sum: i64 = 0;
+    for value in bounds {
+        sum += value;
+    }
+    println(f"{record.value} {items[0]} {sum} {add()} {k.name()}");
+}
+
+fn rounded() -> f32 {
+    9007199791611905
+}
+
 fn floats() {
+    println(rounded() == ROUNDED);
     let half: f64 = 7 / 2;
     let whole = 7 / 2;
     let ratio: f64 = 2.0;
@@ -231,6 +286,11 @@ fn floats() {
     let widened = Cell { value: 1 };
     let cell: Cell<f64> = widened;
     println(cell.value);
+    let m = 7;
+    let from_binding: f64 = m / 2;
+    let nested = Cell { value: 7 / 2 };
+    let selected: Cell<f64> = nested;
+    println(f"{from_binding} {selected.value} {HALF}");
     var mixed = 1;
     mixed += 1.5;
     println(mixed);
@@ -254,6 +314,8 @@ fn main() {
     control();
     closures();
     widths();
+    conversions();
+    uses_in_aggregates();
     floats();
     constants();
     defaults();

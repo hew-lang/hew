@@ -1585,7 +1585,7 @@ impl Checker {
                     });
                 }
             }
-            ty
+            self.literal_binding_read(binding_id, &ty, span)
         } else if let Some(declaration) = self.visible_fn_declaration(ident) {
             // Function name used as a value (e.g., variant constructor)
             if let Some(source_identity) = self

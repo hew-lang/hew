@@ -540,13 +540,12 @@ pub enum Ty {
     /// 64-bit floating point
     F64,
     /// An integer literal's type while no use has fixed its width. Every type
-    /// that mentions `var` takes the width its first constraining use selects,
-    /// and `i64` if none does.
+    /// that mentions `var` shares its required width, defaulting to `i64`.
     IntLiteral {
         /// The inference identity the literal's uses share.
         var: TypeVar,
-        /// Whether a float context may select the type: a literal widens to a
-        /// float, the integer result of literal arithmetic does not.
+        /// A float context can select the type unless an integer-only operator
+        /// (such as bitwise complement) requires an integer.
         widens: bool,
     },
     /// A float literal's type while no use has fixed its width; `f64` if none

@@ -980,7 +980,7 @@ fn build_type_info(type_output: &hew_types::TypeCheckOutput) -> Vec<WasmTypeInfo
                 span,
                 start_offset: span.start,
                 end_offset: span.end,
-                type_name: ty.materialize_literal_defaults().user_facing().to_string(),
+                type_name: ty.user_facing().to_string(),
             }
         })
         .collect();

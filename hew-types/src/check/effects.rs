@@ -1363,37 +1363,51 @@ impl Checker {
             drop(solver);
         }
         let mut output = SuspensionEffects {
-            send_obligations: graph
-                .send_obligations
-                .iter()
-                .map(|(key, types)| {
-                    (
-                        key.clone(),
-                        types.iter().map(|ty| self.normalize_for_use(ty)).collect(),
-                    )
-                })
-                .collect(),
+            send_obligations: graph.send_obligations.clone(),
             construct_calls: graph.construct_calls.clone(),
             call_owners: graph.expression_owners.clone(),
             value_operations: graph
                 .value_operations
                 .iter()
-                .map(|(key, (ty, capability))| (key.clone(), (self.subst.resolve(ty), *capability)))
+                .map(|(key, (ty, capability))| {
+                    (
+                        key.clone(),
+                        (
+                            self.subst.resolve(ty).materialize_literal_defaults(),
+                            *capability,
+                        ),
+                    )
+                })
                 .collect(),
             rendering_operations: graph
                 .rendering_operations
                 .iter()
-                .map(|(key, ty)| (key.clone(), self.subst.resolve(ty)))
+                .map(|(key, ty)| {
+                    (
+                        key.clone(),
+                        self.subst.resolve(ty).materialize_literal_defaults(),
+                    )
+                })
                 .collect(),
             iteration_operations: graph
                 .iteration_operations
                 .iter()
-                .map(|(key, ty)| (key.clone(), self.subst.resolve(ty)))
+                .map(|(key, ty)| {
+                    (
+                        key.clone(),
+                        self.subst.resolve(ty).materialize_literal_defaults(),
+                    )
+                })
                 .collect(),
             receivers: graph
                 .receivers
                 .iter()
-                .map(|(key, ty)| (key.clone(), self.subst.resolve(ty)))
+                .map(|(key, ty)| {
+                    (
+                        key.clone(),
+                        self.subst.resolve(ty).materialize_literal_defaults(),
+                    )
+                })
                 .collect(),
             unresolved_calls: graph
                 .seen_calls
@@ -1502,6 +1516,15 @@ impl Checker {
             flows,
             &graph,
         );
+        // Both transfer checks append exact generator producers. Finalize the
+        // complete list together so a literal instance names its concrete frame.
+        for types in output.send_obligations.values_mut() {
+            for ty in types.iter_mut() {
+                *ty = self.finalize_type_for_handoff(ty);
+            }
+            let mut seen = HashSet::new();
+            types.retain(|ty| seen.insert(ty.clone()));
+        }
         output
     }
 }

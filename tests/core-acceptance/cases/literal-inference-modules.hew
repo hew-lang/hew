@@ -12,6 +12,7 @@ fn wide(value: i64) -> i64 {
 }
 
 fn main() {
+    println(take(shapes.amount()));
     println(take(shapes.narrow().value));
     let built = shapes.cell(7);
     println(take(built.value));

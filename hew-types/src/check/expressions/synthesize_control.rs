@@ -7,7 +7,7 @@
     reason = "chunk files share the parent module's import header"
 )]
 use super::super::branch_join::BranchArmExit;
-use super::super::coerce::{cast_is_valid, common_integer_type, common_numeric_type};
+use super::super::coerce::{cast_is_valid, common_numeric_type};
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -633,16 +633,6 @@ impl Checker {
             self.call_result_expectations.pop();
         }
         self.field_shorthand_values.truncate(shorthand_mark);
-        // A converted integer result has the float type it was checked against.
-        let result = if matches!(
-            self.subst.resolve(&result),
-            Ty::IntLiteral { widens: false, .. }
-        ) && self.subst.resolve(expected).is_float()
-        {
-            expected.clone()
-        } else {
-            result
-        };
         self.publish_checked_expression(expr, span, result)
     }
 
@@ -991,14 +981,7 @@ impl Checker {
             // generic literal must fit every admitted instance; its published
             // parameter type is specialized normally by semantic lowering.
             (expr, ty) if is_integer_literal(expr) && self.is_numeric_parameter(ty) => {
-                if !extract_integer_literal_value(expr)
-                    .is_some_and(|value| (0..=127).contains(&value))
-                {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        span,
-                        "an integer literal for a `Num` parameter must be in 0..=127 to fit every signed, unsigned and floating-point instance".into(),
-                    );
+                if !self.require_literal_fit(expr, ty, span) {
                     return Ty::Error;
                 }
                 self.record_literal_type(expr, span, expected);
@@ -1816,10 +1799,52 @@ impl Checker {
             (lt, rt)
         };
 
-        // Resolve type variables through substitution so we check against
-        // concrete types when available (bidirectional inference).
-        let left_resolved = self.normalize_for_use(&left_ty);
-        let right_resolved = self.normalize_for_use(&right_ty);
+        let mut left_resolved = self.normalize_for_use(&left_ty);
+        let mut right_resolved = self.normalize_for_use(&right_ty);
+        let mut left_ty = left_ty;
+        let mut right_ty = right_ty;
+        if self.constrain_num_literal(&left_resolved, &right_resolved, &right.1) {
+            right_resolved = left_resolved.clone();
+        } else if self.constrain_num_literal(&right_resolved, &left_resolved, left.span()) {
+            left_resolved = right_resolved.clone();
+        } else if left_resolved.is_numeric_literal()
+            && right_resolved.is_numeric_literal()
+            && matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Subtract
+                    | BinaryOp::Multiply
+                    | BinaryOp::Divide
+                    | BinaryOp::Modulo
+                    | BinaryOp::WrappingAdd
+                    | BinaryOp::WrappingSub
+                    | BinaryOp::WrappingMul
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+            )
+        {
+            left_ty = self.open_arithmetic_operand(&left_resolved, left.span());
+            right_ty = self.open_arithmetic_operand(&right_resolved, &right.1);
+            left_resolved = left_ty.clone();
+            right_resolved = right_ty.clone();
+        } else if left_resolved.is_numeric_literal()
+            && !left_is_coercible
+            && right_resolved.is_numeric()
+            && !right_resolved.is_numeric_literal()
+        {
+            left_ty = self.numeric_peer_operand(&left_resolved, &right_resolved, left.span());
+            left_resolved = left_ty.clone();
+        } else if right_resolved.is_numeric_literal()
+            && !right_is_coercible
+            && left_resolved.is_numeric()
+            && !left_resolved.is_numeric_literal()
+        {
+            right_ty = self.numeric_peer_operand(&right_resolved, &left_resolved, &right.1);
+            right_resolved = right_ty.clone();
+        }
         if matches!(left_resolved, Ty::Error) || matches!(right_resolved, Ty::Error) {
             return Ty::Error;
         }
@@ -1829,9 +1854,10 @@ impl Checker {
             // no float. Both operands must be integer types of the same width.
             BinaryOp::WrappingAdd | BinaryOp::WrappingSub | BinaryOp::WrappingMul => {
                 if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
@@ -1897,21 +1923,22 @@ impl Checker {
                     return left_ty;
                 }
                 if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
                             (&right.1, &right_ty),
                         );
-                        self.integer_result(&common_ty)
+                        self.subst.resolve(&common_ty)
                     } else {
                         self.report_error(
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit conversion",
+                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -1928,7 +1955,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit conversion",
+                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -1949,7 +1976,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit conversion",
+                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2003,9 +2030,10 @@ impl Checker {
                     // Non-short-circuiting logical operators: both operands are evaluated.
                     Ty::Bool
                 } else if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
@@ -2052,9 +2080,10 @@ impl Checker {
             | BinaryOp::Greater
             | BinaryOp::GreaterEqual => {
                 if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
@@ -2065,7 +2094,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit conversion",
+                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2081,7 +2110,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit conversion",
+                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2101,7 +2130,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit conversion",
+                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2142,18 +2171,18 @@ impl Checker {
             }
             BinaryOp::Range | BinaryOp::RangeInclusive => {
                 if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
-                        // Literal bounds leave the element an open literal:
-                        // casts and integer methods see an integer at once,
-                        // and the first use that fixes a width fixes both.
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
+                        // Bounds share the range element width, and a range
+                        // requires integers even when its bounds are open.
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
                             (&right.1, &right_ty),
                         );
-                        Ty::range(self.subst.resolve(&common_ty))
+                        Ty::range(self.integer_result(&common_ty))
                     } else {
                         self.report_error(
                             TypeErrorKind::RangeBoundTypes,

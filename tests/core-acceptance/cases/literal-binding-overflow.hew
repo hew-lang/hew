@@ -1,0 +1,10 @@
+fn main() {
+    let k = 127;
+    let wide: i64 = k;
+    let narrow: i8 = k;
+    println(f"{wide} {narrow}");
+    let j = 1;
+    let extra: i64 = j;
+    println((k + 1) + j);
+    println(extra);
+}

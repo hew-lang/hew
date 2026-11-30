@@ -660,6 +660,22 @@ impl Scopes {
         facts
     }
 
+    /// Whether an inferred parameter is bound at this source expression.
+    pub(super) fn parameter_visible_at(
+        &self,
+        parameter: TypeParamId,
+        file: ModuleId,
+        span: &Span,
+    ) -> bool {
+        self.source_type_params.iter().any(|scope| {
+            Some(scope.owner) == parameter.declaration_owner()
+                && scope.file == file
+                && scope.span.start <= span.start
+                && span.end <= scope.span.end
+                && scope.parameters.values().any(|id| *id == parameter)
+        })
+    }
+
     /// Resolve a parameter inside its defining lexical region.
     #[must_use]
     pub fn source_type_parameter(

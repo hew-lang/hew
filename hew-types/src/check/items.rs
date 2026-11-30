@@ -1176,10 +1176,6 @@ impl Checker {
             );
         }
 
-        // A result inferred from the body is the body's own: its open literals
-        // take their defaults here, so no caller chooses them.
-        self.commit_literal_defaults(&expected_ret);
-
         // Borrowed affine parameters must be cloned before they escape.
         if !fd.is_generator {
             self.warn_affine_param_escape(fd);

@@ -716,22 +716,17 @@ impl Builder<'_, '_> {
             HirLiteral::Unit if self.ty(&expr.ty) == ResolvedTy::Unit => {
                 self.emit(expr, SemOpKind::ConstUnit)
             }
-            // An integer-spelled literal the checker resolved as a float is
-            // the same constant at a float width (D421 admitted the value
-            // against that type), so it materializes as the float constant
-            // rather than an integer plus a cast.
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "the checker admitted this literal against its resolved float type"
-            )]
-            HirLiteral::Integer(value) if self.ty(&expr.ty).is_float() => {
-                self.emit(expr, SemOpKind::ConstFloat(*value as f64))
-            }
             HirLiteral::Integer(value) => {
-                if !self.ty(&expr.ty).is_integer() {
+                let ty = self.ty(&expr.ty);
+                if let Some(rounded) =
+                    hew_types::check::const_eval::integer_literal_as_float(*value, &ty)
+                {
+                    return self.emit(expr, SemOpKind::ConstFloat(rounded));
+                }
+                if !ty.is_integer() {
                     return Err(format!(
                         "integer literal resolved as `{}` needs a dedicated SIR literal representation",
-                        self.ty(&expr.ty).user_facing()
+                        ty.user_facing()
                     ).into());
                 }
                 self.emit(expr, SemOpKind::ConstInteger(*value))

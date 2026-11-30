@@ -2881,12 +2881,38 @@ impl Checker {
 
     /// Check all declarations and bodies, then publish the finalized output.
     pub fn check_program(&mut self, program: &Program) -> TypeCheckOutput {
-        let source_program = program;
         if self.has_checked_program {
             self.reset_for_program();
         } else {
             self.has_checked_program = true;
         }
+        // Width-sensitive lookups can depend on declarations checked later.
+        // Keep the configured input (including session declaration identities)
+        // so a changed choice rechecks arguments, results, effects and lowering
+        // facts through their ordinary authorities.
+        let initial = self.fork_input_state();
+        let mut previous = Vec::new();
+        loop {
+            let normalized = self.check_program_bodies(program);
+            self.settle_literal_constraints();
+            let Some(choices) = self.revised_lookup_widths() else {
+                return self.finish_program(program, normalized);
+            };
+            if previous.contains(&choices) {
+                self.report_error(TypeErrorKind::InvalidOperation, &(0..0),
+                    "literal widths depend cyclically on method selection; add a numeric type annotation".into());
+                return self.finish_program(program, normalized);
+            }
+            previous.push(choices.clone());
+            *self = initial.fork_input_state();
+            self.literal_inference.lookup_widths = choices;
+        }
+    }
+
+    fn check_program_bodies(
+        &mut self,
+        program: &Program,
+    ) -> Option<std::sync::Arc<machine_normalize::NormalizedProgram>> {
         let (normalized_program, normalization_errors) = match machine_normalize::normalize(program)
         {
             Ok(normalized) => (normalized, Vec::new()),
@@ -2910,7 +2936,7 @@ impl Checker {
         self.check_dependency_bodies(program);
         self.check_embedded_builtin_impl_bodies(program);
         self.check_root_bodies(program);
-        self.finish_program(source_program, normalized_program)
+        normalized_program
     }
 
     /// Register generated Error rendering providers and publish the exact
@@ -3016,7 +3042,7 @@ impl Checker {
         self.current_module = saved_module;
     }
 
-    /// Deep-copy a sealed dependency-only checkpoint. Callers never copy a
+    /// Fork a configured input or a sealed dependency checkpoint. Callers never copy a
     /// checker that has registered or checked a real request root. Mutable
     /// inference, scope, effect and diagnostic tables remain branch-owned;
     /// shared declaration IDs refer to the identical immutable prefix.
@@ -3028,7 +3054,7 @@ impl Checker {
         clippy::too_many_lines,
         reason = "one explicit deep fork prevents omitted mutable checker tables"
     )]
-    fn fork_dependency_state(&self) -> Self {
+    fn fork_input_state(&self) -> Self {
         Self {
             file_span_indices: std::sync::Arc::clone(&self.file_span_indices),
             expansions: self.expansions.clone(),
@@ -3302,6 +3328,7 @@ impl Checker {
             wasm_warning_spans: self.wasm_warning_spans.clone(),
             wasm_reject_spans: self.wasm_reject_spans.clone(),
             open_rewrites: self.open_rewrites.clone(),
+            literal_inference: self.literal_inference.clone(),
             open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
             call_type_args: self.call_type_args.clone(),

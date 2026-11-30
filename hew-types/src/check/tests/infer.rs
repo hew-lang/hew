@@ -4,6 +4,118 @@
 )]
 pub(super) use super::*;
 
+#[test]
+fn inferred_literal_result_uses_the_same_width_in_body_signature_and_callers() {
+    let producer = "fn amount() -> _ { let value = 500; value }";
+    let caller = "fn use_amount() { let chosen: i32 = forward(); }";
+    let forward = "fn forward() -> _ { amount() }";
+    for declarations in [[producer, caller, forward], [caller, forward, producer]] {
+        let source = declarations.join("\n");
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        for name in ["amount", "forward"] {
+            assert_eq!(output.sigs()[name].return_type, Ty::I32);
+        }
+        let start = source.find("500").unwrap();
+        assert_eq!(
+            output.expr_types[&SpanKey::from(&(start..start + 3))],
+            Ty::I32
+        );
+    }
+}
+
+#[test]
+fn conflicting_calls_cannot_specialize_a_monomorphic_literal_result() {
+    for uses in [
+        "let a: i32 = count(); let b: i64 = count();",
+        "let b: i64 = count(); let a: i32 = count();",
+    ] {
+        let source = format!("fn main() {{ {uses} }} fn count() -> _ {{ 5 }}");
+        let output = check_source(&source);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains("explicit") && error.message.contains("cast")),
+            "{:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn num_literal_binding_fits_every_instance() {
+    let valid = check_source(
+        "fn cost<T: Num>(price: T) -> T { let fee = 127; let total = price + fee; total / 2 }",
+    );
+    assert!(valid.errors.is_empty(), "{:?}", valid.errors);
+    for value in ["128", "-1"] {
+        let source = format!("fn cost<T: Num>() -> T {{ let fee = {value}; fee / 2 }}");
+        let output = check_source(&source);
+        let start = source.find(value).unwrap();
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.span == (start..start + value.len())
+                    && error.message.contains("0..=127")),
+            "{:?}",
+            output.errors
+        );
+    }
+    let mixed = check_source("fn cost<T: Num>() -> T { let fee = 4; let fixed: i32 = fee; fee }");
+    assert!(
+        mixed
+            .errors
+            .iter()
+            .any(|error| error.message.contains("explicit") && error.message.contains("cast")),
+        "{:?}",
+        mixed.errors
+    );
+}
+
+#[test]
+fn numeric_binders_stay_with_their_declaring_function() {
+    let generic = check_source(
+        "fn amount<T: Num>() -> _ { let n = 1; let x: T = n; n }\n\
+         fn main() { let a: u8 = amount<u8>(); let b: f64 = amount<f64>(); }",
+    );
+    assert!(generic.errors.is_empty(), "{:?}", generic.errors);
+    let source = "fn amount() -> _ { 4 }\n\
+                  fn cost<T: Num>(price: T) -> T { let n = 1; let sum = n + amount(); let fee: T = n; fee + price }";
+    let monomorphic = check_source(source);
+    let start = source.find('4').unwrap();
+    assert!(
+        monomorphic
+            .errors
+            .iter()
+            .any(|error| error.span == (start..start + 1)
+                && error.message.contains("caller's type parameter")),
+        "{:?}",
+        monomorphic.errors
+    );
+}
+
+#[test]
+fn generator_send_obligation_keeps_the_settled_producer_argument() {
+    let source = "gen fn items<T: Send>(consume value: T) -> T { yield value; }\n\
+                  fn require_send<T: Send>(consume value: T) {}\n\
+                  fn main() { require_send(items(7)); }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let call = "require_send(items(7))";
+    let start = source.find(call).unwrap();
+    let site = SpanKey::from(&(start..start + call.len()));
+    let requirements = &output.suspension_effects.send_obligations[&site];
+    assert!(
+        matches!(requirements.as_slice(),
+            [Ty::Generator { yields, producers, .. }] if **yields == Ty::I64
+                && matches!(producers.as_slice(), [producer] if matches!(producer.arguments.as_slice(), [(_, Ty::I64)]))
+        ),
+        "{requirements:?}"
+    );
+}
+
 #[cfg(test)]
 mod non_root_module_inference_scope {
     use super::*;

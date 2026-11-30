@@ -966,12 +966,8 @@ fn int_literal_locals_unify_to_concrete_integer_binary_width() {
         "literal-seeded operands should infer the i32 binary width: {:#?}",
         output.errors
     );
-    let literal_key = span_key_for(source, "7");
-    assert_eq!(
-        output.expr_types.get(&literal_key),
-        Some(&Ty::I32),
-        "literal-backed binding should resolve to the concrete i32 width"
-    );
+    let key = span_key_for(source, "7");
+    assert_eq!(output.expr_types.get(&key), Some(&Ty::I32));
 }
 
 #[test]
@@ -988,8 +984,8 @@ fn concrete_integer_float_comparison_stays_rejected() {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("explicit conversion")),
-        "expected i32 vs f64 comparison to require an explicit conversion: {:#?}",
+            .any(|e| e.kind == TypeErrorKind::BinaryOperandTypes && e.message.contains("cast")),
+        "expected i32 vs f64 comparison to require an explicit cast: {:#?}",
         output.errors
     );
 }
@@ -1016,10 +1012,6 @@ fn integer_string_comparison_stays_rejected() {
 // `let` or `var`, then compared/computed with a concrete-width integer.  The
 // checker must propagate the concrete width back to the literal local so the
 // HIR and MIR see matching widths at binary operation sites.
-//
-// The binding shares its literal's identity, so the first use that fixes a
-// width fixes both. A binding that kept its own default would hand MIR
-// `IntCmp{I32, I64}` or `IntArithChecked{I32, I64}`.
 //
 // This cluster also tests that the for-range loop variable adopts the correct
 // element width (the checker infers the element type from the range bounds;
@@ -1707,7 +1699,8 @@ fn typecheck_rejects_implicit_integer_to_float_in_call() {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("implicit numeric coercion")),
+            .any(|e| matches!(e.kind, TypeErrorKind::Mismatch { .. })
+                && e.message.contains("as f64")),
         "expected explicit coercion diagnostic, got: {:?}",
         output.errors
     );

@@ -1,9 +1,10 @@
 name: Formal verification
 
-# The nightly depth behind the PR checks: `make lint-rust` compiles every
-# proof host on each PR, and this workflow runs the proofs themselves. A failing
-# scheduled run opens or updates one issue; the next passing run closes it.
-# Manual runs can select a development branch and never touch the issue.
+# The nightly depth behind the PR checks: `make lint-rust` type-checks every
+# proof host and harness on each PR, and this workflow runs the proofs
+# themselves. A failing scheduled run opens or updates one issue; the next
+# passing run closes it. Manual runs can select a development branch and
+# never touch the issue.
 on:
   schedule:
     - cron: "23 8 * * *"
@@ -71,6 +72,7 @@ jobs:
           set -o pipefail
           make prove-runtime 2>&1 | tee "$RUNNER_TEMP/formal-verification.log"
       - name: Execute vector bounds on both word widths
+        if: ${{ !cancelled() }}
         run: python3 proofs/runtime_protocols/check_vector_widths.py --runtime-only
       - name: Save verification diagnostics
         if: always()
@@ -111,12 +113,16 @@ jobs:
       - name: Check actual emitted LLVM and rejection witnesses
         run: make prove-llvm-frames
       - name: Execute compiled Hew vector bounds on both word widths
+        if: ${{ !cancelled() }}
         run: make check-vector-widths
       - name: Compare compiled machine behavior across native and WASI at O0 and O2
+        if: ${{ !cancelled() }}
         run: make prove-machine-codegen
       - name: Execute compiled failure scenarios on native and WASI
+        if: ${{ !cancelled() }}
         run: cargo run --manifest-path proofs/runtime_protocols/Cargo.toml --locked --features failure_corpus --bin failure-corpus -- "$PWD/target/debug/hew"
       - name: Validate whole timer and actor lifetime histories
+        if: ${{ !cancelled() }}
         env:
           HEW_PIPELINE_ASAN: "1"
         run: |
@@ -172,15 +178,18 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:exitcode=99
         run: |
           set -o pipefail
+          status=0
           : > "$RUNNER_TEMP/failure-safety.log"
           for filter in failure_properties channel_core::typed coro_sleep::tests async_io::deadline::tests; do
-            cargo +nightly-2026-08-21 test --target x86_64-unknown-linux-gnu -p hew-runtime --lib "$filter" -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/failure-safety-run.log"
-            cat "$RUNNER_TEMP/failure-safety-run.log" >> "$RUNNER_TEMP/failure-safety.log"
-            if ! grep -Eq '^running [1-9][0-9]* tests?$' "$RUNNER_TEMP/failure-safety-run.log"; then
+            if ! cargo +nightly-2026-08-21 test --target x86_64-unknown-linux-gnu -p hew-runtime --lib "$filter" -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/failure-safety-run.log"; then
+              status=1
+            elif ! grep -Eq '^running [1-9][0-9]* tests?$' "$RUNNER_TEMP/failure-safety-run.log"; then
               echo "::error::the $filter filter selected no tests"
-              exit 1
+              status=1
             fi
+            cat "$RUNNER_TEMP/failure-safety-run.log" >> "$RUNNER_TEMP/failure-safety.log"
           done
+          exit "$status"
       - name: Save sanitizer diagnostics and shrunk histories
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

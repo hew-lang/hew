@@ -59,16 +59,14 @@ fn wake()->Arc<Wake>{Arc::new(Wake{count:AtomicUsize::new(0),reenter:Mutex::new(
 pub fn verify(selection:Option<&str>) {
     use loom::thread;
     let names=["handoff","backpressure","close_send","fault_drain","detach_promotion","observation","last_sink","reentrant"];
-    assert!(selection.is_none_or(|name|names.contains(&name)),"channel: unknown scenario");
-    for name in names {
-        if selection.is_some_and(|selected| selected != name) {continue;}
-        let mut model=loom::model::Builder::new();
-        model.preemption_bound=None;
-        model.max_permutations=None;
-        model.max_duration=None;
-        model.checkpoint_file=None;
-        model.expect_explicit_explore=false;
-        model.check(move|| {
+    let models=names.map(|name| crate::models::model(name,move|| {
+        let mut builder=loom::model::Builder::new();
+        builder.preemption_bound=None;
+        builder.max_permutations=None;
+        builder.max_duration=None;
+        builder.checkpoint_file=None;
+        builder.expect_explicit_explore=false;
+        builder.check(move|| {
             let audit=Arc::new(Audit::new());
             let core=Arc::new(new_core(1));
             let reader=wake();let writer=wake();
@@ -176,6 +174,6 @@ pub fn verify(selection:Option<&str>) {
             assert_eq!(Arc::strong_count(&reader),1,"channel: reader registration leaked");
             assert_eq!(Arc::strong_count(&writer),1,"channel: writer registration leaked");
         });
-        println!("Verified channel {name} (all interleavings)");
-    }
+    }));
+    crate::models::run("channel",selection,models.into());
 }

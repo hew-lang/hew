@@ -3,6 +3,7 @@
 //! store and probes it with an acquire load, the weakest pair the scheduler
 //! uses, so the handshake's own fences must exclude every lost wake. No
 //! elapsed-time or latency assertions.
+use crate::models::{model, run};
 use crate::scheduler_wake as wake;
 use loom::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 use loom::sync::{Arc, Condvar, Mutex};
@@ -157,26 +158,17 @@ fn pass_on_race() {
 pub fn verify(selection: Option<&str>) {
     // Two workers and a publisher need a preemption bound; every lost wake
     // here needs at most one preemption.
-    let checks: &[(&str, Option<usize>, fn())] = &[
+    let checks: [(_, Option<usize>, fn()); 3] = [
         ("park", None, || park_race(false)),
         ("spin", None, || park_race(true)),
         ("pass_on", Some(4), pass_on_race),
     ];
-    if let Some(name) = selection {
-        assert!(
-            checks.iter().any(|(candidate, _, _)| *candidate == name),
-            "unknown worker wake model: {name}"
-        );
-    }
-    for &(name, bound, check) in checks {
-        if selection.is_none() || selection == Some(name) {
+    let models = checks.map(|(name, bound, check)| {
+        model(name, move || {
             let mut builder = loom::model::Builder::new();
             builder.preemption_bound = bound;
             builder.check(check);
-            match bound {
-                Some(bound) => println!("Verified worker wake {name} ({bound} preemptions)"),
-                None => println!("Verified worker wake {name} (no preemption bound)"),
-            }
-        }
-    }
+        })
+    });
+    run("worker wake", selection, models.into());
 }

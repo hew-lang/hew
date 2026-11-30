@@ -52,6 +52,16 @@ mod deadline_failure_properties;
 #[cfg(any(feature = "cancellation", feature = "await", feature = "read_slot"))]
 mod domains;
 mod environment;
+#[cfg(any(
+    feature = "loom",
+    feature = "executor_loom",
+    feature = "channel_loom",
+    feature = "fault_loom",
+    feature = "reactor_loom",
+    feature = "periodic_loom",
+    feature = "worker_wake_loom"
+))]
+mod models;
 #[cfg(any(feature = "semaphore", feature = "vector"))]
 #[path = "../../../hew-runtime/src/failure_kinds.rs"]
 mod failure_kinds;
@@ -157,19 +167,8 @@ mod lifecycle;
 mod root_poll;
 #[cfg(feature = "loom")]
 pub fn verify_concurrent_compositions(selection: Option<&str>) {
-    if matches!(
-        selection,
-        Some("semaphore" | "supervisor" | "managed_budget" | "read_slot")
-    ) {
-        lifecycle::verify(selection.unwrap());
-    } else {
-        concurrent::verify(selection);
-        if selection.is_none() {
-            for name in ["semaphore", "supervisor", "managed_budget", "read_slot"] {
-                lifecycle::verify(name);
-            }
-        }
-    }
+    let models = concurrent::models().into_iter().chain(lifecycle::models());
+    models::run("composition", selection, models.collect());
 }
 
 #[cfg(feature = "vector")]
@@ -200,8 +199,8 @@ pub use channels::verify;
 mod fault_records;
 
 #[cfg(feature = "fault_loom")]
-pub fn verify_faults() {
-    fault_records::formal::verify();
+pub fn verify_faults(selection: Option<&str>) {
+    fault_records::formal::verify(selection);
 }
 
 #[cfg(feature = "restart")]

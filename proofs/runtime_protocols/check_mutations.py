@@ -993,6 +993,11 @@ def main():
     logs = PROOFS / "target/proof-logs"
     logs.mkdir(parents=True, exist_ok=True)
     survivors = []
+
+    def survived(defect):
+        survivors.append(defect)
+        print(f"SURVIVED {defect}", flush=True)
+
     with tempfile.TemporaryDirectory(prefix="hew-protocol-mutants-") as directory:
         folder = Path(directory)
         # The whole runtime source tree, so every file a host includes is present.
@@ -1011,7 +1016,7 @@ def main():
         for name, feature, filename, before, after, harness in mutations:
             source = (ROOT / "hew-runtime/src" / filename).read_text()
             if source.count(before) != 1:
-                survivors.append(f"{name}: mutation site is not unique in {filename}")
+                survived(f"{name}: mutation site is not unique in {filename}")
                 continue
             args, detected = check(proof, name, feature, harness)
             try:
@@ -1023,14 +1028,15 @@ def main():
             if detected(result):
                 print(f"Rejected {name} with a counterexample", flush=True)
             else:
-                survivors.append(
-                    f"{name}: no counterexample; see {logs}/mutant-{name}.log"
-                )
-    for survivor in survivors:
-        print(f"SURVIVED {survivor}", flush=True)
+                survived(f"{name}: no counterexample; see {logs}/mutant-{name}.log")
     if survivors:
         raise SystemExit(
-            f"{len(survivors)} of {len(mutations)} implementation defects survived"
+            "\n".join(
+                [
+                    f"{len(survivors)} of {len(mutations)} implementation defects survived:"
+                ]
+                + survivors
+            )
         )
     print(f"Rejected all {len(mutations)} implementation defects", flush=True)
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Verify production runtime contracts and bounded concurrent compositions.
 
-Every selected check runs, and the run fails at the end naming each check that
-failed, so one broken host or harness never hides the next.
+Every selected check runs. A failing one is named as it fails and again at the
+end, so one broken host or harness never hides the next.
 """
 
 from pathlib import Path
@@ -61,16 +61,16 @@ def library_tests(features, *selection):
     return cargo("test", "--features", features, "--lib", "--", *selection)
 
 
-# Further checks run when their feature is selected, after its Kani harnesses.
+# A further check run when its feature is selected, after its Kani harnesses.
 MODELS = {
-    "executor": [binary("executor_loom", "executor")],
-    "fault_records": [binary("fault_loom", "faults")],
-    "restart": [library_tests("failure_properties", "failure_properties")],
-    "reactor": [binary("reactor_loom", "reactor")],
-    "channel": [binary("channel_loom", "channels")],
-    "periodic": [binary("periodic_loom", "periodic")],
-    "worker_wake": [binary("worker_wake_loom", "worker-wake")],
-    "wait_slot": [library_tests("wait_slot_loom", "loom_")],
+    "executor": binary("executor_loom", "executor"),
+    "fault_records": binary("fault_loom", "faults"),
+    "restart": library_tests("failure_properties", "failure_properties"),
+    "reactor": binary("reactor_loom", "reactor"),
+    "channel": binary("channel_loom", "channels"),
+    "periodic": binary("periodic_loom", "periodic"),
+    "worker_wake": binary("worker_wake_loom", "worker-wake"),
+    "wait_slot": library_tests("wait_slot_loom", "loom_"),
 }
 FEATURES = KANI + sorted((set(MODELS) | LIFECYCLE) - set(KANI))
 
@@ -179,22 +179,27 @@ def main():
                 "Kani 0.68.0 is required; see proofs/ready_gate/README.md#running"
             )
     failures = []
+
+    def record(failure):
+        if failure:
+            failures.append(failure)
+            print(f"FAILED {failure}", flush=True)
+
     for feature in selected:
         if feature in KANI:
-            failures.append(verify_kani(feature))
-        for index, model in enumerate(MODELS.get(feature, [])):
-            failures.append(verify_model(f"{feature}-model{index or ''}", model))
+            record(verify_kani(feature))
+        if feature in MODELS:
+            record(verify_model(f"{feature}-model", MODELS[feature]))
     if args.features:
         compositions = [(f"{f}-lifecycle", (f,)) for f in selected if f in LIFECYCLE]
     else:
         compositions = [("concurrent", ())]
     for name, selection in compositions:
-        failures.append(verify_model(name, binary("loom", "protocols", *selection)))
-    failures = [failure for failure in failures if failure]
-    for failure in failures:
-        print(f"FAILED {failure}", flush=True)
+        record(verify_model(name, binary("loom", "protocols", *selection)))
     if failures:
-        raise SystemExit(f"{len(failures)} runtime protocol checks failed")
+        raise SystemExit(
+            "\n".join([f"{len(failures)} runtime protocol checks failed:"] + failures)
+        )
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+use crate::models::{model, run};
 use crate::timer_deadline::Deadline;
 use crate::{timer_periodic, timer_wheel};
 use loom::sync::Mutex;
@@ -254,14 +255,8 @@ pub fn verify(selection: Option<&str>) {
         ("double_cancel", || cancel_vs_fire(true)),
         ("late_phase", late_phase),
     ];
-    assert!(
-        selection.is_none_or(|name| checks.iter().any(|(candidate, _)| *candidate == name)),
-        "periodic: unknown scenario"
-    );
-    for &(name, check) in checks {
-        if selection.is_none() || selection == Some(name) {
-            loom::model(check);
-            println!("Verified periodic {name} (no preemption bound)");
-        }
-    }
+    let models = checks
+        .iter()
+        .map(|&(name, check)| model(name, move || loom::model(check)));
+    run("periodic", selection, models.collect());
 }

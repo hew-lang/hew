@@ -22,9 +22,8 @@ pub const HEW_FAULT_CANCELLED: i32 = -1;
 /// Delivery completion used only by a compiled interceptor wrapper.
 pub const HEW_FAULT_REFUSED: i32 = -4;
 
-/// Whether `code` is a cancellation that a requested shutdown caused. Such a
-/// cancellation is an expected stop, not a fault. The wasm32 driver has no
-/// shutdown sequence, so there it is always false.
+/// Whether `code` is a cancellation that the program's own ending caused. Such
+/// a cancellation is an expected stop, not a fault.
 pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
     crate::platform::host_io::cancelled_by_shutdown(code)
 }
@@ -1122,7 +1121,8 @@ pub unsafe extern "C" fn hew_fault_report(fault: *const HewFault) -> i32 {
 }
 
 /// Report the process entry's terminal fault and return its process exit code.
-/// Requested shutdown cancellation exits successfully when cleanup also succeeds.
+/// A `main` the program's ending cancelled is not a fault when its cleanup also
+/// succeeds; a cut or a stall fails the run on its own record.
 /// Actor faults use [`hew_fault_report`] and cannot satisfy `#[should_panic]`
 /// merely because a test later exits non-zero with crash debt.
 ///
@@ -1295,7 +1295,7 @@ mod tests {
         fault.append(HewFault::new(HEW_FAULT_CANCELLED, None));
         crate::runtime::rt_current()
             .shutdown_phase
-            .store(crate::shutdown::PHASE_DRAIN, Ordering::Release);
+            .store(crate::shutdown::PHASE_STOPPING, Ordering::Release);
         // SAFETY: each report borrows a live fault owned by this test.
         assert_eq!(unsafe { hew_fault_report_entry(&raw const fault) }, 0);
         assert!(fault.diagnostics().all(|d| !*d.reported.lock_or_recover()));

@@ -279,6 +279,11 @@ impl NodeSlot {
             .store(local_route_slot, Ordering::Release);
     }
 
+    /// Whether a node runs: a peer can still deliver to this runtime's actors.
+    pub(crate) fn is_active(&self) -> bool {
+        self.current.read_access(|node| *node != 0)
+    }
+
     pub(crate) fn local_route_slot(&self) -> u16 {
         self.local_route_slot.load(Ordering::Acquire)
     }

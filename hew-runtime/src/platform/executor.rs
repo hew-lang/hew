@@ -240,22 +240,17 @@ pub(crate) fn drain_to_quiescence() -> i32 {
     imp::executor::drain_to_quiescence()
 }
 
-/// The program-end record of the installed runtime, if one is installed.
-#[inline]
-pub(crate) fn program_end() -> Option<&'static crate::program_end::ProgramEnd> {
-    imp::executor::program_end()
-}
-
 /// Publish a program-end phase to the target's phase readers.
 #[inline]
 pub(crate) fn publish_shutdown_phase(phase: crate::program_end::Phase) {
     imp::executor::publish_shutdown_phase(phase);
 }
 
-/// Close admission for the first shutdown request.
+/// Close admission for the first shutdown request. Returns whether that ended
+/// a wait `main` was parked on.
 #[inline]
-pub(crate) fn close_admission_for_shutdown() {
-    imp::executor::close_admission_for_shutdown();
+pub(crate) fn close_admission_for_shutdown() -> bool {
+    imp::executor::close_admission_for_shutdown()
 }
 
 /// Whether the program still has work.
@@ -276,8 +271,9 @@ pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
     imp::executor::running_turns()
 }
 
-/// Cut the program's remaining work at its deadline while the root still
-/// runs.
+/// Cut the program's remaining work at its deadline while `main` still runs.
+/// The driver runs its cut itself.
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub(crate) fn start_deadline_cut() {
     imp::executor::start_deadline_cut();

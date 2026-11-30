@@ -77,8 +77,6 @@ pub(crate) struct RuntimeInner {
     /// Published program-end phase (running/requested/stopping/done).
     /// `PHASE_RUNNING == 0`, so a freshly-constructed runtime starts running.
     pub(crate) shutdown_phase: AtomicI32,
-    /// Shutdown requests and the end of the program this runtime serves.
-    pub(crate) program_end: crate::program_end::ProgramEnd,
     /// External work admitted before explicit shutdown, including publication
     /// that has not yet reached an actor mailbox or scheduler queue.
     pub(crate) shutdown_ingress: crate::shutdown::ExternalIngress,
@@ -137,7 +135,6 @@ impl RuntimeInner {
             local_handles: LocalHandles::new(),
             registry: ShardedRegistry::new(),
             shutdown_phase: AtomicI32::new(crate::shutdown::PHASE_RUNNING),
-            program_end: crate::program_end::ProgramEnd::new(),
             shutdown_ingress: crate::shutdown::ExternalIngress::default(),
             supervisor_roots: PoisonSafe::new(Vec::new()),
             node: NodeSlot::new(),
@@ -462,6 +459,7 @@ pub(crate) fn install_default(inner: Box<RuntimeInner>) -> bool {
         drop(unsafe { Box::from_raw(ptr) });
         return false;
     }
+    crate::program_end::reset();
     true
 }
 
@@ -549,6 +547,9 @@ pub(crate) fn test_swap_default(inner: *mut RuntimeInner) -> *mut RuntimeInner {
 #[cfg(test)]
 pub(crate) fn test_store_default(inner: *mut RuntimeInner) {
     DEFAULT_RUNTIME.store(inner, Ordering::Release);
+    if !inner.is_null() {
+        crate::program_end::reset();
+    }
 }
 
 /// Free a `RuntimeInner` raw pointer previously boxed for a test guard

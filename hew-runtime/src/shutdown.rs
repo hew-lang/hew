@@ -6,11 +6,12 @@
 //!
 //! - **Close**, on the first shutdown request: process roots and external
 //!   producers lose admission (accepted actor turns keep their peer calls),
-//!   periodic and one-shot timers are cancelled, listeners stop admitting and
-//!   waits already parked on listeners and drained I/O are cancelled.
+//!   periodic and one-shot timers are cancelled, listeners stop admitting,
+//!   I/O waits already parked end, in `main` and in actors, and
+//!   `os.shutdown_signal()` streams end.
 //! - **Stop**, once the program's work has ended: top-level supervisors stop
-//!   in reverse registration order, every remaining actor stops, and the
-//!   scheduler shuts down.
+//!   in reverse registration order, every remaining actor stops, including
+//!   those a stop hook starts, and the scheduler shuts down.
 //!
 //! A termination signal with no `shutdown_signal()` subscriber makes the same
 //! request (see [`crate::shutdown_signal`]).
@@ -45,7 +46,7 @@ pub(crate) fn request_from_signal() {
         return;
     }
     let _initiation = initiation_guard();
-    if rt_default().is_some_and(|runtime| !runtime.program_end.is_closed()) {
+    if !crate::program_end::is_closed() {
         crate::driver::publish_program_event(crate::driver::ProgramEvent::Signal);
     }
 }
@@ -55,7 +56,7 @@ pub(crate) fn request_from_signal() {
 pub(crate) fn finish_for_cleanup() -> bool {
     let _initiation = initiation_guard();
     crate::driver::discard_program_events();
-    rt_default().is_none_or(|runtime| runtime.program_end.close_for_cleanup())
+    rt_default().is_none() || crate::program_end::close_for_cleanup()
 }
 
 // ---------------------------------------------------------------------------
@@ -70,7 +71,7 @@ const PHASE_REQUESTED: i32 = 1;
 pub(crate) const PHASE_STOPPING: i32 = 2;
 /// Every actor stopped.
 const PHASE_DONE: i32 = 3;
-/// Tests outside this module mark a runtime as shutting down with this name.
+/// The name `actor_native`'s tests mark a stopping runtime with.
 #[cfg(test)]
 pub(crate) const PHASE_DRAIN: i32 = PHASE_STOPPING;
 
@@ -133,10 +134,11 @@ impl ExternalIngress {
     }
 }
 
-/// Accepted actor turns may call peers while draining. A process root or an
-/// external producer must acquire admission through its complete publication.
+/// Accepted work keeps calling peers and starting actors after a shutdown
+/// request. A process root or an external producer must acquire admission
+/// through its complete publication.
 pub(crate) fn admit_external_work() -> Result<IngressPermit<'static>, ()> {
-    if crate::execution_context::current_context_is_actor_dispatch() {
+    if crate::execution_context::current_work_is_accepted() {
         return Ok(IngressPermit(None));
     }
     crate::runtime::rt_current_opt().map_or(Ok(IngressPermit(None)), |runtime| {
@@ -157,10 +159,10 @@ pub(crate) fn refusal_message(operation: &str) -> String {
     format!("{operation}: refused because the runtime is shutting down")
 }
 
-/// Close root admission as a termination request does, without starting the
-/// drain.
+/// Begin closing as a shutdown request does, before any wait is ended.
 #[cfg(test)]
 pub(crate) fn close_root_admission_for_test() {
+    crate::program_end::take_effect_for_test();
     rt_current().shutdown_ingress.close();
 }
 
@@ -266,8 +268,9 @@ pub(crate) fn registered_supervisors_snapshot() -> Vec<crate::lifetime::local_ha
 // Program end
 // ---------------------------------------------------------------------------
 
-/// Close admission for the first shutdown request.
-pub(crate) fn close_admission() {
+/// Close admission for the first shutdown request. Returns whether that ended
+/// a wait `main` was parked on.
+pub(crate) fn close_admission() -> bool {
     if let Some(runtime) = rt_default() {
         runtime.shutdown_ingress.close();
     }
@@ -275,38 +278,92 @@ pub(crate) fn close_admission() {
     // already sending, so no tick lands after admission closed.
     crate::timer_periodic::quiesce_periodic_timers();
     // An accept completion that begins after this cannot deposit a new
-    // connection; a parked accept is cancelled below with the drained waits.
+    // connection; a parked accept ends below with the other waits.
     reactor::close_listener_admission();
-    let _ = reactor::reactor_cancel_parked_waits_for_shutdown();
+    let root_library_wait = crate::async_io::library::end_parked_waits();
+    let ended = reactor::end_parked_waits_for_shutdown();
+    crate::shutdown_signal::end_subscriptions();
+    root_library_wait || ended.of_root != 0
 }
 
 /// Whether the program still has work: a queued, running or suspended turn, a
-/// live task, a producer between admission and its handoff, or a pending
-/// one-shot timer. Periodic timers and idle actors are not work.
+/// live task, a producer between admission and its handoff, a pending one-shot
+/// timer, or an armed restart. Periodic timers and idle actors are not work.
+/// A shutdown request leaves the restarts armed before it to Stop, which
+/// cancels them.
 pub(crate) fn work_remains() -> bool {
     // Sample scheduler idleness on both sides of the reactor probe. A
     // readiness delivery can remove its registration and enqueue a resume
     // between observations; the second scheduler sample closes that window.
     !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
         || crate::timer_periodic::has_pending_one_shots()
+        || crate::exit_status::armed_restart_holds_work()
+}
+
+/// Library threads that deliver to the program's actors.
+static HOST_SOURCES: AtomicUsize = AtomicUsize::new(0);
+
+/// A library thread that delivers to the program's actors, for as long as it
+/// runs: it can still wake work that waits on them. Whatever it delivered last
+/// is published before it is dropped, so the program never looks stalled in
+/// between.
+#[derive(Debug)]
+pub struct HostSource(());
+
+impl HostSource {
+    /// Count the thread about to start.
+    #[must_use]
+    pub fn register() -> Self {
+        HOST_SOURCES.fetch_add(1, Ordering::AcqRel);
+        Self(())
+    }
+}
+
+impl Drop for HostSource {
+    fn drop(&mut self) {
+        HOST_SOURCES.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Whether something outside the program's own turns and timers could still
+/// wake its work: an I/O wait, a library thread that delivers to actors, a
+/// blocking-pool job, a signal subscription, a child process's exit or a
+/// distributed node.
+pub(crate) fn host_can_wake() -> bool {
+    reactor::has_waiters()
+        || HOST_SOURCES.load(Ordering::Acquire) != 0
+        || crate::blocking_pool::runtime_has_jobs()
+        || crate::shutdown_signal::has_subscribers()
+        || child_exit_awaited()
+        || rt_default().is_some_and(|runtime| runtime.node.is_active())
+}
+
+/// Windows reports a child's exit from the system thread pool. Elsewhere it is
+/// an I/O wait.
+#[cfg(windows)]
+fn child_exit_awaited() -> bool {
+    crate::stream::child_exits_awaited() != 0
+}
+
+#[cfg(not(windows))]
+fn child_exit_awaited() -> bool {
+    false
 }
 
 /// Whether anything could still wake the program's remaining work on the
 /// threaded runtime: runnable or running turns, live tasks, any armed timer
-/// (periodic ones included), an I/O wait, a blocking-pool job, a producer
-/// mid-publication, a signal subscription or a distributed node.
+/// (periodic ones included), an armed restart, which waits on a thread of its
+/// own, a producer mid-publication, or the host.
 pub(crate) fn can_progress() -> bool {
     use crate::internal::types::HewActorState;
 
     scheduler::has_runnable_work()
         || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
-        || !reactor::drain_is_idle()
+        || host_can_wake()
         || !external_work_is_idle()
-        || crate::blocking_pool::runtime_has_jobs()
-        || crate::shutdown_signal::has_subscribers()
+        || crate::exit_status::has_armed_restarts()
         || timer_armed()
-        || rt_default().is_some_and(|runtime| runtime.node.local_route_slot() != 0)
         || crate::lifetime::live_actors::snapshot_live_actor_ids()
             .into_iter()
             .any(|id| {
@@ -328,11 +385,12 @@ fn timer_armed() -> bool {
 /// Returns false when the stop could not finish and the runtime stays
 /// installed.
 pub(crate) fn finish_program() -> bool {
-    let Some(runtime) = rt_default() else {
+    if rt_default().is_none() {
+        crate::program_end::leave();
         return true;
-    };
-    let end = crate::program_end::finish_root(&runtime.program_end);
-    crate::program_end::settle(&runtime.program_end, end);
+    }
+    let end = crate::program_end::finish_root();
+    crate::program_end::settle(end);
     stop_program()
 }
 
@@ -348,15 +406,22 @@ pub(crate) fn stop_program() -> bool {
 }
 
 /// Top-level supervisors in reverse registration order, outside the roots
-/// lock their stops re-enter, then every remaining actor.
+/// lock their stops re-enter, then every remaining actor. A stop hook may
+/// start either, so the order repeats until neither is left.
 fn stop_actors() -> bool {
-    for root in crate::supervisor::roots::take_supervisor_roots()
-        .into_iter()
-        .rev()
-    {
-        root.stop();
+    let mut roots = crate::supervisor::roots::take_supervisor_roots();
+    loop {
+        for root in roots.drain(..).rev() {
+            root.stop();
+        }
+        if !drain_native_actor_cleanup(Duration::MAX) {
+            return false;
+        }
+        roots = crate::supervisor::roots::take_supervisor_roots();
+        if roots.is_empty() {
+            return true;
+        }
     }
-    drain_native_actor_cleanup(Duration::MAX)
 }
 
 /// Block until the program has ended: its root finished, its work is done (or
@@ -382,8 +447,10 @@ pub extern "C" fn hew_shutdown_wait() -> c_int {
 /// allocations, so no raw allocation pin is held across the wait.
 ///
 /// `timeout` bounds the wait on the runtime clock; `Duration::MAX` waits for
-/// as long as the stop hooks need. On the driver, a cleanup that nothing can
-/// advance is a stall: it is reported and the runtime stays installed.
+/// as long as the stop hooks need. A stop that nothing can wake is a stall: it
+/// is reported and its hook is cancelled, so the rest of the program still
+/// stops. False when a stop outlasts `timeout` or that cancellation; the
+/// runtime then stays installed.
 pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
     let Some(runtime) = rt_default() else {
         return true;
@@ -392,14 +459,16 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
     crate::timer_periodic::quiesce_periodic_timers();
     reactor::close_listener_admission();
     let mut deadline = crate::clock::RuntimeDeadline::after(timeout);
+    let mut stall = crate::program_end::StallWatch::default();
     let mut requested = std::collections::HashSet::new();
-    let mut completions = Vec::new();
+    let mut terminated = std::collections::HashSet::new();
+    let mut stopping = Vec::new();
     let mut idle_polls = 0;
     let mut request_wave = true;
     let mut drained_wave = false;
     loop {
         if request_wave {
-            completions.clear();
+            stopping.clear();
             // A completed cleanup may leave newly created peers alive. Stop
             // that next wave only after the previous cleanup and its accepted
             // descendant calls settle; never cancel a peer they still await.
@@ -419,18 +488,18 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
                     // for the request. Workers own its cleanup continuation.
                     unsafe { crate::actor::hew_actor_stop(pin.as_ptr()) };
                 }
-                completions.push(completion);
+                stopping.push((id, completion));
             }
             request_wave = false;
         }
-        let settled = completions
+        let settled = stopping
             .iter()
-            .all(|completion| completion.is_finished())
+            .all(|(_, completion)| completion.is_finished())
             && scheduler::drain_is_idle()
             && reactor::drain_is_idle()
             && scheduler::drain_is_idle();
         if settled {
-            if drained_wave && completions.is_empty() {
+            if drained_wave && stopping.is_empty() {
                 return true;
             }
             idle_polls += 1;
@@ -454,12 +523,29 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
         }
         let interval = DRAIN_POLL_INTERVAL.min(remaining);
         let progressed = crate::driver::drain_poll(interval, settled);
-        if !settled {
-            if !progressed {
-                crate::program_end::report_stall();
-                return false;
+        if settled {
+            continue;
+        }
+        deadline.polled(interval);
+        if progressed && (crate::driver::active() || !stall.observe()) {
+            continue;
+        }
+        stall = crate::program_end::StallWatch::default();
+        if terminated.is_empty() {
+            crate::program_end::report_stall();
+        }
+        let before = terminated.len();
+        for (id, completion) in &stopping {
+            if !completion.is_finished() && terminated.insert(*id) {
+                if let Some(pin) = crate::lifetime::live_actors::pin_actor_by_id(*id) {
+                    // SAFETY: the identity pin retains this exact allocation
+                    // for the request.
+                    unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
+                }
             }
-            deadline.polled(interval);
+        }
+        if terminated.len() == before {
+            return false;
         }
     }
 }
@@ -777,7 +863,7 @@ mod tests {
             "repeats are idempotent"
         );
         assert!(finish_for_cleanup());
-        assert!(rt_current().program_end.is_closed());
+        assert!(crate::program_end::is_closed());
         reactor::reset_listener_admission();
         crate::timer_periodic::reset_periodic_admission();
         rt_current().shutdown_ingress.0.store(0, Ordering::Release);
@@ -790,11 +876,11 @@ mod tests {
     fn a_finished_root_requests_nothing() {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
-        let end = crate::program_end::finish_root(&rt_current().program_end);
+        let end = crate::program_end::finish_root();
         assert_eq!(end, crate::program_end::End::Done);
         assert_eq!(hew_shutdown_phase(), PHASE_RUNNING);
         assert!(admit_external_work().is_ok(), "admission stays open");
-        crate::program_end::settle(&rt_current().program_end, end);
+        crate::program_end::settle(end);
         assert_eq!(hew_shutdown_phase(), PHASE_STOPPING);
         reset_shutdown_state();
     }

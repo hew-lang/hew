@@ -23,8 +23,11 @@ pub(super) struct NetOp {
     direction: Direction,
     action: Mutex<Action>,
     pub(super) ready: AtomicBool,
-    /// Started by work that shutdown drains, not by a process root.
-    pub(super) holds_drain: bool,
+    /// Started by the process root, not by an actor or task.
+    pub(super) started_by_root: bool,
+    /// Started once a shutdown request had taken effect, so the request does
+    /// not end it.
+    pub(super) started_after_close: bool,
 }
 
 enum Action {
@@ -70,7 +73,6 @@ impl WriteData {
 
 enum Attempt {
     Done(Result<IoValue, IoFailure>),
-    Cancelled,
     /// The syscall would block; `progressed` reports a partial write.
     Blocked {
         progressed: bool,
@@ -148,7 +150,7 @@ fn attempt(slot: &Slot, action: &mut Action) -> Attempt {
         }
         Action::Accept => {
             if crate::reactor::listener_admission_closed() {
-                return Attempt::Cancelled;
+                return Attempt::Done(Err(IoFailure::ended_by_shutdown(slot.describe())));
             }
             let Some(listener) = slot.listener() else {
                 return closed("accept TCP connection");
@@ -274,9 +276,6 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
     let attempt = attempt(&net.slot, &mut net.action.lock_or_recover());
     match attempt {
         Attempt::Done(result) => operation.complete(result),
-        Attempt::Cancelled => {
-            operation.cancel_and_wake();
-        }
         Attempt::Blocked { progressed } => {
             match net.slot.wait(net.direction, operation) {
                 Ok(true) => {}
@@ -394,7 +393,8 @@ unsafe fn start_on(
         direction,
         action: Mutex::new(action),
         ready: AtomicBool::new(false),
-        holds_drain: !crate::coro_root::current_context_is_process_root(),
+        started_by_root: crate::coro_root::current_context_is_process_root(),
+        started_after_close: crate::program_end::request_took_effect(),
     };
     // SAFETY: the caller borrows a valid descriptor through this call.
     let operation = unsafe { HewAsyncIo::with_net(waker, Some(net), stream_owner) };

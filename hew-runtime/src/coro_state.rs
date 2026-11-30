@@ -915,9 +915,13 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
     }
     state.execution().budget.store(budget, Ordering::Relaxed);
     crate::driver::safepoint_tick();
+    crate::program_end::reach_safepoint();
     crate::actor_native::poll_turn_stop();
     // SAFETY: state retains the current lexical cancellation ancestry.
     if unsafe { hew_coro_state_is_cancelled(state) } != 0 {
+        if crate::coro_root::current_context_is_process_root() {
+            crate::program_end::main_yielded();
+        }
         return 2;
     }
     let runnable = crate::platform::executor::has_runnable_work();

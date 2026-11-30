@@ -262,6 +262,11 @@ impl TypedWrite {
         }
     }
 
+    /// Whether a shutdown request ended this send, which waits for room.
+    pub(crate) fn ended(&self) -> bool {
+        !self.reserved && self.core.send_ended()
+    }
+
     /// Quiesce the child protocol before the parent's input graph is visited.
     /// # Safety
     /// The operation retains this receipt and its input through the walk.
@@ -453,6 +458,10 @@ impl TypedRead {
             owner: None,
         })
     }
+    pub(crate) fn core(&self) -> &Arc<ChannelCore> {
+        &self.core
+    }
+
     pub(crate) fn poll(&mut self) -> i32 {
         if self.slot.is_some() {
             return 1;

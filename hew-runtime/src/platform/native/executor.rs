@@ -152,7 +152,8 @@ pub(crate) fn publish_requeue_entry(entry: SchedulerQueueEntry) {
 
 #[inline]
 pub(crate) fn has_runnable_work() -> bool {
-    crate::scheduler::has_runnable_work()
+    // The driver also runs programs that start no scheduler.
+    crate::driver::would_preempt() || crate::scheduler::has_runnable_work()
 }
 
 /// A full send can no longer complete once the program's work has ended: a
@@ -334,18 +335,13 @@ pub(crate) fn drain_to_quiescence() -> i32 {
 }
 
 #[inline]
-pub(crate) fn program_end() -> Option<&'static crate::program_end::ProgramEnd> {
-    crate::runtime::rt_default().map(|runtime| &runtime.program_end)
-}
-
-#[inline]
 pub(crate) fn publish_shutdown_phase(phase: crate::program_end::Phase) {
     crate::shutdown::publish_phase(phase);
 }
 
 #[inline]
-pub(crate) fn close_admission_for_shutdown() {
-    crate::shutdown::close_admission();
+pub(crate) fn close_admission_for_shutdown() -> bool {
+    crate::shutdown::close_admission()
 }
 
 #[inline]
@@ -377,18 +373,12 @@ pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
 
 /// The deadline timer fires on the reactor thread, which a cancelled turn
 /// may still need to unwind; the cut waits for them on a thread of its own.
-/// The driver runs it on the process thread.
 pub(crate) fn start_deadline_cut() {
-    if crate::driver::active() {
-        crate::driver::publish_program_event(crate::driver::ProgramEvent::Deadline);
-        return;
-    }
     if let Err(error) = std::thread::Builder::new()
         .name("hew-shutdown".into())
-        .spawn(crate::program_end::cut_at_deadline)
+        .spawn(crate::program_end::run_cut)
     {
-        eprintln!("hew: shutdown deadline reached; cannot start its cut: {error}");
-        crate::program_end::exit_now(1);
+        crate::program_end::exit_without_cut(&format!("cannot start its cut: {error}"));
     }
 }
 

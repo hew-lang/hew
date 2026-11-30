@@ -6,9 +6,10 @@
 //! work finishes with no limit, unless `HEW_SHUTDOWN_WITHIN` sets one. When
 //! work remains, the request says so and what holds the program. While a
 //! program holds an `os.shutdown_signal()` stream, a signal instead delivers
-//! one `()` to every subscriber and the program decides when to stop. A
-//! program that never started the actor runtime and holds no subscription
-//! keeps the platform default and ends.
+//! one `()` to every subscriber and the program decides when to stop. Its own
+//! shutdown request ends every such stream. A program that never started the
+//! actor runtime and holds no subscription keeps the platform default and
+//! ends.
 //!
 //! On Unix the handler only writes one byte to a self-pipe; a dispatcher thread
 //! reads it and feeds the subscribers' queues. Windows runs console control
@@ -21,9 +22,9 @@
 //! ends the process by SIGINT once it has stopped, so shells and `make` stop
 //! too; one requested by SIGTERM exits with the program's own status.
 //!
-//! Hang diagnosis rides the same machinery. `SIGQUIT` (and `SIGINFO` where the
-//! platform has it, Ctrl-T on macOS and FreeBSD; Ctrl-Break on Windows) prints
-//! what holds the program open, and the program carries on.
+//! Hang diagnosis rides the same machinery, from process start. `SIGQUIT` (and
+//! `SIGINFO` where the platform has it, Ctrl-T on macOS and FreeBSD; Ctrl-Break
+//! on Windows) prints what holds the program open, and the program carries on.
 
 use std::ffi::c_int;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -39,12 +40,43 @@ static SUBSCRIBERS: Mutex<Vec<Arc<ChannelCore>>> = Mutex::new(Vec::new());
 static SUBSCRIBED: AtomicUsize = AtomicUsize::new(0);
 /// The actor runtime has started and owns the default reaction.
 static RUNTIME_HANDLES: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
 static INSTALL: Once = Once::new();
+static INSTALL_REPORT: Once = Once::new();
 /// The termination signal that requested the runtime's shutdown, or 0.
 static SHUTDOWN_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-/// The operator's bound on a signal-requested shutdown, from
-/// `HEW_SHUTDOWN_WITHIN`; none when unset.
-static SIGNAL_WITHIN: OnceLock<Option<Duration>> = OnceLock::new();
+/// The operator's bound on a signal-requested shutdown.
+static SIGNAL_WITHIN: OnceLock<Result<Option<Duration>, String>> = OnceLock::new();
+
+/// Process start, before any Hew code runs: answer a report request from the
+/// first instant, take Ctrl-C back from a parent that disabled it, and refuse
+/// a malformed operator deadline.
+pub(crate) fn process_start() {
+    install_report_handlers();
+    if let Err(reason) = signal_within() {
+        crate::output::write(
+            crate::output::Stream::Err,
+            format!("hew: {reason}\n").as_bytes(),
+        );
+        crate::output::flush();
+        crate::test_report::finish(1);
+        // JUSTIFIED: the process has not entered its program.
+        std::process::exit(1);
+    }
+}
+
+/// `HEW_SHUTDOWN_WITHIN`, read once; none when unset.
+fn signal_within() -> &'static Result<Option<Duration>, String> {
+    SIGNAL_WITHIN.get_or_init(|| match std::env::var("HEW_SHUTDOWN_WITHIN") {
+        Ok(text) => parse_within(&text)
+            .map(Some)
+            .map_err(|reason| format!("HEW_SHUTDOWN_WITHIN: {reason}")),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error @ std::env::VarError::NotUnicode(_)) => {
+            Err(format!("HEW_SHUTDOWN_WITHIN: {error}"))
+        }
+    })
+}
 
 /// Install the handlers and make the actor runtime the default reaction: a
 /// signal with no subscriber requests shutdown. Called once the scheduler
@@ -54,13 +86,8 @@ static SIGNAL_WITHIN: OnceLock<Option<Duration>> = OnceLock::new();
 /// Returns an error if `HEW_SHUTDOWN_WITHIN` is not a duration or the signal
 /// dispatcher cannot start.
 pub fn install_runtime_handlers() -> Result<(), String> {
-    let within = match std::env::var("HEW_SHUTDOWN_WITHIN") {
-        Ok(text) => {
-            Some(parse_within(&text).map_err(|reason| format!("HEW_SHUTDOWN_WITHIN: {reason}"))?)
-        }
-        Err(_) => None,
-    };
-    let _ = SIGNAL_WITHIN.set(within);
+    signal_within().clone()?;
+    install_report_handlers();
     install();
     #[cfg(unix)]
     unix::ensure_dispatcher()?;
@@ -111,7 +138,7 @@ fn request_runtime_shutdown(signal: c_int) -> bool {
 pub(crate) fn request_now() {
     crate::program_end::request(
         crate::program_end::Origin::Signal,
-        SIGNAL_WITHIN.get().copied().flatten(),
+        signal_within().as_ref().ok().copied().flatten(),
     );
 }
 
@@ -189,9 +216,29 @@ fn subscribe() -> Result<Arc<ChannelCore>, String> {
     #[cfg(unix)]
     unix::ensure_dispatcher()?;
     let core = Arc::new(ChannelCore::new(1));
-    SUBSCRIBERS.lock_or_recover().push(Arc::clone(&core));
+    let mut subscribers = SUBSCRIBERS.lock_or_recover();
+    if crate::program_end::is_requested() {
+        // The request this stream would wait for has been made.
+        drop(subscribers);
+        core.close_sink();
+        return Ok(core);
+    }
+    subscribers.push(Arc::clone(&core));
     SUBSCRIBED.fetch_add(1, Ordering::AcqRel);
     Ok(core)
+}
+
+/// End every subscription: the program's shutdown was requested, so no stream
+/// decides about the next signal.
+pub(crate) fn end_subscriptions() {
+    let ended = {
+        let mut subscribers = SUBSCRIBERS.lock_or_recover();
+        SUBSCRIBED.store(0, Ordering::Release);
+        std::mem::take(&mut *subscribers)
+    };
+    for core in ended {
+        core.close_sink();
+    }
 }
 
 /// Withdraw a subscriber; with none left, signals take the default reaction.
@@ -221,13 +268,30 @@ pub extern "C" fn hew_shutdown_signal_stream() -> *mut crate::stream::HewStreamP
 fn install() {
     INSTALL.call_once(|| {
         // SAFETY: the handler performs only async-signal-safe operations.
-        unsafe { unix::install_handlers() };
+        unsafe { unix::install_handlers(&[libc::SIGTERM, libc::SIGINT]) };
     });
 }
 
+/// Windows has one console handler for every event.
 #[cfg(windows)]
 fn install() {
-    INSTALL.call_once(|| {
+    install_report_handlers();
+}
+
+/// Answer report requests.
+#[cfg(unix)]
+fn install_report_handlers() {
+    INSTALL_REPORT.call_once(|| {
+        // SAFETY: the handler performs only async-signal-safe operations.
+        unsafe { unix::install_handlers(&unix::SNAPSHOT_SIGNALS) };
+    });
+}
+
+/// Answer report requests, and Ctrl-C even when a parent started this process
+/// in its own group, which disables it.
+#[cfg(windows)]
+fn install_report_handlers() {
+    INSTALL_REPORT.call_once(|| {
         // SAFETY: the handler runs on the console control thread and uses only
         // ordinary synchronization.
         unsafe { windows::install_handler() };
@@ -270,11 +334,12 @@ mod unix {
 
     /// Signals that ask what holds the program open.
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    const SNAPSHOT_SIGNALS: [c_int; 2] = [libc::SIGQUIT, libc::SIGINFO];
+    pub(super) const SNAPSHOT_SIGNALS: [c_int; 2] = [libc::SIGQUIT, libc::SIGINFO];
     #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
-    const SNAPSHOT_SIGNALS: [c_int; 1] = [libc::SIGQUIT];
+    pub(super) const SNAPSHOT_SIGNALS: [c_int; 1] = [libc::SIGQUIT];
 
-    pub(super) unsafe fn install_handlers() {
+    /// Install this module's handler for `signals`.
+    pub(super) unsafe fn install_handlers(signals: &[c_int]) {
         // SAFETY: zeroed `sigaction` is populated before registration with `sigaction`.
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction =
@@ -283,9 +348,7 @@ mod unix {
         // SAFETY: caller installs handlers during runtime startup with valid pointers.
         unsafe {
             libc::sigemptyset(&raw mut action.sa_mask);
-            libc::sigaction(libc::SIGTERM, &raw const action, std::ptr::null_mut());
-            libc::sigaction(libc::SIGINT, &raw const action, std::ptr::null_mut());
-            for signal in SNAPSHOT_SIGNALS {
+            for &signal in signals {
                 libc::sigaction(signal, &raw const action, std::ptr::null_mut());
             }
         }
@@ -305,8 +368,15 @@ mod unix {
         if SNAPSHOT_SIGNALS.contains(&signal) {
             if fd >= 0 && super::RUNTIME_HANDLES.load(Ordering::Acquire) {
                 wake(fd, WAKE_SNAPSHOT);
-            } else if signal == libc::SIGQUIT {
-                super::platform_default(signal);
+            } else {
+                // No actor runtime to describe: the report is a constant.
+                let report = crate::program_end::NO_RUNTIME_REPORT.as_bytes();
+                let saved = errno::get();
+                // SAFETY: writing a live constant is async-signal-safe.
+                unsafe {
+                    libc::write(libc::STDERR_FILENO, report.as_ptr().cast(), report.len());
+                }
+                errno::set(saved);
             }
             return;
         }
@@ -438,7 +508,7 @@ mod windows {
             return 0;
         }
         // The console thread is ordinary thread context.
-        if event == CTRL_BREAK_EVENT && super::RUNTIME_HANDLES.load(Ordering::Acquire) {
+        if event == CTRL_BREAK_EVENT {
             crate::program_end::write_held_open_report();
             return 1;
         }
@@ -463,8 +533,13 @@ mod windows {
     }
 
     pub(super) unsafe fn install_handler() {
-        // SAFETY: `handler` uses the system ABI expected by `SetConsoleCtrlHandler`.
-        unsafe { SetConsoleCtrlHandler(Some(handler), 1) };
+        // SAFETY: `handler` uses the system ABI expected by
+        // `SetConsoleCtrlHandler`. The null handler, removed, makes this
+        // process receive Ctrl-C again after its parent disabled it.
+        unsafe {
+            SetConsoleCtrlHandler(None, 0);
+            SetConsoleCtrlHandler(Some(handler), 1);
+        }
     }
 }
 
@@ -472,6 +547,32 @@ mod windows {
 mod tests {
     use super::parse_within;
     use std::time::Duration;
+
+    /// A request ends the streams that would receive the next signal, and one
+    /// opened afterwards has already ended. The signal then takes the default
+    /// reaction.
+    #[test]
+    fn a_shutdown_request_ends_every_subscription() {
+        let _runtime = crate::runtime_test_guard();
+        let open = super::subscribe().expect("subscribe");
+        assert!(super::has_subscribers());
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
+        let waker = std::sync::Arc::new(waker);
+        assert_eq!(open.poll_recv_ready(&waker), 0, "the reader is parked");
+
+        crate::program_end::hew_shutdown_request(-1, 0, false);
+        assert!(!super::has_subscribers());
+        assert!(readiness.take_ready(), "the parked reader is woken");
+        assert_eq!(open.blocking_recv(), None);
+        let later = super::subscribe().expect("subscribe after the request");
+        assert!(!super::has_subscribers());
+        assert_eq!(later.blocking_recv(), None);
+
+        super::unsubscribe(&open);
+        super::unsubscribe(&later);
+        crate::reactor::reset_listener_admission();
+        crate::timer_periodic::reset_periodic_admission();
+    }
 
     #[test]
     fn the_operator_deadline_is_a_hew_duration_literal() {

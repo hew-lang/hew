@@ -243,17 +243,16 @@ enum Participant {
     #[cfg(target_arch = "wasm32")]
     ActorFree(Vec<*mut crate::actor::HewActor>),
     /// A program-end event that must run on the process thread.
+    #[cfg(not(target_arch = "wasm32"))]
     ProgramEnd(ProgramEvent),
 }
 
-/// Program-end work another thread or a timer callback hands the driver.
+/// Program-end work another thread hands the driver.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProgramEvent {
     /// A termination signal with no subscriber reached the dispatcher thread.
-    #[cfg(not(target_arch = "wasm32"))]
     Signal,
-    /// A shutdown deadline arrived while the process root still ran.
-    Deadline,
 }
 
 // SAFETY: the ready list is the only holder of the actor queue reference while
@@ -326,6 +325,7 @@ pub(crate) fn publish_supervisor_stop(stop: crate::supervisor::QueuedSupervisorS
 }
 
 /// Hand a program-end event to the process thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn publish_program_event(event: ProgramEvent) {
     publish(Participant::ProgramEnd(event));
 }
@@ -345,6 +345,20 @@ pub(crate) fn has_queued_work() -> bool {
         return false;
     }
     !READY.lock_or_recover().entries.is_empty()
+}
+
+/// Whether something would go ahead of a participant that yields: another one
+/// is ready, or a shutdown deadline is due.
+pub(crate) fn would_preempt() -> bool {
+    has_queued_work() || (active() && crate::program_end::deadline_due())
+}
+
+/// Whether the root whose latch is at `readiness` waits for its turn to run.
+pub(crate) fn root_is_ready(readiness: *const Readiness) -> bool {
+    active()
+        && READY.lock_or_recover().entries.iter().any(
+            |entry| matches!(entry, Participant::Root(ready) if Arc::as_ptr(ready) == readiness),
+        )
 }
 
 fn host_work_in_flight() -> bool {
@@ -378,6 +392,22 @@ fn pick() -> Option<Participant> {
     participant
 }
 
+/// Run the next participant. A shutdown deadline that is due goes ahead of them
+/// all, after the timers due with it. Returns whether anything ran.
+fn run_next() -> bool {
+    if crate::program_end::deadline_due() {
+        fire_due_timers();
+        if crate::program_end::cut_if_due() {
+            return true;
+        }
+    }
+    let Some(participant) = pick() else {
+        return false;
+    };
+    run_participant(participant);
+    true
+}
+
 fn run_participant(participant: Participant) {
     match participant {
         Participant::Actor(actor) => activate_queued_actor(actor),
@@ -392,8 +422,7 @@ fn run_participant(participant: Participant) {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Participant::ProgramEnd(ProgramEvent::Signal) => crate::shutdown::request_from_signal(),
-        Participant::ProgramEnd(ProgramEvent::Deadline) => crate::program_end::cut_at_deadline(),
+        Participant::ProgramEnd(ProgramEvent::Signal) => crate::shutdown_signal::request_now(),
     }
 }
 
@@ -463,8 +492,7 @@ fn advance_to_next_timer() -> bool {
 /// What one step of the program's end loop did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Advance {
-    /// Work ran, a timer fired, the clock reached the shutdown deadline, or a
-    /// host operation was waited for.
+    /// Work ran, a timer fired, or a host operation was waited for.
     Moved,
     /// Nothing is ready, no timer can come due and no host operation is in
     /// flight: whatever still waits can never resume.
@@ -475,28 +503,16 @@ pub(crate) enum Advance {
 ///
 /// Runs ready work and due timers without moving the clock, so the end loop
 /// sees the program done before any later timer fires. Otherwise moves the
-/// clock to the next timer, periodic ones included, or to `deadline_ns` when
-/// that comes first. The shutdown deadline alone cannot wake anything: with
-/// no timer and no host operation the program is stuck, deadline or not.
-pub(crate) fn advance_program(deadline_ns: Option<u64>) -> Advance {
-    if run_to_quiescence() {
+/// clock to the next timer, periodic ones and a shutdown deadline included.
+pub(crate) fn advance_program() -> Advance {
+    if run_to_quiescence() || advance_to_next_timer() {
         return Advance::Moved;
     }
-    let next = next_timer();
-    let host = host_work_in_flight();
-    if next.is_none() && !host {
-        return Advance::Stuck;
+    if host_work_in_flight() {
+        wait_for_host();
+        return Advance::Moved;
     }
-    let deadline = deadline_ns.map(crate::timer_deadline::Deadline::from_nanos);
-    match (next, deadline) {
-        (Some(timer), deadline) if deadline.is_none_or(|deadline| timer <= deadline) => {
-            move_clock_to(timer);
-            fire_due_timers();
-        }
-        (_, Some(deadline)) if active_config().virtual_clock || !host => move_clock_to(deadline),
-        _ => wait_for_host(),
-    }
-    Advance::Moved
+    Advance::Stuck
 }
 
 /// Report a run the driver cannot continue and end the process.
@@ -520,10 +536,11 @@ fn fail(reason: &str) -> ! {
 /// Runs one ready participant; with none ready, fires the timers due now; with
 /// none due, moves the clock to the next timer. A host operation in flight is
 /// waited for. With nothing left that could make progress the waiter can never
-/// resume: that is a deadlock, and the run fails closed at once.
+/// resume. When that waiter is `main` the program has stalled: it is reported
+/// and `main` is cancelled. Any other waiter is a deadlock of the runtime's
+/// own, and the run fails closed at once.
 pub(crate) fn step() {
-    if let Some(participant) = pick() {
-        run_participant(participant);
+    if run_next() {
         return;
     }
     if fire_due_timers() > 0 || advance_to_next_timer() {
@@ -531,6 +548,9 @@ pub(crate) fn step() {
     }
     if host_work_in_flight() {
         wait_for_host();
+        return;
+    }
+    if crate::program_end::stall_main() {
         return;
     }
     fail("deadlock: nothing is runnable and no timer can come due");
@@ -554,8 +574,7 @@ fn wait_for_host() {
 pub(crate) fn run_to_quiescence() -> bool {
     let mut progressed = false;
     loop {
-        if let Some(participant) = pick() {
-            run_participant(participant);
+        if run_next() {
             progressed = true;
             continue;
         }
@@ -575,12 +594,7 @@ pub(crate) fn run_to_quiescence() -> bool {
 #[no_mangle]
 pub extern "C" fn hew_guest_step() -> bool {
     let fired = fire_due_timers();
-    if let Some(participant) = pick() {
-        run_participant(participant);
-        true
-    } else {
-        fired != 0
-    }
+    run_next() || fired != 0
 }
 
 /// Delay until the existing guest driver's next timer, or -1 with none pending.
@@ -666,14 +680,7 @@ pub(crate) fn drain_poll(interval: std::time::Duration, _settled: bool) -> bool 
         }
         return true;
     }
-    if run_to_quiescence() || advance_to_next_timer() {
-        return true;
-    }
-    if host_work_in_flight() {
-        wait_for_host();
-        return true;
-    }
-    false
+    advance_program() == Advance::Moved
 }
 
 #[cfg(test)]

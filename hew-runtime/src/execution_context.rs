@@ -352,6 +352,28 @@ pub(crate) fn current_context_is_actor_dispatch() -> bool {
     unsafe { !(*ctx).actor.is_null() }
 }
 
+/// Whether the running code is work the program accepted: an actor's turn, a
+/// task such a turn started, or the child construction a supervisor's turn
+/// drives. `main`, its tasks, and code outside every invocation are not.
+#[must_use]
+pub(crate) fn current_work_is_accepted() -> bool {
+    let mut current = current_context();
+    // SAFETY: the installed context, and each one it replaced, is live until
+    // its matching restore.
+    while let Some(context) = unsafe { current.as_ref() } {
+        if !context.actor.is_null() || context.actor_id != 0 {
+            return true;
+        }
+        if !context.task_scope.is_null() {
+            // A task carries its owner; whatever this thread ran before is
+            // not it.
+            return false;
+        }
+        current = context.prev_context;
+    }
+    false
+}
+
 #[must_use]
 pub(crate) fn require_current_context() -> *mut HewExecutionContext {
     let ctx = current_context();
@@ -718,6 +740,44 @@ mod tests {
     impl Drop for ContextResetGuard {
         fn drop(&mut self) {
             let _ = set_current_context(ptr::null_mut());
+        }
+    }
+
+    /// Accepted work is an actor's turn, a task of one, and what a supervisor's
+    /// turn constructs. `main`, its tasks, and code outside every invocation
+    /// are not, whatever the driver ran before them on this thread.
+    #[test]
+    fn accepted_work_is_a_turn_and_whatever_runs_for_it() {
+        let _guard = ContextResetGuard::new();
+        let actor = ptr::dangling_mut::<HewActor>();
+        let scope = ptr::dangling_mut::<HewTaskScope>();
+        assert!(!current_work_is_accepted(), "no invocation");
+        {
+            let _main = TestExecutionContext::install(HewExecutionContext::default());
+            assert!(!current_work_is_accepted(), "`main`");
+            {
+                let _turn = TestExecutionContext::install(HewExecutionContext {
+                    actor,
+                    actor_id: 7,
+                    ..HewExecutionContext::default()
+                });
+                assert!(current_work_is_accepted(), "a turn the driver runs");
+                {
+                    let _child = TestExecutionContext::install(HewExecutionContext::default());
+                    assert!(current_work_is_accepted(), "what it constructs");
+                }
+                let _task = TestExecutionContext::install(HewExecutionContext {
+                    task_scope: scope,
+                    ..HewExecutionContext::default()
+                });
+                assert!(!current_work_is_accepted(), "a task of `main`");
+            }
+            let _task = TestExecutionContext::install(HewExecutionContext {
+                actor_id: 7,
+                task_scope: scope,
+                ..HewExecutionContext::default()
+            });
+            assert!(current_work_is_accepted(), "a turn's task");
         }
     }
 

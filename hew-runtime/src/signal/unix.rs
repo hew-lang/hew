@@ -366,12 +366,17 @@ pub(crate) fn ignore_sigpipe() {
 /// program that never ignored the signal would, so `| head -1` stops the
 /// writer instead of leaving it printing into a closed pipe. Sockets keep
 /// their typed `EPIPE`: only this write restores the default.
-pub(crate) fn end_by_sigpipe() {
-    // SAFETY: restoring the default disposition and raising are
-    // async-signal-safe and process-wide.
+pub(crate) fn end_by_sigpipe() -> ! {
+    // SAFETY: the set is initialized before use, and every call is
+    // async-signal-safe. The mask an ancestor left may block the signal.
     unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut mask);
+        libc::sigaddset(&raw mut mask, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const mask, std::ptr::null_mut());
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
         libc::raise(libc::SIGPIPE);
+        libc::_exit(128 + libc::SIGPIPE)
     }
 }
 

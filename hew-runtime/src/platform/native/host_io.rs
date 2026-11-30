@@ -61,7 +61,8 @@ impl ImportedWaitOperation {
 
 #[inline]
 pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
-    code == crate::fault::HEW_FAULT_CANCELLED && crate::shutdown::hew_is_shutting_down() != 0
+    code == crate::fault::HEW_FAULT_CANCELLED
+        && (crate::shutdown::hew_is_shutting_down() != 0 || crate::program_end::is_ending())
 }
 
 #[inline]
@@ -699,6 +700,7 @@ impl StreamAsyncIo {
             _ => match unsafe { crate::async_io::write_failure(self.0) } {
                 crate::async_io::WriteFailure::Closed => 2,
                 crate::async_io::WriteFailure::TimedOut(_) => 4,
+                crate::async_io::WriteFailure::Ended => 5,
                 crate::async_io::WriteFailure::Other => 3,
             },
         }

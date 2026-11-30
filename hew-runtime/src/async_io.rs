@@ -129,17 +129,31 @@ impl IoFailure {
         })
     }
 
-    /// New root work that a termination request refused.
+    /// New root work that a shutdown request refused.
     pub(crate) fn shutting_down(operation: &str) -> Self {
-        let errno = crate::stream_error::CANCELLED_ERRNO;
+        Self::cancelled_by_shutdown(crate::shutdown::refusal_message(operation))
+    }
+
+    /// A wait on `what` that a shutdown request ended.
+    pub(crate) fn ended_by_shutdown(what: &str) -> Self {
+        Self::cancelled_by_shutdown(format!(
+            "wait on {what} ended: the runtime is shutting down"
+        ))
+    }
+
+    /// The kind marks shutdown's cancellation apart from a handle closed under
+    /// its waiter, which shares the OS code: a stream receive ends on it.
+    fn cancelled_by_shutdown(message: String) -> Self {
         Self {
-            kind: crate::stream_error::io_error_kind_tag(
-                io::Error::from_raw_os_error(errno).kind(),
-            ),
-            errno,
-            message: crate::shutdown::refusal_message(operation),
+            kind: crate::stream_error::IO_ERROR_KIND_CANCELLED,
+            errno: crate::stream_error::CANCELLED_ERRNO,
+            message,
             trap: None,
         }
+    }
+
+    fn is_cancelled_by_shutdown(&self) -> bool {
+        self.kind == crate::stream_error::IO_ERROR_KIND_CANCELLED
     }
 }
 
@@ -341,10 +355,29 @@ impl HewAsyncIo {
         }
     }
 
-    /// Whether this wait holds shutdown's drain open while it is parked: every
-    /// wait except a process root's, which resumes on its own thread.
-    pub(crate) fn holds_drain(&self) -> bool {
-        self.native.net.as_ref().is_none_or(|net| net.holds_drain)
+    /// Whether the process root started this wait. The root resumes on its own
+    /// thread, so its wait is not work the program's actors hold.
+    pub(crate) fn started_by_root(&self) -> bool {
+        self.native
+            .net
+            .as_ref()
+            .is_some_and(|net| net.started_by_root)
+    }
+
+    /// Whether a shutdown request had taken effect before this wait began.
+    pub(crate) fn started_after_close(&self) -> bool {
+        self.native
+            .net
+            .as_ref()
+            .is_some_and(|net| net.started_after_close)
+    }
+
+    /// Whether a shutdown request ended this wait.
+    pub(crate) fn ended_by_shutdown(&self) -> bool {
+        matches!(
+            &*self.state.lock_or_recover(),
+            State::Ready(Err(failure)) if failure.is_cancelled_by_shutdown()
+        )
     }
 
     pub(crate) fn is_pending(&self) -> bool {
@@ -477,7 +510,13 @@ impl HewAsyncIo {
 }
 
 impl HewAsyncIo {
+    /// Publish the operation's result; one that already ended discards it.
     pub(crate) fn complete(&self, result: Result<IoValue, IoFailure>) {
+        self.complete_if_pending(result);
+    }
+
+    /// Publish the operation's result, unless it already ended.
+    pub(crate) fn complete_if_pending(&self, result: Result<IoValue, IoFailure>) -> bool {
         let result = match result {
             Ok(IoValue::Bytes(bytes)) if u32::try_from(bytes.len()).is_err() => {
                 Err(IoFailure::from_io(
@@ -488,7 +527,7 @@ impl HewAsyncIo {
             other => other,
         };
         let (result, managed_publication) = self.prepare_publication(result);
-        let (waker, discarded) = {
+        let (won, waker, discarded) = {
             let mut state = self.state.lock_or_recover();
             match (matches!(*state, State::Pending(_)), result) {
                 (true, Some(result)) => {
@@ -497,11 +536,11 @@ impl HewAsyncIo {
                     else {
                         unreachable!("pending state was checked under this lock")
                     };
-                    (waker, None)
+                    (true, waker, None)
                 }
                 (_, result) => {
                     // A late accept closes its connection instead of stranding a table entry.
-                    (None, result)
+                    (false, None, result)
                 }
             }
         };
@@ -514,6 +553,7 @@ impl HewAsyncIo {
         // Withdraw after the wake, so shutdown's idle probe never sees neither
         // a waiter nor a runnable task.
         self.forget_net_slot();
+        won
     }
 
     fn cancel(&self) -> bool {
@@ -884,11 +924,10 @@ mod native {
         if matches!(*state, State::Pending(_)) {
             return (0, None);
         }
-        if !matches!(
-            *state,
-            State::Ready(Ok(IoValue::StreamItem(_) | IoValue::Bytes(_)))
-        ) {
-            return (3, None);
+        match &*state {
+            State::Ready(Ok(IoValue::StreamItem(_) | IoValue::Bytes(_))) => {}
+            State::Ready(Err(failure)) if failure.is_cancelled_by_shutdown() => return (2, None),
+            _ => return (3, None),
         }
         let item = match std::mem::replace(&mut *state, State::Taken) {
             State::Ready(Ok(IoValue::StreamItem(item))) => item,
@@ -912,8 +951,10 @@ mod native {
         if matches!(*state, State::Pending(_) | State::Unpublished { .. }) {
             return (0, None);
         }
-        if !matches!(*state, State::Ready(Ok(IoValue::ManagedStreamItem(_)))) {
-            return (3, None);
+        match &*state {
+            State::Ready(Ok(IoValue::ManagedStreamItem(_))) => {}
+            State::Ready(Err(failure)) if failure.is_cancelled_by_shutdown() => return (2, None),
+            _ => return (3, None),
         }
         let State::Ready(Ok(IoValue::ManagedStreamItem(item))) =
             std::mem::replace(&mut *state, State::Taken)
@@ -957,6 +998,8 @@ mod native {
         Closed,
         /// The write deadline passed; this many bytes of the item reached the OS.
         TimedOut(i64),
+        /// A shutdown request ended the write while it waited.
+        Ended,
         /// Any other failure, which traps.
         Other,
     }
@@ -977,6 +1020,7 @@ mod native {
             crate::stream_error::IO_ERROR_KIND_TIMED_OUT => {
                 WriteFailure::TimedOut(committed(operation))
             }
+            _ if failure.is_cancelled_by_shutdown() => WriteFailure::Ended,
             _ => WriteFailure::Other,
         }
     }

@@ -197,6 +197,9 @@ pub struct HewStream {
     /// Whether `close()` has already been called on the backing.
     closed: bool,
     remaining: Option<usize>,
+    /// A shutdown request ended the selection that chose this stream. Its
+    /// receive is the end of the same wait, so it ends instead of parking.
+    end_next_receive: bool,
     /// The suspending channel core (NEW-7) when this stream is the read half of
     /// an in-memory pipe; `None` for every other backing. Shared by `Arc` with
     /// the paired sink so `await stream.recv()` can park + be woken by the
@@ -214,11 +217,17 @@ impl HewStream {
             .or_else(|| self.inner.typed_core())
     }
 
+    /// End this stream's next receive, unless an item is there for it.
+    pub(crate) fn end_next_receive(&mut self) {
+        self.end_next_receive = true;
+    }
+
     pub(crate) fn exhausted(&self) -> bool {
         self.closed || self.remaining == Some(0)
     }
 
     fn received(&mut self) {
+        self.end_next_receive = false;
         if let Some(remaining) = &mut self.remaining {
             *remaining = remaining.saturating_sub(1);
         }
@@ -484,6 +493,7 @@ fn into_boxed_stream_ptr(backing: Box<dyn StreamBacking>) -> *mut HewStream {
         inner: backing,
         closed: false,
         remaining: None,
+        end_next_receive: false,
         channel: None,
     }))
 }
@@ -1022,14 +1032,22 @@ mod native_backings {
         pipe.pipe = None;
     }
 
-    /// Give the parent's read end of a child pipe a `Stream<bytes>` owner.
-    pub(crate) fn child_pipe_stream(pipe: fs::File) -> *mut HewStreamPair {
+    /// Give the parent's read end of a child pipe a `Stream<bytes>` owner. A
+    /// shutdown request leaves the waits of a `capture` alone: it is read to
+    /// its end.
+    pub(crate) fn child_pipe_stream(pipe: fs::File, capture: bool) -> *mut HewStreamPair {
         #[cfg(unix)]
-        let stream = into_stream_ptr(ReactorPipe::new(crate::reactor::IoObject::Pipe(pipe)));
+        let object = crate::reactor::IoObject::Pipe(pipe);
         #[cfg(windows)]
-        let stream = into_stream_ptr(ReactorPipe::new(crate::reactor::IoObject::Pipe(
-            crate::process::windows_pipe::WindowsPipe::new(pipe),
-        )));
+        let object =
+            crate::reactor::IoObject::Pipe(crate::process::windows_pipe::WindowsPipe::new(pipe));
+        let stream = into_stream_ptr(if capture {
+            ReactorPipe {
+                handle: crate::reactor::register_outliving_close(object),
+            }
+        } else {
+            ReactorPipe::new(object)
+        });
         Box::into_raw(Box::new(HewStreamPair {
             // ALLOCATOR-PAIRING: GlobalAlloc
             sink: ptr::null_mut(),
@@ -1096,7 +1114,7 @@ mod native_backings {
         process: std::os::windows::io::OwnedHandle,
     ) -> std::io::Result<*mut HewStreamPair> {
         let backing = ExitWait::register(process)?;
-        let core = Arc::clone(&backing.core);
+        let core = Arc::clone(&backing.notice.core);
         let stream = into_stream_ptr(backing);
         // SAFETY: stream was just allocated by into_stream_ptr.
         unsafe { (*stream).channel = Some(core) };
@@ -1299,14 +1317,45 @@ mod native_backings {
         }))
     }
 
+    /// Process handles whose exit the system has yet to report.
+    #[cfg(windows)]
+    static CHILD_EXITS_AWAITED: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    #[cfg(windows)]
+    pub(crate) fn child_exits_awaited() -> usize {
+        CHILD_EXITS_AWAITED.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The queue one process handle's exit finishes.
+    #[cfg(windows)]
+    #[derive(Debug)]
+    struct ExitNotice {
+        core: Arc<crate::channel_core::ChannelCore>,
+        awaited: std::sync::atomic::AtomicBool,
+    }
+
+    #[cfg(windows)]
+    impl ExitNotice {
+        /// The exit is no longer awaited: it was reported, or its wait ended.
+        fn settle(&self) {
+            if self
+                .awaited
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                CHILD_EXITS_AWAITED.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+    }
+
     /// A registered wait for one process handle. Its callback finishes the
     /// stream's queue; dropping it withdraws the wait, waiting out a callback
     /// already running, before the handle closes.
     #[cfg(windows)]
     #[derive(Debug)]
     struct ExitWait {
-        core: Arc<crate::channel_core::ChannelCore>,
-        /// The registration; the callback's context is one `core` reference.
+        notice: Arc<ExitNotice>,
+        /// The registration; the callback's context is one `notice` reference.
         wait: windows_sys::Win32::Foundation::HANDLE,
         _process: std::os::windows::io::OwnedHandle,
     }
@@ -1317,8 +1366,12 @@ mod native_backings {
 
     #[cfg(windows)]
     unsafe extern "system" fn exit_wait_fired(context: *mut c_void, _timed_out: bool) {
-        // SAFETY: the registration holds this core reference until unregistered.
-        unsafe { &*context.cast::<crate::channel_core::ChannelCore>() }.close_sink();
+        // SAFETY: the registration holds this reference until unregistered.
+        let notice = unsafe { &*context.cast::<ExitNotice>() };
+        // Wake the reader before its exit stops counting as awaited, so the
+        // program is never seen with neither.
+        notice.core.close_sink();
+        notice.settle();
     }
 
     #[cfg(windows)]
@@ -1328,8 +1381,12 @@ mod native_backings {
             use windows_sys::Win32::System::Threading::{
                 RegisterWaitForSingleObject, INFINITE, WT_EXECUTEONLYONCE,
             };
-            let core = Arc::new(crate::channel_core::ChannelCore::new(1));
-            let context = Arc::into_raw(Arc::clone(&core));
+            let notice = Arc::new(ExitNotice {
+                core: Arc::new(crate::channel_core::ChannelCore::outliving_close(1)),
+                awaited: std::sync::atomic::AtomicBool::new(true),
+            });
+            CHILD_EXITS_AWAITED.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            let context = Arc::into_raw(Arc::clone(&notice));
             let mut wait = ptr::null_mut();
             // SAFETY: the process handle and the context outlive the
             // registration, which `Drop` withdraws before releasing either.
@@ -1345,12 +1402,13 @@ mod native_backings {
             };
             if registered == 0 {
                 let error = std::io::Error::last_os_error();
+                notice.settle();
                 // SAFETY: the failed registration did not take the context.
                 drop(unsafe { Arc::from_raw(context) });
                 return Err(error);
             }
             Ok(Self {
-                core,
+                notice,
                 wait,
                 _process: process,
             })
@@ -1365,23 +1423,24 @@ mod native_backings {
             // SAFETY: the registration is live; INVALID_HANDLE_VALUE waits for a
             // running callback, so none can touch the context afterwards.
             unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) };
+            self.notice.settle();
             // SAFETY: the registration's context reference, now unused.
-            drop(unsafe { Arc::from_raw(Arc::as_ptr(&self.core)) });
+            drop(unsafe { Arc::from_raw(Arc::as_ptr(&self.notice)) });
         }
     }
 
     #[cfg(windows)]
     impl StreamBacking for ExitWait {
         fn next(&mut self) -> Option<Item> {
-            self.core.blocking_recv()
+            self.notice.core.blocking_recv()
         }
 
         fn try_next(&mut self, _layout: &crate::vec::HewValueLayout) -> Option<Item> {
-            self.core.try_recv()
+            self.notice.core.try_recv()
         }
 
         fn close(&mut self) {
-            self.core.close_stream();
+            self.notice.core.close_stream();
         }
 
         fn is_closed(&self) -> bool {
@@ -1390,6 +1449,8 @@ mod native_backings {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use native_backings::child_exits_awaited;
 #[cfg(unix)]
 pub(crate) use native_backings::readiness_stream;
 #[cfg(not(target_arch = "wasm32"))]

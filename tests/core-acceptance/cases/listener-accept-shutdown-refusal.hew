@@ -13,13 +13,15 @@ actor Acceptor {
         let listener = net.listen("127.0.0.1:0").expect("listen");
         defer {
             listener.close();
-            println("accept admission cancelled");
+            println("listener released");
         }
         ready.send(listener.local_port()).expect("ready");
         sleep(100ms);
-        let connection = listener.accept().expect("accept");
-        connection.close();
-        panic("admission unexpectedly accepted");
+        match listener.accept() {
+            .Ok(_) => panic("admission unexpectedly accepted"),
+            .Err(.Cancelled(_)) => println("accept cancelled"),
+            .Err(error) => panic(f"accept failed {error}"),
+        }
     }
 }
 

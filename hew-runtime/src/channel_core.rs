@@ -52,6 +52,9 @@ use crate::read_slot::{
 };
 use crate::wake::{HewWaker, OwnedWaker, WakeTarget};
 
+#[cfg(not(hew_protocol_host))]
+#[path = "channel_core/close.rs"]
+pub(crate) mod close;
 #[path = "channel_core/item.rs"]
 mod item;
 #[cfg(not(hew_protocol_host))]
@@ -187,6 +190,13 @@ struct Inner {
 /// the sink backing.
 pub struct ChannelCore {
     inner: Mutex<Inner>,
+    /// A shutdown request wakes this pipe's parked waits: one of its ends has
+    /// parked. See `close`.
+    #[cfg(not(hew_protocol_host))]
+    listed: std::sync::atomic::AtomicBool,
+    /// A shutdown request leaves this pipe's waits alone.
+    #[cfg(not(hew_protocol_host))]
+    outlives_close: bool,
     /// Notifies blocking (non-suspending) `recv`/`send` callers — the default
     /// callers (`main`, free fns) that run on a foreign thread with no parkable
     /// continuation. Suspending callers never touch this; they use slots.
@@ -239,6 +249,10 @@ impl ChannelCore {
                 actor_stream_cancellation: None,
                 actor_stream_bound: false,
             }),
+            #[cfg(not(hew_protocol_host))]
+            listed: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(not(hew_protocol_host))]
+            outlives_close: false,
             cv: Condvar::new(),
             #[cfg(test)]
             wait_probe: Mutex::new(None),
@@ -1255,6 +1269,8 @@ impl Drop for ChannelCore {
     /// witness exactly once, and any registration the core still holds an
     /// in-flight slot ref for is released (no read-slot leak on teardown).
     fn drop(&mut self) {
+        #[cfg(not(hew_protocol_host))]
+        self.unlist();
         if self.is_typed() {
             self.close_typed_sync();
         }

@@ -12,7 +12,7 @@ shows whether the latest proof run matches the current source tree.
 | Managed ownership         | Waker references balance; aliases charge once; abandoned reservations refund quota; vector copy-on-write keeps owners                     | Bounded production protocol checks. Descriptor walks, provider transfers and all generated drops remain open                                    |
 | Runtime lifecycle         | Await settlement happens once; permits reach waiters; channels deliver once and wake on close; crashes are never masked                   | Bounded concurrent compositions plus full-width gate arithmetic. Complete shutdown/destructor coverage remains open                             |
 | Root/host frames          | Readiness authorizes resume; completion destroys and clears the frame owner before returning its result                                   | Exhaustive guard combinations and two consecutive polls of the production driver. Generated handle lifetime and host readiness glue remain open |
-| Actor execution and waits | One worker resumes or destroys a parked frame; a wait registration is read whole and claimed once                                         | Bounded per-frame and per-slot models. The wait-graph walk, scheduler, actor lifetime and identity reuse remain open                            |
+| Actor execution and waits | One worker resumes or destroys a parked frame; a wait registration is read whole and claimed once                                         | Bounded per-frame and per-slot models over a hosted actor. The wait-graph walk, scheduler, actor lifetime and identity reuse remain open        |
 | Generated LLVM            | After explicit frame release, generated code performs no more memory/call work or another release                                         | Kernel-checked local rule on O0/O2 artifacts, with no path-length bound. Returned handles and cross-entry lifetime remain open                  |
 | Compiler lowering         | No semantic preservation contract maintained yet                                                                                          | HIR/SIR/MIR ownership preservation remains open                                                                                                 |
 | Distributed transport     | No maintained formal target yet                                                                                                           | Authentication, reconnect fencing and wire/delivery correctness remain open                                                                     |
@@ -40,13 +40,17 @@ A source change makes old passing evidence **stale**. Failed, missing and stale
 runs remain distinct; the report never silently reuses an old green result.
 
 Every PR compiles each proof host configuration against the runtime source in
-`make lint-rust` (`proofs/check_hosts.py`), so a hosted file that moves or
-gains an import fails before merge. The proofs themselves run in the nightly
-Formal verification workflow, which saves logs, source fingerprints, LLVM
-graphs and certificates. A failing scheduled run opens or comments on the
-"Nightly assurance failing" issue, and the next passing run closes it. Each
-runner reports every failing check, not only the first. Proof tooling adds no
-runtime instrumentation or dependencies.
+`make lint-rust` (`proofs/check_hosts.py`), and type-checks the Kani harnesses
+of each against a stub of Kani's interface (`kani_stub`). A hosted item that
+moves, is renamed, changes signature or gains an import fails before merge.
+The stub proves nothing: the proofs themselves run in the nightly Formal
+verification workflow, which saves logs, source fingerprints, LLVM graphs and
+certificates. A failing scheduled run opens or comments on the "Nightly
+assurance failing" issue, and the next passing run closes it. Each runner in
+this directory runs every selected harness, model, program and defect, then
+names each one that failed. A defect's rejection is evidence only where its
+harness passes on the unmodified source, so read both results together. Proof
+tooling adds no runtime instrumentation or dependencies.
 
 Detailed contracts and reproduction commands:
 

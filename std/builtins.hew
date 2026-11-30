@@ -264,7 +264,8 @@ pub enum SendError {
     StaleRef;
     /// The local node is shutting down before the send can complete.
     LocalShutdown;
-    /// The caller cancelled the send before it completed.
+    /// The caller, or a shutdown request, cancelled the send before it
+    /// completed.
     Cancelled;
     /// The peer rejected the send because protocol or schema versions differ.
     VersionMismatch;
@@ -301,7 +302,7 @@ impl Display for SendError {
             SendError.Partition => "Partition: the route to the peer is unavailable or the peer is suspected dead",
             SendError.StaleRef => "StaleRef: the pid refers to an old session or actor incarnation",
             SendError.LocalShutdown => "LocalShutdown: the local node is shutting down before the send could complete",
-            SendError.Cancelled => "Cancelled: the caller cancelled the send before it completed",
+            SendError.Cancelled => "Cancelled: the send was cancelled before it completed",
             SendError.VersionMismatch => "VersionMismatch: the peer rejected the send because protocol or schema versions differ",
             SendError.Backpressure => "Backpressure: the destination or route is applying flow control",
             SendError.Dead => "Dead: the destination actor accepts no more messages",

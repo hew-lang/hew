@@ -292,32 +292,23 @@ impl Checker {
                 |type_params| (vec![Ty::param(type_params[0])], ret),
             );
         }
-        // Source declarations document these compiler-owned callables. Bind
-        // their canonical signatures to the endpoints already registered above;
-        // an imported declaration must not turn a documentation stub into a body.
+        // Source declarations document these compiler-owned callables; an
+        // imported declaration must not turn a documentation stub into a body.
         let source = self.builtin_program();
-        let trusted_owner = self
-            .defs
-            .module_for_path("std.builtins")
-            .is_some_and(|module| {
-                self.defs.module_source(module).is_none_or(|path| {
-                    crate::module_registry::is_canonical_stdlib_module_source(
-                        path,
-                        "std.builtins",
-                        self.module_registry.std_roots(),
-                    )
-                })
-            });
-        if trusted_owner {
+        let trusted_module = self.defs.module_for_path("std.builtins").filter(|module| {
+            self.defs.module_source(*module).is_none_or(|path| {
+                crate::module_registry::is_canonical_stdlib_module_source(
+                    path,
+                    "std.builtins",
+                    self.module_registry.std_roots(),
+                )
+            })
+        });
+        if let Some(module) = trusted_module {
             for (item, _) in &source.items {
                 if let Item::Function(function) = item {
-                    if let Some(target) = self
-                        .builtin_call_targets
-                        .get(function.name.name.as_str())
-                        .cloned()
-                    {
-                        self.builtin_call_targets
-                            .insert(format!("std.builtins.{}", function.name), target);
+                    if let Some(declaration) = self.fn_in_module(module, function.name) {
+                        self.document_builtin_callable(declaration);
                     }
                 }
             }
@@ -753,6 +744,17 @@ impl Checker {
         self.errors.push(error);
     }
 
+    /// Bind a `std.builtins` declaration to the compiler callable of its name,
+    /// whose registered signature and endpoint every spelling of it uses.
+    pub(super) fn document_builtin_callable(&mut self, declaration: crate::DefId) {
+        if let Some(callable) = self
+            .defs
+            .lookup_builtin_callable(self.defs.name(declaration))
+        {
+            self.defs.document_callable(declaration, callable);
+        }
+    }
+
     pub(in crate::check) fn register_builtin_fn(
         &mut self,
         name: &str,
@@ -831,7 +833,9 @@ impl Checker {
             "Node::register" | "Node::lookup" => name.to_string(),
             _ => format!("hew_{name}"),
         };
-        let target = crate::runtime_call::RuntimeCallFamily::from_c_symbol(&runtime_symbol)
+        let target = crate::stdlib_catalog_identity::monomorphic_callable_identity(name)
+            .and_then(crate::runtime_call::RuntimeCallFamily::from_catalog_endpoint)
+            .or_else(|| crate::runtime_call::RuntimeCallFamily::from_c_symbol(&runtime_symbol))
             .map_or_else(
                 || CallTarget::Builtin {
                     endpoint: name.to_string(),

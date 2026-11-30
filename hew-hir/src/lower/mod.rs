@@ -43,7 +43,7 @@ use crate::node::{
     HirSupervisorDecl, HirSupervisorStrategy, HirTypeDecl, HirTypeDeclKind, HirVarSelfMethodTarget,
     HirVariant, HirVariantKind,
 };
-use crate::stdlib_catalog::{self, BuiltinEntry, BuiltinLinkage};
+use crate::stdlib_catalog::{self, BuiltinLinkage};
 use crate::{IntentKind, ResourceMarker};
 use hew_types::substitute_type_params;
 

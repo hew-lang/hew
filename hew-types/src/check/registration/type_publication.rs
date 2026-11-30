@@ -1061,12 +1061,12 @@ impl Checker {
                     // endpoint registered by the compiler, not turn their
                     // documentation bodies into executable implementations.
                     if canonical_std && module_full_path == "std.builtins" {
-                        if let Some(target) = self
-                            .builtin_call_targets
-                            .get(fd.name.name.as_str())
-                            .cloned()
+                        if let Some(declaration) = self
+                            .defs
+                            .module_for_path(module_full_path)
+                            .and_then(|module| self.fn_in_module(module, fd.name))
                         {
-                            self.builtin_call_targets.insert(qualified.clone(), target);
+                            self.document_builtin_callable(declaration);
                         }
                     }
                     let surface_qualified = format!("{module_short}.{}", fd.name);

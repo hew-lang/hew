@@ -980,15 +980,18 @@ impl LowerCtx<'_> {
                 // prepend the receiver (LESSONS `module-qualified-rewrite-authority`).
                 // The namespaced `module::fn(args)` Call form routes through the
                 // same helper from `lower_regular_call`.
-                let lowered_args = self.lower_call_args(args, &span);
-                let (call_kind, ret_ty) = self.lower_module_qualified_direct_call_lowered(
-                    target,
-                    &c_symbol,
-                    lowered_args,
-                    &span,
-                    site,
-                );
-                (call_kind, ret_ty)
+                if let Some(assertion) = self.lower_assert_call(args, &span) {
+                    assertion
+                } else {
+                    let lowered_args = self.lower_call_args(args, &span);
+                    self.lower_module_qualified_direct_call_lowered(
+                        target,
+                        &c_symbol,
+                        lowered_args,
+                        &span,
+                        site,
+                    )
+                }
             }
             Some(MethodCallRewrite::GeneratorNext { yield_ty }) => {
                 // The result is `Option<yield_ty>`; register its layout so MIR /

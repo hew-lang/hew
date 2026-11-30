@@ -1528,6 +1528,11 @@ impl Checker {
         }
         self.require_unsafe(Some(declaration), &key, span);
         self.reject_wasm_native_only_module_function(module_name, method, span);
+        if let Some(result) =
+            self.check_documented_callable_call(declaration, span, type_args, args, span)
+        {
+            return Some(result);
+        }
         self.record_call_edge(&key);
         self.record_module_qualified_stdlib_call_rewrite_if_any(module_name, method, span);
         self.record_module_qualified_user_call_rewrite_if_any(module_name, method, span);
@@ -1568,6 +1573,42 @@ impl Checker {
             rewrite_target.unwrap_or_else(|| self.call_target_for_callable(declaration)),
         );
         Some(applied_sig.return_type)
+    }
+
+    /// Check a module-qualified call of a declaration that documents a compiler
+    /// callable as that callable's own call.
+    pub(super) fn check_documented_callable_call(
+        &mut self,
+        declaration: crate::DefId,
+        callee_span: &Span,
+        type_args: Option<&[Spanned<TypeExpr>]>,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Option<Ty> {
+        let callable = self.defs.callable(declaration);
+        if callable == declaration {
+            return None;
+        }
+        let name = self.defs.name(callable);
+        let result = self.check_call_named(
+            name.as_str(),
+            callee_span,
+            Some(callable),
+            type_args,
+            args,
+            span,
+        );
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        if let Some(target) = self.direct_call_targets.get(&key).cloned() {
+            self.record_method_call_rewrite(
+                span,
+                MethodCallRewrite::RewriteModuleQualifiedToFunction {
+                    target,
+                    c_symbol: name.to_string(),
+                },
+            );
+        }
+        Some(result)
     }
 
     /// Credit a selected impl provider and refuse compiler-internal memory operations.
@@ -1818,18 +1859,8 @@ impl Checker {
     }
 
     pub(super) fn source_call_target(&self, declaration: crate::DefId) -> CallTarget {
-        if let Some(module) = self.defs.module(declaration).filter(|module| {
-            self.defs.kind(declaration) == crate::DeclarationKind::Function
-                && self.defs.module_path(*module) == "std.builtins"
-        }) {
-            let qualified = format!(
-                "{}.{}",
-                self.defs.module_path(module),
-                self.defs.name(declaration)
-            );
-            if let Some(target) = self.builtin_call_targets.get(&qualified) {
-                return target.clone();
-            }
+        if let Some(target) = self.builtin_call_target(declaration) {
+            return target;
         }
         if self.defs.kind(declaration) == crate::DeclarationKind::Record {
             CallTarget::RecordConstructor(declaration)
@@ -1894,6 +1925,18 @@ impl Checker {
         }
         let spec = sig.extern_symbol.as_ref()?;
         self.canonical_std_io_runtime_method_family(signature_key, &spec.template.raw, sig)
+    }
+
+    /// The registered endpoint of a compiler callable, by any declaration of
+    /// it.
+    fn builtin_call_target(&self, declaration: crate::DefId) -> Option<CallTarget> {
+        let callable = self.defs.callable(declaration);
+        if !self.defs.is_builtin_callable(callable) {
+            return None;
+        }
+        self.builtin_call_targets
+            .get(self.defs.name(callable).as_str())
+            .cloned()
     }
 
     pub(super) fn call_target_for_signature(&self, signature_key: &str) -> CallTarget {
@@ -1990,6 +2033,9 @@ impl Checker {
                 return CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::SupervisorStop);
             }
             _ => {}
+        }
+        if let Some(target) = declaration.and_then(|id| self.builtin_call_target(id)) {
+            return target;
         }
         // A whole-module import may expose a source declaration through an
         // arbitrary local binding (`import left::render as left_render`).  The
@@ -2351,6 +2397,7 @@ impl Checker {
                 !shadows_module_items && ident.ctx != hew_parser::ast::SyntaxContext::ROOT
             })
             .and_then(|ident| self.named_item_declaration(ident))
+            .map(|id| self.defs.callable(id))
             .filter(|id| self.fn_sigs.contains_key(id));
         let resolved_declaration = match callee {
             CallCallee::Named { declaration, .. } => declaration,
@@ -2394,11 +2441,11 @@ impl Checker {
             return Ty::Error;
         };
         let constructor_name = canonical_lifecycle.as_deref().unwrap_or(&func_name);
-        let constructor_match = if actor_helper.is_some() {
-            None
-        } else {
-            self.lookup_variant_constructor(constructor_name)
-        };
+        let names_function = actor_helper.is_some()
+            || resolved_declaration.is_some_and(|id| self.defs.is_builtin_callable(id));
+        let constructor_match = (!names_function)
+            .then(|| self.lookup_variant_constructor(constructor_name))
+            .flatten();
         if let Some(VariantConstructor {
             owner,
             expected_params,

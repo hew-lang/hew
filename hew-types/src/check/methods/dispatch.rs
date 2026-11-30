@@ -537,6 +537,17 @@ impl Checker {
                 // Call and value-position references share the manifest's
                 // canonical member/module capability selection.
                 self.reject_wasm_native_only_module_function(name.name.as_str(), method, span);
+                if let Some(result) = declaration.and_then(|id| {
+                    self.check_documented_callable_call(
+                        id,
+                        method_span.unwrap_or(span),
+                        None,
+                        args,
+                        span,
+                    )
+                }) {
+                    return result;
+                }
                 if let Some((declaration, sig)) =
                     declaration.and_then(|id| Some((id, self.fn_sigs.get(&id)?.clone())))
                 {

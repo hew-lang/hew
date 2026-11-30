@@ -116,7 +116,7 @@ pub(crate) fn callable_signature_at(
     let (Resolution::Def(id) | Resolution::Member(id)) = resolution else {
         return None;
     };
-    output.sigs().of(id)
+    output.sigs().of(output.defs.callable(id))
 }
 
 /// Whether a checked source segment is exactly one authored identifier token.

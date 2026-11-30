@@ -184,11 +184,11 @@ impl LowerCtx<'_> {
         }
     }
 
-    pub(super) fn lower_stdlib_callee(&mut self, entry: &BuiltinEntry, span: Span) -> HirExpr {
+    pub(super) fn lower_stdlib_callee(&mut self, name: &str, span: Span) -> HirExpr {
         let (id, param_tys, return_ty) = {
             let registry_entry = self
                 .fn_registry
-                .get(entry.name)
+                .get(name)
                 .expect("catalog entries are seeded before expression lowering");
             (
                 registry_entry.id,
@@ -207,7 +207,7 @@ impl LowerCtx<'_> {
             ty: fn_ty,
             intent: IntentKind::Read,
             kind: HirExprKind::BindingRef {
-                name: entry.name.to_string(),
+                name: name.to_string(),
                 resolved: ResolvedRef::Item(id),
             },
             span,
@@ -271,7 +271,7 @@ impl LowerCtx<'_> {
             .iter()
             .find(|e| e.name == builtin_name)
             .expect("catalog entry exists for f-string lowering");
-        let callee = self.lower_stdlib_callee(entry, span.clone());
+        let callee = self.lower_stdlib_callee(entry.name, span.clone());
         let return_ty = self
             .fn_registry
             .get(builtin_name)
@@ -375,6 +375,11 @@ impl LowerCtx<'_> {
     ) -> (HirExprKind, ResolvedTy) {
         if let CallTarget::RecordConstructor(declaration) = &target {
             return self.lower_positional_record_constructor(*declaration, lowered_args.args, span);
+        }
+        if let CallTarget::Builtin { endpoint } = &target {
+            if stdlib_catalog::is_overloaded_builtin(endpoint) {
+                return self.lower_builtin_overload(endpoint, endpoint, lowered_args.args, span);
+            }
         }
 
         if !matches!(
@@ -496,6 +501,8 @@ impl LowerCtx<'_> {
                 return Err("associated implementation call has no registered HIR body");
             };
             Ok(symbol)
+        } else if let CallTarget::Builtin { endpoint } = target {
+            Ok(crate::mangle_dotted_name(endpoint))
         } else {
             Ok(crate::mangle_dotted_name(c_symbol))
         }
@@ -685,7 +692,13 @@ impl LowerCtx<'_> {
                 site,
             );
         }
-        let callee = self.lower_expr(function, IntentKind::Read);
+        // A builtin's endpoint is its callee, whatever name an import gives it.
+        let callee = match &target {
+            CallTarget::Builtin { endpoint } if self.fn_registry.contains_key(endpoint) => {
+                self.lower_stdlib_callee(endpoint, function.1.clone())
+            }
+            _ => self.lower_expr(function, IntentKind::Read),
+        };
         // Record type arguments if the callee is a
         // generic top-level user fn. Direct-name callees only;
         // `record_direct_call_type_args` filters out non-generic callees, non-
@@ -892,7 +905,7 @@ impl LowerCtx<'_> {
                 .expect("explicit Display implementation has one argument")
         } else if let Some(entry) = stdlib_catalog::resolve_overload(endpoint, &arg_tys) {
             let result_ty = entry.return_ty.to_resolved();
-            let callee = self.lower_stdlib_callee(entry, span.clone());
+            let callee = self.lower_stdlib_callee(entry.name, span.clone());
             (
                 HirExprKind::Call {
                     target: self.registered_symbol_target(entry.name),
@@ -1025,6 +1038,45 @@ impl LowerCtx<'_> {
         )
     }
 
+    /// Lower a call the checker selected as `assert`. A comparison condition
+    /// reports both operands.
+    pub(super) fn lower_assert_call(
+        &mut self,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Option<(HirExprKind, ResolvedTy)> {
+        let CallTarget::Builtin { endpoint } = self.ordinary_call_target(span)? else {
+            return None;
+        };
+        if endpoint != hew_types::stdlib_catalog_identity::ASSERT {
+            return None;
+        }
+        let comparison = match args.first().map(|arg| &arg.expr().0) {
+            Some(Expr::Binary { first, steps }) => steps.last().and_then(|last| {
+                matches!(
+                    last.op,
+                    BinaryOp::Equal
+                        | BinaryOp::NotEqual
+                        | BinaryOp::Less
+                        | BinaryOp::LessEqual
+                        | BinaryOp::Greater
+                        | BinaryOp::GreaterEqual
+                )
+                .then(|| {
+                    (
+                        [
+                            BinaryOperand::last_left(first, steps),
+                            BinaryOperand::Expr(&last.right),
+                        ],
+                        last.op,
+                    )
+                })
+            }),
+            _ => None,
+        };
+        Some(self.lower_assertion(args, comparison, span))
+    }
+
     /// Lower a call expression. An early-complete call returns its finished
     /// expression; every other shape returns its kind and type for the
     /// caller to finish. Kept out of `lower_expr_inner` so its locals do not
@@ -1153,36 +1205,7 @@ impl LowerCtx<'_> {
                     span,
                 }));
             }
-            if self.ordinary_call_target(&span)
-                == Some(CallTarget::Builtin {
-                    endpoint: hew_types::stdlib_catalog_identity::ASSERT.to_string(),
-                })
-            {
-                // A comparison condition reports both operands.
-                let comparison = match args.first().map(|arg| &arg.expr().0) {
-                    Some(Expr::Binary { first, steps }) => steps.last().and_then(|last| {
-                        matches!(
-                            last.op,
-                            BinaryOp::Equal
-                                | BinaryOp::NotEqual
-                                | BinaryOp::Less
-                                | BinaryOp::LessEqual
-                                | BinaryOp::Greater
-                                | BinaryOp::GreaterEqual
-                        )
-                        .then(|| {
-                            (
-                                [
-                                    BinaryOperand::last_left(first, steps),
-                                    BinaryOperand::Expr(&last.right),
-                                ],
-                                last.op,
-                            )
-                        })
-                    }),
-                    _ => None,
-                };
-                let (kind, ty) = self.lower_assertion(args, comparison, &span);
+            if let Some((kind, ty)) = self.lower_assert_call(args, &span) {
                 return Err(Box::new(HirExpr {
                     node: self.ids.node(),
                     site,

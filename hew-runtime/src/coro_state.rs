@@ -281,7 +281,7 @@ unsafe fn context_with_token(
         actor_turn: crate::lifetime::live_actors::ActorIncarnation::NONE,
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
-        actor_message_type: 0,
+        actor_message_type: crate::execution_context::NO_MESSAGE,
         actor_link_target: None,
         actor_caller: crate::actor_caller::HewCallerStamp::default(),
         request_deadline: crate::request_deadline::RequestDeadline::current(),

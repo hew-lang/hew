@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-crash-names-running-handler"
+intent = "A crash raised in a generator names the handler that drives it, and one raised in a stop hook names none."
+source = "cases/actor-crash-names-running-handler.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "item 1\n"
+exit = 1

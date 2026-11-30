@@ -10,11 +10,12 @@
   reaches a later actor. A stopped supervisor's identity and the roles taken
   from it likewise go with their last handle values, including pool views, so
   spawning and stopping supervisors no longer grows memory.
-- Crash reports, runtime warnings, `std.observe` labels, traces and
-  `hew-observe` name an actor as its identity slot and generation, such as
-  `Worker#7.2` or `actor="7.2"`, in place of the raw actor id. The Observe
-  protocol carries the same label beside each id, and the mailbox loss series
-  drop their redundant `spawn_serial` label.
+- Crash reports, runtime warnings, `std.observe` labels, traces, `Location`
+  text and `hew-observe` name an actor as its identity slot and generation,
+  such as `Worker#7.2`, `actor="7.2"` or `actor:7.2`, in place of the raw actor
+  id. The Observe protocol carries the same label beside each id, the mailbox
+  loss series drop their redundant `spawn_serial` label, and profiles and the
+  `hew-observe` actor list drop the PID that repeated the id.
 - `observe.scrape()` adds `mailbox_dropped_on_stop_by_type_total`, the queued
   messages each actor type's incarnations lost at stop, termination or fault.
   It keeps counting after those actors are freed, unlike the per-actor series.

@@ -286,8 +286,6 @@ pub unsafe fn unregister(actor: *mut HewActor) {
 pub struct ActorSnapshot {
     /// Actor ID.
     pub id: u64,
-    /// Actor PID.
-    pub pid: u64,
     /// Hew actor type name, e.g. `"Counter"`.  Defaults to `"Actor"` when the
     /// type has not been registered via `hew_actor_register_type`.
     ///
@@ -365,7 +363,6 @@ pub fn snapshot_all() -> Vec<ActorSnapshot> {
 
             result.push(ActorSnapshot {
                 id: a.id,
-                pid: a.id,
                 actor_type,
                 state: state_name,
                 messages_processed: a.prof_messages_processed.load(Ordering::Relaxed),

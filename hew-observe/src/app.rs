@@ -703,10 +703,10 @@ impl App {
             self.actors
                 .iter()
                 .filter(|a| {
-                    let id_str = a.id.to_string();
+                    let label = a.display_label();
                     let state = a.state_name().to_lowercase();
                     let filter = self.filter_text.to_lowercase();
-                    id_str.contains(&filter) || state.contains(&filter)
+                    label.contains(&filter) || state.contains(&filter)
                 })
                 .collect()
         }
@@ -1008,7 +1008,7 @@ impl App {
 
     fn sort_actors(&mut self) {
         match self.sort_column {
-            SortColumn::Id => self.actors.sort_by_key(|a| a.id),
+            SortColumn::Id => self.actors.sort_by_key(ActorInfo::label_order),
             SortColumn::State => self.actors.sort_by(|a, b| a.state.cmp(&b.state)),
             SortColumn::Messages => self.actors.sort_by_key(|actor| Reverse(actor.msgs)),
             SortColumn::MailboxDepth => {
@@ -1066,7 +1066,6 @@ impl App {
             ActorInfo {
                 id: 1,
                 label: Some("1.1".to_owned()),
-                pid: 100,
                 actor_type: "Counter".to_owned(),
                 state: "running".to_owned(),
                 msgs: 4201,
@@ -1078,7 +1077,6 @@ impl App {
             ActorInfo {
                 id: 2,
                 label: Some("2.1".to_owned()),
-                pid: 101,
                 actor_type: "Counter".to_owned(),
                 state: "idle".to_owned(),
                 msgs: 1580,
@@ -1090,7 +1088,6 @@ impl App {
             ActorInfo {
                 id: 3,
                 label: Some("3.1".to_owned()),
-                pid: 102,
                 actor_type: "Logger".to_owned(),
                 state: "runnable".to_owned(),
                 msgs: 920,
@@ -1102,7 +1099,6 @@ impl App {
             ActorInfo {
                 id: 4,
                 label: Some("4.1".to_owned()),
-                pid: 103,
                 actor_type: "Logger".to_owned(),
                 state: "crashed".to_owned(),
                 msgs: 312,
@@ -1114,7 +1110,6 @@ impl App {
             ActorInfo {
                 id: 5,
                 label: Some("5.1".to_owned()),
-                pid: 104,
                 actor_type: "Supervisor".to_owned(),
                 state: "runnable".to_owned(),
                 msgs: 2105,
@@ -1126,7 +1121,6 @@ impl App {
             ActorInfo {
                 id: 6,
                 label: Some("6.1".to_owned()),
-                pid: 105,
                 actor_type: "Worker".to_owned(),
                 state: "idle".to_owned(),
                 msgs: 88,
@@ -1878,6 +1872,36 @@ mod tests {
 
         assert!(!app.filter_active);
         assert!(app.filter_text.is_empty(), "Esc must clear filter text");
+    }
+
+    /// The ID column shows labels, so its filter matches them and its sort
+    /// follows them: a slot's later generation has a larger raw id than any
+    /// first-generation actor, but keeps its place by slot.
+    #[test]
+    fn actor_filter_and_sort_follow_the_shown_label() {
+        let actor = |id: u64, label: &str| ActorInfo {
+            id,
+            label: Some(label.to_owned()),
+            ..ActorInfo::default()
+        };
+        let mut app = demo_app();
+        app.actors = vec![
+            actor(13_194_139_533_319, "7.2"),
+            actor(10, "10.1"),
+            actor(2, "2.1"),
+        ];
+        app.sort_column = SortColumn::Id;
+        app.sort_actors();
+        let labels: Vec<_> = app.actors.iter().map(ActorInfo::display_label).collect();
+        assert_eq!(labels, ["2.1", "7.2", "10.1"]);
+
+        app.filter_text = "7.2".to_owned();
+        let shown: Vec<_> = app
+            .filtered_actors()
+            .into_iter()
+            .map(ActorInfo::display_label)
+            .collect();
+        assert_eq!(shown, ["7.2"]);
     }
 
     /// `filter_text` and `sort_column` must survive `next_tab` / `prev_tab` round-trips.

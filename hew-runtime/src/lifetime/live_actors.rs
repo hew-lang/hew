@@ -206,23 +206,39 @@ fn id_serial(actor_id: u64) -> u64 {
     actor_id & ((1 << 48) - 1)
 }
 
-/// An actor id as diagnostics, observe and traces show it: the identity slot,
-/// counted from one, and that slot's generation, as `7.2`. An id that names no
-/// slot shows as its number.
+/// An actor identity as diagnostics, observe and traces show it: the identity
+/// slot, counted from one, and that slot's generation, as `7.2`. An id that
+/// names no slot shows as its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ActorLabel(u64);
+pub(crate) struct ActorLabel {
+    number: u64,
+    serial: u64,
+}
 
 impl ActorLabel {
+    /// The label of an actor id, whose route slot the label leaves out.
     #[inline]
     pub(crate) fn of(actor_id: u64) -> Self {
-        Self(actor_id)
+        Self {
+            number: actor_id,
+            serial: id_serial(actor_id),
+        }
+    }
+
+    /// The label of a bare serial, as a location carries it.
+    #[inline]
+    pub(crate) fn of_serial(serial: u64) -> Self {
+        Self {
+            number: serial,
+            serial,
+        }
     }
 
     /// The slot, counted from one, and its generation, or `None` for an id
     /// that names no slot. Arithmetic only, so a signal handler may call it.
     #[inline]
     pub(crate) fn parts(self) -> Option<(u64, u64)> {
-        let (position, generation) = layout::decode(id_serial(self.0))?;
+        let (position, generation) = layout::decode(self.serial)?;
         Some((layout::index_of(position) + 1, generation))
     }
 }
@@ -231,7 +247,7 @@ impl std::fmt::Display for ActorLabel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.parts() {
             Some((slot, generation)) => write!(f, "{slot}.{generation}"),
-            None => write!(f, "{}", self.0),
+            None => write!(f, "{}", self.number),
         }
     }
 }
@@ -1515,6 +1531,13 @@ mod tests {
         let unissued = never_issued_actor_id_for_test(5);
         assert_eq!(ActorLabel::of(unissued).to_string(), unissued.to_string());
         assert_eq!(ActorLabel::of(0).to_string(), "0");
+        assert_eq!(ActorLabel::of_serial(third).to_string(), "7.3");
+        let routed = crate::pid::hew_pid_make(3, 7);
+        assert_eq!(
+            ActorLabel::of_serial(routed).to_string(),
+            routed.to_string(),
+            "a number wider than a serial names no slot"
+        );
     }
 
     #[test]

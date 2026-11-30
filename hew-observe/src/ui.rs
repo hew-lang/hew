@@ -1357,7 +1357,6 @@ fn draw_actors(f: &mut Frame, app: &mut App, area: Rect) {
     // Actor table
     let header = Row::new(vec![
         Cell::from("ID"),
-        Cell::from("PID"),
         Cell::from("Type"),
         Cell::from("State"),
         Cell::from("Messages"),
@@ -1381,7 +1380,6 @@ fn draw_actors(f: &mut Frame, app: &mut App, area: Rect) {
             };
             Row::new(vec![
                 Cell::from(a.display_label().into_owned()),
-                Cell::from(format!("{}", a.pid)),
                 Cell::from(a.type_label().to_owned()),
                 Cell::from(a.state_name()).style(Style::default().fg(state_colour)),
                 Cell::from(format!("{}", a.msgs)),
@@ -1402,8 +1400,7 @@ fn draw_actors(f: &mut Frame, app: &mut App, area: Rect) {
     let table = Table::new(
         rows,
         [
-            Constraint::Length(8),
-            Constraint::Length(8),
+            Constraint::Length(12),
             Constraint::Length(14),
             Constraint::Length(12),
             Constraint::Length(12),

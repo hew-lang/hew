@@ -99,6 +99,16 @@ impl ActorInfo {
         actor_label(self.label.as_deref(), self.id)
     }
 
+    /// Orders actors as their labels read: by slot, then by generation.
+    #[must_use]
+    pub fn label_order(&self) -> (u64, u64) {
+        self.label
+            .as_deref()
+            .and_then(|label| label.split_once('.'))
+            .and_then(|(slot, generation)| Some((slot.parse().ok()?, generation.parse().ok()?)))
+            .unwrap_or((self.id, 0))
+    }
+
     #[must_use]
     pub fn state_name(&self) -> &str {
         if self.state.is_empty() {

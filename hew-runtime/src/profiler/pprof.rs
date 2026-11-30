@@ -193,12 +193,7 @@ pub fn generate_heap_profile() -> Vec<u8> {
 
     // Per-actor entries.
     for (fn_id, actor) in (next_id..).zip(&actors) {
-        let name = format!(
-            "{}#{} (pid={})",
-            actor.actor_type,
-            ActorLabel::of(actor.id),
-            actor.pid
-        );
+        let name = format!("{}#{}", actor.actor_type, ActorLabel::of(actor.id));
         let name_idx = strings.intern(&name);
         let file_idx = strings.intern("hew-program");
 
@@ -308,7 +303,7 @@ fn encode_sample(buf: &mut Vec<u8>, location_id: u64, values: &[i64]) {
 /// ```text
 ///   %   cumulative   self              self     total
 ///  time    time(ms)  time(ms)  calls   us/call  us/call  name
-///  45.2      124.0     124.0   3000     41.3     41.3    Actor#1.1 (pid=42)
+///  45.2      124.0     124.0   3000     41.3     41.3    Actor#1.1 (state=idle)
 /// ```
 #[must_use]
 #[expect(
@@ -375,13 +370,12 @@ pub fn generate_flat_profile() -> String {
 
         let _ = writeln!(
             out,
-            "{pct:5.1}    {cumulative_ms:10.1}   {self_ms:8.1}   {msgs:6}   {self_us:7.1}    {total_us:7.1}    {actor_type}#{id} (pid={pid}, state={state})",
+            "{pct:5.1}    {cumulative_ms:10.1}   {self_ms:8.1}   {msgs:6}   {self_us:7.1}    {total_us:7.1}    {actor_type}#{id} (state={state})",
             msgs = actor.messages_processed,
             self_us = self_us_per_call,
             total_us = self_us_per_call,
             actor_type = actor.actor_type,
             id = ActorLabel::of(actor.id),
-            pid = actor.pid,
             state = actor.state,
         );
     }

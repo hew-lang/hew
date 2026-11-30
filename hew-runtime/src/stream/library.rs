@@ -16,8 +16,6 @@ use crate::wake::HewWaker;
 pub struct ContentReader {
     core: Arc<ChannelCore>,
     receipt: Option<DeliveryReceipt>,
-    /// Taking an item can wake a sender.
-    _source: HostSource,
 }
 
 /// The content ends before its end: a producer crashed, was cancelled, or left
@@ -66,11 +64,15 @@ impl Delivery {
 /// Held by the library until it is done with a sink's content: it delivered
 /// all of it, or never will. Dropping it lets a finish return.
 #[derive(Debug)]
-pub struct DeliveryReceipt(Arc<Delivery>);
+pub struct DeliveryReceipt {
+    delivery: Arc<Delivery>,
+    /// Taking an item, and being done with all of them, wakes who waits for it.
+    _source: HostSource,
+}
 
 impl Drop for DeliveryReceipt {
     fn drop(&mut self) {
-        self.0.release();
+        self.delivery.release();
     }
 }
 
@@ -81,8 +83,10 @@ pub fn content_sink(capacity: usize) -> (*mut HewSink, ContentReader) {
     let core = Arc::new(ChannelCore::delivering(capacity, Arc::clone(&delivery)));
     let reader = ContentReader {
         core: Arc::clone(&core),
-        receipt: Some(DeliveryReceipt(delivery)),
-        _source: HostSource::register(),
+        receipt: Some(DeliveryReceipt {
+            delivery,
+            _source: HostSource::register(),
+        }),
     };
     (channel_sink_ptr(core), reader)
 }
@@ -107,8 +111,8 @@ impl ContentReader {
         }
     }
 
-    /// Take the receipt out of the reader, which is then free to go before
-    /// the content it read is delivered.
+    /// Take the receipt out of the reader, which can then go before the
+    /// content it read is delivered, but not after.
     #[must_use]
     pub fn take_receipt(&mut self) -> Option<DeliveryReceipt> {
         self.receipt.take()

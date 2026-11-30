@@ -9,15 +9,13 @@
 //! (immediately after the header). Strong-reference functions accept data
 //! pointers; weak-reference functions accept header pointers.
 
-use crate::util::{CondvarExt, MutexExt};
 use hew_cabi::value::{HewValueDropThunk, HewValueLayout};
 use std::alloc::{alloc, dealloc, Layout};
-use std::cell::{Cell, UnsafeCell};
+use std::cell::Cell;
 use std::ffi::{c_char, c_void};
-use std::ops::{Deref, DerefMut};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Header preceding the user data in an Rc allocation.
 #[repr(C)]
@@ -107,7 +105,7 @@ impl IntrusiveRcList {
     ///
     /// # Safety
     /// `header` must be a valid, live `HewRcInner` not currently linked in any
-    /// `IntrusiveRcList`, and caller must hold the owning `FastAllocationsLock`.
+    /// `IntrusiveRcList`, and caller must hold the owning `RcAllocations` lock.
     #[inline]
     unsafe fn push_back(&mut self, header: *mut HewRcInner) {
         // SAFETY: caller holds exclusive membership lock and `header` is live.
@@ -129,7 +127,7 @@ impl IntrusiveRcList {
     ///
     /// # Safety
     /// `header` must currently be linked inside `self`, and caller must hold
-    /// the owning `FastAllocationsLock`.
+    /// the owning `RcAllocations` lock.
     #[inline]
     unsafe fn remove(&mut self, header: *mut HewRcInner) {
         // SAFETY: `header` and its neighbors are live members protected by the lock.
@@ -167,175 +165,10 @@ impl IntrusiveRcList {
     }
 }
 
-const ALLOC_UNLOCKED: u8 = 0;
-const ALLOC_LOCKED: u8 = 1;
-const ALLOC_CONTENDED: u8 = 2;
-
-/// Userspace-CAS fast lock for [`Allocations`].
-///
-/// Single-actor `hew_rc_new` / `hew_rc_drop` / `close_empty` take one uncontended
-/// `AtomicU8` CAS with zero OS mutex syscalls, while concurrent same-actor
-/// scoped tasks (`TaskExecution`) and cross-actor `CommitTransfer` (`rehome`)
-/// remain strictly serialized via the cold waiter `Mutex` + `Condvar`.
-struct FastAllocationsLock {
-    state: AtomicU8,
-    data: UnsafeCell<Allocations>,
-    slow_waiters: Mutex<usize>,
-    slow_available: Condvar,
-}
-
-impl Default for FastAllocationsLock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl std::fmt::Debug for FastAllocationsLock {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FastAllocationsLock")
-            .field("state", &self.state.load(Ordering::Relaxed))
-            .finish_non_exhaustive()
-    }
-}
-
-// SAFETY: `Allocations` is `Send`, and `FastAllocationsLock` grants exclusive
-// `&mut Allocations` access to at most one thread at a time with Acquire/Release
-// synchronization.
-unsafe impl Send for FastAllocationsLock {}
-// SAFETY: shared references synchronize all accesses to `data` through `state`
-// and `slow_waiters`.
-unsafe impl Sync for FastAllocationsLock {}
-
-struct AllocationsGuard<'a> {
-    lock: &'a FastAllocationsLock,
-}
-
-impl Deref for AllocationsGuard<'_> {
-    type Target = Allocations;
-
-    #[inline]
-    fn deref(&self) -> &Allocations {
-        // SAFETY: `AllocationsGuard` holds exclusive ownership of `lock.data`.
-        unsafe { &*self.lock.data.get() }
-    }
-}
-
-impl DerefMut for AllocationsGuard<'_> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Allocations {
-        // SAFETY: `AllocationsGuard` holds exclusive ownership of `lock.data`.
-        unsafe { &mut *self.lock.data.get() }
-    }
-}
-
-impl Drop for AllocationsGuard<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        if self
-            .lock
-            .state
-            .compare_exchange(
-                ALLOC_LOCKED,
-                ALLOC_UNLOCKED,
-                Ordering::Release,
-                Ordering::Relaxed,
-            )
-            .is_err()
-        {
-            self.lock.unlock_slow();
-        }
-    }
-}
-
-impl FastAllocationsLock {
-    fn new() -> Self {
-        Self {
-            state: AtomicU8::new(ALLOC_UNLOCKED),
-            data: UnsafeCell::new(Allocations {
-                blocks: IntrusiveRcList::new(),
-                closed: false,
-                transfer_pins: 0,
-            }),
-            slow_waiters: Mutex::new(0),
-            slow_available: Condvar::new(),
-        }
-    }
-
-    #[inline]
-    fn lock_or_recover(&self) -> AllocationsGuard<'_> {
-        if self
-            .state
-            .compare_exchange(
-                ALLOC_UNLOCKED,
-                ALLOC_LOCKED,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            )
-            .is_ok()
-        {
-            return AllocationsGuard { lock: self };
-        }
-        self.lock_slow()
-    }
-
-    #[cold]
-    fn lock_slow(&self) -> AllocationsGuard<'_> {
-        let mut waiters = self.slow_waiters.lock_or_recover();
-        *waiters += 1;
-        loop {
-            let mut observed = self.state.load(Ordering::Relaxed);
-            loop {
-                if observed == ALLOC_UNLOCKED {
-                    let desired = if *waiters > 1 {
-                        ALLOC_CONTENDED
-                    } else {
-                        ALLOC_LOCKED
-                    };
-                    match self.state.compare_exchange_weak(
-                        ALLOC_UNLOCKED,
-                        desired,
-                        Ordering::Acquire,
-                        Ordering::Relaxed,
-                    ) {
-                        Ok(_) => {
-                            *waiters -= 1;
-                            return AllocationsGuard { lock: self };
-                        }
-                        Err(next) => observed = next,
-                    }
-                } else if observed == ALLOC_LOCKED {
-                    match self.state.compare_exchange_weak(
-                        ALLOC_LOCKED,
-                        ALLOC_CONTENDED,
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    ) {
-                        Ok(_) => break,
-                        Err(next) => observed = next,
-                    }
-                } else {
-                    break;
-                }
-            }
-            waiters = self.slow_available.wait_or_recover(waiters);
-        }
-    }
-
-    #[cold]
-    fn unlock_slow(&self) {
-        let waiters = self.slow_waiters.lock_or_recover();
-        self.state.store(ALLOC_UNLOCKED, Ordering::Release);
-        if *waiters > 0 {
-            self.slow_available.notify_one();
-        }
-        drop(waiters);
-    }
-}
-
 /// Actor-owned membership only; the release walker owns payload destruction.
 #[derive(Debug, Default)]
 pub(crate) struct RcAllocations {
-    inner: FastAllocationsLock,
+    inner: parking_lot::Mutex<Allocations>,
     waiters: crate::wake::ReadinessRegistrations,
 }
 
@@ -351,12 +184,12 @@ unsafe impl Send for Allocations {}
 
 impl RcAllocations {
     pub(crate) fn is_empty(&self) -> bool {
-        let allocations = self.inner.lock_or_recover();
+        let allocations = self.inner.lock();
         allocations.blocks.is_empty() && allocations.transfer_pins == 0
     }
 
     pub(crate) fn close_empty(&self) -> bool {
-        let mut allocations = self.inner.lock_or_recover();
+        let mut allocations = self.inner.lock();
         if !allocations.blocks.is_empty() || allocations.transfer_pins != 0 {
             return false;
         }
@@ -365,7 +198,7 @@ impl RcAllocations {
     }
 
     unsafe fn register(self: &Arc<Self>, header: *mut HewRcInner) {
-        let mut allocations = self.inner.lock_or_recover();
+        let mut allocations = self.inner.lock();
         assert!(
             !allocations.closed,
             "Rc allocation after actor cleanup quiesced"
@@ -385,7 +218,7 @@ impl RcAllocations {
     pub(crate) unsafe fn sweep(
         self: &Arc<Self>,
     ) -> Option<*mut crate::release_walker::HewReleaseCursor> {
-        let mut allocations = self.inner.lock_or_recover();
+        let mut allocations = self.inner.lock();
         if allocations.blocks.is_empty() && allocations.transfer_pins == 0 {
             allocations.closed = true;
             return None;
@@ -461,7 +294,7 @@ impl RcSurvivors {
         if !self.free_cursor.is_null() || self.waves_complete {
             return true;
         }
-        let mut allocations = self.owner.inner.lock_or_recover();
+        let mut allocations = self.owner.inner.lock();
         if allocations.transfer_pins == 0 {
             self.waiting = None;
             let head = allocations.blocks.take_all();
@@ -613,7 +446,7 @@ unsafe fn unlink(header: *mut HewRcInner) {
     let Some(owner) = (unsafe { (*header).owner.take() }) else {
         return;
     };
-    let mut allocations = owner.inner.lock_or_recover();
+    let mut allocations = owner.inner.lock();
     // SAFETY: `header` was registered in `owner` and not yet swept.
     unsafe { allocations.blocks.remove(header) };
 }
@@ -756,7 +589,7 @@ unsafe fn finish_transfer(header: *mut HewRcInner, key: usize) {
         (*header).transfer_key = 0;
         if let Some(owner) = (*header).transfer_owner.take() {
             {
-                let mut allocations = owner.inner.lock_or_recover();
+                let mut allocations = owner.inner.lock();
                 allocations.transfer_pins = allocations
                     .transfer_pins
                     .checked_sub(1)
@@ -856,7 +689,7 @@ unsafe fn visit_managed_inner(
             }
             if (*header).transfer_key == 0 {
                 if let Some(owner) = (*header).owner.clone() {
-                    let mut allocations = owner.inner.lock_or_recover();
+                    let mut allocations = owner.inner.lock();
                     if allocations.closed {
                         return hew_cabi::managed::UNDESCRIBED;
                     }
@@ -2102,7 +1935,7 @@ mod tests {
                 .collect();
             let middle = header_from_data(values[1]);
             {
-                let mut allocations = registry.inner.lock_or_recover();
+                let mut allocations = registry.inner.lock();
                 let generation = allocations.blocks.generation;
                 let head = allocations.blocks.take_all();
                 assert_eq!(head, header_from_data(values[0]));
@@ -2146,7 +1979,7 @@ mod tests {
                 .collect();
             let middle = header_from_data(values[1]);
             {
-                let mut allocations = other.inner.lock_or_recover();
+                let mut allocations = other.inner.lock();
                 let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     allocations.blocks.remove(middle);
                 }));
@@ -2193,13 +2026,13 @@ mod tests {
             registry.register(header_from_data(a));
             registry.register(header_from_data(b));
             registry.register(header_from_data(c));
-            assert_eq!(registry.inner.lock_or_recover().blocks.len(), 3);
+            assert_eq!(registry.inner.lock().blocks.len(), 3);
 
             // Middle removal, then head removal, then tail removal.
             hew_rc_drop(b);
-            assert_eq!(registry.inner.lock_or_recover().blocks.len(), 2);
+            assert_eq!(registry.inner.lock().blocks.len(), 2);
             hew_rc_drop(a);
-            assert_eq!(registry.inner.lock_or_recover().blocks.len(), 1);
+            assert_eq!(registry.inner.lock().blocks.len(), 1);
             hew_rc_drop(c);
             assert!(registry.is_empty());
         }

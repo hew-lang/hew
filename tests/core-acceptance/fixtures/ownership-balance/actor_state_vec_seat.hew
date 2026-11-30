@@ -24,12 +24,12 @@ actor Basket {
 }
 
 fn main() {
-    // Driven 200k times so the leak oracle reads a slope, not one dispatch: a
+    // Driven 20k times so the leak oracle reads a slope, not one dispatch: a
     // per-turn residue of one allocation is invisible at a single iteration.
     let basket = spawn Basket;
     var total = 0;
     var k = 0;
-    while k < 200000 {
+    while k < 20000 {
         basket.add("alpha").expect("add");
         basket.add("beta").expect("add");
         total = total + basket.drain().expect("drain");

@@ -198,7 +198,7 @@ pub extern "C" fn hew_read_slot_new() -> *mut HewReadSlot {
 /// # Safety
 ///
 /// `slot` must be a valid live `HewReadSlot` the caller holds a ref to.
-#[cfg(test)]
+#[cfg(any(test, hew_protocol_host))]
 pub(crate) unsafe fn read_slot_refs_for_test(slot: *mut HewReadSlot) -> usize {
     // SAFETY: caller holds a ref, so the box is live.
     unsafe { (*slot).refs.load(Ordering::Acquire) }

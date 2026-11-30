@@ -140,23 +140,46 @@ queue, is not checked here.
 Loom runs the production `channel_core.rs` over byte envelopes that own a
 resource. Typed Pipe transfer is a protocol of its own, which the host refuses
 to enter; so are a producer's actor-stream cancellation, a send abandoned at
-shutdown and a suspending release. No model bounds preemption.
+shutdown, dynamic code leases and a suspending release. Elements of one channel
+share one layout here. No model bounds preemption. Each wake, and each release
+of a message or a registration that the channel makes, re-enters the channel,
+so one made under the channel's lock is a deadlock; the one scenario of two
+blocked senders at a closing stream leaves that to the others.
 
-| Model                                                                       | Checked outcome                                                                                                                 | Quantification and bounds                                                                                                   |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `order`                                                                     | A channel of two accepts two messages, refuses a third and delivers the two in order                                            | Each of four ways to send (poll, try, read-slot wait, blocking) with each of three ways to receive (poll, pop, blocking)    |
-| `order_race`                                                                | A receiver beside a sender of two messages receives them in order                                                               | The same pairs; one sender, one receiver                                                                                    |
-| `two_senders`                                                               | Two senders at a channel with room for one message: it accepts one                                                              | Each way to send but the blocking one                                                                                       |
-| `blocked_sender`                                                            | A blocking sender at a full channel waits until a receiver makes room                                                           | Each way to receive                                                                                                         |
-| `promotion`, `promotion_race`                                               | Two senders parked on read slots at a full channel are promoted in arrival order, one for each message received, and woken once | Each way to receive; one thread, then a receiver beside both senders                                                        |
-| `delivery`                                                                  | A message sent as a receiver begins to wait reaches it                                                                          | Each way to send with each of five ways to wait (poll, readiness observer, read slot, blocking receive, blocking readiness) |
-| `closed_reader`, `closed_writer`                                            | The last sink's close, and the stream's, notify whoever waits at the other end, and nothing is delivered after the stream's     | Each way to wait for a message; each way to wait for room (poll, observer, read slot, blocking)                             |
-| The eight models of one message at a time, [`channels.rs`](src/channels.rs) | Handoff, backpressure, close, fault, detach, observation, the last sink and a reentrant wake keep one owner for each message    | Capacity one, two threads                                                                                                   |
+Senders enter by a poll that retains its waker, a poll that lends it, a
+non-blocking call, a read-slot wait or a blocking call. Receivers take a message
+by either poll, a non-blocking poll, a pop or a blocking call, and wait by either
+poll, a readiness observer, a read slot, a blocking receive or a blocking
+readiness wait. A channel ends when its last sink closes, when a sender's crash
+faults it, or when its stream closes.
+
+| Model                                                                                      | Checked outcome                                                                                                                                                                  | Quantification and bounds                                                                                      |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `order`, `order_race`                                                                      | A channel of two accepts two messages, refuses a third and delivers the two in order, alone and beside the receiver                                                              | Each way to send with each way to receive; one sender, one receiver                                            |
+| `least_capacity`                                                                           | A channel of capacity zero has room for one message                                                                                                                              | Each way to send with each way to receive                                                                      |
+| `two_senders`                                                                              | Two senders at a channel with room for one message: it accepts one                                                                                                               | Each way to send but the blocking one                                                                          |
+| `room`, `blocked_sender`                                                                   | A receive tells every poll waiting for room, and the room admits one; a blocking sender at a full channel waits until a receiver makes room                                      | Two polls, retained or lent, with each way to receive; one blocking sender with each                           |
+| `promotion`, `promotion_race`                                                              | Two senders parked on read slots at a full channel are promoted in arrival order, one for each message received, and woken once                                                  | Each way to receive; one thread, then a receiver beside both senders                                           |
+| `delivery`                                                                                 | A message sent as a receiver begins to wait reaches it, and an open channel answers neither an end nor a message that is not there                                               | Each way to send with each way to wait                                                                         |
+| `ended_drain`, `ended_promotion`                                                           | Messages queued when a channel ends are delivered in order and before the end, and no receiver waits for either; a sender parked as the last sink closes is promoted in its turn | Two messages; each way to send, to receive and to wait; the last sink's close, and a fault for queued messages |
+| `refused_send`                                                                             | A channel that ended accepts nothing and keeps no sender waiting                                                                                                                 | Each way to send after each end, with an empty and a full queue                                                |
+| `closed_reader`                                                                            | The last sink's close, or a fault, notifies every receiver that waits, once, and each then finds the end                                                                         | Each way to wait alone, and every two a channel keeps at once                                                  |
+| `closed_writer`                                                                            | The stream's close, or another sender's fault, notifies every sender that waits, once; their messages are released undelivered, as are those queued at the stream's close        | Every ordered pair of ways to wait for room                                                                    |
+| `detached_sender`, `detached_receiver`, `replaced_receiver`, `cancelled_wait`, `abandoned` | Detaching, replacing, cancelling or abandoning one waiter releases what it held once and leaves the others as they were                                                          | Two waiters; one thread, but for the cancelled wait                                                            |
+| The eight models of one message at a time, [`channels.rs`](src/channels.rs)                | Handoff, backpressure, close, fault, detach, observation, the last of two sinks and a reentrant wake keep one owner for each message                                             | Capacity one, two threads                                                                                      |
 
 The mutation runner requires a counterexample for each site that queues, takes
-or promotes a message, with its order reversed, for each send's capacity check,
-and for a send or a close that leaves one kind of waiter waiting. Run the
-models with `python3 proofs/runtime_protocols/run.py channel`.
+or promotes a message, with its order reversed, for each send's capacity check
+and each of its checks for an end, for each receive that answers an end over a
+queued message, for an end that forgets queued messages or notifies only the
+first waiter of a kind, and for a send, a close or a fault that leaves one kind
+of waiter waiting. Run the models with
+`python3 proofs/runtime_protocols/run.py channel`.
+
+A blocked sender's or receiver's notification after a transfer could wake one
+thread instead of all: one transfer satisfies one of them, so the models cannot
+tell. Dropping the registrations of observers that are gone from a full
+channel's list changes no outcome either.
 
 ## Actor wait slot
 

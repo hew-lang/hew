@@ -1,20 +1,21 @@
 use crate::channel_core::ChannelCore;
-use crate::runtime_sync::{AtomicUsize, Mutex};
+use crate::runtime_sync::AtomicUsize;
 use crate::wake::{HewWaker, OwnedWaker};
 use hew_cabi::value::HewValueLayout;
 use hew_cabi::vec::HewTypeOwnershipKind;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 #[cfg(feature="channel_loom")]
 #[path = "channel_paths.rs"]
 mod paths;
 
-struct Audit { released: [AtomicUsize; 4], delivered: [AtomicUsize;4] }
+/// What became of each message. A release the channel makes re-enters `core`.
+struct Audit { released: [AtomicUsize; 4], delivered: [AtomicUsize;4], core: OnceLock<Weak<ChannelCore>> }
 impl Audit {
-    fn new() -> Self { Self { released: std::array::from_fn(|_| AtomicUsize::new(0)), delivered: std::array::from_fn(|_| AtomicUsize::new(0)) } }
+    fn new() -> Self { Self { released: std::array::from_fn(|_| AtomicUsize::new(0)), delivered: std::array::from_fn(|_| AtomicUsize::new(0)), core: OnceLock::new() } }
 }
 #[repr(C)]
 struct Token { audit: *const Audit, id: usize, value: *mut usize }
@@ -31,7 +32,11 @@ unsafe fn release(token: Token, delivered: bool) {
     drop(Box::from_raw(token.value));
     if delivered { audit.delivered[token.id].fetch_add(1,Ordering::Relaxed); }
 }
-unsafe extern "C-unwind" fn discard(slot: *mut c_void) { release(slot.cast::<Token>().read_unaligned(), false); }
+unsafe extern "C-unwind" fn discard(slot: *mut c_void) {
+    let token = slot.cast::<Token>().read_unaligned();
+    if let Some(core) = (*token.audit).core.get().and_then(Weak::upgrade) { let _ = core.fault_message(); }
+    release(token, false);
+}
 fn token(bytes: Vec<u8>) -> Token {
     assert_eq!(bytes.len(),size_of::<Token>(),"channel: envelope width changed");
     unsafe { bytes.as_ptr().cast::<Token>().read_unaligned() }
@@ -51,18 +56,24 @@ fn new_core(capacity:usize)->ChannelCore {
     });
     core
 }
-struct Wake { count: AtomicUsize, reenter: Mutex<Option<std::sync::Weak<ChannelCore>>> }
+struct Wake { count: AtomicUsize, core: OnceLock<Weak<ChannelCore>> }
+impl Wake {
+    fn reenter(&self) {
+        if let Some(core)=self.core.get().and_then(Weak::upgrade) { let _=core.fault_message(); }
+    }
+}
 unsafe extern "C" fn retain(p:*mut c_void){Arc::increment_strong_count(p.cast::<Wake>());}
-unsafe extern "C" fn free(p:*mut c_void){Arc::decrement_strong_count(p.cast::<Wake>());}
+unsafe extern "C" fn free(p:*mut c_void){
+    (*p.cast::<Wake>()).reenter();
+    Arc::decrement_strong_count(p.cast::<Wake>());
+}
 unsafe extern "C" fn notify(p:*mut c_void){
     let wake=&*p.cast::<Wake>();
     wake.count.fetch_add(1,Ordering::Relaxed);
-    if let Some(core)=wake.reenter.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade) {
-        let _=core.fault_message();
-    }
+    wake.reenter();
 }
 fn descriptor(wake:&Arc<Wake>)->HewWaker { HewWaker {context:Arc::as_ptr(wake).cast_mut().cast(),retain,release:free,wake:notify} }
-fn wake()->Arc<Wake>{Arc::new(Wake{count:AtomicUsize::new(0),reenter:Mutex::new(None)})}
+fn wake()->Arc<Wake>{Arc::new(Wake{count:AtomicUsize::new(0),core:OnceLock::new()})}
 
 #[cfg(feature="channel_loom")]
 pub fn verify(selection:Option<&str>) {
@@ -82,7 +93,7 @@ pub fn verify(selection:Option<&str>) {
             let mut created=1;
             match name {
                 "handoff" | "reentrant" => {
-                    if name=="reentrant" {*reader.reenter.lock().unwrap()=Some(Arc::downgrade(&core));}
+                    if name=="reentrant" {reader.core.set(Arc::downgrade(&core)).unwrap();}
                     let c=core.clone();let a=audit.clone();let w=writer.clone();
                     let send=thread::spawn(move||unsafe{c.poll_send_envelope(&descriptor(&w),envelope(&a,0))});
                     let c=core.clone();let w=reader.clone();

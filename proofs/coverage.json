@@ -68,7 +68,9 @@
       "Semaphores conserve permits and hand them to live waiters.",
       "Read-slot teardown preserves in-flight ownership.",
       "Closed supervisors admit no pins; final pin release authorizes drain notification.",
-      "A content channel delivers each accepted message once, in the order accepted, promotes senders parked on a read slot in arrival order, holds no more than its capacity, and closing either end wakes whoever waits at the other.",
+      "A content channel whose stream stays open delivers each accepted message once, in the order accepted, also those queued when its last sink closes or a sender's crash faults it.",
+      "A content channel holds no more than its capacity, accepts nothing once its last sink or its stream closes or it is faulted, and promotes senders parked on a read slot in arrival order, one for each message received.",
+      "A content channel notifies a waiting receiver of a message and a waiting sender of room, every waiting receiver of its last sink's close, every waiting sender of its stream's close, and all of them of its fault.",
       "The fault authority reports a crash from its publication until it is settled as handled; no crash overwrites another's open record, and a full table or exhausted ids leave the authority failing.",
       "A restart history counts a crash until its window passes, across clock wrap."
     ],

@@ -658,6 +658,23 @@ fn statement_replay_repl_does_not_repeat_one_shot_statement() {
     assert!(stdout.contains("2\n"), "stdout: {stdout}");
 }
 
+/// A failing input surfaces the child's own stderr, and the session goes on.
+#[test]
+fn repl_surfaces_runtime_stderr_and_continues() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(&["eval"], "panic(\"eval stderr\")\n1 + 1\n:quit\n");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stderr.contains("eval stderr"), "stderr: {stderr}");
+    assert!(stdout.contains("2\n"), "stdout: {stdout}");
+}
+
 #[cfg(unix)]
 #[test]
 fn repl_suppresses_interactive_chrome_when_only_stdout_is_a_terminal() {

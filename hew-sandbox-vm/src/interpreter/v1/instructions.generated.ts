@@ -8,6 +8,11 @@ export type ActorHandler = {
   params: number;
   streams: boolean;
   fallible: boolean;
+  /**
+   * The `Display::fmt` that renders a declared failure no caller receives.
+   * Absent when the error is its own text, or the handler cannot fail.
+   */
+  failure_display?: number | null;
   result_shape: number | null;
   /**
    * Managed descriptor of the handler's reply, which a budgeted asker

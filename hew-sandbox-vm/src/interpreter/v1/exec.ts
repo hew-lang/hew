@@ -7231,13 +7231,50 @@ class ExecutorV1 {
                     value,
                   );
                 else {
-                  const fault: Fault = {
-                    kind: "panic",
-                    handlerFailed: true,
-                    message: "unhandled declared handler failure",
+                  // No caller receives the error: rendered, it is the actor's
+                  // own fault.
+                  const crash = (fault: Fault) => {
+                    actor.active = null;
+                    const cancelled = fault.kind === "panic" && fault.cancelled;
+                    if (!cancelled) this.captureFault(frame, fault);
+                    this.closeValueAsync(
+                      value,
+                      this.faultText(fault),
+                      (closeFault) => {
+                        drained(
+                          cancelled
+                            ? closeFault
+                            : combineFaults(fault, closeFault),
+                        );
+                        message.complete(
+                          null,
+                          cancelled ? "Dead" : "Trapped",
+                          undefined,
+                          undefined,
+                          cancelled ? undefined : fault,
+                        );
+                      },
+                      actor,
+                      actor.rcOwner,
+                    );
                   };
-                  this.captureFault(frame, fault);
-                  this.crashActor(actor, fault, message.handler);
+                  const unhandled = (text: VmValue) =>
+                    crash({
+                      kind: "panic",
+                      handlerFailed: true,
+                      message: asString(text),
+                    });
+                  const error = value.payload[0]!;
+                  const display = message.handler.failure_display;
+                  if (display == null) unhandled(error);
+                  else
+                    actor.active = this.invokeFrame(
+                      actor,
+                      display,
+                      [error],
+                      unhandled,
+                      crash,
+                    );
                   return;
                 }
               } else {

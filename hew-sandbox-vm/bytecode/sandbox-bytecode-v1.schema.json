@@ -145,6 +145,13 @@
           "format": "int64",
           "type": ["integer", "null"]
         },
+        "failure_display": {
+          "description": "The `Display::fmt` that renders a declared failure no caller receives.\nAbsent when the error is its own text, or the handler cannot fail.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
+        },
         "fallible": {
           "type": "boolean"
         },

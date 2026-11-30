@@ -1190,32 +1190,44 @@ fn assert_program_end_report(test_name: &str, report: &ProgramEndReport, stderr:
 
 #[cfg(unix)]
 #[test]
-fn crash_context_matches_native() {
+fn crash_reports_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
     ensure_parity_runner_built();
-    let case = ParityCase {
-        test_name: "actor-crash-names-running-handler",
-        source_rel: "tests/core-acceptance/cases/actor-crash-names-running-handler.hew",
-    };
-    let (native, sandbox) =
-        case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
-    assert_exit_code_parity(&case, &native, &sandbox);
-    assert_stdout_parity(&case, &native, &sandbox);
-    assert_stderr_parity(&case, &native, &sandbox);
-    let stderr = String::from_utf8_lossy(&native.stderr);
-    let contexts: Vec<&str> = stderr
-        .lines()
-        .filter(|line| line.starts_with("hew:   in actor "))
-        .collect();
-    assert_eq!(
-        contexts,
-        [
-            "hew:   in actor Reader#1 handler Reader.read",
-            "hew:   in actor Closer#2"
-        ],
-        "{stderr}"
-    );
+    for (test_name, source_rel, expected) in [
+        (
+            "actor-crash-names-running-handler",
+            "tests/core-acceptance/cases/actor-crash-names-running-handler.hew",
+            [
+                "hew:   in actor Reader#1 handler Reader.read",
+                "hew:   in actor Closer#2",
+            ],
+        ),
+        (
+            "actor-one-way-failure-text",
+            "tests/core-acceptance/cases/actor-one-way-failure-text.hew",
+            [
+                "hew:   in actor Finder#2 handler Finder.find",
+                "hew:   in actor Plain#3 handler Plain.run",
+            ],
+        ),
+    ] {
+        let case = ParityCase {
+            test_name,
+            source_rel,
+        };
+        let (native, sandbox) =
+            case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
+        assert_exit_code_parity(&case, &native, &sandbox);
+        assert_stdout_parity(&case, &native, &sandbox);
+        assert_stderr_parity(&case, &native, &sandbox);
+        let stderr = String::from_utf8_lossy(&native.stderr);
+        let contexts: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("hew:   in actor "))
+            .collect();
+        assert_eq!(contexts, expected, "{stderr}");
+    }
 }
 
 #[cfg(unix)]

@@ -908,6 +908,12 @@ impl<'m> Walker<'m> {
                                 params: table_index(handler.params.len()),
                                 streams: handler.stream.is_some(),
                                 fallible: handler.declared_failure,
+                                failure_display: match handler.failure_display {
+                                    Some(hew_sir::SemFailureDisplay::Callable(id)) => {
+                                        Some(self.function_id(id)?)
+                                    }
+                                    Some(hew_sir::SemFailureDisplay::Identity) | None => None,
+                                },
                                 result_shape: self
                                     .module
                                     .variant_shape_for_type(&handler.return_ty)

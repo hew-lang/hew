@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-fork-handler-wake"
+intent = "On one worker, a wait cycle through a forked call is reported by a member although the forking handler received from a pipe after the call began."
+source = "cases/wait-cycle-fork-handler-wake.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_WORKERS = "1"
+
+[case.expected]
+stdout = "wait cycle reported\n"
+exit = 1

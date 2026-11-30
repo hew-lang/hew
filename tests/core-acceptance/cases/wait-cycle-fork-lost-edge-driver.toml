@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-fork-lost-edge-driver"
+intent = "On the deterministic driver, a wait cycle through the earlier of two forked calls is reported by a member instead of ending as a deadlock of actor waits."
+source = "cases/wait-cycle-fork-lost-edge.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "wait cycle reported\n"
+exit = 1

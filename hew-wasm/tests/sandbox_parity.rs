@@ -2159,12 +2159,12 @@ fn comparable_stderr(stderr: &str) -> Vec<String> {
 #[test]
 fn stderr_comparison_preserves_fault_identity_and_user_output() {
     let native = "hew: failure: UserPanic (212) at /src/demo.hew:7:9: bad: value\n\
-hew:   in actor Worker#2.1 handler Worker.run (thread hew-worker-1)\n\
-hew:   supervised as supervisor#3.1/worker\n\
-hew: supervisor supervisor#3.1 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
+hew:   in actor Worker#2 handler Worker.run (thread hew-worker-1)\n\
+hew:   supervised as supervisor#3/worker\n\
+hew: supervisor supervisor#3 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
 user stderr\nhew: exiting 1: 1 unrecovered actor crashes\n";
     let sandbox = "hew: failure: UserPanic (212): bad: value\n\
-hew: actor crash in Worker.run (actor 2.1): UserPanic\nuser stderr\n";
+hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
     assert_eq!(comparable_stderr(native), comparable_stderr(sandbox));
     assert_ne!(
         comparable_stderr(native),
@@ -2176,7 +2176,7 @@ hew: actor crash in Worker.run (actor 2.1): UserPanic\nuser stderr\n";
     );
     assert_ne!(
         comparable_stderr(native),
-        comparable_stderr(&sandbox.replace("(actor 2.1): UserPanic", "(actor 2.1): DivideByZero"))
+        comparable_stderr(&sandbox.replace("(actor 2): UserPanic", "(actor 2): DivideByZero"))
     );
     assert_ne!(
         comparable_stderr(native),

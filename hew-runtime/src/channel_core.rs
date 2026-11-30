@@ -1209,12 +1209,7 @@ impl ChannelCore {
         let actor = crate::actor::hew_actor_current_id_silent();
         let sender = u64::try_from(actor).map_or_else(
             |_| "outside any actor handler".to_string(),
-            |actor| {
-                format!(
-                    "in actor {}",
-                    crate::lifetime::live_actors::ActorLabel::of(actor)
-                )
-            },
+            |actor| format!("in actor {}", crate::pid::hew_pid_serial(actor)),
         );
         eprintln!(
             "PANIC: channel send abandoned during shutdown: channel is full \
@@ -1233,12 +1228,7 @@ impl ChannelCore {
     fn faulted_message(actor_id: Option<u64>) -> String {
         let producer = actor_id.map_or_else(
             || "producer".to_string(),
-            |id| {
-                format!(
-                    "producer actor {}",
-                    crate::lifetime::live_actors::ActorLabel::of(id)
-                )
-            },
+            |id| format!("producer actor {}", crate::pid::hew_pid_serial(id)),
         );
         format!("pipe faulted: {producer} crashed while holding a sink; no more items will arrive")
     }

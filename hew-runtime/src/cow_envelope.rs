@@ -10,6 +10,7 @@ use std::mem::MaybeUninit;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::lifetime::local_handles::HewLocalPidId;
 use crate::mailbox_header::header_validate;
 
 /// Maximum wrapper/payload size stored inline inside [`HewMsgEnvelope`] without
@@ -50,8 +51,9 @@ pub struct HewMsgEnvelope {
     pub drop_glue: Option<HewMsgEnvelopeDropFn>,
     /// Checked consuming destructor for native payloads that may run user code.
     pub release_start: Option<hew_cabi::value::HewValueReleaseStart>,
-    /// Exact receiver owning an admitted native payload, zero before admission.
-    pub release_actor: u64,
+    /// Exact receiver owning an admitted native payload, whose cleanup accounting
+    /// keeps it live; invalid before admission.
+    pub release_actor: HewLocalPidId,
     /// Queued ask sender reference retired after its payload finishes cleanup.
     pub release_reply: *mut c_void,
     /// One-shot start/loss claim, attached only after the timer releases its payload.
@@ -190,7 +192,7 @@ pub unsafe fn new(
         (*env).payload_size = payload_size;
         (*env).drop_glue = drop_glue;
         (*env).release_start = None;
-        (*env).release_actor = 0;
+        (*env).release_actor = HewLocalPidId::INVALID;
         (*env).release_reply = ptr::null_mut();
         ptr::write(&raw mut (*env).timer, None);
         (*env).ingress_drop = None;
@@ -597,20 +599,14 @@ pub unsafe fn release(env: *mut HewMsgEnvelope) {
                     },
                 );
             }
-            let target =
-                crate::lifetime::live_actors::ActorIncarnation::from_id((*env).release_actor);
-            if target.is_none() {
+            let Some(pin) = crate::lifetime::live_actors::pin_actor((*env).release_actor) else {
                 std::process::abort();
-            }
-            let queued = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
-                let actor = pin.actor();
-                let native = actor.native.as_ref().expect("native payload owner");
-                native.cleanup.enqueue(cursor);
-                crate::actor_native::cleanup::wake(actor);
-            });
-            if queued.is_none() {
-                std::process::abort();
-            }
+            };
+            let actor = pin.actor();
+            let native = actor.native.as_ref().expect("native payload owner");
+            native.cleanup.enqueue(cursor);
+            crate::actor_native::cleanup::wake(actor);
+            drop(pin);
             if free_env_now {
                 free_allocation(env);
             }
@@ -654,7 +650,7 @@ pub(crate) unsafe fn release_cursor(
         (*env).transfer.take();
         assert_eq!(
             (*env).release_actor,
-            0,
+            HewLocalPidId::INVALID,
             "admitted payload belongs to its receiver"
         );
         if (*env).release_start.is_some() {
@@ -694,14 +690,14 @@ pub(crate) unsafe fn bind_receiver(
         if (*env).release_start.is_none() {
             return true;
         }
-        assert_eq!((*env).release_actor, 0);
+        assert_eq!((*env).release_actor, HewLocalPidId::INVALID);
         let Some(native) = &actor.native else {
             return false;
         };
         if !native.cleanup.register() {
             return false;
         }
-        (*env).release_actor = actor.id;
+        (*env).release_actor = actor.local_pid_id;
         true
     }
 }
@@ -712,11 +708,11 @@ pub(crate) unsafe fn bind_receiver(
 pub(crate) unsafe fn unbind_receiver(env: *mut HewMsgEnvelope, actor: &crate::actor::HewActor) {
     // SAFETY: failed admission has not published this envelope.
     unsafe {
-        if (*env).release_actor == 0 {
+        if (*env).release_actor == HewLocalPidId::INVALID {
             return;
         }
-        assert_eq!((*env).release_actor, actor.id);
-        (*env).release_actor = 0;
+        assert_eq!((*env).release_actor, actor.local_pid_id);
+        (*env).release_actor = HewLocalPidId::INVALID;
         actor
             .native
             .as_ref()

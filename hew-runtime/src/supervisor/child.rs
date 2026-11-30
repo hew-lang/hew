@@ -426,7 +426,7 @@ pub extern "C" fn hew_local_pid_supervisor_child_get(
     result
 }
 
-/// Test-only hook fired inside [`role_resolve_current_child_id`] in the gap
+/// Test-only hook fired inside [`role_resolve_current_child`] in the gap
 /// between resolving the current child slot and returning its ID — with
 /// `roster` HELD. The forced-interleaving regression installs a closure
 /// that probes the lock from another thread at this exact point, proving the

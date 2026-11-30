@@ -370,7 +370,7 @@ pub(crate) fn actor_runtime_matches(actor_id: u64, runtime_id: RuntimeId) -> boo
     eprintln!(
         "hew-runtime: refused a send to actor {} owned by runtime {} from runtime {} \
          (cross-runtime boundary; pointer not routed)",
-        crate::lifetime::live_actors::ActorLabel::of(actor_id),
+        crate::pid::hew_pid_serial(actor_id),
         runtime_id.as_u64(),
         current.as_u64(),
     );

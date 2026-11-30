@@ -1017,7 +1017,7 @@ fn actor_timer_eviction_before_sleep_preserves_the_pending_fault() {
     assert!(errors.iter().any(|line| line
         .as_str()
         .unwrap()
-        .contains("actor crash in Latest.run (actor 1.1): ActorTimerOverdue")));
+        .contains("actor crash in Latest.run (actor 1): ActorTimerOverdue")));
     assert!(!errors
         .iter()
         .any(|line| line.as_str().unwrap().contains("UserPanic")));

@@ -11,6 +11,7 @@ use crate::await_cancel::{
 };
 use crate::await_cancel::{hew_await_cancel_status, AwaitCancelStatus, HewAwaitCancel};
 use crate::lifetime::live_actors::ActorIncarnation;
+use crate::lifetime::local_handles::HewLocalPidId;
 use crate::util::{CondvarExt, MutexExt};
 use std::ffi::c_void;
 use std::ptr;
@@ -101,6 +102,8 @@ pub struct HewReplyChannel {
     /// [`hew_reply_channel_set_parked_waiter`], with `Release`, and read with
     /// `Acquire`.
     caller_actor_id: AtomicU64,
+    /// The token that locates `caller_actor_id`, published by its store.
+    caller_token: AtomicUsize,
     /// Mutex protecting the condvar wait.
     lock: Mutex<()>,
     /// Condvar signalled by [`hew_reply`].
@@ -166,6 +169,7 @@ pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
         fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
         failure: Mutex::new(None),
         caller_actor_id: AtomicU64::new(0),
+        caller_token: AtomicUsize::new(0),
         lock: Mutex::new(()),
         cond: Condvar::new(),
         await_cancel: AtomicPtr::new(ptr::null_mut()),
@@ -205,6 +209,7 @@ fn new_native_channel(
         fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
         failure: Mutex::new(None),
         caller_actor_id: AtomicU64::new(0),
+        caller_token: AtomicUsize::new(0),
         lock: Mutex::new(()),
         cond: Condvar::new(),
         await_cancel: AtomicPtr::new(ptr::null_mut()),
@@ -304,6 +309,9 @@ pub unsafe extern "C" fn hew_reply_channel_set_parked_waiter(
     // `actor` - when non-null - is the live actor parking on this ask.
     unsafe {
         let target = ActorIncarnation::of(actor);
+        (*ch)
+            .caller_token
+            .store(target.token().as_usize(), Ordering::Relaxed);
         (*ch)
             .caller_actor_id
             .store(target.actor_id(), Ordering::Release);
@@ -527,7 +535,11 @@ unsafe fn publish_reply_from_sender_ref(
         // Acquire-paired with the Release store in
         // `hew_reply_channel_set_parked_waiter`, which happens-before the ask
         // submission and therefore before any reply can fire.
-        let caller_actor = ActorIncarnation::from_id((*ch).caller_actor_id.load(Ordering::Acquire));
+        let caller_id = (*ch).caller_actor_id.load(Ordering::Acquire);
+        let caller_actor = ActorIncarnation::from_parts(
+            caller_id,
+            HewLocalPidId::from_usize((*ch).caller_token.load(Ordering::Relaxed)),
+        );
         let native_waker = if (*ch).has_native_waker.load(Ordering::Acquire) {
             (*ch).native.lock_or_recover().waker.take()
         } else {

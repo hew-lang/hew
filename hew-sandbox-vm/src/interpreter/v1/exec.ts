@@ -15,7 +15,7 @@ import { encodingStorage, releaseEncoding } from "./encoding-storage.js";
 
 import { executeCodec } from "./codecs.js";
 import { UrlHandleTable } from "./url.js";
-import { actorIdentical, actorLabel } from "./actor-identity.js";
+import { actorIdentical } from "./actor-identity.js";
 import { ActorTurns, type TurnContext } from "./actor-waits.js";
 import { TraceBuilder, runtimeFailure } from "../trace.js";
 import type {
@@ -2653,7 +2653,7 @@ class ExecutorV1 {
             });
             if (!act.context.reply)
               this.trace.writeStderr(
-                `WARN actor.delivery_refused actor=${actorLabel(act.context.actor?.identity ?? 0n)} handler=${asString(handler!)} reason=${JSON.stringify(asString(reason!))}\n`,
+                `WARN actor.delivery_refused actor=${act.context.actor?.identity ?? 0n} handler=${asString(handler!)} reason=${JSON.stringify(asString(reason!))}\n`,
                 null,
               );
             this.completeShim(act, term, UNIT);
@@ -4454,7 +4454,7 @@ class ExecutorV1 {
         fail: (path) =>
           fail({
             kind: "panic",
-            message: `local actor wait cycle at ${operation}: ${path.map((actor) => actorLabel(actor.identity)).join(" -> ")}`,
+            message: `local actor wait cycle at ${operation}: ${path.map((actor) => actor.identity).join(" -> ")}`,
           }),
       }),
     });
@@ -7166,7 +7166,7 @@ class ExecutorV1 {
     if (handler) {
       const context = `${actor.layout.name}.${handler.name}`;
       this.trace.writeStderr(
-        `hew: actor crash in ${context} (actor ${actorLabel(actor.identity)}): ${faultInfo(fault)[1]}\n`,
+        `hew: actor crash in ${context} (actor ${actor.identity}): ${faultInfo(fault)[1]}\n`,
         null,
       );
     }

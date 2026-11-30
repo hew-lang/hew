@@ -1,0 +1,115 @@
+// An actor's identity is its place in the program's spawn order, natively and
+// in the sandbox: nothing the runtime frees or reuses shows in it. Supervisors,
+// pool members, replacements and refused spawns each take their own number.
+
+actor Server {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        match call.caller() {
+            .Actor(id) => println(f"caller {id}"),
+            .Task => println("caller task"),
+            _ => println("caller other"),
+        }
+        call.proceed()
+    }
+
+    receive fn hit() {}
+}
+
+actor Client {
+    receive fn go(server: Server) {
+        server.hit().expect("hit");
+    }
+
+    receive fn crash() {
+        panic("replace this client");
+    }
+}
+
+actor Picky {
+    var start: i64;
+
+    init(value: i64) {
+        start = value;
+        if value < 0 {
+            panic("refused");
+        }
+    }
+}
+
+actor Starter {
+    receive fn make() {
+        let picky = spawn Picky { value: -1 };
+        stop(picky);
+    }
+}
+
+supervisor Inner {
+    strategy: one_for_one;
+    intensity: 0 within 60s;
+    child leaf: Client;
+}
+
+supervisor Outer {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child first: Client;
+    child nested: Inner;
+    child last: Client;
+}
+
+supervisor Fleet {
+    strategy: simple_one_for_one;
+    intensity: 5 within 60s;
+    pool workers: Client count: 3;
+}
+
+fn call(label: string, server: Server) {
+    print(f"{label}: ");
+    let client = spawn Client;
+    client.go(server).expect("go");
+    stop(client);
+}
+
+fn main() {
+    let server = spawn Server;
+    server.hit().expect("hit");
+    for _ in 0..3 {
+        let client = spawn Client;
+        client.go(server).expect("go");
+        stop(client);
+        stopped(client);
+    }
+    // Nothing waits for these to end, so each spawn races the last one's end.
+    for _ in 0..4 {
+        call("stopping", server);
+    }
+    let outer = spawn Outer;
+    outer.first.go(server).expect("first");
+    outer.nested.leaf.go(server).expect("leaf");
+    outer.last.go(server).expect("last");
+    call("after the supervisors", server);
+    let first = outer.first;
+    let _ = outer.first.crash();
+    restarted(first);
+    outer.first.go(server).expect("replacement");
+    let leaf = outer.nested.leaf;
+    let _ = outer.nested.leaf.crash();
+    restarted(leaf);
+    outer.nested.leaf.go(server).expect("replacement leaf");
+    call("after the replacements", server);
+    stop(outer);
+    stopped(outer);
+    let fleet = spawn Fleet;
+    fleet.workers.get(1).expect("member").go(server).expect("member");
+    call("after the pool", server);
+    stop(fleet);
+    stopped(fleet);
+    let lambda = actor |target: Server| {
+        target.hit().expect("hit");
+    };
+    lambda(server).expect("lambda");
+    let starter = spawn Starter;
+    assert(starter.make().is_err());
+    call("after a refused spawn", server);
+}

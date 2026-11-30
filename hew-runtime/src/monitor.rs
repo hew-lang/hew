@@ -17,7 +17,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::actor::HewActor;
 use crate::internal::types::HewActorState;
-use crate::lifetime::live_actors::pin_actor_by_id;
+use crate::lifetime::live_actors::{pin_actor_by_id, pin_incarnation};
 use crate::lifetime::local_handles::{resolve_current_actor, HewLocalPidId};
 use crate::lifetime::poison_safe::PoisonSafeRw;
 #[cfg(test)]
@@ -126,7 +126,7 @@ struct ObservationEntry {
 impl MonitorState {
     pub(crate) fn forget_unreferenced_actor_terminal(&self, actor_id: u64) {
         self.table[get_shard_index(actor_id)].access(|shard| {
-            if !crate::lifetime::live_actors::has_actor_identity(actor_id) {
+            if crate::lifetime::live_actors::identity(actor_id).is_none() {
                 shard.terminal_reasons.remove(&actor_id);
             }
         });
@@ -882,22 +882,22 @@ mod remote {
             {
                 return result;
             }
-            self.retained_watcher_setup(target_actor_id, reciprocal.is_some(), refused)
+            self.retained_watcher_setup(selected, reciprocal.is_some(), refused)
         }
 
         /// A freed incarnation that handle values still name answers from the
         /// terminal result its identity retains, as a local `stopped` does.
         fn retained_watcher_setup(
             &self,
-            target_actor_id: u64,
+            selected: crate::lifetime::live_actors::ActorIncarnation,
             reciprocal: bool,
             refused: impl Fn(Option<&std::sync::MutexGuard<'_, HashMap<u64, ObservationEntry>>>) -> bool,
         ) -> RemoteWatcherSetup {
-            let Some(completion) =
-                crate::lifetime::live_actors::retained_completion(target_actor_id)
+            let Some(completion) = crate::lifetime::live_actors::retained_completion(selected)
             else {
                 return RemoteWatcherSetup::TargetGone;
             };
+            let target_actor_id = selected.actor_id();
             self.table[get_shard_index(target_actor_id)].access(|shard| {
                 let caller =
                     reciprocal.then(|| crate::util::MutexExt::lock_or_recover(&self.observations));
@@ -1538,14 +1538,14 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
     // SAFETY: the current activation retains this non-null watcher actor.
     let watcher_id = unsafe { (*watcher).id };
     match target {
-        crate::lifetime::local_handles::ObservedActorTarget::Actor(target_id) => {
-            let target = pin_actor_by_id(target_id);
+        crate::lifetime::local_handles::ObservedActorTarget::Actor(observed) => {
+            let target = pin_incarnation(observed);
             // SAFETY: the activation owns watcher; the optional pin protects
             // target; the caller provides a writable output slot.
             let status = unsafe {
                 register_local_monitor(
                     watcher_id,
-                    target_id,
+                    observed.actor_id(),
                     target
                         .as_ref()
                         .map(crate::lifetime::live_actors::ActorPin::actor),
@@ -1560,7 +1560,7 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
             for _ in 0..2 {
-                let Some(target_id) = crate::supervisor::current_actor_role_identity(token) else {
+                let Some(target) = crate::supervisor::current_actor_role_identity(token) else {
                     let state = monitor_state();
                     let ref_id = state
                         .next_observation_id()
@@ -1576,13 +1576,13 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
                 };
                 // Pin the exact incarnation selected under the supervisor's
                 // roster lock; a replacement carries a different id.
-                let status = crate::lifetime::live_actors::with_actor_pin(target_id, |pin| {
+                let status = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
                     // SAFETY: the activation owns watcher; `pin` retains the
                     // selected target through registration.
                     unsafe {
                         register_local_monitor(
                             watcher_id,
-                            target_id,
+                            target.actor_id(),
                             Some(pin.actor()),
                             out_monitor_id,
                         )
@@ -1617,16 +1617,16 @@ pub unsafe extern "C" fn hew_local_pid_monitor(
 ) -> i32 {
     const INVALID_TARGET: i32 = 2;
 
-    let (Some(watcher_id), Some(target_id)) = (
+    let (Some(watcher), Some(target)) = (
         resolve_current_actor(watcher),
         resolve_current_actor(target),
     ) else {
         return INVALID_TARGET;
     };
-    let Some(watcher_pin) = pin_actor_by_id(watcher_id) else {
+    let Some(watcher_pin) = pin_incarnation(watcher) else {
         return INVALID_TARGET;
     };
-    if watcher_id == target_id {
+    if watcher == target {
         #[cfg(test)]
         run_local_pid_monitor_registration_hook();
         // SAFETY: the one allocation is pinned and the out pointer follows
@@ -1635,7 +1635,7 @@ pub unsafe extern "C" fn hew_local_pid_monitor(
             hew_actor_monitor(watcher_pin.as_ptr(), watcher_pin.as_ptr(), out_monitor_id)
         };
     }
-    let Some(target_pin) = pin_actor_by_id(target_id) else {
+    let Some(target_pin) = pin_incarnation(target) else {
         return INVALID_TARGET;
     };
     #[cfg(test)]
@@ -1786,7 +1786,7 @@ pub(crate) fn notify_monitors_on_end(
     // Take all monitors for this actor ID.
     let (monitors, remote_watchers) = state.table[shard_index].access(|shard| {
         let monitors = shard.monitors.remove(&actor_id).unwrap_or_default();
-        if crate::lifetime::live_actors::has_actor_identity(actor_id) {
+        if crate::lifetime::live_actors::identity(actor_id).is_some() {
             shard.terminal_reasons.insert(
                 actor_id,
                 TerminalMonitorReason {
@@ -2807,8 +2807,8 @@ mod tests {
         let rt_b = Box::new(crate::runtime::RuntimeInner::new(
             crate::scheduler::worker_less_scheduler(),
         ));
-        rt_a.live_actors.register_exact_for_test(60_200);
-        rt_b.live_actors.register_exact_for_test(60_200);
+        let token_a = rt_a.live_actors.register_exact_for_test(60_200);
+        let token_b = rt_b.live_actors.register_exact_for_test(60_200);
 
         let mut watcher_a = create_test_actor(60_100);
         let mut target_a = create_test_actor(60_200);
@@ -2861,8 +2861,8 @@ mod tests {
                 "runtime B must not inherit runtime A's terminal reason"
             );
         });
-        rt_a.live_actors.retire_exact_for_test(60_200);
-        rt_b.live_actors.retire_exact_for_test(60_200);
+        rt_a.live_actors.retire_exact_for_test(token_a);
+        rt_b.live_actors.retire_exact_for_test(token_b);
     }
 
     /// Death-path monitor reads must tolerate a missing runtime, exactly as the
@@ -2899,7 +2899,7 @@ mod tests {
         ));
         // SAFETY: rt lives for the whole entered scope.
         let _enter = unsafe { crate::runtime::enter(&rt) };
-        rt.live_actors.register_exact_for_test(71_200);
+        let token = rt.live_actors.register_exact_for_test(71_200);
 
         notify_monitors_on_death(71_200, HewActorState::Crashed as i32, 0);
 
@@ -2914,7 +2914,7 @@ mod tests {
                 "the installed runtime's monitor table must record the terminal sweep"
             );
         });
-        rt.live_actors.retire_exact_for_test(71_200);
+        rt.live_actors.retire_exact_for_test(token);
     }
 
     #[test]

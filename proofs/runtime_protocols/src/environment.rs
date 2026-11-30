@@ -80,21 +80,14 @@ pub mod lifetime {
                 Self(if actor.is_null() { 0 } else { (*actor).id })
             }
         }
-        // A model actor has no identity slot, so its label is its number.
-        #[cfg(feature = "channel")]
-        pub struct ActorLabel(u64);
-        #[cfg(feature = "channel")]
-        impl ActorLabel {
-            pub fn of(actor: u64) -> Self {
-                Self(actor)
-            }
-        }
-        #[cfg(feature = "channel")]
-        impl std::fmt::Display for ActorLabel {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, "{}", self.0)
-            }
-        }
+    }
+}
+
+// A model actor has no route slot, so its serial is its id.
+#[cfg(feature = "channel")]
+pub mod pid {
+    pub extern "C" fn hew_pid_serial(pid: u64) -> u64 {
+        pid
     }
 }
 

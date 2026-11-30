@@ -9,15 +9,18 @@ use crate::node_identity::HewNodeId;
 pub struct HewCallerStamp {
     /// Task = 0, actor = 1, timer = 2, authenticated peer = 3.
     pub kind: u64,
-    /// Peer identity, or the actor incarnation in `lo` when `kind` is 1.
+    /// Peer identity, or the actor's serial in `lo` when `kind` is 1.
     pub identity: HewNodeId,
 }
 
 impl HewCallerStamp {
-    pub(crate) const fn actor(id: u64) -> Self {
+    pub(crate) fn actor(actor_id: u64) -> Self {
         Self {
             kind: 1,
-            identity: HewNodeId { hi: 0, lo: id },
+            identity: HewNodeId {
+                hi: 0,
+                lo: crate::pid::hew_pid_serial(actor_id),
+            },
         }
     }
 
@@ -120,7 +123,7 @@ pub unsafe extern "C" fn hew_call_refusal_log(
     if context.reply_channel.is_null() {
         crate::log_core::runtime_warning(&format!(
             "actor.delivery_refused actor={} handler={handler} reason={reason:?}",
-            crate::lifetime::live_actors::ActorLabel::of(context.actor_id)
+            crate::pid::hew_pid_serial(context.actor_id)
         ));
     }
 }
@@ -143,5 +146,16 @@ mod tests {
         unsafe { hew_call_caller(&raw mut incoming) };
         assert_eq!(incoming, peer);
         assert_eq!(local_sender(), HewCallerStamp::actor(91));
+    }
+
+    /// A running node packs its route slot over the serial; a program's
+    /// `ActorId` is the serial alone, as `DownTarget.Local` is.
+    #[test]
+    fn an_actors_stamp_is_its_serial_on_every_route() {
+        let stamp = HewCallerStamp::actor(crate::pid::hew_pid_make(3, 91));
+        assert_eq!(stamp, HewCallerStamp::actor(91));
+        assert_eq!(stamp.identity.lo, 91);
+        let target = crate::monitor::HewNotificationTarget::local(crate::pid::hew_pid_make(3, 91));
+        assert_eq!(target.slot, stamp.identity.lo);
     }
 }

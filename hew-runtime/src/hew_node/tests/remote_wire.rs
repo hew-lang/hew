@@ -605,8 +605,9 @@ fn two_node_inbound_ask_after_reclamation_reports_dead() {
     crate::pid::hew_pid_set_local_node(324);
     let token = spawn_native_test_actor(noop_dispatch, 0);
     crate::pid::hew_pid_set_local_node(323);
-    let actor_id =
-        crate::lifetime::local_handles::resolve_current_actor(token).expect("live test actor");
+    let actor_id = crate::lifetime::local_handles::resolve_current_actor(token)
+        .expect("live test actor")
+        .actor_id();
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
     // SAFETY: node1 and connect_addr are valid for this connection attempt.

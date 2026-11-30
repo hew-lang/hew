@@ -232,9 +232,8 @@ fn spawn_bounded_test_actor(
     capacity: i32,
 ) -> *mut crate::actor::HewActor {
     let token = spawn_native_test_actor(dispatch, capacity);
-    let actor = crate::lifetime::local_handles::resolve_current_actor(token)
-        .and_then(crate::lifetime::live_actors::get_actor_ptr_by_id)
-        .unwrap_or(ptr::null_mut());
+    let actor =
+        crate::lifetime::live_actors::pin_actor(token).map_or(ptr::null_mut(), |pin| pin.as_ptr());
     if !actor.is_null() {
         // The caller drives and frees the actor through its raw pointer, so it
         // takes the allocation from the runtime's terminal reclamation.

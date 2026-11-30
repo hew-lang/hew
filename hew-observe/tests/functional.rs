@@ -10,8 +10,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hew_observe_protocol::{
-    ActorIdentity, ActorInfo, ClusterMember, ConnectionInfo, CrashEntry, Envelope, HistoryEntry,
-    Memory, Metrics, RoutingSnapshot, SupervisorRow, TraceBatch, OBSERVE_SCHEMA_VERSION,
+    actor_serial, ActorIdentity, ActorInfo, ClusterMember, ConnectionInfo, CrashEntry, Envelope,
+    HistoryEntry, Memory, Metrics, RoutingSnapshot, SupervisorRow, TraceBatch,
+    OBSERVE_SCHEMA_VERSION,
 };
 const FIXTURE_COUNTER_INCREMENTS: u64 = 7;
 const EXPECTED_COUNTER_MESSAGES: u64 = FIXTURE_COUNTER_INCREMENTS + 1;
@@ -339,13 +340,7 @@ fn wait_for_actor_freed(
     base_url: &str,
     identity: &ActorIdentity,
 ) {
-    let label = format!(
-        "{{actor=\"{}\"}}",
-        identity
-            .label
-            .as_deref()
-            .expect("observed actor has a label")
-    );
+    let label = format!("{{actor=\"{}\"}}", actor_serial(identity.actor_id));
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         let actors: Vec<ActorInfo> = fetch_json(client, base_url, "/api/actors")
@@ -366,21 +361,21 @@ fn wait_for_actor_freed(
     panic!("stopped actor {identity:?} remained observable");
 }
 
-/// The actor row, its identity and its loss series carry one label.
-fn validate_loss_label(
+/// The actor row, its identity and its loss series carry one serial.
+fn validate_loss_serial(
     client: &reqwest::blocking::Client,
     base_url: &str,
     lossy: &ActorInfo,
     identity: &ActorIdentity,
 ) -> Result<(), String> {
-    let label = identity.label.as_deref().ok_or("missing Lossy label")?;
+    let serial = identity.spawn_serial.ok_or("missing Lossy serial")?;
     let scrape = fetch_text(client, base_url, "/api/observe/scrape")?;
-    if lossy.label.as_deref() != Some(label)
+    if actor_serial(lossy.id) != serial
         || !scrape.contains(&format!(
-            "mailbox_dropped_new_total{{actor=\"{label}\"}} 1\n"
+            "mailbox_dropped_new_total{{actor=\"{serial}\"}} 1\n"
         ))
     {
-        return Err(format!("Lossy {label} is not labelled alike: {scrape}"));
+        return Err(format!("Lossy {serial} is not numbered alike: {scrape}"));
     }
     Ok(())
 }
@@ -467,7 +462,7 @@ fn validate_supervisor_drill_down(
         .as_ref()
         .map(|origin| origin.identity.clone())
         .ok_or("missing Lossy identity")?;
-    validate_loss_label(client, base_url, lossy, &identity)?;
+    validate_loss_serial(client, base_url, lossy, &identity)?;
     let metrics: Metrics = fetch_json(client, base_url, "/api/metrics")?;
     let series = metrics.runtime_series.ok_or("missing runtime series")?;
     for name in [

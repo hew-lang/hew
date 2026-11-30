@@ -18,6 +18,7 @@ use crate::client::{
 #[cfg(unix)]
 use crate::discovery;
 use crate::events::{trace_event_actor_key, trace_event_matches_actor, TraceActorKey};
+use hew_observe_protocol::actor_serial;
 
 /// Active tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,8 +76,7 @@ const SORT_COLUMNS: [SortColumn; 5] = [
 #[derive(Debug, Clone)]
 pub struct CrashEntry {
     pub time_s: f64,
-    /// How the actor reads on screen, `slot.generation`.
-    pub actor_label: String,
+    pub actor_id: u64,
     pub signal: i32,
     /// Human-readable trap kind from the runtime (e.g. `"DivideByZero"`,
     /// `"IntegerOverflow"`, `"Signal"`, `"Normal"`). Empty string when
@@ -134,7 +134,7 @@ impl From<ClientCrashEntry> for CrashEntry {
     fn from(entry: ClientCrashEntry) -> Self {
         Self {
             time_s: entry.time_s,
-            actor_label: entry.display_label().into_owned(),
+            actor_id: entry.actor_id,
             signal: entry.signal,
             trap_kind: entry.trap_kind,
             msg_type: entry.msg_type,
@@ -587,7 +587,6 @@ impl App {
             producer_instance_id: details.producer_instance_id.clone(),
             actor_id: identity.actor_id,
             spawn_serial: identity.spawn_serial,
-            label: identity.display_label().into_owned(),
         });
         self.trace_scroll = 0;
         self.active_tab = Tab::Messages;
@@ -703,10 +702,10 @@ impl App {
             self.actors
                 .iter()
                 .filter(|a| {
-                    let label = a.display_label();
+                    let serial = actor_serial(a.id).to_string();
                     let state = a.state_name().to_lowercase();
                     let filter = self.filter_text.to_lowercase();
-                    label.contains(&filter) || state.contains(&filter)
+                    serial.contains(&filter) || state.contains(&filter)
                 })
                 .collect()
         }
@@ -1008,7 +1007,7 @@ impl App {
 
     fn sort_actors(&mut self) {
         match self.sort_column {
-            SortColumn::Id => self.actors.sort_by_key(ActorInfo::label_order),
+            SortColumn::Id => self.actors.sort_by_key(|a| actor_serial(a.id)),
             SortColumn::State => self.actors.sort_by(|a, b| a.state.cmp(&b.state)),
             SortColumn::Messages => self.actors.sort_by_key(|actor| Reverse(actor.msgs)),
             SortColumn::MailboxDepth => {
@@ -1065,7 +1064,6 @@ impl App {
         self.actors = vec![
             ActorInfo {
                 id: 1,
-                label: Some("1.1".to_owned()),
                 actor_type: "Counter".to_owned(),
                 state: "running".to_owned(),
                 msgs: 4201,
@@ -1076,7 +1074,6 @@ impl App {
             },
             ActorInfo {
                 id: 2,
-                label: Some("2.1".to_owned()),
                 actor_type: "Counter".to_owned(),
                 state: "idle".to_owned(),
                 msgs: 1580,
@@ -1087,7 +1084,6 @@ impl App {
             },
             ActorInfo {
                 id: 3,
-                label: Some("3.1".to_owned()),
                 actor_type: "Logger".to_owned(),
                 state: "runnable".to_owned(),
                 msgs: 920,
@@ -1098,7 +1094,6 @@ impl App {
             },
             ActorInfo {
                 id: 4,
-                label: Some("4.1".to_owned()),
                 actor_type: "Logger".to_owned(),
                 state: "crashed".to_owned(),
                 msgs: 312,
@@ -1109,7 +1104,6 @@ impl App {
             },
             ActorInfo {
                 id: 5,
-                label: Some("5.1".to_owned()),
                 actor_type: "Supervisor".to_owned(),
                 state: "runnable".to_owned(),
                 msgs: 2105,
@@ -1120,7 +1114,6 @@ impl App {
             },
             ActorInfo {
                 id: 6,
-                label: Some("6.1".to_owned()),
                 actor_type: "Worker".to_owned(),
                 state: "idle".to_owned(),
                 msgs: 88,
@@ -1134,7 +1127,7 @@ impl App {
         self.crashes = vec![
             CrashEntry {
                 time_s: 41.2,
-                actor_label: "4.1".to_owned(),
+                actor_id: 4,
                 signal: 11,
                 trap_kind: "Signal".to_owned(),
                 msg_type: 3,
@@ -1142,7 +1135,7 @@ impl App {
             },
             CrashEntry {
                 time_s: 38.7,
-                actor_label: "4.1".to_owned(),
+                actor_id: 4,
                 signal: 11,
                 trap_kind: "DivideByZero".to_owned(),
                 msg_type: 1,
@@ -1150,7 +1143,7 @@ impl App {
             },
             CrashEntry {
                 time_s: 22.1,
-                actor_label: "7.1".to_owned(),
+                actor_id: 7,
                 signal: 6,
                 trap_kind: "IntegerOverflow".to_owned(),
                 msg_type: 2,
@@ -1428,7 +1421,6 @@ fn demo_trace_event(
         actor_id,
         spawn_serial: Some(actor_id & ((1u64 << 48) - 1)),
         actor_type: None,
-        label: Some(format!("{actor_id}.1")),
     };
     let is_send = event_type == "send";
     TraceEvent {
@@ -1874,34 +1866,28 @@ mod tests {
         assert!(app.filter_text.is_empty(), "Esc must clear filter text");
     }
 
-    /// The ID column shows labels, so its filter matches them and its sort
-    /// follows them: a slot's later generation has a larger raw id than any
-    /// first-generation actor, but keeps its place by slot.
+    /// The ID column shows serials, so its filter and its sort follow them, not
+    /// the route slot a running node packs above them.
     #[test]
-    fn actor_filter_and_sort_follow_the_shown_label() {
-        let actor = |id: u64, label: &str| ActorInfo {
+    fn actor_filter_and_sort_follow_the_shown_serial() {
+        let actor = |id: u64| ActorInfo {
             id,
-            label: Some(label.to_owned()),
             ..ActorInfo::default()
         };
         let mut app = demo_app();
-        app.actors = vec![
-            actor(13_194_139_533_319, "7.2"),
-            actor(10, "10.1"),
-            actor(2, "2.1"),
-        ];
+        app.actors = vec![actor((3 << 48) | 7), actor(10), actor(2)];
         app.sort_column = SortColumn::Id;
         app.sort_actors();
-        let labels: Vec<_> = app.actors.iter().map(ActorInfo::display_label).collect();
-        assert_eq!(labels, ["2.1", "7.2", "10.1"]);
+        let serials: Vec<_> = app.actors.iter().map(|a| actor_serial(a.id)).collect();
+        assert_eq!(serials, [2, 7, 10]);
 
-        app.filter_text = "7.2".to_owned();
+        app.filter_text = "7".to_owned();
         let shown: Vec<_> = app
             .filtered_actors()
             .into_iter()
-            .map(ActorInfo::display_label)
+            .map(|a| actor_serial(a.id))
             .collect();
-        assert_eq!(shown, ["7.2"]);
+        assert_eq!(shown, [7]);
     }
 
     /// `filter_text` and `sort_column` must survive `next_tab` / `prev_tab` round-trips.

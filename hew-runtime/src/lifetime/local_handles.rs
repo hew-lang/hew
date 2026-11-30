@@ -7,17 +7,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::lifetime::live_actors::ActorIncarnation;
 use crate::lifetime::PoisonSafe;
 use crate::runtime_id::RuntimeId;
 use crate::util::{CondvarExt, MutexExt};
 
 /// One-word semantic identity carried by an in-language actor handle.
 ///
-/// Zero is reserved as the invalid/`None` niche. A direct actor token is its
-/// incarnation's serial under [`Self::ACTOR_TAG`], so it names the same
-/// identity slot as the actor id and is never issued twice in a process
-/// (`live_actors`). Supervisor, role and import identities come from one
-/// process-global counter below the tag and are never reset or reused.
+/// Zero is reserved as the invalid/`None` niche. A direct actor token is the
+/// address of its incarnation's identity slot under [`Self::ACTOR_TAG`], which
+/// no other incarnation takes while a handle value holds it (`live_actors`).
+/// Supervisor, role and import identities come from one process-global counter
+/// below the tag and are never reset or reused.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct HewLocalPidId(usize);
@@ -29,15 +30,15 @@ impl HewLocalPidId {
     /// High bit marking a direct actor token.
     const ACTOR_TAG: usize = 1 << (usize::BITS - 1);
 
-    /// The direct token of the actor incarnation with this serial.
-    pub(crate) fn for_actor_serial(serial: u64) -> Self {
-        let serial = usize::try_from(serial).expect("actor serials fit one token word");
-        debug_assert_eq!(serial & Self::ACTOR_TAG, 0);
-        Self(Self::ACTOR_TAG | serial)
+    /// The direct token of the actor incarnation at this identity address.
+    pub(crate) fn for_actor_address(address: u64) -> Self {
+        let address = usize::try_from(address).expect("identity addresses fit one token word");
+        debug_assert_eq!(address & Self::ACTOR_TAG, 0);
+        Self(Self::ACTOR_TAG | address)
     }
 
-    /// The actor serial a direct token carries.
-    pub(crate) fn actor_serial(self) -> Option<u64> {
+    /// The identity address a direct token carries.
+    pub(crate) fn actor_address(self) -> Option<u64> {
         (self.0 & Self::ACTOR_TAG != 0).then_some((self.0 & !Self::ACTOR_TAG) as u64)
     }
 
@@ -45,6 +46,11 @@ impl HewLocalPidId {
     #[must_use]
     pub const fn as_usize(self) -> usize {
         self.0
+    }
+
+    /// Rebuild a token from the word [`Self::as_usize`] returned.
+    pub(crate) const fn from_usize(word: usize) -> Self {
+        Self(word)
     }
 }
 
@@ -93,10 +99,10 @@ pub(crate) enum LocalHandleError {
 /// later actor pin.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ObservedActorTarget {
-    Actor(u64),
+    Actor(ActorIncarnation),
     Role {
         token: HewLocalPidId,
-        incarnation: Option<u64>,
+        incarnation: Option<ActorIncarnation>,
     },
 }
 
@@ -1049,14 +1055,14 @@ impl LocalHandlePublication<'_> {
     pub(crate) fn register_actor(
         &self,
         actors: &crate::lifetime::live_actors::LiveActors,
-        serial: u64,
+        reservation: crate::lifetime::live_actors::Reservation,
         actor_id: u64,
         completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
     ) -> Result<HewLocalPidId, LocalHandleError> {
         if self.registered.replace(true) {
             return Err(LocalHandleError::PublicationAlreadyUsed);
         }
-        Ok(actors.register(serial, actor_id, completion))
+        Ok(actors.register(reservation, actor_id, completion))
     }
 
     pub(crate) fn register_supervisor(
@@ -1139,7 +1145,7 @@ pub extern "C" fn hew_actor_handle_retain(token: HewLocalPidId) -> HewLocalPidId
     if token == HewLocalPidId::INVALID {
         return token;
     }
-    if token.actor_serial().is_some() {
+    if token.actor_address().is_some() {
         if let Some(actors) = crate::platform::executor::current_live_actors_opt() {
             actors.retain_token(token);
         }
@@ -1163,7 +1169,7 @@ pub extern "C" fn hew_actor_handle_release(token: HewLocalPidId) {
     if token == HewLocalPidId::INVALID {
         return;
     }
-    if token.actor_serial().is_some() {
+    if token.actor_address().is_some() {
         if let Some(actors) = crate::platform::executor::current_live_actors_opt() {
             actors.release_token(token);
         }
@@ -1325,19 +1331,22 @@ pub(crate) fn with_current_target_actor<R>(
     local_route: u16,
     run: impl FnOnce(*mut crate::actor::HewActor) -> R,
 ) -> Option<R> {
-    let id = match target {
+    let pin = match target {
         crate::node_identity::Target::Direct(serial) => {
             let serial = serial.get();
             if !crate::pid::actor_slot_fits_internal_alias(serial) {
                 return None;
             }
-            crate::pid::hew_pid_make(local_route, serial)
+            crate::lifetime::live_actors::pin_actor_by_id(crate::pid::hew_pid_make(
+                local_route,
+                serial,
+            ))
         }
-        crate::node_identity::Target::Role(token) => {
-            crate::supervisor::current_actor_role_identity(carried_role(token.get())?)?
-        }
-    };
-    crate::lifetime::live_actors::with_actor_send_by_id(id, run)
+        crate::node_identity::Target::Role(token) => crate::lifetime::live_actors::pin_incarnation(
+            crate::supervisor::current_actor_role_identity(carried_role(token.get())?)?,
+        ),
+    }?;
+    Some(run(pin.as_ptr()))
 }
 
 /// The incarnation a carried target names for observation: the live actor, or
@@ -1347,17 +1356,15 @@ pub(crate) fn with_current_target_actor<R>(
 pub(crate) fn observation_target(
     target: crate::node_identity::Target,
     local_route: u16,
-) -> Option<crate::lifetime::live_actors::ActorIncarnation> {
+) -> Option<ActorIncarnation> {
     with_current_target_actor(target, local_route, |actor| {
         // SAFETY: canonical target resolution pins this exact incarnation.
-        unsafe { crate::lifetime::live_actors::ActorIncarnation::of(actor) }
+        unsafe { ActorIncarnation::of(actor) }
     })
     .or_else(|| match target {
-        crate::node_identity::Target::Direct(serial) => {
-            let id = crate::pid::hew_pid_make(local_route, serial.get());
-            crate::lifetime::live_actors::has_actor_identity(id)
-                .then(|| crate::lifetime::live_actors::ActorIncarnation::from_id(id))
-        }
+        crate::node_identity::Target::Direct(serial) => crate::lifetime::live_actors::identity(
+            crate::pid::hew_pid_make(local_route, serial.get()),
+        ),
         crate::node_identity::Target::Role(_) => None,
     })
 }
@@ -1451,27 +1458,26 @@ pub(crate) fn close_current_supervisor(control: &SupervisorControl) -> bool {
 
 /// Resolve a direct actor token to its live actor in the current runtime.
 #[inline]
-pub(crate) fn resolve_current_actor(token: HewLocalPidId) -> Option<u64> {
+pub(crate) fn resolve_current_actor(token: HewLocalPidId) -> Option<ActorIncarnation> {
     crate::lifetime::live_actors::resolve_token(token)
 }
 
 /// Pin the actor selected by a direct handle or a stable supervised role.
-/// Role resolution carries the selected incarnation's id across the pin seam.
+/// Role resolution carries the selected incarnation across the pin seam.
 pub(crate) fn with_current_actor<R>(
     token: HewLocalPidId,
     f: impl FnOnce(*mut crate::actor::HewActor) -> R,
 ) -> Option<R> {
-    if let Some(id) = resolve_current_actor(token) {
-        return crate::lifetime::live_actors::with_actor_send_by_id(id, f);
-    }
-    if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
-        return crate::lifetime::live_actors::with_actor_send_by_id(id, f);
-    }
-    None
+    let pin = crate::lifetime::live_actors::pin_actor(token).or_else(|| {
+        crate::lifetime::live_actors::pin_incarnation(
+            crate::supervisor::current_actor_role_identity(token)?,
+        )
+    })?;
+    Some(f(pin.as_ptr()))
 }
 
 /// Resolve an observation target even after its allocation has been reclaimed.
-pub(crate) fn resolve_current_observation_actor(token: HewLocalPidId) -> Option<u64> {
+pub(crate) fn resolve_current_observation_actor(token: HewLocalPidId) -> Option<ActorIncarnation> {
     crate::lifetime::live_actors::observe_token(token)
 }
 
@@ -1479,8 +1485,8 @@ pub(crate) fn resolve_current_observation_actor(token: HewLocalPidId) -> Option<
 /// role. An empty role is still a valid observation target and retains its
 /// stable role token for the immediate terminal notification.
 pub(crate) fn resolve_current_observed_target(token: HewLocalPidId) -> Option<ObservedActorTarget> {
-    if let Some(actor_id) = resolve_current_observation_actor(token) {
-        return Some(ObservedActorTarget::Actor(actor_id));
+    if let Some(target) = resolve_current_observation_actor(token) {
+        return Some(ObservedActorTarget::Actor(target));
     }
     let (_, _, kind) = current_actor_role_owner_slot(token)?;
     if kind != SupervisorRoleKind::Actor {
@@ -1532,7 +1538,7 @@ mod tests {
         let next = AtomicUsize::new(HewLocalPidId::ACTOR_TAG - 1);
         let last = allocate_from(&next).expect("last checked identity");
         assert_eq!(last.as_usize(), HewLocalPidId::ACTOR_TAG - 1);
-        assert_eq!(last.actor_serial(), None);
+        assert_eq!(last.actor_address(), None);
         assert_eq!(allocate_from(&next), None);
         assert_eq!(
             next.load(std::sync::atomic::Ordering::Relaxed),
@@ -1541,21 +1547,23 @@ mod tests {
     }
 
     #[test]
-    fn actor_tokens_carry_their_serial_disjoint_from_counted_identities() {
-        let token = HewLocalPidId::for_actor_serial(0x1234);
-        assert_eq!(token.actor_serial(), Some(0x1234));
+    fn actor_tokens_carry_their_address_disjoint_from_counted_identities() {
+        let token = HewLocalPidId::for_actor_address(0x1234);
+        assert_eq!(token.actor_address(), Some(0x1234));
+        assert_eq!(HewLocalPidId::from_usize(token.as_usize()), token);
         assert_ne!(token, HewLocalPidId::INVALID);
         let counted = allocate().expect("counted identity");
-        assert_eq!(counted.actor_serial(), None);
-        assert_eq!(HewLocalPidId::INVALID.actor_serial(), None);
+        assert_eq!(counted.actor_address(), None);
+        assert_eq!(HewLocalPidId::INVALID.actor_address(), None);
     }
 
     fn reserve_and_publish(
         publication: &LocalHandlePublication<'_>,
         actors: &LiveActors,
     ) -> Result<HewLocalPidId, LocalHandleError> {
-        let serial = actors.reserve().expect("identity slot");
-        publication.register_actor(actors, serial, crate::pid::hew_pid_make(0, serial), None)
+        let reservation = actors.reserve().expect("identity slot");
+        let id = crate::pid::hew_pid_make(0, reservation.serial);
+        publication.register_actor(actors, reservation, id, None)
     }
 
     #[test]

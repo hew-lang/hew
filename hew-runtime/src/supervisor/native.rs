@@ -185,9 +185,7 @@ pub(super) unsafe fn discard_native_result(
         if kind == ROLE_KIND_SUPERVISOR {
             retain_nested_completion(sup, token);
             stop_local_supervisor(token, true);
-        } else if let Some(pin) = local_handles::resolve_current_actor(token)
-            .and_then(crate::lifetime::live_actors::pin_actor_by_id)
-        {
+        } else if let Some(pin) = crate::lifetime::live_actors::pin_actor(token) {
             // The unadopted actor stays runtime-owned: the runtime frees it
             // once the stop below finishes its terminal cleanup.
             if let Some(completion) = pin.actor().native_completion().cloned() {
@@ -626,9 +624,7 @@ impl NativePublication {
                     revision,
                     template,
                 } => {
-                    let Some(pin) = local_handles::resolve_current_actor(token)
-                        .and_then(crate::lifetime::live_actors::pin_actor_by_id)
-                    else {
+                    let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
                         return false;
                     };
                     // The pin keeps the child live until the publication below

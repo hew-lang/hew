@@ -748,7 +748,9 @@ its parameters. `handler_name()` returns the handler's name. `caller()`
 returns `Caller.Task`, `Caller.Actor(ActorId)`, `Caller.Timer` or
 `Caller.Node(NodeId)` for an authenticated peer delivery. `ActorId` is an
 opaque incarnation identity with equality, hashing and display; it does not
-grant access to the actor.
+grant access to the actor. It displays as a number that each started actor or
+supervisor takes in order and none reuses, which crash reports, wait-cycle
+messages and `DownTarget.Local` also show.
 
 The interceptor must consume its call exactly once with `proceed()` or
 `refuse(reason)` and return the resulting `Outcome<A>`. Neither token may

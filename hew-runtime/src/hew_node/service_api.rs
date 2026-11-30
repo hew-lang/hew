@@ -56,7 +56,7 @@ pub(crate) fn local_actor_identity(
         }
         let actor = crate::lifetime::local_handles::resolve_current_observation_actor(token)
             .ok_or(AskError::StaleRef)?;
-        connection::local_location_for_actor(manager, actor).ok_or(AskError::StaleRef)
+        connection::local_location_for_actor(manager, actor.actor_id()).ok_or(AskError::StaleRef)
     })
     .ok()
 }
@@ -286,9 +286,9 @@ fn start_export(
         )
         .map_err(|_| AskError::StaleRef)?
     } else {
-        let actor_id = crate::lifetime::local_handles::resolve_current_actor(actor)
+        let actor = crate::lifetime::local_handles::resolve_current_actor(actor)
             .ok_or(AskError::StaleRef)?;
-        connection::local_location_for_actor(manager, actor_id).ok_or(AskError::StaleRef)?
+        connection::local_location_for_actor(manager, actor.actor_id()).ok_or(AskError::StaleRef)?
     };
     let (lease, offer) = manager.service_exports.export(
         manager.local_node_id,

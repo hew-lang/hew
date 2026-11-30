@@ -381,41 +381,19 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
 /// Request cooperative stop through a stable actor identity.
 #[no_mangle]
 pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
-    if let Some(id) = local_handles::resolve_current_actor(token) {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the guard pins the actor while admission closes.
-            unsafe { crate::actor::hew_actor_request_stop(actor) };
-        });
-        return;
-    }
-    {
-        if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_id(id, |actor| {
-                // SAFETY: the guard pins the selected incarnation.
-                unsafe { crate::actor::hew_actor_request_stop(actor) };
-            });
-        }
-    }
+    local_handles::with_current_actor(token, |actor| {
+        // SAFETY: the guard pins the actor while admission closes.
+        unsafe { crate::actor::hew_actor_request_stop(actor) };
+    });
 }
 
 /// Request forceful termination through a stable actor identity.
 #[no_mangle]
 pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId) {
-    if let Some(id) = local_handles::resolve_current_actor(token) {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the guard pins the actor while cancellation is latched.
-            unsafe { crate::actor::hew_actor_terminate(actor) };
-        });
-        return;
-    }
-    {
-        if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_id(id, |actor| {
-                // SAFETY: the guard pins the selected incarnation.
-                unsafe { crate::actor::hew_actor_terminate(actor) };
-            });
-        }
-    }
+    local_handles::with_current_actor(token, |actor| {
+        // SAFETY: the guard pins the actor while cancellation is latched.
+        unsafe { crate::actor::hew_actor_terminate(actor) };
+    });
 }
 
 #[derive(Debug)]

@@ -20,7 +20,7 @@ use crate::wake::{HewWaker, OwnedWaker};
 use live_actors::ActorIncarnation;
 use std::cell::Cell;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The primitives the wait graph is built from; the Loom models compile the
@@ -197,6 +197,8 @@ impl Current {
 pub(crate) struct Construction {
     /// The actor being constructed; zero until it exists.
     actor: AtomicU64,
+    /// The token that locates `actor`, published by its store.
+    token: AtomicUsize,
     ended: AtomicBool,
     constructing: OwnedWaker,
     outer: Option<Arc<Construction>>,
@@ -206,6 +208,7 @@ impl Construction {
     pub(crate) fn new(constructing: &OwnedWaker, outer: Option<&Arc<Self>>) -> Arc<Self> {
         Arc::new(Self {
             actor: AtomicU64::new(0),
+            token: AtomicUsize::new(0),
             ended: AtomicBool::new(false),
             constructing: constructing.clone(),
             outer: outer.cloned(),
@@ -242,6 +245,8 @@ impl Construction {
     }
 
     pub(crate) fn begin(&self, actor: ActorIncarnation) {
+        self.token
+            .store(actor.token().as_usize(), Ordering::Relaxed);
         self.actor.store(actor.actor_id(), Ordering::Release);
     }
 
@@ -252,7 +257,10 @@ impl Construction {
 
     fn actor(&self) -> Option<ActorIncarnation> {
         let actor = self.actor.load(Ordering::Acquire);
-        (actor != 0).then(|| ActorIncarnation::from_id(actor))
+        (actor != 0).then(|| {
+            let token = self.token.load(Ordering::Relaxed);
+            ActorIncarnation::from_parts(actor, local_handles::HewLocalPidId::from_usize(token))
+        })
     }
 
     /// The actors `execution` is constructing, innermost first. An invocation
@@ -646,7 +654,7 @@ impl HewActorWaitEdge {
         let path = set
             .path(self.primary_target)
             .iter()
-            .map(|actor| crate::lifetime::live_actors::ActorLabel::of(actor.actor_id()).to_string())
+            .map(|actor| crate::pid::hew_pid_serial(actor.actor_id()).to_string())
             .collect::<Vec<_>>()
             .join(" -> ");
         self.diagnostic =
@@ -771,15 +779,6 @@ pub unsafe extern "C" fn hew_actor_turn_wait_pending(state: *const HewCoroState,
     }
 }
 
-pub(crate) fn resolve_target(target: local_handles::HewLocalPidId) -> Option<ActorIncarnation> {
-    local_handles::resolve_current_actor(target).and_then(|id| {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: this guard pins the exact destination during capture.
-            unsafe { ActorIncarnation::of(actor) }
-        })
-    })
-}
-
 /// Whether some actor turn may wait on the operations of `state`'s invocation.
 ///
 /// # Safety
@@ -827,7 +826,11 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new(
     if !Current::registers(unsafe { &*state }.execution()) {
         return ptr::null_mut();
     }
-    new_edge(state, resolve_target(target), operation)
+    new_edge(
+        state,
+        local_handles::resolve_current_actor(target),
+        operation,
+    )
 }
 
 /// Create a dependency on the target incarnation already captured by a
@@ -950,7 +953,7 @@ mod slot_tests {
     use super::*;
 
     fn target(id: u64) -> ActorIncarnation {
-        ActorIncarnation::from_id(id)
+        ActorIncarnation::from_parts(id, local_handles::HewLocalPidId::for_actor_address(id))
     }
 
     fn on(id: u64) -> Wait<'static> {

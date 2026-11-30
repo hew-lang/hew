@@ -782,7 +782,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         eprintln!(
                             "[scheduler] actor {} received system signal {kind:?} but \
                              registered no system dispatch; dropping",
-                            crate::lifetime::live_actors::ActorLabel::of(a.id)
+                            crate::pid::hew_pid_serial(a.id)
                         );
                         // SAFETY: `msg` is exclusively owned by this worker.
                         unsafe { hew_msg_node_free(msg) };
@@ -1614,8 +1614,7 @@ pub(crate) fn release_parked_ask_channel(a: &HewActor) {
     if a.parked_ask_channel.load(Ordering::Acquire).is_null() {
         return;
     }
-    let ch =
-        crate::lifetime::live_actors::swap_slot_under_registry_lock(a.id, &a.parked_ask_channel);
+    let ch = crate::lifetime::live_actors::swap_slot_under_registry_lock(a, &a.parked_ask_channel);
     if !ch.is_null() {
         // SAFETY: the gate slot owned this retained reference, taken on the
         // suspend edge; the swap above transferred it to this call.
@@ -2468,8 +2467,8 @@ pub(crate) unsafe fn enqueue_resume_pinned(actor: *mut HewActor, cont: *mut c_vo
 ///
 /// - the id is untracked — the actor died and its own teardown already
 ///   destroyed the continuation this wake would have resumed;
-/// - the id's identity slot now holds a later generation — the address (or
-///   the slot) belongs to a DIFFERENT incarnation, whose id differs. Waking
+/// - the identity slot holds a later occupant — the address (or the slot)
+///   belongs to a DIFFERENT incarnation, whose id differs. Waking
 ///   it would CAS a stranger `Suspended -> Runnable` with no readiness behind
 ///   it, and a suspending `select` resumed that way fabricates a timeout.
 ///

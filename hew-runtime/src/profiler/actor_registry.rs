@@ -202,7 +202,6 @@ pub(crate) fn actor_identity(actor: &HewActor) -> hew_observe_protocol::ActorIde
         actor_type: lookup_registered_dispatch_type_by_ptr_owned(
             actor.dispatch.map_or(0, |dispatch| dispatch as usize),
         ),
-        label: Some(crate::lifetime::live_actors::ActorLabel::of(actor.id).to_string()),
     }
 }
 

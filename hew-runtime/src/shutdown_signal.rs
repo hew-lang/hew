@@ -99,7 +99,7 @@ pub(crate) fn write_actor_snapshot(reason: &str) {
         let _ = writeln!(
             out,
             "hew:   {worker} running {actor_type}#{} handler {handler}",
-            crate::lifetime::live_actors::ActorLabel::of(busy.actor_id)
+            crate::pid::hew_pid_serial(busy.actor_id)
         );
     }
     #[cfg(feature = "profiler")]
@@ -108,7 +108,7 @@ pub(crate) fn write_actor_snapshot(reason: &str) {
             out,
             "hew:   {}#{} {}, mailbox {}, {} messages handled",
             actor.actor_type,
-            crate::lifetime::live_actors::ActorLabel::of(actor.id),
+            crate::pid::hew_pid_serial(actor.id),
             actor.state,
             actor.mailbox_depth,
             actor.messages_processed

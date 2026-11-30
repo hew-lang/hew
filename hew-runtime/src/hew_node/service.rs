@@ -96,13 +96,13 @@ struct ExportedActor(ActorIncarnation);
 
 impl ExportedActor {
     fn retain(target: ActorIncarnation) -> Option<Self> {
-        live_actors::retain_identity(target.actor_id()).then_some(Self(target))
+        live_actors::retain_identity(target).then_some(Self(target))
     }
 }
 
 impl Drop for ExportedActor {
     fn drop(&mut self) {
-        live_actors::release_identity(self.0.actor_id());
+        live_actors::release_identity(self.0);
     }
 }
 

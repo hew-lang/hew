@@ -215,10 +215,7 @@ pub unsafe extern "C" fn hew_local_pid_actor_id(
     if out_actor_id.is_null() {
         return HewError::ErrActorStopped as i32;
     }
-    let Some(actor_id) = crate::lifetime::local_handles::resolve_current_actor(token) else {
-        return HewError::ErrActorStopped as i32;
-    };
-    let Some(pin) = live_actors::pin_actor_by_id(actor_id) else {
+    let Some(pin) = live_actors::pin_actor(token) else {
         return HewError::ErrActorStopped as i32;
     };
     // SAFETY: the caller supplied a writable out pointer; write only on success.
@@ -238,14 +235,11 @@ pub unsafe extern "C" fn hew_local_pid_send(
     data: *mut c_void,
     size: usize,
 ) -> i32 {
-    let Some(actor_id) = crate::lifetime::local_handles::resolve_current_actor(token) else {
+    let Some(pin) = live_actors::pin_actor(token) else {
         return HewError::ErrActorStopped as i32;
     };
-    live_actors::with_actor_send_by_id(actor_id, |actor| {
-        // SAFETY: the actor is pinned and data follows this function's contract.
-        unsafe { actor_send_result_internal(actor, msg_type, data, size) }
-    })
-    .unwrap_or(HewError::ErrActorStopped as i32)
+    // SAFETY: the actor is pinned and data follows this function's contract.
+    unsafe { actor_send_result_internal(pin.as_ptr(), msg_type, data, size) }
 }
 
 /// Try to send a message, returning an error code on failure.

@@ -5,9 +5,10 @@
 //! slot names its atomics through the parent's `sync` module, so the Loom
 //! models compile this same file against Loom's atomics.
 
-use super::sync::{fence, spin_loop, AtomicU64, AtomicU8, Mutex, Ordering};
+use super::sync::{fence, spin_loop, AtomicU64, AtomicU8, AtomicUsize, Mutex, Ordering};
 use super::OwnedWaker;
 use crate::lifetime::live_actors::ActorIncarnation;
+use crate::lifetime::local_handles::HewLocalPidId;
 use std::sync::PoisonError;
 
 /// The low bits of [`ActorWaitSlot::state`] hold the registration's mode,
@@ -59,6 +60,7 @@ pub(crate) struct WaitSlot {
     state: AtomicU64,
     flags: AtomicU8,
     primary_actor_id: AtomicU64,
+    primary_token: AtomicUsize,
     /// Cold part of a registration with two or more targets, or with the waker
     /// a turn that also runs tasks needs. A single-target wait of a turn
     /// without tasks never locks or allocates this field.
@@ -130,8 +132,11 @@ impl WaitSlot {
         let has_extra = !wait.extra.is_empty() || wait.waker.is_some();
         let flags = if has_extra { FLAG_HAS_EXTRA } else { 0 }
             | if wait.shielded { FLAG_SHIELDED } else { 0 };
-        let pid = wait.primary.map_or(0, ActorIncarnation::actor_id);
-        self.primary_actor_id.store(pid, Ordering::Relaxed);
+        let primary = wait.primary.unwrap_or(ActorIncarnation::NONE);
+        self.primary_actor_id
+            .store(primary.actor_id(), Ordering::Relaxed);
+        self.primary_token
+            .store(primary.token().as_usize(), Ordering::Relaxed);
         self.flags.store(flags, Ordering::Relaxed);
 
         if has_extra {
@@ -293,7 +298,10 @@ impl WaitSlot {
             }
             let seq = self.seq.load(Ordering::Acquire);
             let flags = self.flags.load(Ordering::Relaxed);
-            let pid = self.primary_actor_id.load(Ordering::Relaxed);
+            let primary = ActorIncarnation::from_parts(
+                self.primary_actor_id.load(Ordering::Relaxed),
+                HewLocalPidId::from_usize(self.primary_token.load(Ordering::Relaxed)),
+            );
             let extra_targets = if (flags & FLAG_HAS_EXTRA) != 0 {
                 self.extra
                     .lock()
@@ -310,7 +318,7 @@ impl WaitSlot {
                 return Some(PendingNode {
                     seq,
                     state,
-                    primary_target: (pid != 0).then(|| ActorIncarnation::from_id(pid)),
+                    primary_target: (!primary.is_none()).then_some(primary),
                     extra_targets,
                     shielded: flags & FLAG_SHIELDED != 0,
                 });

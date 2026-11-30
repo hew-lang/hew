@@ -602,9 +602,7 @@ pub(super) unsafe fn adopt_native_child(
     if role_kind != ROLE_KIND_ACTOR {
         return false;
     }
-    let Some(pin) = crate::lifetime::local_handles::resolve_current_actor(token)
-        .and_then(crate::lifetime::live_actors::pin_actor_by_id)
-    else {
+    let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
         return false;
     };
     let actor = pin.as_ptr();

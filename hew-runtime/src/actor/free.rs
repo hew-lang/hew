@@ -489,7 +489,7 @@ pub(crate) unsafe fn cleanup_all_actors() {
                      shutdown cleanup (re-enqueued/active after a concurrent \
                      send beat the wake-proof latch, or parked at a suspend \
                      point); actor leaked to avoid UAF",
-                    crate::lifetime::live_actors::ActorLabel::of(a.id)
+                    crate::pid::hew_pid_serial(a.id)
                 );
                 // Leaking the box and the parked frame is the right fail-closed
                 // answer to a possible UAF -- but it is an answer about MEMORY,
@@ -527,7 +527,7 @@ pub(crate) unsafe fn cleanup_all_actors() {
                         "hew: runtime error: actor {} lifetime pins or dispatch \
                          ownership did not drain during shutdown cleanup; actor \
                          leaked to avoid UAF",
-                        crate::lifetime::live_actors::ActorLabel::of(a.id)
+                        crate::pid::hew_pid_serial(a.id)
                     );
                     pinned = true;
                     break;
@@ -627,7 +627,7 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
         if now >= terminate_deadline {
             eprintln!(
                 "hew: warning: actor {} terminate callback did not finish within 5s, quarantining actor",
-                crate::lifetime::live_actors::ActorLabel::of(a.id)
+                crate::pid::hew_pid_serial(a.id)
             );
             terminate_timed_out = true;
             break;
@@ -2677,22 +2677,18 @@ pub unsafe extern "C" fn hew_actor_ask_with_channel(
     }
 }
 
-/// Perform a blocking ask against an actor identified by PID.
+/// Perform a blocking ask against one exact incarnation.
 ///
-/// Looks up the actor in `LIVE_ACTORS`, packs a reply channel into the
-/// message, and waits for the reply. Returns the reply pointer and writes
-/// the reply size to `*out_size`.
-///
-/// Returns null if the actor is not found locally or the send fails.
+/// Pins the incarnation, packs a reply channel into the message, and waits for
+/// the reply. Returns null if the incarnation is gone or the send fails.
 ///
 /// # Safety
 ///
-/// - `data` must point to at least `size` readable bytes, or be null when
-///   `size` is 0.
-/// - `out_size` must be a valid, non-null writable pointer.
+/// `data` must point to at least `size` readable bytes, or be null when `size`
+/// is 0.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) unsafe fn hew_actor_ask_by_id(
-    actor_id: u64,
+pub(crate) unsafe fn ask_incarnation(
+    target: live_actors::ActorIncarnation,
     msg_type: i32,
     data: *mut c_void,
     size: usize,
@@ -2703,18 +2699,16 @@ pub(crate) unsafe fn hew_actor_ask_by_id(
     // closure preserves the same actor-ID/data preconditions.
     let send_result_code = unsafe {
         submit_ask_with_reply_channel(ch, AskReplyChannelFailureCleanup::FreeCreatorRef, |ch| {
-            // Use the liveness-pin protocol (same as hew_actor_send_by_id):
-            // under LIVE_ACTORS, validate + pin; release lock; run the send;
-            // SendPinGuard decrements on return.  The untrack-first free path
-            // cannot finalize while this pin is held, and a recycled slot's
-            // later generation carries a different id, so a stale id fails
-            // closed here instead of at a later deref.
-            let dispatch = |actor: *mut HewActor| {
-                // SAFETY: `actor` is pinned live by the by-ID pin; allocation
-                // valid for the closure.  `ch` is a live reply channel retained
-                // above.  Same data/size preconditions as hew_actor_ask.
+            // The untrack-first free path cannot finalize while this pin is
+            // held, and an actor that reused the slot carries a different id,
+            // so a stale incarnation fails closed here instead of at a later
+            // deref.
+            let dispatch = |pin: &live_actors::ActorPin| {
+                // SAFETY: the pin keeps the allocation valid for the closure.
+                // `ch` is a live reply channel retained above. Same data/size
+                // preconditions as hew_actor_ask.
                 actor_send_result_internal_reply(
-                    actor,
+                    pin.as_ptr(),
                     msg_type,
                     data,
                     size,
@@ -2722,7 +2716,7 @@ pub(crate) unsafe fn hew_actor_ask_by_id(
                     crate::actor_caller::local_sender(),
                 )
             };
-            live_actors::with_actor_send_by_id(actor_id, dispatch)
+            live_actors::with_live_incarnation(target, dispatch)
                 .unwrap_or(HewError::ErrActorStopped as i32)
         })
     };
@@ -2765,11 +2759,11 @@ pub unsafe extern "C" fn hew_local_pid_ask(
     data: *mut c_void,
     size: usize,
 ) -> *mut c_void {
-    let Some(actor_id) = crate::lifetime::local_handles::resolve_current_actor(token) else {
+    let Some(target) = crate::lifetime::local_handles::resolve_current_actor(token) else {
         return actor_ask_null(AskError::OrphanedAsk);
     };
-    // SAFETY: the resolved ActorId is pinned by the by-ID ask send phase.
-    unsafe { hew_actor_ask_by_id(actor_id, msg_type, data, size) }
+    // SAFETY: the ask pins the resolved incarnation for its send phase.
+    unsafe { ask_incarnation(target, msg_type, data, size) }
 }
 
 /// Submit an ask with a caller-owned reply channel through a stable identity.
@@ -2785,33 +2779,27 @@ pub unsafe extern "C" fn hew_local_pid_ask_with_channel(
     size: usize,
     ch: *mut c_void,
 ) -> i32 {
-    let Some(actor_id) = crate::lifetime::local_handles::resolve_current_actor(token) else {
+    let Some(pin) = live_actors::pin_actor(token) else {
         record_ask_error(AskError::ActorStopped);
         return HewError::ErrActorStopped as i32;
     };
-    live_actors::with_actor_send_by_id(actor_id, |actor| {
-        // SAFETY: actor is pinned; channel and data follow this function's contract.
-        unsafe {
-            submit_ask_with_reply_channel(
-                ch.cast(),
-                AskReplyChannelFailureCleanup::KeepCreatorRef,
-                |ch| {
-                    actor_send_result_internal_reply(
-                        actor,
-                        msg_type,
-                        data,
-                        size,
-                        ch.cast(),
-                        crate::actor_caller::local_sender(),
-                    )
-                },
-            )
-        }
-    })
-    .unwrap_or_else(|| {
-        record_ask_error(AskError::ActorStopped);
-        HewError::ErrActorStopped as i32
-    })
+    // SAFETY: actor is pinned; channel and data follow this function's contract.
+    unsafe {
+        submit_ask_with_reply_channel(
+            ch.cast(),
+            AskReplyChannelFailureCleanup::KeepCreatorRef,
+            |ch| {
+                actor_send_result_internal_reply(
+                    pin.as_ptr(),
+                    msg_type,
+                    data,
+                    size,
+                    ch.cast(),
+                    crate::actor_caller::local_sender(),
+                )
+            },
+        )
+    }
 }
 
 // ── Trap / Error ────────────────────────────────────────────────────────

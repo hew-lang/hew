@@ -30,13 +30,15 @@ mod slot;
 mod turn;
 
 use crate::lifetime::live_actors::ActorIncarnation;
+use crate::lifetime::local_handles::HewLocalPidId;
 use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use loom::sync::{Arc, Mutex};
 use slot::{Wait, WaitSlot};
 use turn::{refuted, ActorTurn, ClosedSet, Continuation, Report, TaskWait, Turns};
 
+/// An id and token that agree, so a torn pair of them equals no actor.
 fn actor(id: u64) -> ActorIncarnation {
-    ActorIncarnation::from_id(id)
+    ActorIncarnation::from_parts(id, HewLocalPidId::for_actor_address(id))
 }
 
 fn on(target: ActorIncarnation) -> Wait<'static> {

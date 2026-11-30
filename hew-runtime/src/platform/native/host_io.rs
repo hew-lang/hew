@@ -260,7 +260,7 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
             let _ = writeln!(
                 out,
                 "{name}{{actor=\"{}\"}} {}",
-                crate::lifetime::live_actors::ActorLabel::of(identity.actor_id),
+                crate::pid::hew_pid_serial(identity.actor_id),
                 values[index]
             );
         }

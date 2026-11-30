@@ -255,9 +255,9 @@ The histories call each entry point alone, as its callers do:
   before a write and both frees. Their elements own a counted resource, are
   plain 96-byte records aligned to 32 bytes, or have no size.
 - Vectors of `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `i64`, `f32`, `f64` and
-  pointers run that type's entry points, with the sort, reversal and removal by
-  value it has. Records by type layout and elements by size alone run theirs.
-  These entry points serve runtime and library code.
+  pointers, without a descriptor, run that type's entry points, with the sort,
+  reversal and removal by value it has. Records by type layout and elements by
+  size alone run theirs. These entry points serve runtime and library code.
 
 Each operation runs on a backing the other vector shares, and some history
 grows a backing and reclaims a consumed prefix, or the run fails. The allocator

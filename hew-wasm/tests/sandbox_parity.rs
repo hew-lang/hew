@@ -22,6 +22,23 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-reference-equality.hew",
     },
     ParityCase {
+        // One body per argument list a generic actor method's calls select, on
+        // each actor instance's own state.
+        test_name: "actor_generic_method",
+        source_rel: "tests/core-acceptance/cases/actor-generic-method.hew",
+    },
+    ParityCase {
+        // A value-less `fails` method returns `Ok(())` at the end of its body.
+        test_name: "actor_method_fails",
+        source_rel: "tests/core-acceptance/cases/actor-method-fails.hew",
+    },
+    ParityCase {
+        // Assertions, rendering and math reach the compiler's callables beside
+        // module functions that share their names.
+        test_name: "compiler_calls_beside_source_names",
+        source_rel: "tests/core-acceptance/cases/compiler-calls-beside-source-names.hew",
+    },
+    ParityCase {
         test_name: "actor_same_type_completion_chain",
         source_rel: "tests/core-acceptance/cases/actor-same-type-completion-chain.hew",
     },
@@ -1561,6 +1578,26 @@ fn user_codec_stream_matches_native() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn forwarded_streams_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    ensure_parity_runner_built();
+    for case in [
+        ParityCase {
+            test_name: "stream-forward-owned",
+            source_rel: "tests/core-acceptance/cases/stream-forward-owned.hew",
+        },
+        ParityCase {
+            test_name: "stream-adaptors-consume",
+            source_rel: "tests/core-acceptance/cases/stream-adaptors-consume.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
 /// Standard input reaches both engines as the same bytes: the VM serves the
 /// stdin line read that native suspends on, with line endings, an empty line
 /// and the unterminated tail intact.
@@ -2091,9 +2128,12 @@ fn comparable_stderr(stderr: &str) -> Vec<String> {
             }
             if let Some(context) = line.strip_prefix("hew:   in actor ") {
                 if let Some((actor, handler)) = context.split_once(" handler ") {
-                    if let (Some((_, id)), Some((handler, _))) =
-                        (actor.rsplit_once('#'), handler.split_once(" (thread "))
-                    {
+                    // The deterministic driver runs every turn on one thread,
+                    // which it does not name.
+                    let handler = handler
+                        .split_once(" (thread ")
+                        .map_or(handler, |part| part.0);
+                    if let Some((_, id)) = actor.rsplit_once('#') {
                         return Some(format!("hew: actor crash in {handler} (actor {id})"));
                     }
                 }
@@ -2149,6 +2189,10 @@ user stderr\nhew: exiting 1: 1 unrecovered actor crashes\n";
     let sandbox = "hew: failure: UserPanic (212): bad: value\n\
 hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
     assert_eq!(comparable_stderr(native), comparable_stderr(sandbox));
+    assert_eq!(
+        comparable_stderr(&native.replace(" (thread hew-worker-1)", "")),
+        comparable_stderr(sandbox)
+    );
     assert_ne!(
         comparable_stderr(native),
         comparable_stderr(&sandbox.replace("bad: value", "different"))

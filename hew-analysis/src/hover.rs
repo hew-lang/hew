@@ -91,7 +91,18 @@ pub fn hover(
     })
     .or_else(|| {
         word.as_ref().and_then(|word| {
-            if let Some(sig) = type_output.visible_callable_signature(word.as_str()) {
+            // A declaration's own name shows what it declares.
+            let declared =
+                crate::identity::declaration_at(type_output, source, parse_result, offset)
+                    .and_then(|(_, resolution)| {
+                        crate::identity::declaration_signature(type_output, resolution)
+                    });
+            let sig = declared.or_else(|| {
+                let resolved = crate::identity::resolution_at(type_output, 0, offset)
+                    .map(|(_, resolution)| resolution);
+                crate::identity::lexical_signature(type_output, resolved, word, offset)
+            });
+            if let Some(sig) = sig {
                 let hover_text = format_fn_signature(word, sig);
                 return Some(HoverResult {
                     contents: hover_text,
@@ -1884,6 +1895,42 @@ mod tests {
         let sig = make_fn_sig(vec!["value"], vec![Ty::String], Ty::Bool);
         let text = format_fn_signature_inline("validate", &sig);
         assert_eq!(text, "fn validate(value: string) -> bool");
+    }
+
+    #[test]
+    fn a_declaration_hover_shows_what_the_name_declares() {
+        let source = "/// Module tidy.
+fn tidy(wide: i64) {}
+actor Svc {
+    /// Method tidy.
+    fn tidy(name: string) {}
+    /// Handler tidy.
+    receive fn sweep(count: i64) {}
+}
+trait Neat { /// Trait tidy.
+    fn tidy(self); }
+";
+        let pr = hew_parser::parse(source);
+        let tc = type_check(&pr);
+        for (needle, doc, signature) in [
+            ("tidy(wide", "Module tidy.", "fn tidy(wide: i64)"),
+            ("tidy(name", "Method tidy.", "fn tidy(name: string)"),
+        ] {
+            let offset = source.find(needle).unwrap() + 1;
+            let result = hover(source, &pr, Some(&tc), offset).expect(needle);
+            assert!(result.contents.contains(doc), "{}", result.contents);
+            assert!(result.contents.contains(signature), "{}", result.contents);
+        }
+        for needle in ["sweep(count", "tidy(self"] {
+            let offset = source.find(needle).unwrap() + 1;
+            let shown = hover(source, &pr, Some(&tc), offset).map(|result| result.contents);
+            assert!(
+                shown
+                    .as_ref()
+                    .is_none_or(|text| !text.contains("Module tidy.")),
+                "{needle}: {shown:?}"
+            );
+        }
     }
 
     #[test]

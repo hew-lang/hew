@@ -97,7 +97,11 @@ pub unsafe extern "C" fn hew_file_read(path: *const HewString) -> *mut HewString
     let Some(rust_path) = (unsafe { file_path(path, "hew_file_read", Access::Read) }) else {
         return std::ptr::null_mut();
     };
-    let contents = match std::fs::read_to_string(rust_path) {
+    let contents = crate::file_wait::read(&rust_path).and_then(|contents| {
+        String::from_utf8(contents)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    });
+    let contents = match contents {
         Ok(contents) => contents,
         Err(error) => {
             set_file_io_error("hew_file_read", &error);
@@ -106,6 +110,13 @@ pub unsafe extern "C" fn hew_file_read(path: *const HewString) -> *mut HewString
     };
     clear_file_io_error();
     string_from_str(&contents)
+}
+
+/// How a file is opened to replace its content.
+pub(crate) fn replacing() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    options
 }
 
 /// Write a string to a file, overwriting any existing content.
@@ -123,7 +134,7 @@ pub unsafe extern "C" fn hew_file_write(path: *const HewString, content: *const 
     };
     // SAFETY: content is a borrowed managed handle; null spells empty.
     let rust_content = unsafe { string_as_str(content) };
-    match std::fs::write(rust_path, rust_content) {
+    match crate::file_wait::write(&rust_path, &replacing(), rust_content.as_bytes()) {
         Ok(()) => {
             clear_file_io_error();
             0
@@ -150,18 +161,9 @@ pub unsafe extern "C" fn hew_file_append(path: *const HewString, content: *const
     };
     // SAFETY: content is a borrowed managed handle; null spells empty.
     let rust_content = unsafe { string_as_str(content) };
-    let mut file = match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(rust_path)
-    {
-        Ok(file) => file,
-        Err(error) => {
-            set_file_io_error("hew_file_append", &error);
-            return -1;
-        }
-    };
-    match file.write_all(rust_content.as_bytes()) {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    match crate::file_wait::write(&rust_path, &options, rust_content.as_bytes()) {
         Ok(()) => {
             clear_file_io_error();
             0
@@ -282,7 +284,7 @@ pub unsafe extern "C" fn hew_file_read_bytes(path: *const HewString) -> crate::b
             len: 0,
         };
     };
-    match std::fs::read(rust_path) {
+    match crate::file_wait::read(&rust_path) {
         Ok(data) => {
             // Clear both the runtime LAST_ERROR and the cabi LAST_ERROR/LAST_ERRNO
             // so that stale messages and errno from a prior failed call are not
@@ -350,7 +352,7 @@ pub unsafe extern "C" fn hew_file_write_bytes(
             std::slice::from_raw_parts(triple.ptr.add(triple.offset as usize), triple.len as usize)
         }
     };
-    match std::fs::write(rust_path, slice) {
+    match crate::file_wait::write(&rust_path, &replacing(), slice) {
         Ok(()) => {
             clear_file_io_error();
             0

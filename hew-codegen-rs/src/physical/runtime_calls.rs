@@ -249,15 +249,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 )?;
             }
 
-            RuntimeCallFamily::StreamForward => {
-                self.emit_direct_runtime_call(
-                    hew_types::RuntimeCallFamily::StreamForward,
-                    arguments,
-                    result,
-                )?;
-            }
             RuntimeCallFamily::StreamPipe => {
                 self.emit_stream_pipe_pair(source(0)?, required_result()?)?;
+            }
+            family @ (RuntimeCallFamily::StreamEnded | RuntimeCallFamily::SinkForward) => {
+                self.emit_direct_runtime_call(family, arguments, result)?;
             }
             RuntimeCallFamily::StreamPairSink => {
                 self.emit_direct_runtime_call(
@@ -1002,6 +998,60 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     function,
                     &[self.load(source(0)?, "process.exit.code")?.into()],
                     "process.exit",
+                )?;
+            }
+            RuntimeCallFamily::ProcessShutdown { within, code } => {
+                let i64_ty = self.ctx.i64_type();
+                let i32_ty = self.ctx.i32_type();
+                let bool_ty = self.ctx.bool_type();
+                let function = get_or_declare_external(
+                    self.llvm,
+                    action.family.c_symbol(),
+                    self.ctx
+                        .void_type()
+                        .fn_type(&[i64_ty.into(), i32_ty.into(), bool_ty.into()], false),
+                )?;
+                // A negative `within_ns` means no deadline, so only an omitted
+                // `within` may produce one: a written past deadline is now.
+                let within_ns = if within {
+                    let written = self
+                        .load(source(0)?, "process.shutdown.within")?
+                        .into_int_value();
+                    let past = self
+                        .builder
+                        .build_int_compare(
+                            IntPredicate::SLT,
+                            written,
+                            i64_ty.const_zero(),
+                            "process.shutdown.within.past",
+                        )
+                        .llvm_ctx("compare the shutdown deadline with zero")?;
+                    self.builder
+                        .build_select(
+                            past,
+                            i64_ty.const_zero(),
+                            written,
+                            "process.shutdown.within.ns",
+                        )
+                        .llvm_ctx("clamp the shutdown deadline")?
+                        .into_int_value()
+                } else {
+                    i64_ty.const_all_ones()
+                };
+                let status = if code {
+                    self.load(source(usize::from(within))?, "process.shutdown.code")?
+                        .into_int_value()
+                } else {
+                    i32_ty.const_zero()
+                };
+                self.runtime_call_void(
+                    function,
+                    &[
+                        within_ns.into(),
+                        status.into(),
+                        bool_ty.const_int(u64::from(code), false).into(),
+                    ],
+                    "process.shutdown",
                 )?;
             }
             RuntimeCallFamily::StderrWrite => {

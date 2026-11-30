@@ -624,6 +624,10 @@ pub unsafe extern "C" fn hew_async_io_status(operation: *const HewAsyncIo) -> i3
     // SAFETY: validity is the caller's contract.
     unsafe {
         HewAsyncIo::advance_if_ready(operation);
+        #[cfg(not(target_arch = "wasm32"))]
+        if (*operation).ended_by_shutdown() {
+            crate::stream::generator::note_ended_wait();
+        }
         (*operation).state.lock_or_recover().status() as i32
     }
 }

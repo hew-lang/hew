@@ -5744,20 +5744,30 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Direct,
                 c_return: RuntimeCReturn::Storage,
             },
-            Self::StreamForward => RuntimeOpRow {
+            Self::StreamEnded => RuntimeOpRow {
                 authority: RuntimeAuthority::Service,
-                symbol: "hew_stream_pipe",
+                symbol: "hew_stream_ended",
                 contract: Some(RuntimeSemanticContract {
-                    arguments: &[
-                        A {
-                            ty: K::PipeHalf(PipeHalfKind::Stream),
-                            effect: E::Move,
-                        },
-                        A {
-                            ty: K::PipeHalf(PipeHalfKind::Sink),
-                            effect: E::Move,
-                        },
-                    ],
+                    arguments: &[A {
+                        ty: K::PipeHalf(PipeHalfKind::Stream),
+                        effect: E::Borrow,
+                    }],
+                    result: R::BitCopy(K::Bool),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::PreStaged,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::SinkForward => RuntimeOpRow {
+                authority: RuntimeAuthority::Service,
+                symbol: "hew_sink_forward",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[A {
+                        ty: K::PipeHalf(PipeHalfKind::Sink),
+                        effect: E::Borrow,
+                    }],
                     result: R::Unit,
                     failures: &[],
                 }),
@@ -7370,6 +7380,39 @@ impl RuntimeCallFamily {
                         effect: E::Copy,
                     }],
                     result: R::Never,
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::ProcessShutdown { within, code } => RuntimeOpRow {
+                authority: RuntimeAuthority::Ambient,
+                symbol: "hew_shutdown_request",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: match (within, code) {
+                        (false, false) => &[],
+                        (true, false) => &[A {
+                            ty: K::Duration,
+                            effect: E::Copy,
+                        }],
+                        (false, true) => &[A {
+                            ty: K::I32,
+                            effect: E::Copy,
+                        }],
+                        (true, true) => &[
+                            A {
+                                ty: K::Duration,
+                                effect: E::Copy,
+                            },
+                            A {
+                                ty: K::I32,
+                                effect: E::Copy,
+                            },
+                        ],
+                    },
+                    result: R::Unit,
                     failures: &[],
                 }),
                 staging: RuntimeStaging::Declared,

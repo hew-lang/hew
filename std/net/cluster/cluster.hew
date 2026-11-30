@@ -137,7 +137,8 @@ fn read_snapshot(consume raw: NativeSnapshot) -> Snapshot fails ObserveError {
 /// `initial` is taken after subscribing. Several mutations may yield one
 /// readiness item, or a racing mutation may already appear in `initial`.
 /// Receive readiness, then call `snapshot()` to read current knowledge.
-/// Reads never adopt a successor node. `changes` ends after teardown finishes.
+/// Reads never adopt a successor node. `changes` ends after teardown finishes;
+/// a shutdown request ends a receive that is parked on it.
 #[resource]
 pub type Subscription {
     initial: Snapshot;
@@ -153,8 +154,8 @@ impl Subscription {
         })?
     }
 
-    /// Wait for this instance's teardown to finish. Ordinary scope cancellation
-    /// releases the wait; it does not request node shutdown.
+    /// Wait for this instance's teardown to finish. A shutdown request ends the
+    /// wait. Ordinary scope cancellation releases it and requests no shutdown.
     pub fn wait_shutdown(self) {
         while self.changes.recv().is_some() {}
     }

@@ -1200,8 +1200,9 @@ pub enum PhysicalTerminator {
     /// on every exit; `closed` resumes after the consumer closed its half.
     /// `park` waits for capacity, and `refused` resumes when a socket write
     /// deadline passes, with `committed` holding the bytes of the item the OS
-    /// took. Without `park` a full pipe resumes at once on `refused` and
-    /// `committed` is absent.
+    /// took. `ended` resumes when a shutdown request ends the wait of a send
+    /// that reports its outcome. Without `park` a full pipe resumes at once on
+    /// `refused`, and `committed` and `ended` are absent.
     StreamSend {
         park: bool,
         sink: ArgumentTransfer,
@@ -1212,6 +1213,7 @@ pub enum PhysicalTerminator {
         closed: PhysicalEdge,
         refused: PhysicalEdge,
         committed: Option<StorageId>,
+        ended: Option<Box<PhysicalEdge>>,
         cancel: PhysicalEdge,
         unwind: PhysicalEdge,
     },

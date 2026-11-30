@@ -282,6 +282,9 @@ pub enum RuntimeCallFamily {
     // the Stream note below); `try_send` is its non-parking peer.
     SinkClone,
     SinkClose,
+    /// `stream.forward` took the sink over: a shutdown request leaves its
+    /// sends alone.
+    SinkForward,
 
     // --- Stream<T> ---------------------------------------------------------
     // recv/try_recv/send/try_send ride the element-layout-witness `*_layout`
@@ -293,9 +296,8 @@ pub enum RuntimeCallFamily {
     // `true` for `StreamClose`/`SinkClose` to mirror
     // `runtime_symbol_consumes_receiver`.
     StreamClose,
-    /// `stream.forward(from, to)`: drain `from` into `to`, finishing `to` at
-    /// EOF. Both halves are consumed.
-    StreamForward,
+    /// Whether a shutdown request ended the stream's last receive.
+    StreamEnded,
     StreamPipe,
     StreamFromGenerator,
     SinkFromEncoder,
@@ -384,6 +386,15 @@ pub enum RuntimeCallFamily {
     /// Flush the standard streams and terminate the process with a Hew exit
     /// code. The call never returns.
     ProcessExit,
+    /// Request an orderly program stop and return at once. The flags record
+    /// which labelled arguments the call wrote; the operands are the written
+    /// ones in `within`, `code` order. Each backend encodes an omitted one
+    /// itself: native passes `within_ns < 0` for no deadline and
+    /// `has_code = false` to keep the status `main` or a fault determines.
+    ProcessShutdown {
+        within: bool,
+        code: bool,
+    },
     /// Queue one borrowed diagnostic string on standard error.
     StderrWrite,
     BoolToString,
@@ -965,6 +976,13 @@ pub fn canonical_std_io_extern_signatures() -> &'static [CanonicalStdlibExternSi
 }
 
 impl RuntimeCallFamily {
+    /// The catalogue identity of `shutdown`. Each call site selects the
+    /// shape its written labels give.
+    pub const SHUTDOWN: Self = Self::ProcessShutdown {
+        within: false,
+        code: false,
+    };
+
     /// Selected value operations invoked by this collection kernel. Their
     /// concrete bodies contribute faults and suspension to the caller.
     #[must_use]
@@ -1103,7 +1121,8 @@ impl RuntimeCallFamily {
             Self::StreamPipe => Some("std.stream.pipe_halves"),
             Self::StreamPairSink => Some("std.stream.pair_sink"),
             Self::StreamPairStream => Some("std.stream.pair_stream"),
-            Self::StreamForward => Some("std.stream.forward"),
+            Self::StreamEnded => Some("std.stream.ended"),
+            Self::SinkForward => Some("std.stream.forwarding"),
             Self::StreamFromGenerator => Some("std.stream.from_generator"),
             Self::SinkFromEncoder => Some("std.stream.from_encoder"),
             Self::BytesDecodeUtf8 => Some("std.encoding.utf8.decode"),
@@ -1119,7 +1138,8 @@ impl RuntimeCallFamily {
             Self::StreamPipe
             | Self::StreamPairSink
             | Self::StreamPairStream
-            | Self::StreamForward
+            | Self::StreamEnded
+            | Self::SinkForward
             | Self::StreamFromGenerator
             | Self::SinkFromEncoder => &["T"],
             _ => &[],
@@ -1139,7 +1159,8 @@ impl RuntimeCallFamily {
             "stream.pipe" => Some(Self::StreamPipe),
             "stream.pair_sink" => Some(Self::StreamPairSink),
             "stream.pair_stream" => Some(Self::StreamPairStream),
-            "stream.forward" => Some(Self::StreamForward),
+            "stream.ended" => Some(Self::StreamEnded),
+            "stream.forwarding" => Some(Self::SinkForward),
             "stream.from_generator" => Some(Self::StreamFromGenerator),
             "stream.from_encoder" => Some(Self::SinkFromEncoder),
             "println_i32" => Some(Self::Print {
@@ -1217,6 +1238,7 @@ impl RuntimeCallFamily {
             "string_concat" => Some(Self::StringConcat),
             "bytes::new" => Some(Self::BytesNew),
             "exit" => Some(Self::ProcessExit),
+            "shutdown" => Some(Self::SHUTDOWN),
             "utf8.decode" => Some(Self::BytesDecodeUtf8),
             "utf8.decode_lossy" => Some(Self::BytesDecodeUtf8Lossy),
             "Node::start" => Some(Self::NodeStart),

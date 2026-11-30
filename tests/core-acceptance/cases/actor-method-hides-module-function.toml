@@ -1,0 +1,37 @@
+[[case]]
+id = "actor-method-hides-module-function"
+intent = "A bare name inside an actor is its method even where the method cannot be called, as a value or from a closure, task, race or select source, and never falls back to a module function of the same name."
+source = "cases/actor-method-hides-module-function.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 18
+column = 23
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 22
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 28
+column = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 35
+column = 17
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 42
+column = 22

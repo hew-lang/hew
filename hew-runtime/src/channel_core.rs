@@ -184,6 +184,8 @@ struct Inner {
     actor_stream_cancellation: Option<Arc<crate::coro_state::ActorStreamCancellation>>,
     /// A pipe has one actor-stream producer association for its entire lifetime.
     actor_stream_bound: bool,
+    /// A shutdown request ended the last send, and its item went nowhere.
+    unsent: bool,
 }
 
 /// Shared in-memory pipe state, held by `Arc` from BOTH the stream backing and
@@ -191,12 +193,16 @@ struct Inner {
 pub struct ChannelCore {
     inner: Mutex<Inner>,
     /// A shutdown request wakes this pipe's parked waits: one of its ends has
-    /// parked. See `close`.
+    /// parked, and it has this listing. See `close`.
     #[cfg(not(hew_protocol_host))]
-    listed: std::sync::atomic::AtomicBool,
+    listed: std::sync::atomic::AtomicU64,
     /// A shutdown request leaves this pipe's waits alone.
     #[cfg(not(hew_protocol_host))]
     outlives_close: bool,
+    /// How far a native library has come with this pipe's content, when one
+    /// reads it.
+    #[cfg(all(not(target_arch = "wasm32"), not(hew_protocol_host)))]
+    delivery: Option<Arc<crate::stream::library::Delivery>>,
     /// Notifies blocking (non-suspending) `recv`/`send` callers — the default
     /// callers (`main`, free fns) that run on a foreign thread with no parkable
     /// continuation. Suspending callers never touch this; they use slots.
@@ -248,11 +254,14 @@ impl ChannelCore {
                 native_producers: SmallVec::new(),
                 actor_stream_cancellation: None,
                 actor_stream_bound: false,
+                unsent: false,
             }),
             #[cfg(not(hew_protocol_host))]
-            listed: std::sync::atomic::AtomicBool::new(false),
+            listed: std::sync::atomic::AtomicU64::new(0),
             #[cfg(not(hew_protocol_host))]
             outlives_close: false,
+            #[cfg(all(not(target_arch = "wasm32"), not(hew_protocol_host)))]
+            delivery: None,
             cv: Condvar::new(),
             #[cfg(test)]
             wait_probe: Mutex::new(None),
@@ -564,6 +573,7 @@ impl ChannelCore {
                 return (0, Some(envelope));
             }
             inner.queue.push_back(envelope.into());
+            inner.unsent = false;
             consumer_wake = inner.consumer.take();
             native_consumer = inner
                 .native_consumer
@@ -986,6 +996,7 @@ impl ChannelCore {
                 return (TrySendResult::Full, Some(item));
             }
             inner.queue.push_back(item.into());
+            inner.unsent = false;
             consumer_wake = inner.consumer.take();
             native_consumer = inner
                 .native_consumer
@@ -1051,7 +1062,11 @@ impl ChannelCore {
             if inner.sink_handles > 0 {
                 return;
             }
-            inner.sink_closed = true;
+            if inner.unsent {
+                inner.sink_fault = true;
+            } else {
+                inner.sink_closed = true;
+            }
             consumer_wake = inner.consumer.take();
             native_consumer = inner
                 .native_consumer

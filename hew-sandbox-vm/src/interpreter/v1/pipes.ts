@@ -1,12 +1,19 @@
 import { type VmValue } from "../values.js";
 import { HeapExceeded } from "./managed-budget.js";
 
+/// The resume edge of a parked send that a shutdown request ended.
+export const SEND_CANCELLED = 3;
+
 interface PendingSend {
   value: VmValue;
+  /// Whether a shutdown request ends this wait. A producer turn's yield has
+  /// no outcome to report it through.
+  cancellable: boolean;
   complete(status: number): void;
 }
 
 interface PendingRead {
+  half: Half;
   complete(
     value: VmValue | null,
     fault: string | null,
@@ -34,6 +41,9 @@ interface Pipe {
   fault: string | null;
   sending: PendingSend[];
   reading: PendingRead[];
+  /// A shutdown request ended the selection that parked on this pipe. Its
+  /// receive is the end of the same wait, so it ends instead of parking.
+  endNextReceive: boolean;
   observers: Set<() => void>;
 }
 
@@ -42,6 +52,10 @@ interface Half {
   kind: "sink" | "stream";
   open: boolean;
   retiring?: Array<() => void>;
+  /// A forwarder owns this sink: a shutdown request leaves its sends alone.
+  forwarding?: boolean;
+  /// A shutdown request ended this stream's last receive.
+  ended?: boolean;
 }
 
 /// The VM's one bounded pipe substrate. Selection observes readiness; only
@@ -65,6 +79,7 @@ export class Pipes {
       fault: null,
       sending: [],
       reading: [],
+      endNextReceive: false,
       observers: new Set(),
     });
     return { kind: "channel", id };
@@ -105,6 +120,18 @@ export class Pipes {
 
   isClosed(value: VmValue): boolean {
     return !this.get(value).open;
+  }
+
+  startForwarding(value: VmValue): void {
+    this.get(value).forwarding = true;
+  }
+
+  isForwarding(value: VmValue): boolean {
+    return this.get(value).forwarding === true;
+  }
+
+  ended(value: VmValue): boolean {
+    return this.get(value).ended === true;
   }
 
   close(value: VmValue, fault: string | null = null): VmValue[] {
@@ -193,6 +220,7 @@ export class Pipes {
     value: VmValue,
     item: VmValue,
     park: boolean,
+    cancellable: boolean,
     complete: (status: number) => void,
   ): () => void {
     const half = this.get(value);
@@ -220,7 +248,7 @@ export class Pipes {
     } else if (!park) {
       complete(2);
     } else {
-      const pending = { value: item, complete };
+      const pending = { value: item, cancellable, complete };
       pipe.sending.push(pending);
       this.notify(pipe);
       return () => {
@@ -237,7 +265,11 @@ export class Pipes {
     park: boolean,
     complete: PendingRead["complete"],
   ): () => void {
-    const pipe = this.get(value).pipe;
+    const half = this.get(value);
+    const pipe = half.pipe;
+    const ended = pipe.endNextReceive;
+    pipe.endNextReceive = false;
+    half.ended = false;
     if (pipe.queue.length > 0) {
       const envelope = pipe.queue.shift()!;
       complete(envelope.value, null, envelope.release);
@@ -256,11 +288,14 @@ export class Pipes {
       pipe.fault !== null ||
       pipe.sinks === 0 ||
       !pipe.readerOpen ||
+      ended ||
       !park
     ) {
+      half.ended =
+        ended && pipe.fault === null && pipe.sinks > 0 && pipe.readerOpen;
       complete(null, pipe.fault);
     } else {
-      const pending = { complete };
+      const pending = { half, complete };
       pipe.reading.push(pending);
       return () => {
         const index = pipe.reading.indexOf(pending);
@@ -269,6 +304,25 @@ export class Pipes {
     }
     this.notify(pipe);
     return () => {};
+  }
+
+  endNextReceive(value: VmValue): void {
+    this.get(value).pipe.endNextReceive = true;
+  }
+
+  /// End the waits parked when a shutdown request takes effect: a receive
+  /// without an item, a cancellable send as cancelled.
+  endParked(): void {
+    const pipes = new Set([...this.halves.values()].map((half) => half.pipe));
+    for (const pipe of pipes) {
+      for (const reader of pipe.reading.splice(0)) {
+        reader.half.ended = true;
+        reader.complete(null, null);
+      }
+      const ended = pipe.sending.filter((sender) => sender.cancellable);
+      pipe.sending = pipe.sending.filter((sender) => !sender.cancellable);
+      for (const sender of ended) sender.complete(SEND_CANCELLED);
+    }
   }
 
   private flush(pipe: Pipe): void {

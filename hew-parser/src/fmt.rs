@@ -5348,7 +5348,7 @@ impl<'a> Formatter<'a> {
     fn format_call_args(&mut self, args: &[CallArg], bounds: Option<(usize, usize)>) {
         self.delimited_list("(", ")", args, bounds, false, true, |f, arg| match arg {
             CallArg::Named { name, value } => {
-                f.write_ident(*name);
+                f.write_ident(name.0);
                 f.write(": ");
                 f.format_expr(value);
             }

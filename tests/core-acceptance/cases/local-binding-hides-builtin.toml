@@ -1,0 +1,10 @@
+[[case]]
+id = "local-binding-hides-builtin"
+intent = "A local closure or a callable parameter hides a builtin callable of the same spelling."
+source = "cases/local-binding-hides-builtin.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "9\n11\n21\n31\n41\n51\n61\n"
+exit = 0

@@ -11,11 +11,26 @@ use crate::blocking_pool::{shared_blocking_pool_opt, submit_owned, HewBlockingPo
 use crate::wake::HewWaker;
 
 enum FileRequest {
-    StreamRead(*mut crate::stream::HewStream),
-    SinkWrite(*mut crate::stream::HewSink, Arc<super::content::Content>),
+    StreamRead(
+        *mut crate::stream::HewStream,
+        Arc<super::library::SocketCancellation>,
+    ),
+    SinkWrite {
+        sink: *mut crate::stream::HewSink,
+        content: Arc<super::content::Content>,
+        #[cfg_attr(not(windows), expect(dead_code, reason = "only Windows ends it"))]
+        forwarding: bool,
+    },
     SinkFinish(hew_cabi::sink::PendingFinish),
-    ReadFile(*const crate::file_resources::HewReadFile),
-    WriteFile(*const crate::file_resources::HewWriteFile, Vec<u8>),
+    ReadFile(
+        *const crate::file_resources::HewReadFile,
+        Arc<super::library::SocketCancellation>,
+    ),
+    WriteFile(
+        *const crate::file_resources::HewWriteFile,
+        Vec<u8>,
+        Arc<super::library::SocketCancellation>,
+    ),
 }
 
 // SAFETY: submissions retain their heap-resource loans until the caller
@@ -29,50 +44,86 @@ impl FileRequest {
             pending.finish();
         }
     }
+    /// The pipe whose wait a shutdown request ends. A finish, and the send of
+    /// a forwarder, have no outcome to report that through.
+    #[cfg(windows)]
+    fn ending_handle(&self) -> Option<usize> {
+        match self {
+            Self::SinkFinish(_)
+            | Self::SinkWrite {
+                forwarding: true, ..
+            } => None,
+            _ => self.cancellation_handle(),
+        }
+    }
+
     #[cfg(windows)]
     fn cancellation_handle(&self) -> Option<usize> {
         match self {
-            Self::SinkWrite(sink, _) => {
+            Self::SinkWrite { sink, .. } => {
                 // SAFETY: this request retains the exclusive sink loan.
                 unsafe { (**sink).native_pipe_handle() }
             }
             Self::SinkFinish(pending) => pending.native_pipe_handle(),
-            Self::StreamRead(stream) => {
+            Self::StreamRead(stream, _) => {
                 // SAFETY: this request retains the exclusive stream loan.
                 unsafe { (**stream).native_pipe_handle() }
             }
-            Self::ReadFile(_) | Self::WriteFile(_, _) => None,
+            Self::ReadFile(..) | Self::WriteFile(..) => None,
         }
     }
 
     fn run(self) -> Result<IoValue, IoFailure> {
         match self {
-            Self::ReadFile(file) => {
+            Self::ReadFile(file, caller) => {
                 // SAFETY: the producer retains the caller's resource loan.
                 let file = unsafe { file.as_ref() }
                     .ok_or_else(|| IoFailure::invalid("closed read resource"))?;
-                file.read_remaining()
+                #[cfg(unix)]
+                let content = file.read_remaining_for(&caller);
+                #[cfg(not(unix))]
+                let content = {
+                    drop(caller);
+                    file.read_remaining()
+                };
+                content
                     .map(IoValue::Bytes)
                     .map_err(|error| IoFailure::from_io("read file resource", &error))
             }
-            Self::WriteFile(file, bytes) => {
+            Self::WriteFile(file, bytes, caller) => {
                 // SAFETY: the producer retains the caller's resource loan.
                 let file = unsafe { file.as_ref() }
                     .ok_or_else(|| IoFailure::invalid("closed write resource"))?;
-                file.write(&bytes)
-                    .map_err(|error| IoFailure::from_io("write file resource", &error))?;
+                #[cfg(unix)]
+                let written = file.write_for(&bytes, &caller);
+                #[cfg(not(unix))]
+                let written = {
+                    drop(caller);
+                    file.write(&bytes)
+                };
+                written.map_err(|error| IoFailure::from_io("write file resource", &error))?;
                 // The source wrapper declares a status, not a byte count.
                 Ok(IoValue::Count(0))
             }
-            Self::StreamRead(stream) => {
+            Self::StreamRead(stream, caller) => {
+                #[cfg(target_vendor = "apple")]
+                // SAFETY: the producer lease keeps the caller's exclusive loan live.
+                unsafe { (*stream).wait_to_read(&caller) }.map_err(|error| {
+                    if error.raw_os_error() == Some(crate::stream_error::CANCELLED_ERRNO) {
+                        IoFailure::ended_by_shutdown("pipe")
+                    } else {
+                        IoFailure::from_io("read stream", &error)
+                    }
+                })?;
+                drop(caller);
                 // SAFETY: the producer lease keeps the caller's exclusive loan live.
                 unsafe { crate::stream::native::read_content(stream) }.map(IoValue::StreamItem)
             }
-            Self::SinkWrite(sink, data) => {
+            Self::SinkWrite { sink, content, .. } => {
                 // SAFETY: the producer lease keeps the caller's exclusive loan live.
-                unsafe { crate::stream::native::write_content(sink, &data) }?;
+                unsafe { crate::stream::native::write_content(sink, &content) }?;
                 Ok(IoValue::Count(
-                    i64::try_from(data.len()).expect("stream item size"),
+                    i64::try_from(content.len()).expect("stream item size"),
                 ))
             }
             Self::SinkFinish(pending) => {
@@ -106,6 +157,7 @@ pub(super) unsafe fn start_sink_finish(
 struct FileJob {
     request: FileRequest,
     operation: IoProducer,
+    submitter: super::library::Submitter,
     /// The wait a shutdown request ends, if the request waits on a pipe.
     #[cfg(windows)]
     wait: super::library::LibraryWait,
@@ -115,7 +167,7 @@ impl FileJob {
     fn new(operation: &Arc<HewAsyncIo>, request: FileRequest) -> Self {
         Self {
             #[cfg(windows)]
-            wait: match request.cancellation_handle() {
+            wait: match request.ending_handle() {
                 Some(_) => {
                     let operation = Arc::downgrade(operation);
                     super::library::LibraryWait::begin(move || {
@@ -127,6 +179,7 @@ impl FileJob {
                 None => super::library::LibraryWait::default(),
             },
             operation: IoProducer::new(Arc::clone(operation)),
+            submitter: super::library::Submitter::current(),
             request,
         }
     }
@@ -138,7 +191,10 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
     #[cfg(windows)]
     let wait = job.wait;
     let FileJob {
-        operation, request, ..
+        operation,
+        request,
+        submitter,
+        ..
     } = job;
     #[cfg(windows)]
     let cancellation = match operation
@@ -165,13 +221,15 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
         operation.complete(Err(IoFailure::ended_by_shutdown("pipe")));
         return;
     }
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| request.run()))
-        .unwrap_or_else(|_| {
-            Err(IoFailure::from_io(
-                "file operation worker panicked",
-                &std::io::Error::other("worker panicked"),
-            ))
-        });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        submitter.run(|| request.run())
+    }))
+    .unwrap_or_else(|_| {
+        Err(IoFailure::from_io(
+            "file operation worker panicked",
+            &std::io::Error::other("worker panicked"),
+        ))
+    });
     #[cfg(windows)]
     let result = {
         // The job has left its pipe: nothing may cancel what comes next.
@@ -197,7 +255,19 @@ unsafe fn submit(
     stream_owner: Option<Option<crate::owned_value_budget::ValueOwner>>,
 ) -> *const HewAsyncIo {
     // SAFETY: the start entrypoint lends the waker for this call.
-    let operation = unsafe { HewAsyncIo::with_net(waker, None, stream_owner) };
+    let mut operation = unsafe { HewAsyncIo::with_net(waker, None, stream_owner) };
+    if let Ok(
+        FileRequest::StreamRead(_, caller)
+        | FileRequest::ReadFile(_, caller)
+        | FileRequest::WriteFile(_, _, caller),
+    ) = &request
+    {
+        // The operation has not been published or cloned yet.
+        Arc::get_mut(&mut operation)
+            .expect("unpublished file operation")
+            .native
+            .socket_cancel = Some(Arc::clone(caller));
+    }
     match (pool, request) {
         (_, Err(error)) => operation.complete(Err(error)),
         (None, Ok(request)) => {
@@ -249,7 +319,11 @@ pub(super) fn read_stream(operation: &Arc<HewAsyncIo>, stream: StreamLoan) {
         )));
         return;
     };
-    submit_to(pool, operation, FileRequest::StreamRead(stream.0));
+    submit_to(
+        pool,
+        operation,
+        FileRequest::StreamRead(stream.0, Arc::default()),
+    );
 }
 
 /// Submit a content-backed read while retaining the caller's exclusive heap
@@ -268,7 +342,7 @@ pub(crate) unsafe fn start_stream_read(
         submit(
             shared_blocking_pool_opt(),
             waker,
-            Ok(FileRequest::StreamRead(stream)),
+            Ok(FileRequest::StreamRead(stream, Arc::default())),
             Some(owner),
         )
     }
@@ -280,7 +354,8 @@ pub(crate) unsafe fn start_stream_read(
 /// `sink` remains live and untouched until cleanup is ready. `waker` is borrowed.
 pub(crate) unsafe fn start_sink_write(
     sink: *mut crate::stream::HewSink,
-    data: Arc<super::content::Content>,
+    content: Arc<super::content::Content>,
+    forwarding: bool,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: the job owns data and the caller retains the exclusive heap loan.
@@ -288,7 +363,11 @@ pub(crate) unsafe fn start_sink_write(
         submit(
             shared_blocking_pool_opt(),
             waker,
-            Ok(FileRequest::SinkWrite(sink, data)),
+            Ok(FileRequest::SinkWrite {
+                sink,
+                content,
+                forwarding,
+            }),
             None,
         )
     }
@@ -308,7 +387,7 @@ pub unsafe extern "C" fn hew_async_file_read(
         submit(
             shared_blocking_pool_opt(),
             waker,
-            Ok(FileRequest::ReadFile(file)),
+            Ok(FileRequest::ReadFile(file, Arc::default())),
             None,
         )
     }
@@ -345,7 +424,7 @@ pub unsafe extern "C" fn hew_async_file_write(
                 }
                 .to_vec()
             };
-            Ok(FileRequest::WriteFile(file, bytes))
+            Ok(FileRequest::WriteFile(file, bytes, Arc::default()))
         },
     );
     // SAFETY: the job owns its bytes and the compiler retains the file loan.

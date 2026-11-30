@@ -368,6 +368,30 @@ pub(crate) unsafe fn submit_abandonable_owned<T: Send + 'static>(
     unsafe { submit_box(pool, func, job, true) }
 }
 
+/// [`submit_abandonable_owned`] for a job that waits for a peer. It runs on a
+/// pool thread even under the deterministic driver, which goes on meanwhile.
+///
+/// # Safety
+/// As [`submit_abandonable_owned`].
+pub(crate) unsafe fn submit_waiting_owned<T: Send + 'static>(
+    pool: *mut HewBlockingPool,
+    func: HewBlockingFn,
+    job: Box<T>,
+) -> Result<(), Box<T>> {
+    let job = Box::into_raw(job);
+    let task = Task {
+        func,
+        arg: job.cast(),
+        abandonable: true,
+        inline_in_driver: false,
+    };
+    // SAFETY: the caller supplies the pool, callback and abandonment contracts.
+    unsafe { submit(pool, task) }.map_err(|_| {
+        // SAFETY: refused admission neither queued nor invoked the callback.
+        unsafe { Box::from_raw(job) }
+    })
+}
+
 unsafe fn submit_box<T: Send + 'static>(
     pool: *mut HewBlockingPool,
     func: HewBlockingFn,

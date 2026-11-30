@@ -637,8 +637,9 @@ actor Acceptor {
         };
         println(f"[listener] MQTT broker ready on {addr}");
         var next_id: i32 = 1;
-        loop {
-            let conn = lst.accept().expect("accept");
+        // A termination request ends the loop, and the parked reads with it; a
+        // message in progress gets ten seconds.
+        for conn in lst.incoming() {
             let cid = f"client-{next_id}";
             let (input, sink) = conn.split();
             let handler = spawn ClientHandler { sink: sink, session_id: cid.clone(), client_id: cid.clone(), router: router, buf: bytes.new(), registered: false };
@@ -647,13 +648,14 @@ actor Acceptor {
                 .Err(_) => false,
             };
             if accepted {
-                // The pump runs as a forked task owned by this accept loop's
-                // scope, which never exits, so the loop returns to `accept`.
+                // The pump runs as a forked task owned by this handler's
+                // scope, so the loop returns to the next connection at once.
                 let reader = spawn ClientReader { input: input, client: handler };
                 fork reader.start();
             }
             next_id = next_id + 1;
         }
+        shutdown(within: 10s);
     }
 }
 
@@ -673,6 +675,6 @@ fn main() {
     let empty_sub_qos: Vec<i32> = Vec.new();
     let router = spawn Router { session_ids: empty_sessions, client_ids: empty_ids, clients: empty_clients, sub_topics: empty_sub_topics, sub_session_ids: empty_sub_sessions, sub_qos: empty_sub_qos };
     let listener = spawn Acceptor { router: router, addr: addr };
-    // The accept loop never returns; this call keeps the process alive.
+    // The accept loop runs until a termination request.
     let _ = listener.start();
 }

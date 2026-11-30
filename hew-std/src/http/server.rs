@@ -1,30 +1,46 @@
-//! Hew runtime: synchronous HTTP server.
+//! Hew runtime: HTTP server.
 //!
-//! Provides an HTTP server built on [`tiny_http`] that can be driven from
-//! compiled Hew programs via the C ABI functions below.
+//! Connections live on the HTTP event loop; a program's waits for a request,
+//! for a request's body and for a response to be written suspend their task.
+//! A request and its response belong to the program from the accept on, so
+//! closing the server ends neither.
 //!
 //! Request bodies are fail-closed by a conservative 30s read deadline by
 //! default so slow trickle-feed clients cannot hold the server indefinitely.
 //! Use [`hew_http_server_set_request_timeout_ms`] to tune that deadline.
 
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
+use super::runtime::{record_failure, runtime};
 use crate::bind_addr::normalize_bind_addr;
-use hew_cabi::cabi::malloc_bytes;
-use hew_cabi::sink::{into_write_sink_ptr, set_last_error, HewSink};
+use bytes::Bytes;
+use connection::{plain_response, Body, Content, Outgoing, Wire};
+use hew_cabi::sink::{set_last_error, HewSink};
 use hew_cabi::string::{
-    string_as_bytes, string_as_str, string_from_str, string_from_utf8, string_release,
-    string_to_cstring, HewString,
+    string_as_bytes, string_as_str, string_from_str, string_from_utf8, string_release, HewString,
 };
 use hew_cabi::vec::HewVec;
-use hew_runtime::async_io::library::{self, LibraryWait};
-use std::ffi::{c_char, c_void, CStr};
-use std::io::{self, Read, Write};
-use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc, Arc, Mutex, PoisonError,
+use hew_runtime::async_io::library::{
+    self, start_operation, take_library_result, LibraryOperation, OperationKind,
 };
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::stream::library::content_sink;
+use hew_runtime::wake::HewWaker;
+use http_body::Body as _;
+use hyper::body::Incoming;
+use hyper::header::HeaderValue;
+use hyper::{Request, Response, StatusCode};
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use tokio::sync::{oneshot, watch, Notify};
+use tokio::time::Instant;
+
+mod connection;
 
 fn set_listen_error(errno: i64, detail: String) {
     crate::http::client::set_http_last_error_with_errno(errno, detail);
@@ -34,8 +50,8 @@ fn clear_listen_error() {
     crate::http::client::clear_http_last_error();
 }
 
-/// Return the errno of this actor's most recent failed
-/// [`hew_http_server_new`], or 0 when the last call succeeded.
+/// Return the errno of this actor's most recent failed HTTP server call, or 0
+/// when it failed without one or succeeded.
 #[no_mangle]
 pub extern "C" fn hew_http_last_listen_errno() -> i64 {
     hew_runtime::parse_error_slot::get_errno(hew_runtime::parse_error_slot::ErrorSlotKind::Http)
@@ -56,36 +72,29 @@ pub unsafe extern "C" fn hew_http_server_is_valid(srv: *const HewHttpServer) -> 
 }
 
 /// Return the TCP port selected for a bound server, or -1 for an invalid
-/// handle/non-IP listener address.
+/// handle.
 ///
 /// # Safety
 ///
 /// `srv` must be null or a pointer returned by [`hew_http_server_new`].
 #[no_mangle]
 pub unsafe extern "C" fn hew_http_server_port(srv: *const HewHttpServer) -> i32 {
-    if srv.is_null() {
-        return -1;
-    }
     // SAFETY: non-null `srv` is valid per the caller contract.
-    let server = unsafe { &*srv };
-    server
-        .inner
-        .server_addr()
-        .to_ip()
-        .map_or(-1, |addr| i32::from(addr.port()))
+    unsafe { srv.as_ref() }.map_or(-1, |server| i32::from(server.address.port()))
 }
 
-const MAX_BODY_SIZE: usize = 10 * 1024 * 1024;
-const DEFAULT_REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
-const RESPONSE_THREAD_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const RESPONSE_THREAD_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_BODY_SIZE: i64 = 10 * 1024 * 1024;
+const DEFAULT_REQUEST_BODY_TIMEOUT_MS: i64 = 30_000;
 
 /// Opaque HTTP server handle.
 pub struct HewHttpServer {
-    inner: Arc<tiny_http::Server>,
-    max_body_size: usize,
-    request_body_timeout: Duration,
-    response_threads: ResponseThreadTracker,
+    queue: Arc<Queue>,
+    address: SocketAddr,
+    /// Dropped with the server: connections finish the response in progress
+    /// and leave.
+    open: Option<watch::Sender<()>>,
+    /// Answers once the listener is closed.
+    listener: mpsc::Receiver<()>,
 }
 
 impl std::fmt::Debug for HewHttpServer {
@@ -94,12 +103,20 @@ impl std::fmt::Debug for HewHttpServer {
     }
 }
 
+impl Drop for HewHttpServer {
+    fn drop(&mut self) {
+        self.queue.close();
+        drop(self.open.take());
+        // The address is free again once the event loop has seen that.
+        let _ = self.listener.recv();
+    }
+}
+
 /// Incoming HTTP request handle.
 pub struct HewHttpRequest {
-    inner: Option<tiny_http::Request>,
+    inner: Option<Arc<Inner>>,
     max_body_size: usize,
     request_body_timeout: Duration,
-    response_threads: Option<ResponseThreadTracker>,
 }
 
 impl std::fmt::Debug for HewHttpRequest {
@@ -108,266 +125,406 @@ impl std::fmt::Debug for HewHttpRequest {
     }
 }
 
-struct TrackedResponseThread {
-    done_rx: mpsc::Receiver<()>,
-    handle: JoinHandle<()>,
+/// A request that awaits its response.
+struct Inner {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    /// Held by a body read in progress.
+    exchange: tokio::sync::Mutex<Option<Exchange>>,
+    /// The part of the body no read has returned yet.
+    read: Mutex<Vec<u8>>,
+    wire: Arc<Wire>,
 }
 
-#[derive(Clone)]
-struct ResponseThreadTracker {
-    active_count: Arc<AtomicUsize>,
-    cancel: Arc<AtomicBool>,
-    threads: Arc<Mutex<Vec<TrackedResponseThread>>>,
+impl Inner {
+    fn read(&self) -> MutexGuard<'_, Vec<u8>> {
+        self.read.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-impl ResponseThreadTracker {
-    fn new() -> Self {
-        Self {
-            active_count: Arc::new(AtomicUsize::new(0)),
-            cancel: Arc::new(AtomicBool::new(false)),
-            threads: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
+struct Exchange {
+    body: RequestBody,
+    response: oneshot::Sender<Response<Body>>,
+}
 
-    fn cancel_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.cancel)
-    }
-
-    fn spawn_response(
-        &self,
-        request: tiny_http::Request,
-        status: u16,
-        content_type: Option<tiny_http::Header>,
-        reader: ChannelReader,
-    ) {
-        self.reap_completed();
-        let (done_tx, done_rx) = mpsc::channel();
-        let active_count = Arc::clone(&self.active_count);
-        active_count.fetch_add(1, Ordering::AcqRel);
-        let handle = thread::spawn(move || {
-            struct ActiveCountGuard(Arc<AtomicUsize>);
-
-            impl Drop for ActiveCountGuard {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, Ordering::AcqRel);
-                }
-            }
-
-            let _active_count = ActiveCountGuard(active_count);
-            let mut response = tiny_http::Response::new(
-                tiny_http::StatusCode(status),
-                Vec::new(),
-                reader,
-                None, // No Content-Length — tiny_http uses chunked encoding
-                None,
-            );
-            if let Some(header) = content_type {
-                response = response.with_header(header);
-            }
-            if let Err(err) = request.respond(response) {
-                eprintln!("hew_http: streaming response thread failed to respond: {err}");
-            }
-            if done_tx.send(()).is_err() {
-                eprintln!("hew_http: response thread completion receiver dropped before join");
-            }
-        });
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(TrackedResponseThread { done_rx, handle });
-    }
-
-    fn reap_completed(&self) {
-        let completed = {
-            let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut completed = Vec::new();
-            let mut idx = 0;
-            while idx < threads.len() {
-                let is_done = match threads[idx].done_rx.try_recv() {
-                    Ok(()) | Err(mpsc::TryRecvError::Disconnected) => true,
-                    Err(mpsc::TryRecvError::Empty) => false,
-                };
-                if is_done {
-                    completed.push(threads.swap_remove(idx));
-                } else {
-                    idx += 1;
-                }
-            }
-            completed
+impl HewHttpRequest {
+    /// A request a client sent. Its headers are text.
+    fn received(
+        request: Request<Incoming>,
+        headers: Vec<(String, String)>,
+        response: oneshot::Sender<Response<Body>>,
+        wire: Arc<Wire>,
+    ) -> Self {
+        let uri = request.uri();
+        let target = match (uri.scheme(), uri.path_and_query()) {
+            (None, Some(target)) => target.to_string(),
+            _ => uri.to_string(),
         };
-        for thread in completed {
-            join_response_thread(thread.handle);
+        Self {
+            inner: Some(Arc::new(Inner {
+                method: request.method().to_string(),
+                target,
+                headers,
+                exchange: tokio::sync::Mutex::new(Some(Exchange {
+                    body: RequestBody {
+                        incoming: Some(request.into_body()),
+                        deadline: None,
+                    },
+                    response,
+                })),
+                read: Mutex::default(),
+                wire,
+            })),
+            max_body_size: 0,
+            request_body_timeout: Duration::ZERO,
         }
     }
 
-    /// Spawn a worker that reads the request body and either returns the
-    /// finished `(body, request)` pair or sends an error response itself.
-    ///
-    /// WHY: `tiny_http::Request::as_reader()` returns a `&mut dyn Read` whose
-    /// underlying stream has no read timeout (`tiny_http` never calls
-    /// `set_read_timeout` on its accepted sockets). A peer that completes the
-    /// headers but sends zero body bytes parks the inner `read()` call
-    /// indefinitely — there is no `WouldBlock` for an in-trait poll loop to
-    /// react to. Moving the read onto a worker thread lets the calling thread
-    /// bound the wait via a channel `recv_timeout`, while the worker itself is
-    /// tracked here so server shutdown can join (or detach) it.
-    ///
-    /// Returns the receiver. The worker reports read and size failures through
-    /// this channel before releasing the request. The trickle-deadline
-    /// 408 reply is dispatched from inside the worker so a slow-reader peer
-    /// can only park the worker thread, not the request-handling thread; the
-    /// 2 s join timeout on shutdown then backstops a stuck write.
-    fn spawn_body_read(
-        &self,
-        request: tiny_http::Request,
-        max_body_size: usize,
-        request_body_timeout: Duration,
-    ) -> mpsc::Receiver<Result<(Vec<u8>, tiny_http::Request), String>> {
-        self.reap_completed();
-        let (body_tx, body_rx) = mpsc::sync_channel(1);
-        let (done_tx, done_rx) = mpsc::channel();
-        let active_count = Arc::clone(&self.active_count);
-        active_count.fetch_add(1, Ordering::AcqRel);
-        let handle = thread::spawn(move || {
-            struct ActiveCountGuard(Arc<AtomicUsize>);
+    fn header(&self, name: &str) -> Option<&str> {
+        self.inner
+            .as_ref()?
+            .headers
+            .iter()
+            .find(|(field, _)| field.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
 
-            impl Drop for ActiveCountGuard {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, Ordering::AcqRel);
-                }
-            }
+// ---------------------------------------------------------------------------
+// Accepted requests
+// ---------------------------------------------------------------------------
 
-            let _active_count = ActiveCountGuard(active_count);
-            let mut request = request;
-            let mut buf = Vec::new();
-            let read_result = {
-                let mut reader = DeadlineReader::new(request.as_reader(), request_body_timeout);
-                Read::take(&mut reader, max_body_size as u64 + 1).read_to_end(&mut buf)
-            };
-            match read_result {
-                Ok(_) if buf.len() > max_body_size => {
-                    let _ = body_tx.send(Err(format!(
-                        "http.request.body: exceeds {max_body_size} bytes"
-                    )));
-                    let response = tiny_http::Response::from_string("Payload Too Large")
-                        .with_status_code(tiny_http::StatusCode(413));
-                    if let Err(err) = request.respond(response) {
-                        eprintln!("hew_http: failed to send 413 response: {err}");
-                    }
-                }
-                Ok(_) => {
-                    if body_tx.send(Ok((buf, request))).is_err() {
-                        // Receiver was dropped (caller already returned). The
-                        // request is dropped here; the connection closes.
-                    }
-                }
-                Err(err) if err.kind() == io::ErrorKind::TimedOut => {
-                    let _ = body_tx.send(Err(format!("http.request.body: {err}")));
-                    let response = tiny_http::Response::from_string("Request Timeout")
-                        .with_status_code(tiny_http::StatusCode(408));
-                    if let Err(err) = request.respond(response) {
-                        eprintln!("hew_http: failed to send 408 response: {err}");
-                    }
-                }
-                Err(error) => {
-                    let _ = body_tx.send(Err(format!("http.request.body: {error}")));
-                    // Drop the request; the peer observes a closed connection.
-                }
+enum Arrival {
+    Request(Box<HewHttpRequest>),
+    /// The listener failed, and asks again once an accept has reported it.
+    Failed {
+        error: io::Error,
+        _reported: oneshot::Sender<()>,
+    },
+}
+
+/// Requests that wait for an accept, and accepts that wait for a request.
+struct Queue {
+    state: Mutex<QueueState>,
+    max_body_size: AtomicI64,
+    request_body_timeout_ms: AtomicI64,
+}
+
+#[derive(Default)]
+struct QueueState {
+    arrived: VecDeque<Arrival>,
+    accepts: VecDeque<LibraryOperation<Accepted>>,
+    closed: bool,
+}
+
+impl Queue {
+    fn state(&self) -> MutexGuard<'_, QueueState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(self: &Arc<Self>, arrival: Arrival) {
+        self.admit(arrival, false);
+    }
+
+    /// Give `arrival` to a waiting accept, or keep it for the next one, ahead
+    /// of the others if it was already given once.
+    fn admit(self: &Arc<Self>, arrival: Arrival, first: bool) {
+        let accept = {
+            let mut state = self.state();
+            if state.closed {
+                return;
             }
-            if done_tx.send(()).is_err() {
-                eprintln!("hew_http: body-read thread completion receiver dropped before join");
+            state.accepts.retain(LibraryOperation::is_pending);
+            match state.accepts.pop_front() {
+                Some(accept) => accept,
+                None if first => return state.arrived.push_front(arrival),
+                None => return state.arrived.push_back(arrival),
+            }
+        };
+        accept.complete(Accepted {
+            arrival: Some(arrival),
+            queue: Arc::clone(self),
+        });
+    }
+
+    fn accept(self: &Arc<Self>, accept: &LibraryOperation<Accepted>) {
+        let arrival = {
+            let mut state = self.state();
+            let arrival = state.arrived.pop_front();
+            if arrival.is_none() {
+                state.accepts.push_back(accept.clone());
+            }
+            arrival
+        };
+        if arrival.is_some() {
+            accept.complete(Accepted {
+                arrival,
+                queue: Arc::clone(self),
+            });
+            return;
+        }
+        let queue = Arc::downgrade(self);
+        accept.on_interrupt(move |accept| {
+            if accept.ended_by_request() {
+                accept.end_by_shutdown();
+            }
+            if let Some(queue) = queue.upgrade() {
+                queue.state().accepts.retain(LibraryOperation::is_pending);
             }
         });
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(TrackedResponseThread { done_rx, handle });
-        body_rx
     }
 
-    fn cancel_and_join_all(&self) {
-        self.cancel.store(true, Ordering::Release);
-        let threads =
-            std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner));
-        for thread in threads {
-            match thread.done_rx.recv_timeout(RESPONSE_THREAD_JOIN_TIMEOUT) {
-                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    join_response_thread(thread.handle);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    eprintln!(
-                        "hew_http: response thread exceeded {RESPONSE_THREAD_JOIN_TIMEOUT:?} shutdown timeout; detaching"
-                    );
+    fn close(&self) {
+        let state = {
+            let mut state = self.state();
+            std::mem::replace(
+                &mut *state,
+                QueueState {
+                    closed: true,
+                    ..QueueState::default()
+                },
+            )
+        };
+        drop(state);
+    }
+
+    fn is_closed(&self) -> bool {
+        self.state().closed
+    }
+}
+
+/// What an accept returns. One that its caller gave up on goes back.
+struct Accepted {
+    arrival: Option<Arrival>,
+    queue: Arc<Queue>,
+}
+
+impl Drop for Accepted {
+    fn drop(&mut self) {
+        if let Some(arrival) = self.arrival.take() {
+            self.queue.admit(arrival, true);
+        }
+    }
+}
+
+/// Admit clients until the server closes. `_closed` goes last, after the
+/// listener.
+async fn listen(
+    _closed: mpsc::Sender<()>,
+    listener: tokio::net::TcpListener,
+    queue: Arc<Queue>,
+    mut open: watch::Receiver<()>,
+) {
+    loop {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = open.changed() => return,
+        };
+        match accepted {
+            Ok((stream, _)) => {
+                tokio::spawn(connection::serve(stream, Arc::clone(&queue), open.clone()));
+            }
+            // The client left before it was admitted.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}
+            // Out of descriptors, or the like.
+            Err(error) => {
+                let (reported, taken) = oneshot::channel();
+                queue.push(Arrival::Failed {
+                    error,
+                    _reported: reported,
+                });
+                tokio::select! {
+                    _ = taken => {}
+                    _ = open.changed() => return,
                 }
             }
         }
     }
+}
 
-    #[cfg(test)]
-    fn active_response_count(&self) -> usize {
-        self.active_count.load(Ordering::Acquire)
-    }
+// ---------------------------------------------------------------------------
+// Request bodies
+// ---------------------------------------------------------------------------
 
-    #[cfg(test)]
-    fn tracked_thread_count(&self) -> usize {
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
+struct RequestBody {
+    /// `None` once all of it was read.
+    incoming: Option<Incoming>,
+    /// Set by the first read: a client has this long for the whole body.
+    deadline: Option<Instant>,
+}
 
-    #[cfg(test)]
-    fn push_tracked_thread(&self, thread: TrackedResponseThread) {
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(thread);
+enum BodyError {
+    TooLarge,
+    TimedOut,
+    Failed(hyper::Error),
+}
+
+impl RequestBody {
+    /// Read to the end into `inner`, where it stays until a read returns it.
+    async fn read(
+        &mut self,
+        inner: &Inner,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<(), BodyError> {
+        let deadline = *self
+            .deadline
+            .get_or_insert_with(|| Instant::now() + timeout);
+        let Some(incoming) = &mut self.incoming else {
+            return Ok(());
+        };
+        loop {
+            let frame = std::future::poll_fn(|cx| Pin::new(&mut *incoming).poll_frame(cx));
+            match tokio::time::timeout_at(deadline, frame).await {
+                Err(_) => return Err(BodyError::TimedOut),
+                Ok(None) => break,
+                Ok(Some(Err(error))) => return Err(BodyError::Failed(error)),
+                Ok(Some(Ok(frame))) => {
+                    let mut read = inner.read();
+                    if let Some(data) = frame.data_ref() {
+                        read.extend_from_slice(data);
+                    }
+                    if read.len() > limit {
+                        return Err(BodyError::TooLarge);
+                    }
+                }
+            }
+        }
+        self.incoming = None;
+        Ok(())
     }
 }
 
-fn join_response_thread(handle: JoinHandle<()>) {
-    if let Err(err) = handle.join() {
-        eprintln!("hew_http: response thread panicked: {err:?}");
-    }
-}
+/// A body read's answer: the request that holds the body, or why it has none.
+struct ReadBody(Result<Arc<Inner>, String>);
 
-struct DeadlineReader<R> {
-    inner: R,
-    started_at: Instant,
+async fn read_body(
+    inner: Arc<Inner>,
+    limit: usize,
     timeout: Duration,
-}
-
-impl<R> DeadlineReader<R> {
-    fn new(inner: R, timeout: Duration) -> Self {
-        Self {
-            inner,
-            started_at: Instant::now(),
-            timeout,
+    interrupted: Arc<Notify>,
+    operation: LibraryOperation<ReadBody>,
+) {
+    let mut slot = inner.exchange.lock().await;
+    let Some(exchange) = slot.as_mut() else {
+        drop(slot);
+        operation.complete(ReadBody(Err(
+            "http.request.body: request is unavailable".to_owned()
+        )));
+        return;
+    };
+    let outcome = tokio::select! {
+        biased;
+        outcome = exchange.body.read(&inner, limit, timeout) => Some(outcome),
+        () = interrupted.notified() => None,
+    };
+    let error = match outcome {
+        Some(Ok(())) => {
+            drop(slot);
+            operation.complete(ReadBody(Ok(inner)));
+            return;
         }
+        // The request is as it was: a later read continues where this one was.
+        None => return,
+        Some(Err(error)) => error,
+    };
+    let exchange = slot.take().expect("the exchange this read holds");
+    let (detail, refusal) = match error {
+        BodyError::TooLarge => (
+            format!("http.request.body: exceeds {limit} bytes"),
+            Some((StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large")),
+        ),
+        BodyError::TimedOut => (
+            "http.request.body: request body read deadline exceeded".to_owned(),
+            Some((StatusCode::REQUEST_TIMEOUT, "Request Timeout")),
+        ),
+        // The client observes a closed connection.
+        BodyError::Failed(error) => (format!("http.request.body: {error}"), None),
+    };
+    if let Some((status, text)) = refusal {
+        let wire = Arc::clone(&inner.wire);
+        let _ = exchange
+            .response
+            .send(plain_response(status, text, Outgoing::Unwatched, wire));
     }
-}
-
-impl<R: Read> Read for DeadlineReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.started_at.elapsed() >= self.timeout {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "request body read deadline exceeded",
-            ));
-        }
-        self.inner.read(buf)
-    }
-}
-
-impl Drop for HewHttpServer {
-    fn drop(&mut self) {
-        self.response_threads.cancel_and_join_all();
-    }
+    drop(slot);
+    operation.complete(ReadBody(Err(detail)));
 }
 
 // ---------------------------------------------------------------------------
-// Internal helpers
+// Responses
 // ---------------------------------------------------------------------------
+
+/// A response's answer.
+struct Responded(Result<(), String>);
+
+/// Hand a response to the connection, once a body read in progress is over.
+/// The request may already be refused, for its body.
+async fn send_response(
+    inner: Arc<Inner>,
+    head: (StatusCode, Option<HeaderValue>),
+    content: Content,
+    outgoing: Outgoing,
+) {
+    let Some(exchange) = inner.exchange.lock().await.take() else {
+        if let Outgoing::Whole(operation) = outgoing {
+            operation.complete(Responded(Err(
+                "http.respond: request already responded to".to_owned()
+            )));
+        }
+        return;
+    };
+    let (status, content_type) = head;
+    let body = Body::new(content, outgoing, Arc::clone(&inner.wire));
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    if let Some(value) = content_type {
+        response
+            .headers_mut()
+            .insert(hyper::header::CONTENT_TYPE, value);
+    }
+    // A connection that is gone drops it, which settles it.
+    let _ = exchange.response.send(response);
+}
+
+fn validate_http_status(status: i32) -> Option<StatusCode> {
+    let status = u16::try_from(status).ok()?;
+    if !(100..=599).contains(&status) {
+        return None;
+    }
+    StatusCode::from_u16(status).ok()
+}
+
+/// The head of a response, or why it cannot be sent.
+///
+/// # Safety
+/// `content_type` is null or a live managed string.
+unsafe fn response_head(
+    status: i32,
+    content_type: *const HewString,
+) -> Result<(StatusCode, Option<HeaderValue>), String> {
+    let status_code = validate_http_status(status)
+        .ok_or_else(|| format!("invalid HTTP response status {status}: expected 100..=599"))?;
+    // SAFETY: the caller lends the string.
+    let content_type = unsafe { string_as_str(content_type) };
+    Ok((status_code, content_type_header(content_type)?))
+}
+
+fn content_type_header(value: &str) -> Result<Option<HeaderValue>, String> {
+    if value.contains('\0') {
+        return Err("invalid Content-Type: value contains NUL".to_owned());
+    }
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !value.bytes().all(|byte| (b' '..0x7f).contains(&byte)) {
+        return Err("invalid Content-Type: value contains forbidden bytes".to_owned());
+    }
+    HeaderValue::from_str(value)
+        .map(Some)
+        .map_err(|_| "invalid Content-Type: value contains forbidden bytes".to_owned())
+}
 
 // ---------------------------------------------------------------------------
 // C ABI functions
@@ -400,21 +557,14 @@ pub unsafe extern "C" fn hew_http_server_new(addr: *const HewString) -> *mut Hew
         );
         return std::ptr::null_mut();
     }
-    let bind_addr = normalize_bind_addr(addr_str);
-    match tiny_http::Server::http(bind_addr.as_ref()) {
+    match bind(normalize_bind_addr(addr_str).as_ref()) {
         Ok(server) => {
             clear_listen_error();
-            Box::into_raw(Box::new(HewHttpServer {
-                inner: Arc::new(server),
-                max_body_size: MAX_BODY_SIZE,
-                request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-                response_threads: ResponseThreadTracker::new(),
-            }))
+            Box::into_raw(Box::new(server))
         }
         Err(err) => {
-            let errno = io_errno_of(err.as_ref());
             set_listen_error(
-                errno,
+                io_errno_of(&err),
                 format!("http.listen: cannot bind `{addr_str}`: {err}"),
             );
             std::ptr::null_mut()
@@ -422,81 +572,113 @@ pub unsafe extern "C" fn hew_http_server_new(addr: *const HewString) -> *mut Hew
     }
 }
 
-/// Recover the OS errno from a boxed error, walking the source chain because
-/// `tiny_http` wraps the `io::Error` the bind produced.
-fn io_errno_of(err: &(dyn std::error::Error + 'static)) -> i64 {
-    let mut current = Some(err);
-    while let Some(e) = current {
-        if let Some(io_err) = e.downcast_ref::<io::Error>() {
-            if let Some(errno) = io_err.raw_os_error() {
-                return i64::from(errno);
-            }
-            if matches!(
-                io_err.kind(),
-                io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData
-            ) {
-                // No syscall produced this error: the listener grammar was
-                // rejected before bind, so the Hew surface must classify the
-                // failure as InvalidArgument rather than Other(0).
-                return -1;
-            }
-            return 0;
-        }
-        current = e.source();
-    }
-    0
+fn bind(addr: &str) -> io::Result<HewHttpServer> {
+    let listener = std::net::TcpListener::bind(addr)?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let runtime = runtime()?;
+    let listener = {
+        let _entered = runtime.enter();
+        tokio::net::TcpListener::from_std(listener)?
+    };
+    let queue = Arc::new(Queue {
+        state: Mutex::default(),
+        max_body_size: AtomicI64::new(MAX_BODY_SIZE),
+        request_body_timeout_ms: AtomicI64::new(DEFAULT_REQUEST_BODY_TIMEOUT_MS),
+    });
+    let (open, opened) = watch::channel(());
+    let (closing, closed) = mpsc::channel();
+    runtime.spawn(listen(closing, listener, Arc::clone(&queue), opened));
+    Ok(HewHttpServer {
+        queue,
+        address,
+        open: Some(open),
+        listener: closed,
+    })
 }
 
-/// Block until the next request arrives. A shutdown request stops the server
-/// admitting any more and ends the wait.
-///
-/// Returns a heap-allocated [`HewHttpRequest`], or null on error.
+/// The errno of a failed bind.
+fn io_errno_of(err: &io::Error) -> i64 {
+    match err.raw_os_error() {
+        Some(errno) => i64::from(errno),
+        // No syscall produced this error: the listener grammar was rejected
+        // before bind, so the Hew surface must classify the failure as
+        // InvalidArgument rather than Other(0).
+        None if matches!(
+            err.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData
+        ) =>
+        {
+            -1
+        }
+        None => 0,
+    }
+}
+
+/// Wait for the next request. A shutdown request stops the server admitting
+/// any more and ends the wait.
 ///
 /// # Safety
 ///
-/// `srv` must be a valid pointer to a [`HewHttpServer`] previously returned by
-/// [`hew_http_server_new`].
+/// `srv` and `waker` are null or live borrowed handles during submission.
 #[no_mangle]
-pub unsafe extern "C" fn hew_http_server_recv(srv: *mut HewHttpServer) -> *mut HewHttpRequest {
-    crate::http::client::clear_http_last_error();
-    if srv.is_null() {
-        crate::http::client::set_http_last_error("http.accept: invalid server");
-        return std::ptr::null_mut();
-    }
-    // SAFETY: srv was allocated by hew_http_server_new and is valid.
-    let server = unsafe { &*srv };
-    server.response_threads.reap_completed();
-
-    let acceptor = Arc::clone(&server.inner);
-    // One waiting accept takes each unblock; none begins once listeners close.
-    let wait = LibraryWait::begin(move || acceptor.unblock());
-    if wait.began_after_close() || library::listeners_closed() {
-        set_accept_cancelled();
-        return std::ptr::null_mut();
-    }
-    match server.inner.recv() {
-        Ok(req) => Box::into_raw(Box::new(HewHttpRequest {
-            inner: Some(req),
-            max_body_size: server.max_body_size,
-            request_body_timeout: server.request_body_timeout,
-            response_threads: Some(server.response_threads.clone()),
-        })),
-        Err(_) if wait.ended() => {
-            set_accept_cancelled();
-            std::ptr::null_mut()
-        }
-        Err(error) => {
-            crate::http::client::set_http_last_error(format!("http.accept: {error}"));
-            std::ptr::null_mut()
-        }
+pub unsafe extern "C" fn hew_async_http_server_recv(
+    srv: *const HewHttpServer,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends the handle until its shared queue is retained.
+    let queue = unsafe { srv.as_ref() }.map(|server| Arc::clone(&server.queue));
+    // SAFETY: the caller lends the descriptor; the operation retains the queue.
+    unsafe {
+        start_operation(waker, OperationKind::Listener, |accept| {
+            if let Some(queue) = queue {
+                queue.accept(&accept);
+            }
+        })
     }
 }
 
-fn set_accept_cancelled() {
-    crate::http::client::set_http_last_error_with_errno(
-        i64::from(library::CANCELLED_ERRNO),
-        "http.accept: the runtime is shutting down",
-    );
+/// Take the accepted request, or null with this actor's HTTP error set.
+///
+/// # Safety
+///
+/// `operation` is a live accept and `out` is writable pointer storage.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_http_take_request(
+    operation: *const HewAsyncIo,
+    out: *mut *mut HewHttpRequest,
+) -> i32 {
+    crate::http::client::clear_http_last_error();
+    // SAFETY: the caller owns the matching operation and its output storage.
+    unsafe {
+        *out = std::ptr::null_mut();
+        if let Some(mut accepted) = take_library_result::<Accepted>(operation) {
+            match accepted.arrival.take() {
+                Some(Arrival::Request(mut request)) => {
+                    let queue = &accepted.queue;
+                    request.max_body_size =
+                        usize::try_from(queue.max_body_size.load(Ordering::Relaxed))
+                            .unwrap_or(usize::MAX);
+                    request.request_body_timeout = Duration::from_millis(
+                        queue
+                            .request_body_timeout_ms
+                            .load(Ordering::Relaxed)
+                            .unsigned_abs(),
+                    );
+                    *out = Box::into_raw(request);
+                }
+                Some(Arrival::Failed { error, .. }) => {
+                    crate::http::client::set_http_last_error_with_errno(
+                        io_errno_of(&error),
+                        format!("http.accept: {error}"),
+                    );
+                }
+                None => unreachable!("an accept answers with an arrival"),
+            }
+            return 1;
+        }
+        i32::from(record_failure(operation, "http.accept").is_some())
+    }
 }
 
 /// Whether a request handle is live.
@@ -518,12 +700,7 @@ pub unsafe extern "C" fn hew_http_request_has_header(
     let (Some(request), name) = (unsafe { req.as_ref() }, unsafe { string_as_str(name) }) else {
         return false;
     };
-    request.inner.as_ref().is_some_and(|inner| {
-        inner
-            .headers()
-            .iter()
-            .any(|header| header.field.as_str().as_str().eq_ignore_ascii_case(name))
-    })
+    request.header(name).is_some()
 }
 
 /// Set max request body size (in bytes) for future received requests.
@@ -539,15 +716,17 @@ pub unsafe extern "C" fn hew_http_server_set_max_body(
     srv: *mut HewHttpServer,
     max_bytes: i64,
 ) -> i32 {
-    if srv.is_null() || max_bytes <= 0 {
-        return -1;
-    }
-    let Ok(max_body_size) = usize::try_from(max_bytes) else {
+    // SAFETY: srv is null or was allocated by hew_http_server_new.
+    let Some(server) = (unsafe { srv.as_ref() }) else {
         return -1;
     };
-    // SAFETY: srv was allocated by hew_http_server_new and is valid.
-    let server = unsafe { &mut *srv };
-    server.max_body_size = max_body_size;
+    if max_bytes <= 0 {
+        return -1;
+    }
+    server
+        .queue
+        .max_body_size
+        .store(max_bytes, Ordering::Relaxed);
     0
 }
 
@@ -565,15 +744,17 @@ pub unsafe extern "C" fn hew_http_server_set_request_timeout_ms(
     srv: *mut HewHttpServer,
     timeout_ms: i64,
 ) -> i32 {
-    if srv.is_null() || timeout_ms <= 0 {
-        return -1;
-    }
-    let Ok(timeout_ms) = u64::try_from(timeout_ms) else {
+    // SAFETY: srv is null or was allocated by hew_http_server_new.
+    let Some(server) = (unsafe { srv.as_ref() }) else {
         return -1;
     };
-    // SAFETY: srv was allocated by hew_http_server_new and is valid.
-    let server = unsafe { &mut *srv };
-    server.request_body_timeout = Duration::from_millis(timeout_ms);
+    if timeout_ms <= 0 {
+        return -1;
+    }
+    server
+        .queue
+        .request_body_timeout_ms
+        .store(timeout_ms, Ordering::Relaxed);
     0
 }
 
@@ -585,13 +766,9 @@ pub unsafe extern "C" fn hew_http_server_set_request_timeout_ms(
 /// `Some`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_http_request_method(req: *const HewHttpRequest) -> *mut HewString {
-    if req.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: req was allocated by hew_http_server_recv and is valid.
-    let request = unsafe { &*req };
-    match request.inner.as_ref() {
-        Some(r) => string_from_str(r.method().as_str()),
+    // SAFETY: req is null or was allocated by hew_async_http_take_request.
+    match unsafe { req.as_ref() }.and_then(|request| request.inner.as_ref()) {
+        Some(inner) => string_from_str(&inner.method),
         None => std::ptr::null_mut(),
     }
 }
@@ -604,121 +781,82 @@ pub unsafe extern "C" fn hew_http_request_method(req: *const HewHttpRequest) -> 
 /// `Some`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_http_request_path(req: *const HewHttpRequest) -> *mut HewString {
-    if req.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: req was allocated by hew_http_server_recv and is valid.
-    let request = unsafe { &*req };
-    match request.inner.as_ref() {
-        Some(r) => string_from_str(r.url()),
+    // SAFETY: req is null or was allocated by hew_async_http_take_request.
+    match unsafe { req.as_ref() }.and_then(|request| request.inner.as_ref()) {
+        Some(inner) => string_from_str(&inner.target),
         None => std::ptr::null_mut(),
     }
 }
 
-/// Read the request body into a `malloc`-allocated buffer.
-///
-/// On success, `*out_len` is set to the number of bytes read and the return
-/// value points to the buffer. On error, returns null.
+/// Read the request body to its end. A shutdown request ends the wait; a later
+/// read continues where that one was.
 ///
 /// # Safety
 ///
-/// * `req` must be a valid, mutable pointer to a [`HewHttpRequest`] whose
-///   `inner` is `Some`.
-/// * `out_len` must be a valid pointer to a `usize`.
+/// `req` and `waker` are null or live borrowed handles during submission.
 #[no_mangle]
-pub unsafe extern "C" fn hew_http_request_body(
-    req: *mut HewHttpRequest,
-    out_len: *mut usize,
-) -> *mut u8 {
-    crate::http::client::clear_http_last_error();
-    if req.is_null() || out_len.is_null() {
-        crate::http::client::set_http_last_error("http.request.body: request is unavailable");
-        return std::ptr::null_mut();
+pub unsafe extern "C" fn hew_async_http_request_body(
+    req: *const HewHttpRequest,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends the handle until its shared state is retained.
+    let read = unsafe { req.as_ref() }.and_then(|request| {
+        Some((
+            Arc::clone(request.inner.as_ref()?),
+            request.max_body_size,
+            request.request_body_timeout,
+            runtime().ok()?,
+        ))
+    });
+    // SAFETY: the caller lends the descriptor; the operation retains the rest.
+    unsafe {
+        start_operation(waker, OperationKind::Socket, |operation| {
+            let Some((inner, limit, timeout, runtime)) = read else {
+                operation.complete(ReadBody(Err(
+                    "http.request.body: request is unavailable".to_owned()
+                )));
+                return;
+            };
+            let interrupted = Arc::new(Notify::new());
+            let notify = Arc::clone(&interrupted);
+            operation.on_interrupt(move |operation| {
+                if operation.ended_by_request() {
+                    operation.end_by_shutdown();
+                }
+                notify.notify_one();
+            });
+            runtime.spawn(read_body(inner, limit, timeout, interrupted, operation));
+        })
     }
-    // SAFETY: req was allocated by hew_http_server_recv and is valid.
-    let request = unsafe { &mut *req };
-    let Some(inner) = request.inner.take() else {
-        crate::http::client::set_http_last_error("http.request.body: request is unavailable");
-        return std::ptr::null_mut();
-    };
-    let Some(response_threads) = request.response_threads.clone() else {
-        // No tracker means the request was constructed in a unit test without
-        // server backing — drop the request and signal failure.
-        drop(inner);
-        crate::http::client::set_http_last_error("http.request.body: request is unavailable");
-        return std::ptr::null_mut();
-    };
-
-    // WHY: the body read happens on a worker thread because tiny_http's
-    // `as_reader()` returns a blocking `&mut dyn Read` we cannot interrupt
-    // from outside. The main thread bounds its wait via `recv_timeout`; the
-    // worker is tracked by `ResponseThreadTracker` so server shutdown can
-    // join (or detach) it. The deadline budget is doubled here so the
-    // trickle-feed `DeadlineReader` inside the worker normally fires before
-    // the outer recv_timeout, which is reserved for the full-stall case
-    // where zero bytes ever arrive.
-    let request_body_timeout = request.request_body_timeout;
-    let max_body_size = request.max_body_size;
-    let body_rx = response_threads.spawn_body_read(inner, max_body_size, request_body_timeout);
-    let outer_deadline = request_body_timeout.saturating_mul(2);
-    let (buf, returned_inner) = match body_rx.recv_timeout(outer_deadline) {
-        Ok(Ok(result)) => result,
-        Ok(Err(detail)) => {
-            crate::http::client::set_http_last_error(detail);
-            return std::ptr::null_mut();
-        }
-        Err(error) => {
-            crate::http::client::set_http_last_error(format!("http.request.body: {error}"));
-            return std::ptr::null_mut();
-        }
-    };
-    request.inner = Some(returned_inner);
-
-    let len = buf.len();
-    let ptr = malloc_bytes(&buf);
-    if ptr.is_null() {
-        crate::http::client::set_http_last_error("http.request.body: allocation failed");
-        return std::ptr::null_mut();
-    }
-    // SAFETY: out_len is valid per caller contract.
-    unsafe { *out_len = len };
-    ptr
 }
 
-/// Read the request body and return it as an owned managed UTF-8 string.
-///
-/// This is the bridge function that matches the Hew-side ABI
-/// `body(req, encoding) -> String`. The `encoding` parameter is accepted for
-/// forward-compatibility but currently only UTF-8 is produced.
+/// Take the body as a managed string, or null with this actor's HTTP error set.
 ///
 /// # Safety
 ///
-/// * `req` must be a valid, mutable pointer to a [`HewHttpRequest`] whose
-///   `inner` is `Some`.
-/// * `encoding` must be a live managed string handle (null means empty).
+/// `operation` is a live body read and `out` is writable pointer storage.
 #[no_mangle]
-pub unsafe extern "C" fn hew_http_request_body_string(
-    req: *mut HewHttpRequest,
-    _encoding: *const HewString,
-) -> *mut HewString {
-    let mut out_len: usize = 0;
-    // SAFETY: req validity is the caller's responsibility; out_len is a
-    // valid local variable.
-    let ptr = unsafe { hew_http_request_body(req, &raw mut out_len) };
-    if ptr.is_null() {
-        return std::ptr::null_mut();
+pub unsafe extern "C" fn hew_async_http_take_body(
+    operation: *const HewAsyncIo,
+    out: *mut *mut HewString,
+) -> i32 {
+    crate::http::client::clear_http_last_error();
+    // SAFETY: the caller owns the matching operation and its output storage.
+    unsafe {
+        *out = std::ptr::null_mut();
+        if let Some(ReadBody(body)) = take_library_result::<ReadBody>(operation) {
+            let body = body.map(|inner| std::mem::take(&mut *inner.read()));
+            match body.map(|body| string_from_utf8(&body)) {
+                Ok(Ok(text)) => *out = text,
+                Ok(Err(_)) => crate::http::client::set_http_last_error(
+                    "http.request.body: body is not valid UTF-8",
+                ),
+                Err(detail) => crate::http::client::set_http_last_error(detail),
+            }
+            return 1;
+        }
+        i32::from(record_failure(operation, "http.request.body").is_some())
     }
-    // SAFETY: ptr is valid for out_len bytes per hew_http_request_body's contract.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, out_len) };
-    let result = if let Ok(text) = string_from_utf8(bytes) {
-        text
-    } else {
-        crate::http::client::set_http_last_error("http.request.body: body is not valid UTF-8");
-        std::ptr::null_mut()
-    };
-    // SAFETY: ptr came from hew_http_request_body's sized-block allocation.
-    unsafe { hew_cabi::mem::buf_free(ptr.cast()) };
-    result
 }
 
 /// Return the value of the named HTTP header as an owned managed string.
@@ -740,7 +878,7 @@ pub unsafe extern "C" fn hew_http_request_header(
     if req.is_null() || name.is_null() {
         return std::ptr::null_mut();
     }
-    // SAFETY: req was allocated by hew_http_server_recv and is valid.
+    // SAFETY: req was allocated by hew_async_http_take_request and is valid.
     let request = unsafe { &*req };
     // SAFETY: the caller borrows a live managed string.
     let name_str = unsafe { string_as_str(name) };
@@ -748,195 +886,96 @@ pub unsafe extern "C" fn hew_http_request_header(
         crate::http::client::set_http_last_error("http.request.header: name contains NUL");
         return std::ptr::null_mut();
     }
-
-    let Some(inner) = request.inner.as_ref() else {
+    if request.inner.is_none() {
         crate::http::client::set_http_last_error(
             "http.request.header: request already responded to",
         );
         return std::ptr::null_mut();
-    };
-
-    for header in inner.headers() {
-        if header
-            .field
-            .as_str()
-            .as_str()
-            .eq_ignore_ascii_case(name_str)
-        {
-            return string_from_str(header.value.as_str());
-        }
     }
-    std::ptr::null_mut()
-}
-
-/// Send an HTTP response for the given request.
-///
-/// Takes ownership of the request's inner handle (sets it to `None`).
-/// Returns 0 on success, -1 on error.
-///
-/// # Safety
-///
-/// * `req` must be a valid, mutable pointer to a [`HewHttpRequest`] whose
-///   `inner` is `Some`.
-/// * If `body_len > 0`, `body` must point to at least `body_len` readable
-///   bytes.
-/// * `content_type` must be a valid NUL-terminated C string (or null for no
-///   `Content-Type` header).
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_respond(
-    req: *mut HewHttpRequest,
-    status: i32,
-    body: *const u8,
-    body_len: usize,
-    content_type: *const c_char,
-) -> i32 {
-    if req.is_null() {
-        set_last_error("http.respond: invalid request".into());
-        return -1;
-    }
-    let Ok(status_code) = validate_http_status(status) else {
-        set_last_error(format!(
-            "invalid HTTP response status {status}: expected 100..=599"
-        ));
-        return -1;
-    };
-    let content_type = match response_content_type_header(content_type) {
-        Ok(header) => header,
-        Err(message) => {
-            set_last_error(message);
-            return -1;
-        }
-    };
-    // SAFETY: req was allocated by hew_http_server_recv and is valid.
-    let request = unsafe { &mut *req };
-    let Some(inner) = request.inner.take() else {
-        set_last_error("http.respond: request already responded to".into());
-        return -1;
-    };
-
-    let body_vec = if body.is_null() || body_len == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: body is valid for body_len bytes per caller contract.
-        unsafe { std::slice::from_raw_parts(body, body_len) }.to_vec()
-    };
-
-    let mut response = tiny_http::Response::from_data(body_vec)
-        .with_status_code(tiny_http::StatusCode(status_code));
-    if let Some(header) = content_type {
-        response = response.with_header(header);
-    }
-
-    match inner.respond(response) {
-        Ok(()) => 0,
-        Err(error) => {
-            set_last_error(format!("http.respond: {error}"));
-            -1
-        }
+    match request.header(name_str) {
+        Some(value) => string_from_str(value),
+        None => std::ptr::null_mut(),
     }
 }
 
-/// Bridge for the Hew-side `respond(req, status, content_type, body)` ABI.
+/// Send a whole HTTP response and wait until the client's connection has taken
+/// it, or is gone. A shutdown request that finds the client not taking it ends
+/// the wait; the response goes on without it.
 ///
-/// Accepts arguments in the order emitted by codegen (matching the Hew API
-/// surface) and forwards to [`hew_http_respond`] with the correct C ABI
-/// argument order. The `Content-Length` header is derived from `body`
-/// automatically; callers must not pass it separately.
+/// The `Content-Length` header is derived from `body` automatically; callers
+/// must not pass it separately. Takes the response out of the request.
 ///
 /// # Safety
 ///
-/// * `req` must be a valid, mutable pointer to a [`HewHttpRequest`] whose
-///   `inner` is `Some`.
-/// * `content_type` must be a live managed string handle (null means empty).
-/// * `body` must be a live managed string handle (null means empty).
+/// * `req` is null or a live [`HewHttpRequest`] this call borrows exclusively.
+/// * `content_type` and `body` are live managed string handles (null means
+///   empty), and `waker` is null or live, during submission.
 #[no_mangle]
-pub unsafe extern "C" fn hew_http_respond_bridge(
+pub unsafe extern "C" fn hew_async_http_respond(
     req: *mut HewHttpRequest,
     status: i32,
     content_type: *const HewString,
     body: *const HewString,
-) -> i32 {
-    // SAFETY: both strings are borrowed managed values for this call.
-    let body = unsafe { string_as_bytes(body) };
-    // The raw response API borrows its C header copy only during the call.
-    // SAFETY: content_type is a borrowed managed string.
-    let Ok(content_type) = (unsafe { string_to_cstring(content_type) }) else {
-        set_last_error("invalid Content-Type: value contains NUL".into());
-        return -1;
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends all three handles through submission.
+    let prepared = unsafe {
+        response_head(status, content_type).and_then(|head| {
+            let request = req.as_mut().ok_or("http.respond: invalid request")?;
+            let inner = request
+                .inner
+                .take()
+                .ok_or("http.respond: request already responded to")?;
+            let runtime = runtime().map_err(|error| format!("http.respond: {error}"))?;
+            let body = Bytes::copy_from_slice(string_as_bytes(body));
+            Ok((head, inner, body, runtime))
+        })
     };
-    // SAFETY: the body slice and temporary C header copy remain live.
+    // SAFETY: the caller lends the descriptor; the operation owns the rest.
     unsafe {
-        hew_http_respond(
-            req,
-            status,
-            body.as_ptr(),
-            body.len(),
-            content_type.as_ptr(),
-        )
+        start_operation(waker, OperationKind::Socket, |operation| {
+            let (head, inner, body, runtime) = match prepared {
+                Ok(prepared) => prepared,
+                Err(detail) => return operation.complete(Responded(Err(detail))),
+            };
+            let wire = Arc::clone(&inner.wire);
+            operation.on_interrupt(move |operation| {
+                if operation.ended_by_request() && wire.is_blocked() {
+                    operation.end_by_shutdown();
+                }
+            });
+            runtime.spawn(send_response(
+                inner,
+                head,
+                Content::Whole(body),
+                Outgoing::Whole(operation),
+            ));
+        })
     }
 }
 
-/// Send a `text/plain` response.
-///
-/// Convenience wrapper around [`hew_http_respond`].
+/// Take a response's answer: 0, or -1 with this actor's HTTP error set.
 ///
 /// # Safety
 ///
-/// * `req` must be a valid, mutable pointer to a [`HewHttpRequest`].
-/// * `text` must be a live managed string handle.
+/// `operation` is a live response and `out` is writable i32 storage.
 #[no_mangle]
-pub unsafe extern "C" fn hew_http_respond_text(
-    req: *mut HewHttpRequest,
-    status: i32,
-    text: *const HewString,
+pub unsafe extern "C" fn hew_async_http_take_respond(
+    operation: *const HewAsyncIo,
+    out: *mut i32,
 ) -> i32 {
-    if req.is_null() {
-        return -1;
-    }
-    // SAFETY: the caller borrows a managed string; null means empty.
-    let text_bytes = unsafe { string_as_bytes(text) };
-    let ct = c"text/plain; charset=utf-8";
-    // SAFETY: All pointers are valid; text_bytes.len() matches the buffer.
+    crate::http::client::clear_http_last_error();
+    // SAFETY: the caller owns the matching operation and its output storage.
     unsafe {
-        hew_http_respond(
-            req,
-            status,
-            text_bytes.as_ptr(),
-            text_bytes.len(),
-            ct.as_ptr(),
-        )
-    }
-}
-
-/// Send an `application/json` response.
-///
-/// Convenience wrapper around [`hew_http_respond`].
-///
-/// # Safety
-///
-/// * `req` must be a valid, mutable pointer to a [`HewHttpRequest`].
-/// * `json` must be a live managed string handle containing JSON.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_respond_json(
-    req: *mut HewHttpRequest,
-    status: i32,
-    json: *const HewString,
-) -> i32 {
-    if req.is_null() {
-        return -1;
-    }
-    // SAFETY: the caller borrows a managed string; null means empty.
-    let json_bytes = unsafe { string_as_bytes(json) };
-    let ct = c"application/json";
-    // SAFETY: All pointers are valid; json_bytes.len() matches the buffer.
-    unsafe {
-        hew_http_respond(
-            req,
-            status,
-            json_bytes.as_ptr(),
-            json_bytes.len(),
-            ct.as_ptr(),
-        )
+        *out = -1;
+        if let Some(Responded(answer)) = take_library_result::<Responded>(operation) {
+            match answer {
+                Ok(()) => *out = 0,
+                Err(detail) => crate::http::client::set_http_last_error(detail),
+            }
+            return 1;
+        }
+        i32::from(record_failure(operation, "http.respond").is_some())
     }
 }
 
@@ -944,77 +983,15 @@ pub unsafe extern "C" fn hew_http_respond_json(
 // Streaming response support
 // ---------------------------------------------------------------------------
 
-/// Adapter that bridges a `mpsc::Receiver<Vec<u8>>` into `std::io::Read`
-/// so that `tiny_http` can stream the response body chunk by chunk.
-struct ChannelReader {
-    rx: mpsc::Receiver<Vec<u8>>,
-    buf: Vec<u8>,
-    cancel: Arc<AtomicBool>,
-    offset: usize,
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        // Refill from channel when the current buffer is exhausted.
-        while self.offset >= self.buf.len() {
-            if self.cancel.load(Ordering::Acquire) {
-                return Ok(0);
-            }
-            match self.rx.recv_timeout(RESPONSE_THREAD_POLL_INTERVAL) {
-                Ok(data) => {
-                    self.buf = data;
-                    self.offset = 0;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(0), // Sender dropped → EOF
-            }
-        }
-        let avail = self.buf.len() - self.offset;
-        let n = avail.min(out.len());
-        out[..n].copy_from_slice(&self.buf[self.offset..self.offset + n]);
-        self.offset += n;
-        Ok(n)
-    }
-}
-
-/// Sink backend that forwards writes to a channel for HTTP streaming.
-#[derive(Debug)]
-struct HttpResponseSink {
-    cancel: Arc<AtomicBool>,
-    tx: Option<mpsc::SyncSender<Vec<u8>>>,
-}
-
-impl Write for HttpResponseSink {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if self.cancel.load(Ordering::Acquire) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "HTTP response sink cancelled during server shutdown",
-            ));
-        }
-        if let Some(ref tx) = self.tx {
-            tx.send(data.to_vec()).map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "failed to send to HTTP response sink",
-                )
-            })?;
-        }
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        // tiny_http flushes on its own schedule; nothing to do here.
-        Ok(())
-    }
-}
-
 /// Begin a streaming HTTP response, returning a `Sink` that writes directly
 /// to the response body.
 ///
 /// The response uses `Transfer-Encoding: chunked` so no `Content-Length` is
 /// needed. Each `sink.write()` sends a chunk to the client immediately.
-/// Call `sink.close()` (or drop the sink) to finish the response.
+/// Finishing or closing the sink ends the body and waits until the client's
+/// connection has taken it, or is gone. A sink released by a crash or a
+/// cancelled turn, or whose last send a shutdown request ended, leaves the
+/// body unfinished: the connection closes without the body's end.
 ///
 /// Returns a `*mut HewSink`, or null on error.
 ///
@@ -1029,86 +1006,47 @@ pub unsafe extern "C" fn hew_http_respond_stream(
     status: i32,
     content_type: *const HewString,
 ) -> *mut HewSink {
-    if req.is_null() {
-        set_last_error("invalid request pointer".into());
-        return std::ptr::null_mut();
-    }
-    let Ok(status_u16) = validate_http_status(status) else {
-        set_last_error(format!(
-            "invalid HTTP response status {status}: expected 100..=599"
-        ));
-        return std::ptr::null_mut();
-    };
-    // SAFETY: content_type is a borrowed managed string.
-    let Ok(content_type) = (unsafe { string_to_cstring(content_type) }) else {
-        set_last_error("invalid Content-Type: value contains NUL".into());
-        return std::ptr::null_mut();
-    };
-    let ct_header = match response_content_type_header(content_type.as_ptr()) {
-        Ok(header) => header,
+    // SAFETY: the caller borrows the managed string.
+    let head = match unsafe { response_head(status, content_type) } {
+        Ok(head) => head,
         Err(message) => {
             set_last_error(message);
             return std::ptr::null_mut();
         }
     };
-    // SAFETY: req was allocated by hew_http_server_recv and is valid.
-    let request = unsafe { &mut *req };
+    // SAFETY: req is null or was allocated by hew_async_http_take_request.
+    let Some(request) = (unsafe { req.as_mut() }) else {
+        set_last_error("invalid request pointer".into());
+        return std::ptr::null_mut();
+    };
     let Some(inner) = request.inner.take() else {
         set_last_error("request already responded to".into());
         return std::ptr::null_mut();
     };
-
-    let Some(response_threads) = request.response_threads.clone() else {
-        request.inner = Some(inner);
-        set_last_error("request is missing response thread tracker".into());
-        return std::ptr::null_mut();
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            set_last_error(format!("http.respond_stream: {error}"));
+            return std::ptr::null_mut();
+        }
     };
 
-    // Bounded channel — backpressure if the network is slower than the producer.
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
-    let cancel = response_threads.cancel_flag();
-    let reader = ChannelReader {
-        rx,
-        buf: Vec::new(),
-        cancel: Arc::clone(&cancel),
-        offset: 0,
+    // Bounded — backpressure if the network is slower than the producer.
+    let (sink, mut reader) = content_sink(64);
+    let outgoing = Outgoing::Streamed {
+        _receipt: reader.take_receipt(),
     };
-
-    response_threads.spawn_response(inner, status_u16, ct_header, reader);
-    into_write_sink_ptr(HttpResponseSink {
-        cancel,
-        tx: Some(tx),
-    })
+    runtime.spawn(send_response(
+        inner,
+        head,
+        Content::Streamed(reader),
+        outgoing,
+    ));
+    sink
 }
 
-fn validate_http_status(status: i32) -> Result<u16, ()> {
-    let status = u16::try_from(status).map_err(|_| ())?;
-    if (100..=599).contains(&status) {
-        Ok(status)
-    } else {
-        Err(())
-    }
-}
-
-fn response_content_type_header(
-    content_type: *const c_char,
-) -> Result<Option<tiny_http::Header>, String> {
-    if content_type.is_null() {
-        return Ok(None);
-    }
-    // SAFETY: caller guarantees a valid NUL-terminated C string.
-    let value = unsafe { CStr::from_ptr(content_type) }
-        .to_str()
-        .map_err(|_| "invalid Content-Type: value is not UTF-8".to_string())?;
-    if value.bytes().any(|byte| byte < b' ' || byte == 0x7f) {
-        return Err("invalid Content-Type: value contains forbidden bytes".to_string());
-    }
-    tiny_http::Header::from_bytes("Content-Type", value)
-        .map(Some)
-        .map_err(|()| "invalid Content-Type: value contains forbidden bytes".to_string())
-}
-
-/// Close and free the HTTP server.
+/// Close and free the HTTP server. Requests already accepted, and their
+/// responses, go on.
 ///
 /// # Safety
 ///
@@ -1123,20 +1061,19 @@ pub unsafe extern "C" fn hew_http_server_close(srv: *mut HewHttpServer) {
     drop(unsafe { Box::from_raw(srv) });
 }
 
-/// Free a request handle without sending a response.
-///
-/// The underlying connection is dropped (client sees a connection reset).
+/// Free a request handle. The client of one that was not responded to gets a
+/// server error.
 ///
 /// # Safety
 ///
-/// `req` must be a valid pointer previously returned by [`hew_http_server_recv`],
-/// and must not have been freed already.
+/// `req` must be a valid pointer previously returned by
+/// [`hew_async_http_take_request`], and must not have been freed already.
 #[no_mangle]
 pub unsafe extern "C" fn hew_http_request_free(req: *mut HewHttpRequest) {
     if req.is_null() {
         return;
     }
-    // SAFETY: req was allocated with Box::into_raw in hew_http_server_recv.
+    // SAFETY: req was allocated with Box::into_raw by its accept.
     drop(unsafe { Box::from_raw(req) });
 }
 
@@ -1175,10 +1112,10 @@ pub unsafe extern "C" fn hew_http_request_headers(req: *const HewHttpRequest) ->
     let Some(inner) = request.inner.as_ref() else {
         return vec;
     };
-    for header in inner.headers() {
+    for (name, value) in &inner.headers {
         let pair = HewStringPair {
-            name: string_from_str(header.field.as_str().as_str()),
-            value: string_from_str(header.value.as_str()),
+            name: string_from_str(name),
+            value: string_from_str(value),
         };
         // push_owned: memcpy the pair into the slot, then `string_pair_clone_thunk`
         // bumps the refcount on both strings (rc: 1→2).
@@ -1196,1826 +1133,5 @@ pub unsafe extern "C" fn hew_http_request_headers(req: *const HewHttpRequest) ->
     vec
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_string::ManagedString;
-    use std::net::{Shutdown, SocketAddr, TcpStream};
-
-    fn http_last_error_text() -> String {
-        let ptr = crate::http::client::hew_http_last_error();
-        // SAFETY: accessor returns an owned managed string.
-        let text = unsafe { string_as_str(ptr) }.to_owned();
-        // SAFETY: pointer came from hew_http_last_error.
-        unsafe { string_release(ptr) };
-        text
-    }
-
-    #[test]
-    fn http_error_and_errno_follow_actor_across_worker_threads() {
-        use crate::net_error_slot_test_support::{
-            spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
-        };
-
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        for _ in 0..3 {
-            let actor = spawn_error_slot_test_actor();
-            assert!(!actor.is_null());
-            let actor_addr = actor as usize;
-            let barrier = Arc::new(std::sync::Barrier::new(2));
-            let worker_barrier = Arc::clone(&barrier);
-            let worker = std::thread::spawn(move || {
-                worker_barrier.wait();
-                let actor = actor_addr as *mut hew_runtime::actor::HewActor;
-                with_actor_context(actor, || {
-                    (hew_http_last_listen_errno(), http_last_error_text())
-                })
-            });
-
-            with_actor_context(actor, || {
-                // SAFETY: null is the documented invalid-address path.
-                let server = unsafe { hew_http_server_new(std::ptr::null()) };
-                assert!(server.is_null());
-            });
-            barrier.wait();
-            assert_eq!(
-                worker.join().expect("worker should read actor error"),
-                (-1, "http.listen: address is null".to_owned())
-            );
-
-            // Reading the classification while building NetError must not
-            // consume the detail observed by a later last_error call.
-            with_actor_context(actor, || {
-                assert_eq!(hew_http_last_listen_errno(), -1);
-                assert_eq!(http_last_error_text(), "http.listen: address is null");
-            });
-
-            // SAFETY: actor is live and owned by this test.
-            unsafe { hew_runtime::actor::hew_actor_stop(actor) };
-            // SAFETY: actor was stopped immediately above and is freed once.
-            assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(actor) }, 0);
-        }
-    }
-
-    #[test]
-    fn invalid_response_status_is_rejected_exactly() {
-        assert_eq!(validate_http_status(99), Err(()));
-        assert_eq!(validate_http_status(600), Err(()));
-        assert_eq!(validate_http_status(200), Ok(200));
-    }
-
-    #[test]
-    fn invalid_content_type_is_rejected_exactly() {
-        let invalid = c"text/plain\r\nX-Injected: yes";
-        assert_eq!(
-            response_content_type_header(invalid.as_ptr()).unwrap_err(),
-            "invalid Content-Type: value contains forbidden bytes"
-        );
-
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        // SAFETY: req is a valid local handle and invalid is a valid C string.
-        let result =
-            unsafe { hew_http_respond(&raw mut req, 200, std::ptr::null(), 0, invalid.as_ptr()) };
-        assert_eq!(result, -1);
-        assert_eq!(
-            hew_cabi::sink::take_last_error().as_deref(),
-            Some("invalid Content-Type: value contains forbidden bytes")
-        );
-    }
-
-    #[test]
-    fn debug_impls_compile() {
-        fn assert_debug<T: std::fmt::Debug>() {}
-
-        let req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        let dbg = format!("{req:?}");
-        assert!(dbg.contains("HewHttpRequest"));
-
-        assert_debug::<HewHttpServer>();
-    }
-
-    #[test]
-    fn respond_on_consumed_request_returns_error() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        let ct = c"text/plain";
-        // SAFETY: req is a valid local struct; body is empty.
-        let result =
-            unsafe { hew_http_respond(&raw mut req, 200, std::ptr::null(), 0, ct.as_ptr()) };
-        assert_eq!(result, -1);
-    }
-
-    #[test]
-    fn respond_stream_on_consumed_request_sets_last_error() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        let ct = ManagedString::new("text/plain");
-        // SAFETY: req is a valid mutable pointer; ct is a valid C string literal.
-        let sink = unsafe { hew_http_respond_stream(&raw mut req, 200, ct.as_ptr()) };
-        assert!(sink.is_null());
-
-        let err = hew_cabi::sink::hew_stream_last_error();
-        assert!(!err.is_null());
-        // SAFETY: the getter transferred a managed string owner that remains live.
-        let err_msg = unsafe { hew_cabi::string::string_as_str(err) };
-        assert_eq!(err_msg, "request already responded to");
-        // SAFETY: the managed borrow has ended; this releases the transferred owner.
-        unsafe { hew_cabi::string::string_release(err) };
-    }
-
-    #[test]
-    fn null_guards_return_safely() {
-        // SAFETY: Passing null is the exact scenario we are testing.
-        unsafe {
-            assert!(hew_http_server_new(std::ptr::null()).is_null());
-            assert!(hew_http_server_recv(std::ptr::null_mut()).is_null());
-            assert!(hew_http_request_method(std::ptr::null()).is_null());
-            assert!(hew_http_request_path(std::ptr::null()).is_null());
-            assert!(hew_http_request_body(std::ptr::null_mut(), std::ptr::null_mut()).is_null());
-            assert!(hew_http_request_header(std::ptr::null(), std::ptr::null()).is_null());
-            assert_eq!(
-                hew_http_respond(
-                    std::ptr::null_mut(),
-                    200,
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null()
-                ),
-                -1
-            );
-            assert_eq!(
-                hew_http_respond_text(std::ptr::null_mut(), 200, std::ptr::null()),
-                -1
-            );
-            assert_eq!(
-                hew_http_respond_json(std::ptr::null_mut(), 200, std::ptr::null()),
-                -1
-            );
-            hew_http_server_close(std::ptr::null_mut());
-            hew_http_request_free(std::ptr::null_mut());
-        }
-    }
-
-    // -- Server construction ------------------------------------------
-
-    #[test]
-    fn server_new_loopback_returns_non_null() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null(), "binding to loopback:0 should succeed");
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn server_new_invalid_addr_returns_null() {
-        let addr = ManagedString::new("not-a-valid-address");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(srv.is_null(), "invalid address should return null");
-        assert_eq!(hew_http_last_listen_errno(), -1);
-        let detail = http_last_error_text();
-        let prefix = "http.listen: cannot bind `not-a-valid-address`: ";
-        assert!(detail.starts_with(prefix), "{detail}");
-        assert!(
-            detail.len() > prefix.len(),
-            "bind detail must include the underlying error: {detail}"
-        );
-        // Classification and detail are observational; neither read consumes
-        // the actor-local pair needed by the Hew surface.
-        assert_eq!(hew_http_last_listen_errno(), -1);
-        assert_eq!(http_last_error_text(), detail);
-    }
-
-    // -- set_max_body -------------------------------------------------
-
-    #[test]
-    fn set_max_body_null_server_returns_error() {
-        // SAFETY: null pointer is the tested scenario.
-        let result = unsafe { hew_http_server_set_max_body(std::ptr::null_mut(), 1024) };
-        assert_eq!(result, -1);
-    }
-
-    #[test]
-    fn set_max_body_zero_returns_error() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; 0 is an invalid max body size.
-        let result = unsafe { hew_http_server_set_max_body(srv, 0) };
-        assert_eq!(result, -1, "zero max body should be rejected");
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn set_max_body_negative_returns_error() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; -1 is invalid.
-        let result = unsafe { hew_http_server_set_max_body(srv, -1) };
-        assert_eq!(result, -1, "negative max body should be rejected");
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn set_max_body_valid_returns_success() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; 4096 is a valid size.
-        let result = unsafe { hew_http_server_set_max_body(srv, 4096) };
-        assert_eq!(result, 0);
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    // -- set_request_timeout_ms ---------------------------------------
-
-    #[test]
-    fn set_request_timeout_ms_null_server_returns_error() {
-        // SAFETY: null pointer is the tested scenario.
-        let result = unsafe { hew_http_server_set_request_timeout_ms(std::ptr::null_mut(), 1000) };
-        assert_eq!(result, -1);
-    }
-
-    #[test]
-    fn set_request_timeout_ms_zero_returns_error() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; 0 is an invalid timeout.
-        let result = unsafe { hew_http_server_set_request_timeout_ms(srv, 0) };
-        assert_eq!(result, -1, "zero timeout should be rejected");
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn set_request_timeout_ms_negative_returns_error() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; -1 is invalid.
-        let result = unsafe { hew_http_server_set_request_timeout_ms(srv, -1) };
-        assert_eq!(result, -1, "negative timeout should be rejected");
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn set_request_timeout_ms_valid_returns_success() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; 250 is a valid timeout.
-        let result = unsafe { hew_http_server_set_request_timeout_ms(srv, 250) };
-        assert_eq!(result, 0);
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    // -- Request accessors on consumed request ------------------------
-
-    #[test]
-    fn request_method_consumed_returns_null() {
-        let req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        // SAFETY: req is a valid local struct with inner = None.
-        let result = unsafe { hew_http_request_method(&raw const req) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn request_path_consumed_returns_null() {
-        let req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        // SAFETY: req is a valid local struct with inner = None.
-        let result = unsafe { hew_http_request_path(&raw const req) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn request_body_consumed_returns_null() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        let mut out_len: usize = 99;
-        // SAFETY: req and out_len are valid local variables.
-        let result = unsafe { hew_http_request_body(&raw mut req, &raw mut out_len) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn request_header_consumed_returns_null() {
-        let req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        let name = ManagedString::new("content-type");
-        // SAFETY: req is valid with inner = None; name is a live managed string.
-        let result = unsafe { hew_http_request_header(&raw const req, name.as_ptr()) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn request_header_null_name_returns_null() {
-        let req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        // SAFETY: null name is the tested scenario.
-        let result = unsafe { hew_http_request_header(&raw const req, std::ptr::null()) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn request_body_null_out_len_returns_null() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        // SAFETY: out_len is null (tested scenario).
-        let result = unsafe { hew_http_request_body(&raw mut req, std::ptr::null_mut()) };
-        assert!(result.is_null());
-    }
-
-    // -- Request headers() accessor -----------------------------------
-
-    #[test]
-    fn request_headers_null_req_returns_empty_vec() {
-        // SAFETY: null is explicitly handled; returns a valid empty vec.
-        let vec = unsafe { hew_http_request_headers(std::ptr::null()) };
-        assert!(!vec.is_null());
-        // SAFETY: vec was just allocated by hew_http_request_headers.
-        let len = unsafe { hew_cabi::vec::hew_vec_len(vec) };
-        assert_eq!(len, 0);
-        // SAFETY: vec is a valid HewVec; no string elements to free (ElemKind::Plain, len=0).
-        unsafe { hew_cabi::vec::hew_vec_free(vec) };
-    }
-
-    #[test]
-    fn request_headers_consumed_req_returns_empty_vec() {
-        let req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        // SAFETY: req is a valid local struct with inner = None.
-        let vec = unsafe { hew_http_request_headers(&raw const req) };
-        assert!(!vec.is_null());
-        // SAFETY: vec was allocated by hew_http_request_headers.
-        let len = unsafe { hew_cabi::vec::hew_vec_len(vec) };
-        assert_eq!(len, 0);
-        // SAFETY: vec is a valid HewVec; no elements to free.
-        unsafe { hew_cabi::vec::hew_vec_free(vec) };
-    }
-
-    #[test]
-    fn loopback_request_headers_single_pair_roundtrip() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/headers-single"))
-                .header("X-Custom", "hello")
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        // SAFETY: req is valid.
-        let vec = unsafe { hew_http_request_headers(req) };
-        assert!(!vec.is_null());
-        // SAFETY: vec is valid.
-        let len = unsafe { hew_cabi::vec::hew_vec_len(vec) };
-        assert!(len >= 1, "expected at least the X-Custom header");
-
-        // Find the X-Custom header among the returned pairs.
-        let mut found = false;
-        for i in 0..len {
-            let index = usize::try_from(i).expect("non-negative in-bounds header index");
-            // SAFETY: vec is valid; i is in bounds.
-            let elem_ptr = unsafe { (*vec).data.add(index * (*vec).elem_size) };
-            // SAFETY: elem_ptr addresses one complete HewStringPair slot.
-            let pair = unsafe { elem_ptr.cast::<HewStringPair>().read_unaligned() };
-            assert!(!pair.name.is_null());
-            assert!(!pair.value.is_null());
-            // SAFETY: pair.name is an owned managed string from hew_http_request_headers.
-            let name = unsafe { string_as_str(pair.name) }.to_owned();
-            // SAFETY: pair.value is a borrowed managed string from hew_http_request_headers.
-            let value = unsafe { string_as_str(pair.value) }.to_owned();
-            if name.eq_ignore_ascii_case("x-custom") {
-                assert_eq!(value, "hello");
-                found = true;
-            }
-        }
-        assert!(found, "X-Custom header not found in request headers");
-
-        // SAFETY: descriptor-driven free releases every header pair recursively.
-        unsafe { hew_cabi::vec::hew_vec_free(vec) };
-
-        let text = ManagedString::new("ok");
-        // SAFETY: req is valid; text is a live managed string.
-        let result = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-        assert_eq!(result, 0);
-        handle.join().unwrap();
-
-        // SAFETY: req was already responded to.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_request_headers_multiple_pairs_order_preserved() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/headers-multi"))
-                .header("X-First", "alpha")
-                .header("X-Second", "beta")
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        // SAFETY: req is valid.
-        let vec = unsafe { hew_http_request_headers(req) };
-        assert!(!vec.is_null());
-        // SAFETY: vec is valid.
-        let len = unsafe { hew_cabi::vec::hew_vec_len(vec) };
-        assert!(len >= 2, "expected at least X-First and X-Second headers");
-
-        let mut pairs: Vec<(String, String)> = Vec::new();
-        for i in 0..len {
-            let index = usize::try_from(i).expect("non-negative in-bounds header index");
-            // SAFETY: vec is valid; i is in bounds.
-            let elem_ptr = unsafe { (*vec).data.add(index * (*vec).elem_size) };
-            // SAFETY: elem_ptr addresses one complete HewStringPair slot.
-            let pair = unsafe { elem_ptr.cast::<HewStringPair>().read_unaligned() };
-            assert!(!pair.name.is_null());
-            assert!(!pair.value.is_null());
-            // SAFETY: pair.name is an owned managed string from hew_http_request_headers.
-            let name = unsafe { string_as_str(pair.name) }.to_owned();
-            // SAFETY: pair.value is a borrowed managed string from hew_http_request_headers.
-            let value = unsafe { string_as_str(pair.value) }.to_owned();
-            pairs.push((name, value));
-        }
-
-        let first_pos = pairs
-            .iter()
-            .position(|(k, _)| k.eq_ignore_ascii_case("x-first"));
-        let second_pos = pairs
-            .iter()
-            .position(|(k, _)| k.eq_ignore_ascii_case("x-second"));
-        assert!(first_pos.is_some(), "X-First header not found");
-        assert!(second_pos.is_some(), "X-Second header not found");
-        assert_eq!(
-            pairs
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("x-first"))
-                .unwrap()
-                .1,
-            "alpha"
-        );
-        assert_eq!(
-            pairs
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("x-second"))
-                .unwrap()
-                .1,
-            "beta"
-        );
-        assert!(
-            first_pos.unwrap() < second_pos.unwrap(),
-            "X-First must appear before X-Second"
-        );
-
-        // SAFETY: descriptor-driven free releases every header pair recursively.
-        unsafe { hew_cabi::vec::hew_vec_free(vec) };
-
-        let text = ManagedString::new("ok");
-        // SAFETY: req is valid; text is a live managed string.
-        let result = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-        assert_eq!(result, 0);
-        handle.join().unwrap();
-
-        // SAFETY: req was already responded to.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    // -- respond_text and respond_json null text ----------------------
-
-    #[test]
-    fn respond_text_null_text_returns_error() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        // SAFETY: text is null (tested scenario); req is valid.
-        let result = unsafe { hew_http_respond_text(&raw mut req, 200, std::ptr::null()) };
-        assert_eq!(result, -1);
-    }
-
-    #[test]
-    fn respond_json_null_json_returns_error() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        // SAFETY: json is null (tested scenario); req is valid.
-        let result = unsafe { hew_http_respond_json(&raw mut req, 200, std::ptr::null()) };
-        assert_eq!(result, -1);
-    }
-
-    // -- respond_stream null request ----------------------------------
-
-    #[test]
-    fn respond_stream_null_request_returns_null() {
-        let ct = ManagedString::new("text/plain");
-        // SAFETY: null request is the tested scenario.
-        let sink = unsafe { hew_http_respond_stream(std::ptr::null_mut(), 200, ct.as_ptr()) };
-        assert!(sink.is_null());
-    }
-
-    // -- Loopback integration tests -----------------------------------
-
-    /// Read and release one owned managed string, including canonical empty.
-    unsafe fn take_string(ptr: *mut HewString) -> String {
-        // SAFETY: ptr is an owned managed string, including canonical empty.
-        let s = unsafe { string_as_str(ptr) }.to_owned();
-        // SAFETY: ptr is the outstanding string result owned by this caller.
-        unsafe { string_release(ptr) };
-        s
-    }
-
-    /// Get the server's bound address as `http://127.0.0.1:<port>`.
-    fn server_addr(srv: *mut HewHttpServer) -> String {
-        format!("http://{}", server_socket_addr(srv))
-    }
-
-    fn server_socket_addr(srv: *mut HewHttpServer) -> SocketAddr {
-        // SAFETY: srv is valid and was just created.
-        let server = unsafe { &*srv };
-        server.inner.server_addr().to_ip().unwrap()
-    }
-
-    #[test]
-    fn loopback_get_recv_respond_text() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/hello"))
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        // SAFETY: req is valid with inner = Some.
-        let method = unsafe { take_string(hew_http_request_method(req)) };
-        assert_eq!(method, "GET");
-
-        // SAFETY: req is valid with inner = Some.
-        let path = unsafe { take_string(hew_http_request_path(req)) };
-        assert_eq!(path, "/hello");
-
-        let text = ManagedString::new("world");
-        // SAFETY: req is valid; text is a live managed string.
-        let result = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-        assert_eq!(result, 0);
-
-        let resp = handle.join().unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
-        let body = resp.text().unwrap();
-        assert_eq!(body, "world");
-
-        // SAFETY: req was already responded to; free is safe.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_post_recv_read_body() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .post(format!("{base}/submit"))
-                .header("Content-Type", "application/json")
-                .body(b"{\"key\":\"value\"}" as &[u8])
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let mut out_len: usize = 0;
-        // SAFETY: req is valid, out_len is valid.
-        let body_ptr = unsafe { hew_http_request_body(req, &raw mut out_len) };
-        assert!(!body_ptr.is_null());
-        assert!(out_len > 0);
-        // SAFETY: body_ptr is valid for out_len bytes.
-        let received = unsafe { std::slice::from_raw_parts(body_ptr, out_len) };
-        let received_str = std::str::from_utf8(received).unwrap();
-        assert_eq!(received_str, "{\"key\":\"value\"}");
-        // SAFETY: body_ptr came from hew_http_request_body's sized-block allocation.
-        unsafe { hew_cabi::mem::buf_free(body_ptr.cast()) }; // CSTRING-FREE: sized-block (body_ptr = hew_http_request_body malloc_bytes)
-
-        let ct_name = ManagedString::new("Content-Type");
-        // SAFETY: req and ct_name are valid.
-        let ct_val = unsafe { hew_http_request_header(req, ct_name.as_ptr()) };
-        assert!(!ct_val.is_null());
-        // SAFETY: ct_val is an owned managed string.
-        let ct = unsafe { take_string(ct_val) };
-        assert_eq!(ct, "application/json");
-
-        let json = ManagedString::new("{\"status\":\"ok\"}");
-        // SAFETY: req is valid; json is a live managed string.
-        let result = unsafe { hew_http_respond_json(req, 200, json.as_ptr()) };
-        assert_eq!(result, 0);
-
-        let resp = handle.join().unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_respond_with_raw_body() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/raw"))
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let body = b"raw bytes here";
-        let ct = c"application/octet-stream";
-        // SAFETY: req is valid; body and ct are valid.
-        let result = unsafe { hew_http_respond(req, 200, body.as_ptr(), body.len(), ct.as_ptr()) };
-        assert_eq!(result, 0);
-
-        let resp = handle.join().unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
-        let body_str = resp.text().unwrap();
-        assert_eq!(body_str, "raw bytes here");
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_respond_empty_body() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/empty"))
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let ct = c"text/plain";
-        // SAFETY: req is valid; null body with zero length is allowed.
-        let result = unsafe { hew_http_respond(req, 204, std::ptr::null(), 0, ct.as_ptr()) };
-        assert_eq!(result, 0);
-
-        let resp = handle.join().unwrap();
-        assert_eq!(resp.status().as_u16(), 204);
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_respond_stream_sends_chunks() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/stream"))
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let ct = ManagedString::new("text/plain");
-        // SAFETY: req and ct are valid.
-        let sink = unsafe { hew_http_respond_stream(req, 200, ct.as_ptr()) };
-        assert!(!sink.is_null(), "respond_stream should return a valid sink");
-
-        // SAFETY: sink is a valid HewSink from into_sink_ptr.
-        let sink_ref = unsafe { &mut *sink };
-        sink_ref.write_item(b"chunk1");
-        sink_ref.write_item(b"chunk2");
-        sink_ref.close();
-
-        let resp = handle.join().unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
-        let body = resp.text().unwrap();
-        assert_eq!(body, "chunk1chunk2");
-
-        // SAFETY: sink was allocated by into_sink_ptr.
-        drop(unsafe { Box::from_raw(sink) });
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn server_close_cancels_streaming_responses_and_drains_threads() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let tracker = {
-            // SAFETY: srv is valid until hew_http_server_close consumes it below.
-            let server = unsafe { &*srv };
-            server.response_threads.clone()
-        };
-        let base = server_addr(srv);
-        let (done_tx, done_rx) = mpsc::channel();
-
-        let client = std::thread::spawn(move || {
-            let result = reqwest::blocking::Client::new()
-                .get(format!("{base}/stream-close"))
-                .send()
-                .unwrap();
-            let body = result.text();
-            done_tx
-                .send(body)
-                .expect("server-close test receiver must still be present");
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let ct = ManagedString::new("text/plain");
-        // SAFETY: req and ct are valid.
-        let sink = unsafe { hew_http_respond_stream(req, 200, ct.as_ptr()) };
-        assert!(!sink.is_null(), "respond_stream should return a valid sink");
-        assert_eq!(
-            tracker.active_response_count(),
-            1,
-            "streaming response thread should be tracked while active"
-        );
-
-        // SAFETY: req is valid after respond_stream consumes its inner request.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-
-        // The stream never ends on its own, so a client that gets here saw
-        // server close cancel it.
-        let body_result = done_rx
-            .recv()
-            .expect("client should observe server-close cancellation");
-        let body = body_result.expect("cancelled stream should still finish cleanly");
-        assert_eq!(body, "");
-        assert_eq!(
-            tracker.active_response_count(),
-            0,
-            "all tracked streaming response threads must be gone after server drop"
-        );
-
-        // SAFETY: sink was allocated by into_sink_ptr.
-        drop(unsafe { Box::from_raw(sink) });
-        client.join().expect("client thread should not panic");
-    }
-
-    #[test]
-    fn server_close_cancels_concurrent_streaming_responses_and_reaps_completed_threads() {
-        const STREAM_COUNT: usize = 4;
-
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let tracker = {
-            // SAFETY: srv is valid until hew_http_server_close consumes it below.
-            let server = unsafe { &*srv };
-            server.response_threads.clone()
-        };
-        let base = server_addr(srv);
-
-        let clients: Vec<_> = (0..STREAM_COUNT)
-            .map(|idx| {
-                let base = base.clone();
-                std::thread::spawn(move || {
-                    reqwest::blocking::Client::new()
-                        .get(format!("{base}/stream-load/{idx}"))
-                        .send()
-                        .unwrap()
-                        .text()
-                        .unwrap()
-                })
-            })
-            .collect();
-
-        let mut sinks = Vec::with_capacity(STREAM_COUNT);
-        for _ in 0..STREAM_COUNT {
-            // SAFETY: srv is valid until hew_http_server_close consumes it below.
-            let req = unsafe { hew_http_server_recv(srv) };
-            assert!(!req.is_null());
-            let ct = ManagedString::new("text/plain");
-            // SAFETY: req and ct are valid.
-            let sink = unsafe { hew_http_respond_stream(req, 200, ct.as_ptr()) };
-            assert!(!sink.is_null(), "respond_stream should return a valid sink");
-            sinks.push(sink);
-            // SAFETY: req is valid after respond_stream consumes its inner request.
-            unsafe { hew_http_request_free(req) };
-        }
-
-        // All response threads tracked.
-        while tracker.active_response_count() != STREAM_COUNT {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(
-            tracker.tracked_thread_count(),
-            STREAM_COUNT,
-            "all streaming response threads should be tracked before shutdown"
-        );
-
-        let completed_sink = sinks.pop().expect("one sink should be available");
-        // SAFETY: completed_sink was allocated by into_sink_ptr.
-        drop(unsafe { Box::from_raw(completed_sink) });
-
-        // One stream completes before reap.
-        while tracker.active_response_count() != STREAM_COUNT - 1 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(
-            tracker.tracked_thread_count(),
-            STREAM_COUNT,
-            "completed threads stay queued until reap_completed runs"
-        );
-
-        tracker.reap_completed();
-        assert_eq!(
-            tracker.tracked_thread_count(),
-            STREAM_COUNT - 1,
-            "reap_completed should remove finished response threads while others are still active"
-        );
-
-        // The streams never end on their own, so close returns only by
-        // cancelling them.
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-
-        // Remaining response threads cancel.
-        while tracker.active_response_count() != 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(
-            tracker.tracked_thread_count(),
-            0,
-            "cancel_and_join_all should drain the tracked thread list"
-        );
-
-        for sink in sinks {
-            // SAFETY: sink was allocated by into_sink_ptr.
-            drop(unsafe { Box::from_raw(sink) });
-        }
-        for client in clients {
-            assert_eq!(client.join().unwrap(), "");
-        }
-    }
-
-    #[test]
-    fn server_close_detaches_hung_response_thread_after_timeout() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let tracker = {
-            // SAFETY: srv is valid until hew_http_server_close consumes it below.
-            let server = unsafe { &*srv };
-            server.response_threads.clone()
-        };
-
-        let release = Arc::new(AtomicBool::new(false));
-        let release_for_thread = Arc::clone(&release);
-        let active_count = Arc::clone(&tracker.active_count);
-        let (done_tx, done_rx) = mpsc::channel();
-        active_count.fetch_add(1, Ordering::AcqRel);
-        let handle = std::thread::spawn(move || {
-            struct ActiveCountGuard(Arc<AtomicUsize>);
-
-            impl Drop for ActiveCountGuard {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, Ordering::AcqRel);
-                }
-            }
-
-            let _active_count = ActiveCountGuard(active_count);
-            while !release_for_thread.load(Ordering::Acquire) {
-                std::thread::park_timeout(Duration::from_millis(5));
-            }
-            let _ = done_tx.send(());
-        });
-        tracker.push_tracked_thread(TrackedResponseThread { done_rx, handle });
-
-        // The response thread is held until release below, so close returns
-        // only by detaching it after its join timeout.
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-        assert_eq!(
-            tracker.tracked_thread_count(),
-            0,
-            "detach path should empty the tracked thread list even when a thread outlives close"
-        );
-        assert_eq!(
-            tracker.active_response_count(),
-            1,
-            "detached response thread should still be running immediately after close"
-        );
-
-        release.store(true, Ordering::Release);
-        // The detached response thread exits after release.
-        while tracker.active_response_count() != 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    #[test]
-    fn loopback_request_header_missing_returns_null() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/hdr"))
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let name = ManagedString::new("X-Nonexistent");
-        // SAFETY: req and name are valid.
-        let val = unsafe { hew_http_request_header(req, name.as_ptr()) };
-        assert!(val.is_null(), "missing header should return null");
-
-        let text = ManagedString::new("ok");
-        // SAFETY: req is valid; text is a live managed string.
-        let _ = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-        handle.join().unwrap();
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_request_header_case_insensitive() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/ci"))
-                .header("X-My-Header", "found-it")
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let name = ManagedString::new("x-my-header");
-        // SAFETY: req and name are valid.
-        let val = unsafe { hew_http_request_header(req, name.as_ptr()) };
-        assert!(!val.is_null());
-        // SAFETY: val is an owned managed string.
-        let s = unsafe { take_string(val) };
-        assert_eq!(s, "found-it");
-
-        let text = ManagedString::new("ok");
-        // SAFETY: req is valid; text is a live managed string.
-        let _ = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-        handle.join().unwrap();
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_empty_post_body() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .post(format!("{base}/empty"))
-                .header("Content-Type", "text/plain")
-                .body(b"" as &[u8])
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let mut out_len: usize = 99;
-        // SAFETY: req and out_len are valid.
-        let body_ptr = unsafe { hew_http_request_body(req, &raw mut out_len) };
-        assert!(!body_ptr.is_null());
-        assert_eq!(out_len, 0);
-        // SAFETY: body_ptr came from the sized-block allocator.
-        unsafe { hew_cabi::mem::buf_free(body_ptr.cast()) }; // CSTRING-FREE: sized-block (body_ptr = malloc_bytes)
-
-        let text = ManagedString::new("ok");
-        // SAFETY: req is valid; text is a live managed string.
-        let _ = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-        handle.join().unwrap();
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_max_body_exceeded_returns_413() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; 5 is a valid max body size.
-        let result = unsafe { hew_http_server_set_max_body(srv, 5) };
-        assert_eq!(result, 0);
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .post(format!("{base}/big"))
-                .header("Content-Type", "text/plain")
-                .body(b"this body is longer than 5 bytes" as &[u8])
-                .send()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let mut out_len: usize = 0;
-        // SAFETY: req and out_len are valid.
-        let body_ptr = unsafe { hew_http_request_body(req, &raw mut out_len) };
-        assert!(body_ptr.is_null(), "oversized body should be rejected");
-        // SAFETY: the error accessor transfers one managed string owner.
-        let detail = unsafe { take_string(crate::http::client::hew_http_last_error()) };
-        assert!(detail.contains("exceeds 5 bytes"), "{detail}");
-
-        let client_result = handle.join().unwrap();
-        assert_eq!(client_result.unwrap().status().as_u16(), 413);
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_request_body_timeout_returns_408() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; 100ms is a valid timeout.
-        let result = unsafe { hew_http_server_set_request_timeout_ms(srv, 100) };
-        assert_eq!(result, 0);
-        let socket_addr = server_socket_addr(srv);
-
-        // Hold the rest of the body until the server has observed the
-        // deadline. This keeps the timeout outcome independent of when the
-        // client thread is scheduled.
-        let (release_tx, release_rx) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(socket_addr).unwrap();
-            stream
-                .write_all(
-                    b"POST /slow HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2048\r\n\r\nx",
-                )
-                .unwrap();
-            release_rx
-                .recv()
-                .expect("server should finish the body read");
-            let _ = stream.write_all(b"y");
-            let _ = stream.shutdown(Shutdown::Write);
-
-            let mut response = String::new();
-            let _ = stream.read_to_string(&mut response);
-            response
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let mut out_len: usize = usize::MAX;
-        // SAFETY: req and out_len are valid.
-        let body_ptr = unsafe { hew_http_request_body(req, &raw mut out_len) };
-        if !body_ptr.is_null() {
-            // SAFETY: body_ptr came from the sized-block allocator.
-            unsafe { hew_cabi::mem::buf_free(body_ptr.cast()) }; // CSTRING-FREE: sized-block (body_ptr = malloc_bytes)
-            let text = ManagedString::new("late");
-            // SAFETY: req is valid; text is a live managed string.
-            let _ = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-        }
-        release_tx.send(()).expect("client should still be present");
-
-        let response = handle.join().unwrap();
-        assert!(body_ptr.is_null(), "timed out body should be rejected");
-        // SAFETY: the error accessor transfers one managed string owner.
-        let detail = unsafe { take_string(crate::http::client::hew_http_last_error()) };
-        assert!(
-            detail.contains("timed out") || detail.contains("deadline"),
-            "{detail}"
-        );
-        assert!(
-            response.starts_with("HTTP/1.1 408") || response.starts_with("HTTP/1.0 408"),
-            "expected 408 response, got {response:?}"
-        );
-        assert!(response.contains("Request Timeout"));
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_request_body_within_timeout_succeeds() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; 250ms is a valid timeout.
-        let result = unsafe { hew_http_server_set_request_timeout_ms(srv, 250) };
-        assert_eq!(result, 0);
-        let socket_addr = server_socket_addr(srv);
-        let body = vec![b'a'; 2048];
-        let (ready_tx, ready_rx) = mpsc::channel();
-
-        let handle = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(socket_addr).expect("connect to server");
-            stream
-                .write_all(b"POST /timely HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: 2048\r\n\r\n")
-                .expect("write request headers");
-            stream.write_all(&body).expect("write complete body");
-            ready_tx.send(()).expect("server should still be present");
-            let mut response = String::new();
-            stream.read_to_string(&mut response).expect("read response");
-            response
-        });
-
-        // Start the server-side body deadline only after the complete body is
-        // available. A scheduling delay cannot turn this positive case into a
-        // timeout, and the separate stalled-body cases test expiry.
-        ready_rx
-            .recv()
-            .expect("client should send the complete body");
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let mut out_len: usize = 0;
-        // SAFETY: req and out_len are valid.
-        let body_ptr = unsafe { hew_http_request_body(req, &raw mut out_len) };
-        assert!(!body_ptr.is_null());
-        assert_eq!(out_len, 2048);
-        // SAFETY: body_ptr points to `out_len` bytes from the sized-block allocator.
-        let body = unsafe { std::slice::from_raw_parts(body_ptr, out_len) };
-        assert_eq!(body, vec![b'a'; 2048].as_slice());
-        // SAFETY: body_ptr came from the sized-block allocator.
-        unsafe { hew_cabi::mem::buf_free(body_ptr.cast()) }; // CSTRING-FREE: sized-block (body_ptr = malloc_bytes)
-
-        let text = ManagedString::new("ok");
-        // SAFETY: req is valid; text is a live managed string.
-        let _ = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-
-        let response = handle.join().unwrap();
-        assert!(response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200"));
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn freeing_an_unanswered_request_returns_server_error() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/dropped"))
-                .send()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        // SAFETY: req was allocated by hew_http_server_recv.
-        unsafe { hew_http_request_free(req) };
-
-        let response = handle
-            .join()
-            .unwrap()
-            .expect("server completed the unanswered request");
-        assert_eq!(response.status().as_u16(), 500);
-
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    // -- Bridge function unit tests -----------------------------------
-
-    #[test]
-    fn body_string_null_request_returns_null() {
-        let encoding = ManagedString::new("utf-8");
-        // SAFETY: null request is the tested scenario.
-        let result =
-            unsafe { hew_http_request_body_string(std::ptr::null_mut(), encoding.as_ptr()) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn body_string_consumed_request_returns_null() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        let encoding = ManagedString::new("utf-8");
-        // SAFETY: req is a valid local struct with inner = None.
-        let result = unsafe { hew_http_request_body_string(&raw mut req, encoding.as_ptr()) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn body_string_null_encoding_accepted() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        // SAFETY: null encoding should not crash; consumed request returns null.
-        let result = unsafe { hew_http_request_body_string(&raw mut req, std::ptr::null()) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn respond_bridge_null_request_returns_error() {
-        let ct = ManagedString::new("text/plain");
-        let body = ManagedString::new("hello");
-        // SAFETY: null request is the tested scenario.
-        let result = unsafe {
-            hew_http_respond_bridge(std::ptr::null_mut(), 200, ct.as_ptr(), body.as_ptr())
-        };
-        assert_eq!(result, -1);
-    }
-
-    #[test]
-    fn respond_bridge_consumed_request_returns_error() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        let ct = ManagedString::new("text/plain");
-        let body = ManagedString::new("hello");
-        // SAFETY: req is valid with inner = None; all C strings are valid.
-        let result =
-            unsafe { hew_http_respond_bridge(&raw mut req, 200, ct.as_ptr(), body.as_ptr()) };
-        assert_eq!(result, -1);
-    }
-
-    #[test]
-    fn respond_bridge_null_body_accepted() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        let ct = ManagedString::new("text/plain");
-        // SAFETY: null body is valid (empty response); consumed request returns -1.
-        let result =
-            unsafe { hew_http_respond_bridge(&raw mut req, 200, ct.as_ptr(), std::ptr::null()) };
-        assert_eq!(result, -1);
-    }
-
-    #[test]
-    fn respond_bridge_null_content_type_accepted() {
-        let mut req = HewHttpRequest {
-            inner: None,
-            max_body_size: MAX_BODY_SIZE,
-            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
-            response_threads: None,
-        };
-        let body = ManagedString::new("hello");
-        // SAFETY: null content_type is valid; consumed request returns -1.
-        let result =
-            unsafe { hew_http_respond_bridge(&raw mut req, 200, std::ptr::null(), body.as_ptr()) };
-        assert_eq!(result, -1);
-    }
-
-    // -- Bridge function loopback integration tests -------------------
-
-    #[test]
-    fn loopback_body_string_reads_post() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .post(format!("{base}/body-string"))
-                .header("Content-Type", "text/plain")
-                .body(b"hello bridge" as &[u8])
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let encoding = ManagedString::new("utf-8");
-        // SAFETY: req is valid; encoding is a live managed string.
-        let body_string = unsafe { hew_http_request_body_string(req, encoding.as_ptr()) };
-        // SAFETY: body_string is an owned managed string.
-        let body = unsafe { take_string(body_string) };
-        assert_eq!(body, "hello bridge");
-
-        let text = ManagedString::new("ok");
-        // SAFETY: req is valid; text is a live managed string.
-        let result = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-        assert_eq!(result, 0);
-
-        let resp = handle.join().unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
-
-        // SAFETY: req was already responded to.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_body_string_empty_body() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .post(format!("{base}/body-string-empty"))
-                .header("Content-Type", "text/plain")
-                .body(b"" as &[u8])
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let encoding = ManagedString::new("utf-8");
-        // SAFETY: req is valid; encoding is a live managed string.
-        let body_string = unsafe { hew_http_request_body_string(req, encoding.as_ptr()) };
-        // SAFETY: body_string is an owned managed string.
-        let body = unsafe { take_string(body_string) };
-        assert_eq!(body, "");
-
-        let text = ManagedString::new("ok");
-        // SAFETY: req is valid; text is a live managed string.
-        let result = unsafe { hew_http_respond_text(req, 200, text.as_ptr()) };
-        assert_eq!(result, 0);
-
-        let resp = handle.join().unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
-
-        // SAFETY: req was already responded to.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_respond_bridge_full_response() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/bridge-respond"))
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let ct = ManagedString::new("text/html");
-        let body = ManagedString::new("<h1>café\0雪</h1>");
-        // SAFETY: req, ct, and body are all valid.
-        let result = unsafe { hew_http_respond_bridge(req, 200, ct.as_ptr(), body.as_ptr()) };
-        assert_eq!(result, 0);
-
-        let resp = handle.join().unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
-        let ct_header = resp
-            .headers()
-            .get("Content-Type")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
-        assert_eq!(ct_header, "text/html");
-        let resp_body = resp.text().unwrap();
-        assert_eq!(resp_body, "<h1>café\0雪</h1>");
-
-        // SAFETY: req was already responded to.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_respond_bridge_null_body_sends_empty() {
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        let base = server_addr(srv);
-
-        let handle = std::thread::spawn(move || {
-            reqwest::blocking::Client::new()
-                .get(format!("{base}/bridge-empty"))
-                .send()
-                .unwrap()
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let ct = ManagedString::new("text/plain");
-        // SAFETY: req and ct are valid; null body means empty response.
-        let result = unsafe { hew_http_respond_bridge(req, 204, ct.as_ptr(), std::ptr::null()) };
-        assert_eq!(result, 0);
-
-        let resp = handle.join().unwrap();
-        assert_eq!(resp.status().as_u16(), 204);
-
-        // SAFETY: req was already responded to.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    // -- DeadlineReader unit tests ------------------------------------
-
-    /// `Read` impl that returns `WouldBlock` for every call until cancelled
-    /// (then returns `Ok(0)` to signal EOF). Used to drive the trickle-poll
-    /// path of `DeadlineReader` without involving sockets.
-    struct WouldBlockReader {
-        cancel: Arc<AtomicBool>,
-    }
-
-    impl Read for WouldBlockReader {
-        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            if self.cancel.load(Ordering::Acquire) {
-                return Ok(0);
-            }
-            Err(io::Error::new(io::ErrorKind::WouldBlock, "no data yet"))
-        }
-    }
-
-    #[test]
-    fn deadline_reader_returns_timed_out_when_inner_keeps_blocking() {
-        // The deadline check runs before each inner `read`, so a reader that
-        // returns `WouldBlock` (the trickle case) lets `DeadlineReader` fire
-        // its deadline reliably.
-        let cancel = Arc::new(AtomicBool::new(false));
-        let inner = WouldBlockReader {
-            cancel: Arc::clone(&cancel),
-        };
-        let started = Instant::now();
-        let mut reader = DeadlineReader::new(inner, Duration::from_millis(100));
-        let mut buf = [0u8; 16];
-        // Loop because the WouldBlock errors propagate; we want to see TimedOut
-        // eventually within the deadline.
-        let result = loop {
-            match reader.read(&mut buf) {
-                Err(err) if err.kind() == io::ErrorKind::TimedOut => break Err(err),
-                Err(_) => {}
-                Ok(n) => break Ok(n),
-            }
-        };
-        let elapsed = started.elapsed();
-        let err = result.expect_err("DeadlineReader should return an error");
-        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        // One-sided: the deadline must not fire early. How late it fires on a
-        // loaded host is not this test's subject; a reader that never fires
-        // hangs, and the test runner's timeout reports that.
-        assert!(
-            elapsed >= Duration::from_millis(100),
-            "deadline fired before the configured timeout, got {elapsed:?}"
-        );
-        cancel.store(true, Ordering::Release);
-    }
-
-    #[test]
-    fn deadline_reader_passes_through_when_data_arrives() {
-        // A reader that immediately returns data should yield `Ok(n)` and not
-        // be misclassified as a timeout.
-        let inner: &[u8] = b"hello";
-        let mut reader = DeadlineReader::new(inner, Duration::from_secs(1));
-        let mut buf = [0u8; 8];
-        let n = reader.read(&mut buf).expect("inner read should succeed");
-        assert_eq!(n, 5);
-        assert_eq!(&buf[..5], b"hello");
-    }
-
-    // -- Full-stall and slow-reader integration tests -----------------
-
-    #[test]
-    fn loopback_request_body_full_stall_returns_within_deadline() {
-        // Regression for #1480: a peer that sends complete headers but zero
-        // body bytes must not park the request-handling thread indefinitely.
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; 200ms is a valid timeout.
-        let result = unsafe { hew_http_server_set_request_timeout_ms(srv, 200) };
-        assert_eq!(result, 0);
-        let socket_addr = server_socket_addr(srv);
-
-        let stall_done = Arc::new(AtomicBool::new(false));
-        let stall_done_for_thread = Arc::clone(&stall_done);
-        let handle = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(socket_addr).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            // Send headers announcing a 4096-byte body, then send zero body
-            // bytes. Content-Length must exceed 1024 because tiny_http
-            // eagerly buffers the body during header parsing for shorter
-            // requests (which is its own header-parse-time stall — out of
-            // scope for this fix). Above the threshold the body read is
-            // deferred to `as_reader()`, which is where our worker bounds it.
-            stream
-                .write_all(
-                    b"POST /stall HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4096\r\n\r\n",
-                )
-                .unwrap();
-            // Do not send any body bytes; just hold the connection open until
-            // the test releases us.
-            while !stall_done_for_thread.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let _ = stream.shutdown(Shutdown::Both);
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let mut out_len: usize = usize::MAX;
-        // The peer stalls until the test ends, so only the outer deadline
-        // can end this read.
-        // SAFETY: req and out_len are valid.
-        let body_ptr = unsafe { hew_http_request_body(req, &raw mut out_len) };
-
-        assert!(
-            body_ptr.is_null(),
-            "full-stall body read should return null"
-        );
-
-        stall_done.store(true, Ordering::Release);
-        let _ = handle.join();
-
-        // SAFETY: req and srv are valid.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-    }
-
-    #[test]
-    fn loopback_slow_reader_408_does_not_block_server_close() {
-        // Regression for #1481: a peer that triggers the trickle deadline
-        // (some bytes arrive, then it stalls) and then refuses to drain its
-        // receive buffer must not park the server beyond the 2s join window.
-
-        let addr = ManagedString::new("127.0.0.1:0");
-        // SAFETY: addr is a live managed string.
-        let srv = unsafe { hew_http_server_new(addr.as_ptr()) };
-        assert!(!srv.is_null());
-        // SAFETY: srv is valid; 100ms is a valid timeout.
-        let result = unsafe { hew_http_server_set_request_timeout_ms(srv, 100) };
-        assert_eq!(result, 0);
-        let socket_addr = server_socket_addr(srv);
-
-        let release = Arc::new(AtomicBool::new(false));
-        let release_for_thread = Arc::clone(&release);
-        let client_handle = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(socket_addr).unwrap();
-            // Announce a body but only ever send one byte. Critically, the
-            // peer never reads from the socket; if the server's 408 write is
-            // not bounded, it will park on a full kernel send buffer.
-            stream
-                .write_all(
-                    b"POST /slow-reader HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4096\r\n\r\nx",
-                )
-                .unwrap();
-            // Hold the connection until the test ends.
-            while !release_for_thread.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let _ = stream.shutdown(Shutdown::Both);
-        });
-
-        // SAFETY: srv is valid.
-        let req = unsafe { hew_http_server_recv(srv) };
-        assert!(!req.is_null());
-
-        let mut out_len: usize = usize::MAX;
-        // SAFETY: req and out_len are valid.
-        let body_ptr = unsafe { hew_http_request_body(req, &raw mut out_len) };
-        assert!(
-            body_ptr.is_null(),
-            "trickle-deadline body read should return null"
-        );
-
-        // The body-read worker is still alive trying to send the 408 to a
-        // peer that never reads until the test ends. Closing the server must
-        // still return, because the cancel + join machinery backstops the
-        // stuck write.
-        // SAFETY: srv was allocated by hew_http_server_new and req is the
-        // only outstanding handle for this server.
-        unsafe { hew_http_request_free(req) };
-        // SAFETY: srv was allocated by hew_http_server_new.
-        unsafe { hew_http_server_close(srv) };
-
-        release.store(true, Ordering::Release);
-        let _ = client_handle.join();
-    }
-}
+mod tests;

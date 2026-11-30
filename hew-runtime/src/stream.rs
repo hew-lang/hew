@@ -65,7 +65,9 @@ pub use hew_cabi::sink::{into_sink_ptr, into_write_sink_ptr, HewSink, TrySendRes
 // (the single owner of the C ABI); hew-cabi only declares them as imports so that
 // native packages resolve them against libhew.a at final link.
 
-mod generator;
+pub(crate) mod generator;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod library;
 pub(crate) mod native;
 pub(crate) mod sender;
 pub use sender::hew_sink_clone;
@@ -149,6 +151,15 @@ trait StreamBacking: Send + std::fmt::Debug {
         None
     }
 
+    /// Wait, on a pool thread, until a read would not.
+    #[cfg(target_vendor = "apple")]
+    fn wait_to_read(
+        &self,
+        _caller: &crate::async_io::library::SocketCancellation,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// The pipe this backing reads on the blocking pool, if it reads one.
     #[cfg(windows)]
     fn native_pipe_handle(&self) -> Option<usize> {
@@ -209,6 +220,9 @@ pub struct HewStream {
     /// A shutdown request ended the selection that chose this stream. Its
     /// receive is the end of the same wait, so it ends instead of parking.
     end_next_receive: bool,
+    /// A shutdown request ended the last receive, so it says nothing about
+    /// where the data ends.
+    ended: bool,
     /// The suspending channel core (NEW-7) when this stream is the read half of
     /// an in-memory pipe; `None` for every other backing. Shared by `Arc` with
     /// the paired sink so `await stream.recv()` can park + be woken by the
@@ -268,6 +282,15 @@ impl HewStream {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn native_read(&self) -> Option<NativeRead> {
         self.inner.native_read()
+    }
+
+    /// Wait, on a pool thread, until a read would not.
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn wait_to_read(
+        &self,
+        caller: &crate::async_io::library::SocketCancellation,
+    ) -> std::io::Result<()> {
+        self.inner.wait_to_read(caller)
     }
 
     /// The pipe this stream reads on the blocking pool, if it reads one.
@@ -476,7 +499,14 @@ struct DescriptorWatch {
 #[cfg(unix)]
 impl DescriptorWatch {
     fn of_waiting_file(file: &fs::File) -> Option<Self> {
-        if file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        use std::os::unix::fs::FileTypeExt;
+
+        let kind = file.metadata().ok().map(|metadata| metadata.file_type());
+        // kqueue does not report the end of a FIFO there.
+        let watched = |kind: fs::FileType| {
+            !(kind.is_file() || cfg!(target_vendor = "apple") && kind.is_fifo())
+        };
+        if !kind.is_none_or(watched) {
             return None;
         }
         let duplicate = file.try_clone().ok()?;
@@ -504,6 +534,18 @@ impl StreamBacking for FileReadStream {
             .as_ref()
             .filter(|_| self.reader.buffer().is_empty())
             .map(|watch| NativeRead::WatchedFile(watch.handle))
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn wait_to_read(
+        &self,
+        caller: &crate::async_io::library::SocketCancellation,
+    ) -> std::io::Result<()> {
+        if self.reader.buffer().is_empty() {
+            crate::file_wait::wait_to_read(self.reader.get_ref(), caller)
+        } else {
+            Ok(())
+        }
     }
 
     #[cfg(windows)]
@@ -581,6 +623,7 @@ fn into_boxed_stream_ptr(backing: Box<dyn StreamBacking>) -> *mut HewStream {
         closed: false,
         remaining: None,
         end_next_receive: false,
+        ended: false,
         channel: None,
     }))
 }
@@ -615,11 +658,6 @@ pub unsafe extern "C" fn hew_stream_channel(capacity: i64) -> *mut HewStreamPair
         return ptr::null_mut();
     };
     let core = Arc::new(ChannelCore::new(cap));
-    // Borrow the allocation address before the Arc clones move; the address is
-    // stable and stays valid while either handle (each holding an Arc clone)
-    // is alive.
-    let core_raw = Arc::as_ptr(&core).cast::<c_void>();
-
     // Read half: a channel-backed stream that also carries an Arc clone so the
     // suspending `await stream.recv()` path can reach the shared queue.
     let stream_ptr = into_stream_ptr(ChannelStream {
@@ -630,22 +668,9 @@ pub unsafe extern "C" fn hew_stream_channel(capacity: i64) -> *mut HewStreamPair
         (*stream_ptr).channel = Some(Arc::clone(&core));
     }
 
-    // Write half: a callback sink owning the last Arc clone; the opaque core
-    // borrow lets a suspending write reach the queue + parked consumer.
-    let sink_ptr = into_sink_ptr(
-        core,
-        channel_sink_write,
-        channel_sink_flush,
-        channel_sink_close,
-    );
-    // SAFETY: sink_ptr was just allocated by into_sink_ptr.
-    unsafe {
-        (*sink_ptr).set_channel_core(core_raw);
-    }
-
     Box::into_raw(Box::new(HewStreamPair {
         // ALLOCATOR-PAIRING: GlobalAlloc
-        sink: sink_ptr,
+        sink: channel_sink_ptr(core),
         stream: stream_ptr,
     }))
 }
@@ -681,21 +706,28 @@ pub unsafe extern "C" fn hew_stream_pipe_native(
     };
     // SAFETY: no endpoint is exposed before its canonical empty root is bound.
     let core = unsafe { crate::channel_core::ChannelCore::new_typed(cap, *layout) };
-    let core_raw = Arc::as_ptr(&core).cast::<c_void>();
     let stream = into_stream_ptr(ChannelStream { core: core.clone() });
+    // SAFETY: fresh unique endpoints and a writable compiler-provided sink slot.
+    unsafe {
+        (*stream).channel = Some(core.clone());
+        *sink_out = channel_sink_ptr(core);
+    }
+    stream
+}
+
+/// The write half of a pipe: a callback sink owning the core, whose address it
+/// also lends so a suspending write reaches the queue and the parked consumer.
+fn channel_sink_ptr(core: Arc<crate::channel_core::ChannelCore>) -> *mut HewSink {
+    let core_raw = Arc::as_ptr(&core).cast::<c_void>();
     let sink = into_sink_ptr(
-        core.clone(),
+        core,
         channel_sink_write,
         channel_sink_flush,
         channel_sink_close,
     );
-    // SAFETY: fresh unique endpoints and a writable compiler-provided sink slot.
-    unsafe {
-        (*stream).channel = Some(core);
-        (*sink).set_channel_core(core_raw);
-        *sink_out = sink;
-    }
-    stream
+    // SAFETY: the sink was just allocated, and owns the core it borrows.
+    unsafe { (*sink).set_channel_core(core_raw) };
+    sink
 }
 
 /// Return whether `pair` is a valid stream-pair handle.
@@ -1778,7 +1810,7 @@ pub unsafe extern "C" fn hew_stream_from_file_read(path: *const HewString) -> *m
         set_last_error("path contains interior NUL".into());
         return ptr::null_mut();
     }
-    match fs::File::open(path_str) {
+    match crate::file_wait::open(std::path::Path::new(path_str)) {
         Ok(f) => into_stream_ptr(FileReadStream::new(f)),
         Err(e) => {
             set_last_error_with_errno_and_kind(
@@ -2189,9 +2221,16 @@ pub unsafe extern "C" fn hew_sink_release_begin(
     let owner = unsafe { crate::coro_state::cleanup_fault_owner(state) }
         .or_else(crate::fault::crashing_owner);
     // SAFETY: the consuming invocation and sink remain live during cleanup.
-    if unsafe { crate::coro_state::cleanup_abandons_io(state) } || owner.is_some() {
+    let abandoned = unsafe { crate::coro_state::cleanup_abandons_io(state) } || owner.is_some();
+    if abandoned {
         // SAFETY: cleanup retains the endpoint after its active producer drains.
         unsafe { sender::abandon_pending(sink) };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    // SAFETY: the caller owns the sink, or it is null.
+    if abandoned || unsafe { sink.as_ref() }.is_some_and(HewSink::is_forwarding) {
+        // SAFETY: cleanup retains the endpoint after its active producer drains.
+        unsafe { leave_unfinished(sink) };
     }
     let (layout, discarded) = if let Some(actor) = owner.filter(|_| !sink.is_null()) {
         // SAFETY: a live channel sink retains its core through cursor completion.
@@ -2213,6 +2252,65 @@ pub unsafe extern "C" fn hew_sink_release_begin(
     HewReleaseCursor::envelopes(discarded, layout, ReleaseItem::Sink { sink })
 }
 
+/// Whether a shutdown request ended the stream's last receive, which answered
+/// as at end of data.
+///
+/// # Safety
+///
+/// `stream` is null or a live stream.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stream_ended(stream: *const HewStream) -> bool {
+    // SAFETY: the caller lends the stream.
+    unsafe { stream.as_ref() }.is_some_and(|stream| stream.ended)
+}
+
+/// Give `sink` to a forwarder: a shutdown request leaves its sends alone, and
+/// it finishes the sink once it delivered everything.
+///
+/// # Safety
+///
+/// `sink` is null or a live sink.
+#[no_mangle]
+pub unsafe extern "C" fn hew_sink_forward(sink: *const HewSink) {
+    // SAFETY: the caller lends the sink.
+    if let Some(sink) = unsafe { sink.as_ref() } {
+        sink.start_forwarding();
+    }
+}
+
+/// The core of a sink whose content a native library delivers.
+///
+/// # Safety
+/// `sink` is a live endpoint, which retains its core until it finishes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) unsafe fn delivering_core(
+    sink: &HewSink,
+) -> Option<Arc<crate::channel_core::ChannelCore>> {
+    let core = sink
+        .channel_core_ptr()
+        .cast::<crate::channel_core::ChannelCore>();
+    // SAFETY: a live channel sink retains its core.
+    unsafe {
+        core.as_ref()?.delivery()?;
+        Arc::increment_strong_count(core);
+        Some(Arc::from_raw(core))
+    }
+}
+
+/// End the content a native library delivers where it stands: `sink` is
+/// released unfinished by a fault, by a turn that was cancelled, or by a
+/// forwarder that did not deliver everything.
+///
+/// # Safety
+/// `sink` is null or a live endpoint with no operation in flight.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn leave_unfinished(sink: *mut HewSink) {
+    // SAFETY: the caller lends the endpoint, which pins its backing.
+    if let Some(core) = unsafe { sender::channel(sink) } {
+        core.leave_unfinished();
+    }
+}
+
 /// `Sink.finish`: publish EOF to the reader and keep the handle.
 ///
 /// The half-close verb. A pipe sink retires its producer handle (the last
@@ -2228,35 +2326,6 @@ pub unsafe extern "C" fn hew_sink_finish(sink: *mut HewSink) {
     if !sink.is_null() {
         // SAFETY: sink is valid per caller contract.
         unsafe { (*sink).finish() };
-    }
-}
-
-/// Pipe all items from a stream into a sink, then close both.
-///
-/// Reads items from `stream` until EOF and writes each to `sink`.
-/// Both handles are consumed — do not use them after this call.
-///
-/// # Safety
-///
-/// Both `stream` and `sink` must be valid pointers.
-#[no_mangle]
-pub unsafe extern "C" fn hew_stream_pipe(stream: *mut HewStream, sink: *mut HewSink) {
-    cabi_guard!(stream.is_null() || sink.is_null());
-    // SAFETY: Both pointers are valid per caller contract.
-    let s = unsafe { &mut *stream };
-    // SAFETY: sink is non-null (checked above) and valid per caller contract.
-    let k = unsafe { &mut *sink };
-
-    while let Some(item) = s.next() {
-        k.write_item(&item);
-    }
-    k.close();
-
-    // Free both handles.
-    // SAFETY: Both were allocated with Box::into_raw.
-    unsafe {
-        drop(Box::from_raw(stream)); // ALLOCATOR-PAIRING: GlobalAlloc
-        drop(Box::from_raw(sink)); // ALLOCATOR-PAIRING: GlobalAlloc
     }
 }
 
@@ -3769,29 +3838,6 @@ mod tests {
             hew_stream_close(stream);
         }
         let _ = std::fs::remove_file(&path);
-    }
-
-    // ── Pipe ────────────────────────────────────────────────────────────
-
-    #[test]
-    fn pipe_transfers_all_items_and_finishes_the_sink() {
-        let _guard = crate::runtime_test_guard();
-        let data = b"piped content";
-        // SAFETY: all FFI calls use valid pointers.
-        unsafe {
-            let stream = hew_stream_from_bytes(data.as_ptr(), data.len(), 5);
-            let pair = hew_stream_channel(8);
-            let sink = hew_stream_pair_sink(pair);
-            let output = hew_stream_pair_stream(pair);
-            hew_stream_pair_free(pair);
-            // pipe consumes both handles and finishes the sink at EOF.
-            hew_stream_pipe(stream, sink);
-            assert_eq!(
-                drain_stream(output),
-                vec![b"piped".to_vec(), b" cont".to_vec(), b"ent".to_vec()]
-            );
-            hew_stream_close(output);
-        }
     }
 
     // ── Collect string ──────────────────────────────────────────────────

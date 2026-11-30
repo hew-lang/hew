@@ -1029,15 +1029,18 @@ impl Builder<'_, '_> {
         site: hew_hir::SiteId,
     ) -> Result<SemCallable, SirLoweringError> {
         if let SemCallableKind::HewActor(actor) = self.callable.kind {
-            if let Some(method) = self.service.actors[actor.0 as usize]
-                .methods
-                .iter()
-                .find_map(|id| {
-                    self.service
-                        .callable(*id)
-                        .filter(|method| method.declaration == declaration)
-                        .cloned()
-                })
+            let type_args = self
+                .service
+                .module
+                .call_site_type_args
+                .get(&site)
+                .into_iter()
+                .flatten()
+                .map(|argument| self.substitution.apply(argument))
+                .collect();
+            if let Some(method) =
+                self.service
+                    .request_actor_method(actor, declaration, type_args)?
             {
                 return Ok(method);
             }

@@ -1175,54 +1175,60 @@ mod tests {
     #[cfg(not(target_family = "wasm"))]
     #[test]
     fn parse_error_visible_across_worker_threads_regression_1420() {
-        use crate::net_error_slot_test_support::{
-            spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
-        };
-        use crate::test_string::ManagedString;
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "toml::tests::parse_error_visible_across_worker_threads_regression_1420",
+            &[],
+            || {
+                use crate::net_error_slot_test_support::{
+                    spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
+                };
+                use crate::test_string::ManagedString;
 
-        let _runtime = NetErrorSlotRuntimeGuard::new();
+                let _runtime = NetErrorSlotRuntimeGuard::new();
 
-        for run in 0..3_u32 {
-            let test_actor = spawn_error_slot_test_actor();
-            assert!(!test_actor.is_null(), "test actor should spawn");
-            let actor_addr = test_actor as usize;
+                for run in 0..3_u32 {
+                    let test_actor = spawn_error_slot_test_actor();
+                    assert!(!test_actor.is_null(), "test actor should spawn");
+                    let actor_addr = test_actor as usize;
 
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-            let barrier2 = barrier.clone();
+                    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+                    let barrier2 = barrier.clone();
 
-            let handle = std::thread::spawn(move || {
-                barrier2.wait();
-                let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
-                with_actor_context(actor_ptr, || {
-                    let err_ptr = hew_toml_last_error();
-                    assert!(!err_ptr.is_null());
-                    // SAFETY: `hew_toml_last_error` returns an owned managed string.
-                    unsafe {
-                        let text = string_as_str(err_ptr).to_owned();
-                        hew_cabi::string::string_release(err_ptr);
-                        text
-                    }
-                })
-            });
+                    let handle = std::thread::spawn(move || {
+                        barrier2.wait();
+                        let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
+                        with_actor_context(actor_ptr, || {
+                            let err_ptr = hew_toml_last_error();
+                            assert!(!err_ptr.is_null());
+                            // SAFETY: `hew_toml_last_error` returns an owned managed string.
+                            unsafe {
+                                let text = string_as_str(err_ptr).to_owned();
+                                hew_cabi::string::string_release(err_ptr);
+                                text
+                            }
+                        })
+                    });
 
-            with_actor_context(test_actor, || {
-                let bad = ManagedString::new("= not valid toml [");
-                // SAFETY: `bad` is a valid managed string for this call.
-                let parsed = unsafe { hew_toml_parse(bad.as_ptr()) };
-                assert!(parsed.is_null(), "invalid TOML must return null");
-            });
-            barrier.wait();
+                    with_actor_context(test_actor, || {
+                        let bad = ManagedString::new("= not valid toml [");
+                        // SAFETY: `bad` is a valid managed string for this call.
+                        let parsed = unsafe { hew_toml_parse(bad.as_ptr()) };
+                        assert!(parsed.is_null(), "invalid TOML must return null");
+                    });
+                    barrier.wait();
 
-            let result = handle.join().expect("thread B panicked");
-            assert!(
+                    let result = handle.join().expect("thread B panicked");
+                    assert!(
                 !result.is_empty(),
                 "run {run}: TOML parse error written on thread A must be visible on thread B for same actor"
             );
 
-            // SAFETY: `test_actor` was spawned above and not yet stopped/freed.
-            unsafe { hew_runtime::actor::hew_actor_stop(test_actor) };
-            // SAFETY: `test_actor` is stopped immediately above; free reclaims it once.
-            assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(test_actor) }, 0);
-        }
+                    // SAFETY: `test_actor` was spawned above and not yet stopped/freed.
+                    unsafe { hew_runtime::actor::hew_actor_stop(test_actor) };
+                    // SAFETY: `test_actor` is stopped immediately above; free reclaims it once.
+                    assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(test_actor) }, 0);
+                }
+            },
+        );
     }
 }

@@ -842,6 +842,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             closed,
             refused,
             committed,
+            ended,
             cancel,
             unwind,
             ..
@@ -993,6 +994,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let cancelled = self
             .ctx
             .append_basic_block(self.value, "stream.send.cancelled");
+        let ended_wait = self.ctx.append_basic_block(self.value, "stream.send.ended");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll sink capacity")?;
@@ -1012,6 +1014,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     (self.ctx.i32_type().const_int(1, false), sent),
                     (self.ctx.i32_type().const_int(2, false), peer_closed),
                     (self.ctx.i32_type().const_int(4, false), timed_out),
+                    (self.ctx.i32_type().const_int(5, false), ended_wait),
                 ],
             )
             .llvm_ctx("dispatch stream send outcome")?;
@@ -1024,6 +1027,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         const SENT: u64 = suspend::EXIT_NORMAL;
         const CLOSED: u64 = suspend::EXIT_UNWIND + 1;
         const TIMED_OUT: u64 = suspend::EXIT_UNWIND + 2;
+        const ENDED: u64 = suspend::EXIT_UNWIND + 3;
         let mut join = self.exit_join("stream.send.release");
         self.builder.position_at_end(sent);
         self.finish_stream(request, waker, cancelled)?;
@@ -1049,6 +1053,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }
         self.finish_stream(request, waker, cancelled)?;
         self.leave(&mut join, TIMED_OUT)?;
+        self.builder.position_at_end(ended_wait);
+        self.finish_stream(request, waker, cancelled)?;
+        self.leave(&mut join, ENDED)?;
         self.builder.position_at_end(cancelled);
         self.free_handle("hew_stream_cancel_native", request)?;
         self.drain_stream(request, waker)?;
@@ -1060,13 +1067,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.leave(&mut join, suspend::EXIT_UNWIND)?;
         let selected = self.enter_join(&join)?;
         self.release_stream_operation(request)?;
-        let ([sent_block, closed_block, timed_out_block, cancel_block], unwind_block) = self
-            .dispatch_exits(
+        let ([sent_block, closed_block, timed_out_block, ended_block, cancel_block], unwind_block) =
+            self.dispatch_exits(
                 selected,
                 [
                     (SENT, "stream.send.accepted"),
                     (CLOSED, "stream.send.rejected"),
                     (TIMED_OUT, "stream.send.deadline"),
+                    (ENDED, "stream.send.shutdown"),
                     (suspend::EXIT_CANCEL, "stream.send.cancel"),
                 ],
                 "stream.send.unwind",
@@ -1095,6 +1103,24 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("read timed-out element release outcome")?
             .into_int_value();
         self.emit_call_outcome(status, None, Some(refused), Some(unwind))?;
+        // A producer turn has no outcome to report: it ends as it does when
+        // its reader leaves.
+        self.builder.position_at_end(ended_block);
+        let status = self
+            .builder
+            .build_load(
+                self.ctx.i32_type(),
+                self.active_status,
+                "stream.shutdown.status",
+            )
+            .llvm_ctx("read ended element release outcome")?
+            .into_int_value();
+        self.emit_call_outcome(
+            status,
+            None,
+            Some(ended.as_deref().unwrap_or(closed)),
+            Some(unwind),
+        )?;
         self.builder.position_at_end(cancel_block);
         self.emit_edge(cancel)?;
         self.builder.position_at_end(unwind_block);

@@ -126,12 +126,11 @@ fn checked_resolution_at(
                 || hew_analysis::identity::is_identifier_span(&doc.source, *span)
         })
         .or_else(|| {
-            hew_analysis::identity::field_declaration_at(
-                output,
-                &doc.source,
-                &doc.parse_result,
-                offset,
-            )
+            hew_analysis::identity::declaration_at(output, &doc.source, &doc.parse_result, offset)
+                .filter(|(_, resolution)| {
+                    matches!(resolution, hew_types::check::scope::Resolution::Field(_, _))
+                        || hew_analysis::identity::is_actor_method(output, *resolution)
+                })
         })
 }
 
@@ -223,7 +222,8 @@ pub(super) fn identity_reference_locations(
         resolution,
         hew_types::check::scope::Resolution::Field(_, _)
             | hew_types::check::scope::Resolution::Local(_)
-    ) {
+    ) && !hew_analysis::identity::is_actor_method(output, resolution)
+    {
         return None;
     }
     let declaration = identity_definition_location(uri, doc, offset, documents);
@@ -1387,10 +1387,14 @@ pub(super) fn plan_workspace_rename(
     let importer_index = build_named_importer_index(documents);
 
     let edits = collect_local_rename_edits(doc, offset, new_name)?;
-    if matches!(
-        checked_resolution_at(doc, offset),
-        Some((_, hew_types::check::scope::Resolution::Local(_)))
-    ) {
+    let in_this_file = |resolution| {
+        matches!(resolution, hew_types::check::scope::Resolution::Local(_))
+            || doc
+                .type_output
+                .as_ref()
+                .is_some_and(|output| hew_analysis::identity::is_actor_method(output, resolution))
+    };
+    if checked_resolution_at(doc, offset).is_some_and(|(_, resolution)| in_this_file(resolution)) {
         return workspace_edit_from_changes(
             uri,
             doc,

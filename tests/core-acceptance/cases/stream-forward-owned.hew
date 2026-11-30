@@ -1,0 +1,44 @@
+// `stream.forward` moves each item, whatever its type, and stops once the
+// destination takes no more. Every item is released exactly once.
+import std.stream;
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+
+fn issue(count: i64) -> Stream<Ticket> {
+    let (output, input): (Sink<Ticket>, Stream<Ticket>) = stream.pipe(count).expect("pipe");
+    for id in 0..count {
+        output.send(Ticket { id: id }).expect("issue");
+    }
+    output.close();
+    input
+}
+
+fn forwarded() {
+    let (output, input): (Sink<Ticket>, Stream<Ticket>) = stream.pipe(1).expect("pipe");
+    let source = issue(3);
+    fork stream.forward(source, output);
+    for ticket in input {
+        println(f"took {ticket.id}");
+    }
+}
+
+fn refused() {
+    let (output, input): (Sink<Ticket>, Stream<Ticket>) = stream.pipe(1).expect("pipe");
+    input.close();
+    stream.forward(issue(2), output);
+    println("stopped");
+}
+
+fn main() {
+    forwarded();
+    refused();
+}

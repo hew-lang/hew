@@ -1,6 +1,8 @@
 //! Generator construction and suspension use ordinary callable environments,
 //! value transfers, loans and lexical cleanup.
 
+use std::collections::BTreeMap;
+
 use crate::SirLoweringError;
 
 use super::{
@@ -178,7 +180,8 @@ impl Builder<'_, '_> {
     /// `Sink.send` / `Sink.try_send`: transfer one element into the sink and
     /// answer with the runtime status HIR folds into `Result<(), SendError>`:
     /// `0` accepted, `1` closed (the reader left or the sink finished), `2`
-    /// full (`try_send` only). `send` parks on a full pipe.
+    /// full (`try_send` only), `3` ended by a shutdown request (`send` only).
+    /// `send` parks on a full pipe.
     pub(super) fn lower_sink_write(
         &mut self,
         expression: &HirExpr,
@@ -210,9 +213,11 @@ impl Builder<'_, '_> {
     /// Emit one stream send suspension. A parking send resumes on accepted,
     /// closed or timed out (a socket write deadline, carrying the bytes of
     /// the item the OS took); a nonparking send resumes on accepted, closed or
-    /// full. A producer turn (`receive gen fn` pump, `result: None`) ends on
-    /// any refusal through the ordinary return path and yields nothing; a
-    /// user send joins every resume on its `Result<(), SendError>`.
+    /// full. A user's parking send also resumes as cancelled when a shutdown
+    /// request ends its wait (HEW-SPEC-2026 §5.9.3). A producer turn (`receive
+    /// gen fn` pump, `result: None`) has no outcome to report that through: it
+    /// ends on any refusal through the ordinary return path and yields
+    /// nothing. A user send joins every resume on its `Result<(), SendError>`.
     fn lower_stream_send(
         &mut self,
         sink: ValueId,
@@ -233,6 +238,7 @@ impl Builder<'_, '_> {
                 own: OwnKind::None,
             }]
         }));
+        let cancelled = (park && result.is_some()).then(|| self.new_block(Vec::new()));
         let cancel = self.new_block(Vec::new());
         let unwind = self.new_block(Vec::new());
         let raw = committed.map(|_| self.fresh_value());
@@ -240,6 +246,8 @@ impl Builder<'_, '_> {
             target: refused,
             args: raw.map(|value| vec![Operand { value }]).unwrap_or_default(),
         };
+        let mut resumes = vec![edge(normal), edge(closed), refused_edge];
+        resumes.extend(cancelled.map(edge));
         self.set_terminator(SemTerminator::Suspend {
             kind: SuspendKind::StreamSend { park },
             inputs: vec![
@@ -259,7 +267,7 @@ impl Builder<'_, '_> {
                     own: OwnKind::None,
                 })
             }),
-            resumes: vec![edge(normal), edge(closed), refused_edge],
+            resumes,
             cancel: edge(cancel),
             unwind: edge(unwind),
         })?;
@@ -281,6 +289,31 @@ impl Builder<'_, '_> {
             self.end_call_loans(loans)?;
             return Ok(None);
         };
+        let refusal = if park {
+            RuntimeVariantRole::SendErrorWriteTimedOut
+        } else {
+            RuntimeVariantRole::SendErrorFull
+        };
+        let outcomes = [
+            (normal, None, None),
+            (closed, Some(RuntimeVariantRole::SendErrorClosed), None),
+            (refused, Some(refusal), committed),
+        ]
+        .into_iter()
+        .chain(cancelled.map(|block| (block, Some(RuntimeVariantRole::SendErrorCancelled), None)));
+        self.join_send_outcomes(outcomes, &live, loans, result_ty)
+            .map(Some)
+    }
+
+    /// Join each resume of a send on the `Result<(), SendError>` it answers:
+    /// its block, the error it reports and that error's payload.
+    fn join_send_outcomes(
+        &mut self,
+        outcomes: impl IntoIterator<Item = (BlockId, Option<RuntimeVariantRole>, Option<ValueId>)>,
+        live: &BTreeMap<ValueId, ResolvedTy>,
+        loans: &[ValueId],
+        result_ty: &ResolvedTy,
+    ) -> Result<ValueId, SirLoweringError> {
         let shapes = self.send_result_shapes(result_ty)?;
         let outcome = self.fresh_value();
         let join = self.new_block(vec![BlockArg {
@@ -288,28 +321,13 @@ impl Builder<'_, '_> {
             ty: result_ty.clone(),
             own: OwnKind::of_ty(result_ty, self.service.checked_facts.rows())?,
         }]);
-        for (block, role) in [
-            (normal, None),
-            (closed, Some(RuntimeVariantRole::SendErrorClosed)),
-            (
-                refused,
-                Some(if park {
-                    RuntimeVariantRole::SendErrorWriteTimedOut
-                } else {
-                    RuntimeVariantRole::SendErrorFull
-                }),
-            ),
-        ] {
+        for (block, role, payload) in outcomes {
             self.current = block;
             self.owned_live = live.clone();
             self.end_call_loans(loans)?;
-            let fields = if role == Some(RuntimeVariantRole::SendErrorWriteTimedOut) {
-                committed
-                    .map(|value| vec![Operand { value }])
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            let fields = payload
+                .map(|value| vec![Operand { value }])
+                .unwrap_or_default();
             let value = self.send_result_value(&shapes, result_ty, role, fields)?;
             self.set_terminator(SemTerminator::Goto(Edge {
                 target: join,
@@ -317,8 +335,8 @@ impl Builder<'_, '_> {
             }))?;
         }
         self.current = join;
-        self.owned_live = live;
-        Ok(Some(outcome))
+        self.owned_live = live.clone();
+        Ok(outcome)
     }
 
     /// The `Result<(), SendError>` and `SendError` shapes a send builds.

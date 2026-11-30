@@ -19,7 +19,7 @@ symbol spelling.
 | Enum dispatch               | `switch.variant` with one edge per tag plus `otherwise`                      | Dispatch on the tag the package records                                                                       |
 | Runtime behaviour           | `runtime.call` by family identity, `extern.call` by declared symbol identity | Resolve to a shim by identity or reject the package at load; the VM's shim table is the admission authority   |
 | Suspension and resumption   | `suspend` with `resumes`, `cancel` and `unwind` edges                        | Park `(function, block, args)`; the scheduler owns readiness                                                  |
-| Process exit                | `entry.exit`                                                                 | Publish the status the entry plan names                                                                       |
+| Process exit                | `entry.exit`, `ProcessShutdown`, `ProcessExit`                               | Run until work is done, then stop in order and publish the status (see Program end)                           |
 
 ## Admission
 
@@ -290,6 +290,58 @@ trivial value. Owned transfers still invalidate their source.
 Actor calls and suspensions carry `result_shape` and `error_shape` for the
 checked completion envelope. Runtime-produced `Ok`, `Err`, `Trapped` and `Dead`
 values use those descriptors' declaration-order tags.
+
+### Program end
+
+Returning from the entry ends the root task, not the program. The VM runs
+until no work remains, on the virtual clock and with no limit of its own.
+Work is a handler turn that is queued, running or suspended, an actor
+stop or restart in progress, a pending one-shot timer, an armed restart
+backoff, or the entry still running. An idle actor and a periodic handler
+between ticks are not work; periodic handlers keep ticking while other work
+remains.
+
+Work that remains with nothing ready, no timer of any kind armed, a shutdown
+deadline included, and no host operation in flight is a stall. The VM writes
+the stall report once and cancels what is stuck: the entry unwinds, and each
+stuck turn is cancelled and its actor's queue discarded. The stop order then
+runs with every hook, and the run fails. A stop hook that nothing can wake is
+a stall of the stop order: it is reported, and the stuck actors are terminated.
+
+`ProcessShutdown` is a request that returns at once. Its operands are the
+labelled arguments the call wrote, in `within`, `code` order, as its `detail`
+records. The first request closes admission:
+
+- root calls are refused with `LocalShutdown` or `NodeNotRunning`, and a root
+  stream call, which has no outcome, faults; a `spawn` is not refused;
+- periodic handlers, pending one-shot timers and armed restart backoffs are
+  cancelled, and a cancelled backoff leaves its fault unrecovered;
+- every pipe wait already parked ends. A `StreamNext` takes `None`. A
+  `StreamSend` takes its fourth resume edge, which only a parking send that
+  reports its outcome has, so a producer turn's yield is unaffected. A `Select`
+  over a pipe takes that source, whose receive then takes `None`.
+
+A wait that begins after the request runs as before. Accepted work then
+finishes, and supervisors restart children within their budgets. A `within`
+deadline is checked between scheduler steps: at its instant, due timers fire
+and the cut then comes before any ready frame. With work remaining, the VM
+writes the cut report, cancels the entry at its next suspension or safepoint,
+then terminates each actor with work and abandons each restart, and the run
+fails. With none, the deadline changes nothing. `ProcessExit` ends the run at
+once, without the stop order or any hook.
+
+The stop order is unsupervised actors in reverse spawn order, awaited
+together, then each top-level supervisor in reverse spawn order, repeated
+while stop hooks spawn. A child without a `stop:` clause has no limit on its
+stop or crash hook. The exit status is the entry's non-zero status, else the
+first non-zero requested code, else 1 when a fault went unrecovered or work
+was cut or stalled, else 0. It is the low byte of that code, or 1 when a
+non-zero code has a low byte of zero.
+
+Reports carry the native runtime's text. An actor's activity is `runnable`
+when its turn is ready, `suspended` when it waits, and `running on the main
+thread` for the turn an exhausted step budget interrupts, which writes the
+held-open report.
 
 ### Checked arithmetic
 

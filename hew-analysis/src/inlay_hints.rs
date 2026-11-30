@@ -608,19 +608,15 @@ fn find_call_signature(
     function_span: &Span,
     tc: &TypeCheckOutput,
 ) -> Option<FnSig> {
-    if let Some(sig) =
-        crate::identity::callable_signature_at(tc, function_span.start, function_span.end)
-    {
-        return Some(sig.clone());
-    }
-    let callee = source.get(function_span.start..function_span.end)?.trim();
-    if let Some(sig) = tc.visible_callable_signature(callee) {
-        return Some(sig.clone());
-    }
-    if let Expr::Ident(name) = function {
-        return tc.visible_callable_signature(name.name.as_str()).cloned();
-    }
-    None
+    let spelling = match function {
+        Expr::Ident(name) => name.name.as_str(),
+        _ => source.get(function_span.start..function_span.end)?.trim(),
+    };
+    let resolved = crate::identity::resolved_callee(tc, function_span.start, function_span.end);
+    resolved
+        .and_then(|resolution| crate::identity::declaration_signature(tc, resolution))
+        .or_else(|| crate::identity::lexical_signature(tc, resolved, spelling, function_span.start))
+        .cloned()
 }
 
 fn find_method_call_signature(

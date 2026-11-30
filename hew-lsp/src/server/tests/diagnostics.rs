@@ -54,7 +54,6 @@ fn diagnostic_data_all_error_kinds() {
         TypeErrorKind::OrphanImpl,
         TypeErrorKind::PlatformLimitation,
         TypeErrorKind::MachineExhaustivenessError,
-        TypeErrorKind::BlockingCallInReceiveFn,
     ];
     for kind in &kinds {
         let data = diagnostic_data(kind, &[]);

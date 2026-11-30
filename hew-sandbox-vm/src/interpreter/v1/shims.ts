@@ -90,6 +90,8 @@ export interface ShimHost {
   generatorStream?(generator: VmValue): VmValue;
   encoderSink?(sink: VmValue, encoder: VmValue): VmValue;
   cloneSink?(sink: VmValue): VmValue;
+  forwardSink?(sink: VmValue): void;
+  streamEnded?(stream: VmValue): boolean;
   releaseValue?(value: VmValue): void;
   /// Write to the program's standard output.
   writeStdout(text: string): void;
@@ -161,10 +163,18 @@ export type RuntimeContinuation =
         | "context_actor_id"
         | "context_supervisor"
         | "context_trace_span"
+        | "process_exit"
         | "actor_refusal_log"
         | "structural_format"
         | "utf8_decode"
         | "close";
+    }
+  | {
+      handler: "process_shutdown";
+      operation: Extract<
+        RuntimeFamilyEntry,
+        { family: "ProcessShutdown" }
+      >["detail"];
     }
   | {
       handler: "supervisor_pool";
@@ -272,6 +282,11 @@ export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
   switch (entry.family) {
     case "SupervisorPool":
       return resumable({ handler: "supervisor_pool", operation: entry.detail });
+    case "ProcessShutdown":
+      return resumable({
+        handler: "process_shutdown",
+        operation: entry.detail,
+      });
     case "Print":
       return ordinary(printShim(entry.detail));
     case "FileRead":
@@ -461,6 +476,26 @@ const NATIVE_IO_ROUTES = {
   WebSocketAccept: refused("NativeIo::WebSocketAccept", true),
   WebSocketSendText: refused("NativeIo::WebSocketSendText", true),
   WebSocketSendBinary: refused("NativeIo::WebSocketSendBinary", true),
+  WebSocketConnect: refused("NativeIo::WebSocketConnect", true),
+  WebSocketRecv: refused("NativeIo::WebSocketRecv", true),
+  HttpAccept: refused("NativeIo::HttpAccept", true),
+  HttpRequestBody: refused("NativeIo::HttpRequestBody", true),
+  HttpRespond: refused("NativeIo::HttpRespond", true),
+  HttpSend: refused("NativeIo::HttpSend", true),
+  QuicConnect: refused("NativeIo::QuicConnect", true),
+  QuicAccept: refused("NativeIo::QuicAccept", true),
+  QuicEndpointEvent: refused("NativeIo::QuicEndpointEvent", true),
+  QuicOpenStream: refused("NativeIo::QuicOpenStream", true),
+  QuicAcceptStream: refused("NativeIo::QuicAcceptStream", true),
+  QuicConnectionEvent: refused("NativeIo::QuicConnectionEvent", true),
+  QuicSend: refused("NativeIo::QuicSend", true),
+  QuicRecv: refused("NativeIo::QuicRecv", true),
+  SmtpConnect: refused("NativeIo::SmtpConnect", true),
+  SmtpConnectTls: refused("NativeIo::SmtpConnectTls", true),
+  SmtpSend: refused("NativeIo::SmtpSend", true),
+  SmtpSendHtml: refused("NativeIo::SmtpSendHtml", true),
+  SmtpSendOnce: refused("NativeIo::SmtpSendOnce", true),
+  SmtpSendHtmlOnce: refused("NativeIo::SmtpSendHtmlOnce", true),
   FileRead: "FileRead",
   FileWrite: "FileWrite",
 } as const satisfies {
@@ -570,6 +605,11 @@ const UNIT_FAMILIES = {
   SinkFromEncoder: (host, args) =>
     host.encoderSink!(arg(args, 0), arg(args, 1)),
   SinkClone: (host, args) => host.cloneSink!(arg(args, 0)),
+  SinkForward: (host, args) => {
+    host.forwardSink!(arg(args, 0));
+    return UNIT;
+  },
+  StreamEnded: (host, args) => bool(host.streamEnded!(arg(args, 0))),
   SinkClose: resumable({ handler: "close" }),
   StreamClose: resumable({ handler: "close" }),
   StringConcat: (_host, args) => str(`${text(args, 0)}${text(args, 1)}`),
@@ -1033,7 +1073,6 @@ const UNIT_FAMILIES = {
   ReplyPayloadFree: refused("ReplyPayloadFree"),
   ReplyWait: refused("ReplyWait"),
   SelectFirst: refused("SelectFirst"),
-  StreamForward: refused("StreamForward"),
   StreamNextLayout: refused("StreamNextLayout"),
   StreamSendLayout: refused("StreamSendLayout"),
   StreamTake: refused("StreamTake"),
@@ -1041,7 +1080,7 @@ const UNIT_FAMILIES = {
   StreamTrySendLayout: refused("StreamTrySendLayout"),
   StructuralFormat: resumable({ handler: "structural_format" }),
   StringLines: refused("StringLines"),
-  ProcessExit: refused("ProcessExit"),
+  ProcessExit: resumable({ handler: "process_exit" }),
   SupervisorDirectId: refused("SupervisorDirectId"),
   SupervisorChildGet: refused("SupervisorChildGet"),
   LocalPidSupervisorChildGet: refused("LocalPidSupervisorChildGet"),

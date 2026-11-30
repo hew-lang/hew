@@ -99,7 +99,27 @@ export type AsyncIoOp =
   | "FileWrite"
   | "WebSocketAccept"
   | "WebSocketSendText"
-  | "WebSocketSendBinary";
+  | "WebSocketSendBinary"
+  | "WebSocketConnect"
+  | "WebSocketRecv"
+  | "HttpAccept"
+  | "HttpRequestBody"
+  | "HttpRespond"
+  | "HttpSend"
+  | "QuicConnect"
+  | "QuicAccept"
+  | "QuicEndpointEvent"
+  | "QuicOpenStream"
+  | "QuicAcceptStream"
+  | "QuicConnectionEvent"
+  | "QuicSend"
+  | "QuicRecv"
+  | "SmtpConnect"
+  | "SmtpConnectTls"
+  | "SmtpSend"
+  | "SmtpSendHtml"
+  | "SmtpSendOnce"
+  | "SmtpSendHtmlOnce";
 export type BlockV1 = {
   id: number;
   params: Array<ValueDef>;
@@ -819,8 +839,9 @@ export type RuntimeCallFamily =
   | "SelectFirst"
   | "SinkClone"
   | "SinkClose"
+  | "SinkForward"
   | "StreamClose"
-  | "StreamForward"
+  | "StreamEnded"
   | "StreamPipe"
   | "StreamFromGenerator"
   | "SinkFromEncoder"
@@ -892,6 +913,7 @@ export type RuntimeCallFamily =
   | "CharToString"
   | { Print: { kind: PrintKind; newline: boolean } }
   | "ProcessExit"
+  | { ProcessShutdown: { within: boolean; code: boolean } }
   | "StderrWrite"
   | "BoolToString"
   | "SupervisorDirectId"

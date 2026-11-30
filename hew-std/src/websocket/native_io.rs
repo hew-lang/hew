@@ -1,17 +1,211 @@
-//! WebSocket accepts and sends use the shared cancellable native I/O lifecycle.
+//! WebSocket operations use the shared cancellable native I/O lifecycle.
 
-use hew_runtime::async_io::library::{submit_listener_job, submit_socket_job, take_library_result};
+use hew_runtime::async_io::library::{
+    submit_blocking_job, submit_connect_job, submit_listener_job, submit_socket_job,
+    take_library_result, OperationKind, SocketCancellation,
+};
 use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
 use hew_runtime::wake::HewWaker;
 
 use super::{
-    accept_connection, clear_ws_last_error, send_shared, set_ws_last_error, tls, BytesTriple,
-    HewString, HewWsAcceptResult, HewWsConn, HewWsServer, SendCompletion, WS_INVALID_ARGUMENT,
+    accept_connection, clear_ws_last_error, connect_client, lock_or_recover, receive, send_shared,
+    set_ws_last_error, tls, websocket_config_from_env, ws_errno_of, ActiveCallGuard, BytesTriple,
+    ConnectError, ConnectOptions, HewString, HewWsAcceptResult, HewWsConn, HewWsConnInner,
+    HewWsServer, Received, SendCompletion, RECV_BINARY, RECV_CLOSED, RECV_FAILED, RECV_TEXT,
+    RECV_TIMED_OUT, WS_INVALID_ARGUMENT,
 };
 use hew_cabi::string::string_as_str;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tungstenite::protocol::Role;
 use tungstenite::Message;
+
+/// Connect to a WebSocket server.
+///
+/// `protocols` is the comma-separated subprotocol offer, in preference
+/// order, or empty. `wss://` verifies the server with `trust` (`0` bundled
+/// roots, `1` only the CAs in `pem`). `handshake_ms` bounds the TCP connect,
+/// the TLS handshake and the upgrade together; `io_ms` then bounds each
+/// write. Zero means no bound.
+///
+/// # Safety
+/// `url` and `protocols` are live managed strings (null means empty), `pem` is
+/// null or a live `BytesTriple`, and `waker` is null or live, during submission.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_ws_connect(
+    url: *const HewString,
+    protocols: *const HewString,
+    trust: i32,
+    pem: *const BytesTriple,
+    handshake_ms: i64,
+    io_ms: i64,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: inputs are borrowed for submission and copied into the request.
+    let (url, protocols, pem) = unsafe {
+        (
+            string_as_str(url).to_owned(),
+            string_as_str(protocols).to_owned(),
+            tls::bytes_view(pem).to_vec(),
+        )
+    };
+    // SAFETY: the caller lends the descriptor; the job owns its inputs.
+    unsafe {
+        submit_connect_job(waker, move |cancellation| {
+            let options = ConnectOptions::new(&protocols, trust, &pem, handshake_ms, io_ms);
+            connect(&url, &options, Some(cancellation))
+        })
+    }
+}
+
+type Connected = Result<HewWsConn, ConnectError>;
+
+pub(super) fn connect(
+    url: &str,
+    options: &ConnectOptions<'_>,
+    cancellation: Option<&SocketCancellation>,
+) -> Connected {
+    let config = websocket_config_from_env()
+        .map_err(|err| (WS_INVALID_ARGUMENT, format!("invalid config: {err}")))?;
+    let (ws, subprotocol) = connect_client(url, config, 3, options, cancellation)?;
+    Ok(HewWsConn::new(ws, Role::Client, subprotocol))
+}
+
+/// Hand a connection to the program, or null with this actor's error slot set:
+/// the errno (`-1` invalid argument, `-2` timed out) and detail.
+pub(super) fn publish_connect(connected: Connected) -> *mut HewWsConn {
+    match connected {
+        Ok(connection) => {
+            clear_ws_last_error();
+            Box::into_raw(Box::new(connection))
+        }
+        Err((errno, detail)) => {
+            set_ws_last_error(errno, format!("websocket.connect: {detail}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Transfer a connection, or null with this actor's error slot set.
+///
+/// # Safety
+/// `operation` is a live connect request and `out` is writable pointer storage.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_ws_take_connect(
+    operation: *const HewAsyncIo,
+    out: *mut *mut HewWsConn,
+) -> i32 {
+    // SAFETY: the caller owns the matching request and its output storage.
+    unsafe {
+        *out = std::ptr::null_mut();
+        match take_library_result::<Connected>(operation) {
+            Some(connected) => {
+                *out = publish_connect(connected);
+                1
+            }
+            None => i32::from(record_operation_failure(
+                operation,
+                "websocket.connect failed",
+            )),
+        }
+    }
+}
+
+/// What a receive read. One that its caller gave up on leaves it to the next.
+struct Receipt {
+    inner: Arc<HewWsConnInner>,
+    received: Option<Received>,
+}
+
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        if let Some(message @ (Received::Text(_) | Received::Binary(_))) = self.received.take() {
+            lock_or_recover(&self.inner.unread).push_front(message);
+        }
+    }
+}
+
+/// Receive the next text or binary message, waiting at most `deadline_ms`
+/// (negative waits indefinitely, zero only checks what has arrived).
+///
+/// # Safety
+/// `connection` and `waker` are null or live borrowed values for submit.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_ws_recv(
+    connection: *const HewWsConn,
+    deadline_ms: i64,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends the handle until its shared owner is retained.
+    let inner = unsafe { connection.as_ref() }.map(|conn| Arc::clone(&conn.inner));
+    let deadline = u64::try_from(deadline_ms)
+        .ok()
+        .map(|ms| Instant::now() + Duration::from_millis(ms));
+    // SAFETY: the caller lends the descriptor; the job retains its connection.
+    unsafe {
+        submit_blocking_job(waker, OperationKind::Socket, move |operation| {
+            let inner = inner?;
+            let _receiving = lock_or_recover(&inner.receiving);
+            let received = {
+                let _active = ActiveCallGuard::new(&inner.active_recvs);
+                receive(&inner, deadline, || !operation.is_pending())
+            };
+            operation.complete(Some(Receipt {
+                inner: Arc::clone(&inner),
+                received: Some(received),
+            }));
+            None
+        })
+    }
+}
+
+/// Take a receive's outcome: `0` text or `1` binary, with the payload held for
+/// `hew_ws_take_text` or `hew_ws_take_binary`; `2` when the connection closed;
+/// `3` when the deadline passed; `4` on failure, with the errno and detail in
+/// the error slot.
+///
+/// # Safety
+/// `operation` is a live receive and `out` is writable i32 storage.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_ws_take_recv(
+    operation: *const HewAsyncIo,
+    out: *mut i32,
+) -> i32 {
+    // SAFETY: the caller owns the matching request and its output storage.
+    unsafe {
+        *out = RECV_FAILED;
+        let Some(receipt) = take_library_result::<Option<Receipt>>(operation) else {
+            return i32::from(record_operation_failure(operation, "websocket.recv failed"));
+        };
+        let Some(mut receipt) = receipt else {
+            set_ws_last_error(
+                WS_INVALID_ARGUMENT,
+                "websocket.recv: null connection".to_owned(),
+            );
+            return 1;
+        };
+        // An ended receive never reaches its caller here.
+        let received = receipt.received.take().unwrap_or(Received::Closed);
+        *out = publish_received(&receipt.inner, received);
+    }
+    1
+}
+
+/// Hold a message's payload for the program and return its status.
+pub(super) fn publish_received(inner: &HewWsConnInner, received: Received) -> i32 {
+    let (status, payload) = match received {
+        Received::Text(text) => (RECV_TEXT, text.into_bytes()),
+        Received::Binary(data) => (RECV_BINARY, data),
+        Received::Closed | Received::Cancelled => (RECV_CLOSED, Vec::new()),
+        Received::TimedOut => (RECV_TIMED_OUT, Vec::new()),
+        Received::Failed(err) => {
+            set_ws_last_error(ws_errno_of(&err), format!("websocket.recv: {err}"));
+            (RECV_FAILED, Vec::new())
+        }
+    };
+    *lock_or_recover(&inner.pending) = payload;
+    status
+}
 
 /// Submit a text send with request-owned connection and message storage.
 ///

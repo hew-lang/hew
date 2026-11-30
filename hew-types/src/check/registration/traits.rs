@@ -122,6 +122,84 @@ impl Checker {
         self.known_types.insert(identity.to_string());
     }
 
+    /// Refuse an actor member whose name another member holds. A field and a
+    /// method are both bare names in the actor's bodies; a handler is reached
+    /// through a handle, so it may share a field's name but not a method's.
+    pub(in crate::check) fn report_actor_member_collisions(
+        &mut self,
+        module: Option<crate::ModuleId>,
+        actor: &ActorDecl,
+    ) {
+        let mut fields: HashMap<Symbol, &Span> = HashMap::new();
+        let mut members: HashMap<Symbol, &Span> = HashMap::new();
+        let mut collisions = Vec::new();
+        for field in &actor.fields {
+            if let Some(previous) = fields.insert(field.name.name, &field.name_span) {
+                collisions.push((field.name, &field.name_span, previous, false));
+            }
+        }
+        let handlers = actor
+            .receive_fns
+            .iter()
+            .map(|handler| (handler.name, &handler.span));
+        let methods = actor
+            .methods
+            .iter()
+            .map(|method| (method.name, &method.fn_span));
+        for (name, span) in handlers.chain(methods) {
+            if let Some(previous) = members.insert(name.name, span) {
+                collisions.push((name, span, previous, false));
+            }
+        }
+        for method in &actor.methods {
+            let entered_by_runtime = method
+                .attributes
+                .iter()
+                .any(|attribute| matches!(attribute.name.as_str(), "on" | "intercept"));
+            if let Some(field) = fields
+                .get(&method.name.name)
+                .filter(|_| !entered_by_runtime)
+            {
+                collisions.push((method.name, &method.fn_span, *field, true));
+            }
+        }
+        let source = module
+            .filter(|_| module != self.defs.root_module())
+            .and_then(|module| self.defs.module_source(module))
+            .map(|source| source.display().to_string());
+        for (name, span, previous, names_field) in collisions {
+            let (message, note) = if names_field {
+                (
+                    format!(
+                        "method `{name}` has the name of a field of actor `{}`",
+                        actor.name
+                    ),
+                    "the field is declared here",
+                )
+            } else {
+                (
+                    format!(
+                        "`{name}` is defined multiple times in actor `{}`",
+                        actor.name
+                    ),
+                    "previous definition here",
+                )
+            };
+            let mut error =
+                TypeError::new(TypeErrorKind::DuplicateDefinition, span.clone(), message)
+                    .with_note_source(previous.clone(), note, source.clone());
+            error.source_module.clone_from(&source);
+            // A module reached over several import paths is inventoried again.
+            if !self.errors.iter().any(|reported| {
+                reported.span == error.span
+                    && reported.source_module == error.source_module
+                    && reported.message == error.message
+            }) {
+                self.errors.push(error);
+            }
+        }
+    }
+
     pub(in crate::check) fn register_actor_decl(&mut self, ad: &ActorDecl) {
         let identity = self.declaration_identity(ad.name);
         self.register_actor_decl_as(ad, &identity);

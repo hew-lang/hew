@@ -1,0 +1,78 @@
+// A generic actor method suspends, fails, builds closures and is called from
+// init, handlers, a stream handler and a hook. An imported actor keeps its own.
+import shelf;
+import other.{Shelf as Second};
+
+fn pick<T>(consume a: T, b: T) -> T {
+    a
+}
+
+actor Peer {
+    receive fn echo(x: i64) -> i64 {
+        sleep(1ms);
+        x + 1
+    }
+}
+
+actor Host<H: Display> {
+    let held: H;
+    let peer: Peer;
+    var seen: Vec<string> = [];
+    init() {
+        seen.push(shown("init"));
+    }
+    fn shown<T: Display>(x: T) -> string {
+        f"<{x}:{held}>"
+    }
+    fn later<T: Display>(consume x: T) -> string {
+        let n = peer.echo(1).expect("e");
+        sleep(1ms);
+        let wrap = move |y: string| f"{x}{y}";
+        seen.push(wrap("!"));
+        shown(n) + wrap("?")
+    }
+    fn risky<T: Display>(x: T, fail: bool) -> T fails string {
+        if fail {
+            return error f"no {x}";
+        }
+        x
+    }
+    receive fn go() -> string {
+        let a = later("s");
+        let b = later<i64>(5);
+        let c = match risky(3, false) {
+            .Ok(v) => v,
+            .Err(_) => -1,
+        };
+        let d = match risky("q", true) {
+            .Ok(v) => v,
+            .Err(e) => e,
+        };
+        a + b + f"{c}{d}" + pick(shown(true), "n")
+    }
+    receive gen fn each() -> string {
+        yield shown(1);
+        yield later(2);
+    }
+    receive fn all() -> Vec<string> {
+        seen
+    }
+    #[on(stop)]
+    fn bye() {
+        println(shown("stop"));
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let h = spawn Host { held: "h", peer: peer };
+    println(h.go().expect("go"));
+    for s in h.each() {
+        println(s);
+    }
+    println(f"{h.all().expect("all"):?}");
+    let s = spawn shelf.Shelf { label: "L" };
+    println(s.run().expect("s"));
+    let t = spawn Second { label: "M" };
+    println(t.run().expect("t"));
+}

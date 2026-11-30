@@ -1920,9 +1920,9 @@ fn verify_callable_table<'a>(
                     }));
                 }
             }
-            CallableInstance::ActorMember => {
+            CallableInstance::ActorMember { type_args } => {
                 let valid = if let SemCallableKind::HewActor(actor) = callable.kind {
-                    actor_members.insert((actor, callable.declaration))
+                    actor_members.insert((actor, callable.declaration, type_args))
                         && module
                             .actor(actor)
                             .is_some_and(|actor| actor.bodies().any(|body| body == callable.id))
@@ -6357,8 +6357,10 @@ fn verify_terminator_shape(
                 }
                 crate::SuspendKind::StreamSend { park } => {
                     // Accepted, closed, then timed out (parking, carrying the
-                    // committed byte count) or full (nonparking).
-                    resumes.len() == 3
+                    // committed byte count) or full (nonparking). A parking
+                    // send with an outcome to report also resumes when a
+                    // shutdown request ends its wait.
+                    (resumes.len() == 3 || *park && resumes.len() == 4)
                         && if *park {
                             matches!(result, crate::CallResult::Value(value)
                                 if value.ty == ResolvedTy::I64 && value.own == OwnKind::None)

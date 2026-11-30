@@ -180,6 +180,7 @@ pub(super) struct SharedWrite {
     source: *mut HewSink,
     parent: *const crate::coro_state::HewCoroState,
     park: bool,
+    forwarding: bool,
     invocation: crate::callable::BorrowedInvocation,
     argument: *mut c_void,
     encoded: std::mem::MaybeUninit<crate::bytes::BytesTriple>,
@@ -243,6 +244,7 @@ impl SharedWrite {
         source: *mut HewSink,
         parent: *const crate::coro_state::HewCoroState,
         park: bool,
+        forwarding: bool,
         data: *const c_void,
         layout: &HewValueLayout,
     ) -> Result<Self, i32> {
@@ -294,6 +296,7 @@ impl SharedWrite {
             source,
             parent,
             park,
+            forwarding,
             invocation: crate::callable::BorrowedInvocation::new(),
             argument: slot,
             encoded: std::mem::MaybeUninit::uninit(),
@@ -373,6 +376,7 @@ impl SharedWrite {
                     item_layout,
                     self.parent,
                     self.park,
+                    self.forwarding,
                 )
             };
             self.child = match child {
@@ -665,9 +669,9 @@ pub(super) unsafe fn fault_channel(
     owner.channel.as_deref()
 }
 
-unsafe fn channel(sink: *mut HewSink) -> Option<Arc<crate::channel_core::ChannelCore>> {
-    // SAFETY: the constructor exclusively borrows this live source endpoint.
-    if unsafe { (*sink).is_closed() } {
+pub(super) unsafe fn channel(sink: *mut HewSink) -> Option<Arc<crate::channel_core::ChannelCore>> {
+    // SAFETY: the caller exclusively borrows this live source endpoint, or null.
+    if unsafe { sink.as_ref() }.is_none_or(HewSink::is_closed) {
         return None;
     }
     // SAFETY: the source endpoint pins its shared backing through construction.

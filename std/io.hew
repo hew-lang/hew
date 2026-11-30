@@ -167,7 +167,8 @@ impl Error for WatchError {}
 /// `()`; it reads nothing, so the program then reads the descriptor itself.
 /// Readiness is level-triggered: a receive returns at once while unread data
 /// remains, and `try_recv` yields `()` exactly when a receive would not wait.
-/// The stream is a `select` source and never ends on its own. Keep `fd` open
+/// The stream is a `select` source and never ends on its own; a shutdown
+/// request ends a receive that is parked on it. Keep `fd` open
 /// until this call returns. The watch then owns a close-on-exec duplicate,
 /// so you can close the stream and `fd` independently. Several watches on
 /// one descriptor, including standard input alongside `read_line`, can

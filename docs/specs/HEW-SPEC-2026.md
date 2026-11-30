@@ -2286,8 +2286,9 @@ same name; qualifying with the module (or alias) resolves the conflict.
 
 ### 3.6 Trait System
 
-Names resolve in lexical scope: a local callable shadows a module function,
-and module declarations and imports take precedence over prelude functions.
+Names resolve in lexical scope: a local callable shadows an enclosing actor's
+method, which shadows a module function, and module declarations and imports
+take precedence over prelude functions.
 Protected prelude type and trait declarations cannot be redeclared. Compiler
 predicate spellings such as `Clone` and `Send` may name user traits; those
 traits impose their declared methods and do not acquire compiler predicate
@@ -2578,6 +2579,18 @@ bare name like a handler's, and it is callable by bare name from that actor's
 handlers, lifecycle hooks, `init`, and sibling methods. It takes no mailbox
 slot: from outside the actor it is unreachable, and naming it there is
 `E_ACTOR_METHOD_OUTSIDE` — send a message instead.
+
+Inside those bodies the bare name denotes the method even when the module
+declares or imports a function of the same spelling. A call runs in the actor's
+turn, on the state that turn holds, so a closure, a task, a `race` or `select`
+source, a generator block and a lambda actor cannot make one
+(`E_ACTOR_METHOD_OUTSIDE`), and a method is not a value. A field default runs
+before the state exists and names module items only.
+
+Fields and methods are both bare names in an actor's bodies, so a method may
+not take a field's name. Methods, handlers and hooks declare each name once. A
+handler is reached through a handle and a hook is entered by the runtime, so
+either may share a field's name.
 
 ```hew
 actor Counter {
@@ -7170,8 +7183,14 @@ conn.split()                  -> (Stream<bytes>, Sink<bytes>)   // std.net
 
 The element type of `pipe` comes from use or from the binding's
 annotation. `open` reads a file as chunks of bytes. `forward` drains
-`from` into `to` and finishes `to` at EOF. `split` consumes a
-`Connection` and gives its two directions separate owners.
+`from` into `to` and finishes `to` at EOF; it stops early once `to` takes
+no more. It has no outcome to report an ended send through, so a shutdown
+request (§5.9) leaves its sends alone; one that ends its wait on `from`
+ends it once it has delivered what it read. It then releases `to` without
+finishing it, and the client of an HTTP response body released that way
+sees an incomplete response.
+`split` consumes a `Connection` and gives its two directions
+separate owners.
 
 #### 6.4.2 Operations
 
@@ -7350,9 +7369,10 @@ either byte order whose declared length above `max` is `Malformed` (a
 length-prefixed stream cannot resynchronize), and `Slip { max }` (RFC
 1055), which skips an empty, malformed or oversized record to the next
 END and never errors. Because `encode` returns `bytes`, an item past a
-codec's bound panics and names the codec. The `lines()` convenience retains
-its existing line-normalization and EOF behaviour; `frames(Lines {})`
-delivers typed codec errors.
+codec's bound panics and names the codec. The `lines()` convenience
+retains its existing line-normalization and EOF behaviour; `frames(Lines {})`
+delivers typed codec errors. A shutdown request can end the source inside a
+character, which the last line then goes without.
 
 `input.frames(codec)` consumes a `Stream<bytes>` and a `Codec<T> + Send`
 value, returning `Stream<Result<T, CodecError>>` for `T: Send`. The adapter
@@ -9071,6 +9091,7 @@ values and closures carry no default-argument contract.
 | A parameter supplied twice, by name or by name after position | `E_NAMED_ARG_DUPLICATE` |
 | A call that names arguments and leaves required parameters unsupplied | `E_NAMED_ARG_MISSING` |
 | A name on a callee whose parameters carry none | `E_NAMED_ARG_UNNAMED_CALLEE` |
+| A positional, unknown or repeated argument to `shutdown` | `E_SHUTDOWN_ARG` |
 
 **Callees.** Free and module functions, generic functions, `extern` functions
 with named parameters, inherent methods, `var self` methods, trait methods
@@ -9078,7 +9099,8 @@ with named parameters, inherent methods, `var self` methods, trait methods
 `receive fn` calls accept names. Closures and function values do not,
 because a function type carries no parameter names; nor do tuple-record and
 tuple-variant constructors, or builtin methods whose parameters are
-positional. `self` is never named.
+positional. `self` is never named. The prelude's `shutdown` takes each of its
+parameters by name, and each may be omitted.
 
 **Names are part of the API.** An `impl` of a trait method keeps the trait's
 parameter names (`E_IMPL_PARAM_NAME_MISMATCH`), so a named call binds alike

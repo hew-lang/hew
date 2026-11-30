@@ -580,3 +580,194 @@ fn main() {
         ..QUIET
     });
 }
+
+#[test]
+fn a_pipeline_finishes_the_items_an_accepted_turn_gave_it() {
+    // The step that makes the request, and the pipeline it is a step of. On one
+    // thread a sleep ends once everything else waits, so every wait inside the
+    // pipeline is parked as the request takes effect.
+    let pipelines = [
+        "pipeline.prefetch(upto(20, true), capacity: 2)",
+        "pipeline.map(upto(20, true), |v: i64| -> i64 { v }, concurrency: 3)",
+        "pipeline.map(upto(20, false), |v: i64| -> i64 { step(v); v }, concurrency: 3)",
+    ];
+    for pipeline in pipelines {
+        let source = r"
+import std.pipeline;
+
+fn step(i: i64) {
+    sleep(1ms);
+    if i == 10 {
+        request();
+    }
+}
+
+gen fn upto(n: i64, requests: bool) -> i64 {
+    for i in 0..n {
+        if requests {
+            step(i);
+        }
+        yield i;
+    }
+}
+
+actor Batch {
+    receive fn run() {
+        var total = 0;
+        for v in PIPELINE {
+            total += v;
+        }
+        println(total);
+    }
+}
+
+fn main() {
+    let batch = spawn Batch;
+    let _ = mailbox(batch).run();
+}
+";
+        check(&Case {
+            intent: "the waits inside std.pipeline lose nothing",
+            engines: SERIAL,
+            source: source.replace("PIPELINE", pipeline).leak(),
+            stdout: "190\n",
+            ..QUIET
+        });
+    }
+}
+
+#[test]
+fn stream_adapters_end_with_the_receive_a_request_ended() {
+    // The adapter one actor drains, what its source held, and what it yields.
+    let adapters = [
+        (
+            "for line in input.lines() { println(line); }",
+            r#"b"one\nhal\xc3""#,
+            "one\nhal\n",
+        ),
+        (
+            "for line in input.chunks(16).lines() { println(line); }",
+            r#"b"one\nhal\xc3""#,
+            "one\nhal\n",
+        ),
+        (
+            "for chunk in input.chunks(4) { println(chunk.len()); }",
+            r#"b"abcdef""#,
+            "4\n2\n",
+        ),
+        (
+            r#"
+        let codec = stream.LengthPrefixed { width: 1, order: binary.ByteOrder.Big, max: 9 };
+        let frames: Stream<Result<bytes, stream.CodecError>> = input.frames(codec);
+        for frame in frames {
+            match frame {
+                .Ok(frame) => println(frame.len()),
+                .Err(error) => println(f"{error}"),
+            }
+        }
+"#,
+            r#"b"\x01a\x03b""#,
+            "1\nmalformed frame: incomplete frame at end of stream\n",
+        ),
+        (
+            r#"
+        let (copy_out, copy_in): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("pipe");
+        fork stream.forward(input, copy_out);
+        for copied in copy_in {
+            println(copied.len());
+        }
+"#,
+            r#"b"abc""#,
+            "3\n",
+        ),
+    ];
+    for (drain, item, yielded) in adapters {
+        let source = r#"
+import std.encoding.binary;
+import std.stream;
+
+actor Reader {
+    receive fn run(input: Stream<bytes>) {
+        DRAIN
+        println("ended");
+    }
+}
+
+fn main() {
+    let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("pipe");
+    let reader = spawn Reader;
+    let _ = mailbox(reader).run(input);
+    output.send(ITEM).expect("send");
+    sleep(20ms);
+    request();
+    sleep(20ms);
+    output.close();
+}
+"#;
+        check(&Case {
+            intent: "an adapter ends as at the end of its source",
+            engines: SERIAL,
+            source: source.replace("DRAIN", drain).replace("ITEM", item).leak(),
+            stdout: format!("{yielded}ended\n").leak(),
+            ..QUIET
+        });
+    }
+}
+
+#[test]
+fn an_observed_feed_ends_for_main_and_waits_again_for_an_actor() {
+    check(&Case {
+        intent: "a feed's parked wait ends, and a later one hears the next step",
+        engines: SERIAL,
+        source: r#"
+import std.concurrency.lifecycle.{Lifecycle};
+import std.machine.watch;
+
+actor Observer {
+    receive fn run() {
+        let initial: Lifecycle<i64> = .Created;
+        let (owner, feed) = watch.observe(initial, capacity: 4, subscribers: 1).expect("observe");
+        var lifecycle = owner;
+        let updates = feed.subscribe().expect("subscribe");
+        println(f"actor {show(updates.recv())}");
+        let _ = lifecycle.step(.Initialise);
+        println(f"actor {show(updates.recv())}");
+        lifecycle.close();
+    }
+}
+
+fn show(notice: Result<Option<watch.Notice<Lifecycle<i64>>>, watch.Lag>) -> string {
+    match notice {
+        .Ok(.Some(notice)) => notice.state.state_name(),
+        .Ok(.None) => "ended",
+        .Err(lag) => f"{lag}",
+    }
+}
+
+actor Late {
+    receive fn stop() {
+        sleep(20ms);
+        request();
+    }
+}
+
+fn main() {
+    let observer = spawn Observer;
+    let _ = mailbox(observer).run();
+    let initial: Lifecycle<i64> = .Created;
+    let (owner, feed) = watch.observe(initial, capacity: 4, subscribers: 1).expect("observe");
+    let updates = feed.subscribe().expect("subscribe");
+    let late = spawn Late;
+    let _ = mailbox(late).stop();
+    println(f"main {show(updates.recv())}");
+    println(f"main {show(updates.recv())}");
+    var lifecycle = owner;
+    let _ = lifecycle.step(.Initialise);
+    println("main stepped on");
+    lifecycle.close();
+}
+"#,
+        stdout: "main ended\nmain ended\nmain stepped on\nactor ended\nactor Initialising\n",
+        ..QUIET
+    });
+}

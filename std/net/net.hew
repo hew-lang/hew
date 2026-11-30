@@ -74,12 +74,10 @@ pub enum NetError {
     AddressNotAvailable(i64);
     /// The connection attempt or I/O operation timed out (ETIMEDOUT).
     TimedOut(i64);
-    /// Operation was cancelled (e.g., a deadline expired before the I/O
-    /// could complete).
+    /// The operation was cancelled before it could complete: a shutdown
+    /// request refused it or ended its wait.
     ///
-    /// Distinct from `TimedOut`: `TimedOut` means the OS deadline expired;
-    /// `Cancelled` means the operation was abandoned for another reason
-    /// (e.g. the blocking pool was shut down mid-call).
+    /// Distinct from `TimedOut`, which means that a deadline passed.
     Cancelled(i64);
     /// An argument was rejected before it reached the operating system.
     ///

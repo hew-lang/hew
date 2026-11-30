@@ -19,12 +19,13 @@
 use hew_parser::ast::Ident;
 use hew_parser::{
     ast::{
-        condition_exprs, Block, CallArg, ElseBlock, Expr, Literal, MatchArm, SelectArm, Span, Stmt,
-        StringPart, UnaryOp,
+        condition_exprs, Block, CallArg, ElseBlock, Expr, Literal, MatchArm, SelectArm, Span,
+        Spanned, Stmt, StringPart, UnaryOp,
     },
     loop_body_has_break,
 };
 
+use crate::check::{CallTarget, SpanKey};
 use crate::error::TypeError;
 
 use super::{LintCtx, LintId, LintLevels};
@@ -512,7 +513,7 @@ fn try_flag(
     span: &Span,
     out: &mut Vec<TypeError>,
 ) {
-    if !bounded_contains_sleep(body) || loop_body_has_break(body, label.copied()) {
+    if !bounded_contains_sleep(ctx, body) || loop_body_has_break(body, label.copied()) {
         return;
     }
     if let Candidate::Guard(name) = candidate {
@@ -531,22 +532,22 @@ fn try_flag(
     );
 }
 
-fn bounded_contains_sleep(block: &Block) -> bool {
+fn bounded_contains_sleep(ctx: &LintCtx, block: &Block) -> bool {
     block
         .stmts
         .iter()
-        .any(|(stmt, _)| bounded_stmt_has_sleep(stmt))
+        .any(|(stmt, _)| bounded_stmt_has_sleep(ctx, stmt))
         || block
             .trailing_expr
             .as_ref()
-            .is_some_and(|expr| bounded_expr_has_sleep(&expr.0))
+            .is_some_and(|expr| bounded_expr_has_sleep(ctx, expr))
 }
 
 #[allow(
     clippy::too_many_lines,
     reason = "statement visitor enumerates every Stmt shape to preserve boundary decisions"
 )]
-fn bounded_stmt_has_sleep(stmt: &Stmt) -> bool {
+fn bounded_stmt_has_sleep(ctx: &LintCtx, stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Loop { .. }
         | Stmt::For { .. }
@@ -559,79 +560,95 @@ fn bounded_stmt_has_sleep(stmt: &Stmt) -> bool {
             then_block,
             else_block,
         } => {
-            bounded_expr_has_sleep(&condition.0)
-                || bounded_contains_sleep(then_block)
-                || else_block.as_ref().is_some_and(bounded_else_has_sleep)
+            bounded_expr_has_sleep(ctx, condition)
+                || bounded_contains_sleep(ctx, then_block)
+                || else_block
+                    .as_ref()
+                    .is_some_and(|block| bounded_else_has_sleep(ctx, block))
         }
         Stmt::IfLet {
             conditions,
             body,
             else_body,
         } => {
-            condition_exprs(conditions).any(|expr| bounded_expr_has_sleep(&expr.0))
-                || bounded_contains_sleep(body)
+            condition_exprs(conditions).any(|expr| bounded_expr_has_sleep(ctx, expr))
+                || bounded_contains_sleep(ctx, body)
                 || else_body
                     .as_ref()
-                    .is_some_and(|else_body| bounded_expr_has_sleep(&else_body.0))
+                    .is_some_and(|else_body| bounded_expr_has_sleep(ctx, else_body))
         }
         Stmt::Match { scrutinee, arms } => {
-            bounded_expr_has_sleep(&scrutinee.0) || arms.iter().any(bounded_arm_has_sleep)
+            bounded_expr_has_sleep(ctx, scrutinee)
+                || arms.iter().any(|arm| bounded_arm_has_sleep(ctx, arm))
         }
         Stmt::Let {
             value, else_block, ..
         } => {
             value
                 .as_ref()
-                .is_some_and(|value| bounded_expr_has_sleep(&value.0))
-                || else_block.as_ref().is_some_and(bounded_contains_sleep)
+                .is_some_and(|value| bounded_expr_has_sleep(ctx, value))
+                || else_block
+                    .as_ref()
+                    .is_some_and(|block| bounded_contains_sleep(ctx, block))
         }
         Stmt::Var { value, .. } | Stmt::Return(value) => value
             .as_ref()
-            .is_some_and(|value| bounded_expr_has_sleep(&value.0)),
+            .is_some_and(|value| bounded_expr_has_sleep(ctx, value)),
         Stmt::Assign { target, value, .. } => {
-            bounded_expr_has_sleep(&target.0) || bounded_expr_has_sleep(&value.0)
+            bounded_expr_has_sleep(ctx, target) || bounded_expr_has_sleep(ctx, value)
         }
-        Stmt::Defer { body: expr, .. } => bounded_expr_has_sleep(&expr.0),
-        Stmt::Expression(expr) => bounded_expr_has_sleep(&expr.0),
+        Stmt::Defer { body: expr, .. } => bounded_expr_has_sleep(ctx, expr),
+        Stmt::Expression(expr) => bounded_expr_has_sleep(ctx, expr),
     }
 }
 
-fn bounded_else_has_sleep(else_block: &ElseBlock) -> bool {
+fn bounded_else_has_sleep(ctx: &LintCtx, else_block: &ElseBlock) -> bool {
     else_block
         .if_stmt
         .as_ref()
-        .is_some_and(|stmt| bounded_stmt_has_sleep(&stmt.0))
+        .is_some_and(|stmt| bounded_stmt_has_sleep(ctx, &stmt.0))
         || else_block
             .block
             .as_ref()
-            .is_some_and(bounded_contains_sleep)
+            .is_some_and(|block| bounded_contains_sleep(ctx, block))
 }
 
-fn bounded_arm_has_sleep(arm: &MatchArm) -> bool {
+fn bounded_arm_has_sleep(ctx: &LintCtx, arm: &MatchArm) -> bool {
     arm.guard
         .as_ref()
-        .is_some_and(|guard| bounded_expr_has_sleep(&guard.0))
-        || bounded_expr_has_sleep(&arm.body.0)
+        .is_some_and(|guard| bounded_expr_has_sleep(ctx, guard))
+        || bounded_expr_has_sleep(ctx, &arm.body)
 }
 
-fn bounded_call_args_have_sleep(args: &[CallArg]) -> bool {
-    args.iter().any(|arg| bounded_expr_has_sleep(&arg.expr().0))
+/// Whether the call at `span` is the runtime timer wait, however it is spelled.
+fn calls_sleep(ctx: &LintCtx, span: &Span) -> bool {
+    let key = SpanKey::in_module(span, ctx.module_idx);
+    matches!(
+        ctx.checker.direct_call_targets.get(&key),
+        Some(CallTarget::Builtin { endpoint })
+            if crate::stdlib_catalog_identity::is_timer_wait(endpoint)
+    )
 }
 
-fn bounded_expr_has_sleep(expr: &Expr) -> bool {
-    hew_parser::stack::ensure_sufficient_stack(|| bounded_expr_has_sleep_inner(expr))
+fn bounded_call_args_have_sleep(ctx: &LintCtx, args: &[CallArg]) -> bool {
+    args.iter()
+        .any(|arg| bounded_expr_has_sleep(ctx, arg.expr()))
+}
+
+fn bounded_expr_has_sleep(ctx: &LintCtx, expr: &Spanned<Expr>) -> bool {
+    hew_parser::stack::ensure_sufficient_stack(|| bounded_expr_has_sleep_inner(ctx, expr))
 }
 
 #[allow(
     clippy::too_many_lines,
     reason = "expression visitor enumerates every Expr shape to preserve boundary decisions"
 )]
-fn bounded_expr_has_sleep_inner(expr: &Expr) -> bool {
+fn bounded_expr_has_sleep_inner(ctx: &LintCtx, (expr, span): &Spanned<Expr>) -> bool {
     match expr {
         Expr::Call { function, args, .. } => {
-            matches!(&function.0, Expr::Ident(name) if name.name.as_str() == "sleep" || name.name.as_str() == "sleep_until")
-                || bounded_expr_has_sleep(&function.0)
-                || bounded_call_args_have_sleep(args)
+            calls_sleep(ctx, span)
+                || bounded_expr_has_sleep(ctx, function)
+                || bounded_call_args_have_sleep(ctx, args)
         }
         Expr::Lambda { .. }
         | Expr::SpawnLambdaActor { .. }
@@ -649,144 +666,150 @@ fn bounded_expr_has_sleep_inner(expr: &Expr) -> bool {
             record
                 .fields
                 .iter()
-                .any(|(_, value)| bounded_expr_has_sleep(&value.0))
+                .any(|(_, value)| bounded_expr_has_sleep(ctx, value))
                 || record
                     .base
                     .as_ref()
-                    .is_some_and(|base| bounded_expr_has_sleep(&base.0))
+                    .is_some_and(|base| bounded_expr_has_sleep(ctx, base))
         }),
-        Expr::GenericApplySuffix { target, .. } => bounded_expr_has_sleep(&target.0),
+        Expr::GenericApplySuffix { target, .. } => bounded_expr_has_sleep(ctx, target),
         Expr::RecordInitSuffix {
             target,
             fields,
             base,
         } => {
-            bounded_expr_has_sleep(&target.0)
+            bounded_expr_has_sleep(ctx, target)
                 || fields
                     .iter()
-                    .any(|(_, value)| bounded_expr_has_sleep(&value.0))
+                    .any(|(_, value)| bounded_expr_has_sleep(ctx, value))
                 || base
                     .as_ref()
-                    .is_some_and(|base| bounded_expr_has_sleep(&base.0))
+                    .is_some_and(|base| bounded_expr_has_sleep(ctx, base))
         }
         Expr::Block(block) | Expr::Scope { body: block } | Expr::ForkBlock { body: block } => {
-            bounded_contains_sleep(block)
+            bounded_contains_sleep(ctx, block)
         }
-        Expr::UnsafeBlock(block) => bounded_contains_sleep(block),
+        Expr::UnsafeBlock(block) => bounded_contains_sleep(ctx, block),
         Expr::If {
             condition,
             then_block,
             else_block,
         } => {
-            bounded_expr_has_sleep(&condition.0)
-                || bounded_expr_has_sleep(&then_block.0)
+            bounded_expr_has_sleep(ctx, condition)
+                || bounded_expr_has_sleep(ctx, then_block)
                 || else_block
                     .as_ref()
-                    .is_some_and(|else_block| bounded_expr_has_sleep(&else_block.0))
+                    .is_some_and(|else_block| bounded_expr_has_sleep(ctx, else_block))
         }
         Expr::IfLet {
             conditions,
             body,
             else_body,
         } => {
-            condition_exprs(conditions).any(|expr| bounded_expr_has_sleep(&expr.0))
-                || bounded_contains_sleep(body)
+            condition_exprs(conditions).any(|expr| bounded_expr_has_sleep(ctx, expr))
+                || bounded_contains_sleep(ctx, body)
                 || else_body
                     .as_ref()
-                    .is_some_and(|else_body| bounded_expr_has_sleep(&else_body.0))
+                    .is_some_and(|else_body| bounded_expr_has_sleep(ctx, else_body))
         }
         Expr::Match { scrutinee, arms } => {
-            bounded_expr_has_sleep(&scrutinee.0) || arms.iter().any(bounded_arm_has_sleep)
+            bounded_expr_has_sleep(ctx, scrutinee)
+                || arms.iter().any(|arm| bounded_arm_has_sleep(ctx, arm))
         }
         Expr::Spawn { target, args, .. } => {
-            bounded_expr_has_sleep(&target.0)
+            bounded_expr_has_sleep(ctx, target)
                 || args
                     .iter()
-                    .any(|(_, value)| bounded_expr_has_sleep(&value.0))
+                    .any(|(_, value)| bounded_expr_has_sleep(ctx, value))
         }
         Expr::ScopeDeadline { duration, body } => {
-            bounded_expr_has_sleep(&duration.0) || bounded_contains_sleep(body)
+            bounded_expr_has_sleep(ctx, duration) || bounded_contains_sleep(ctx, body)
         }
         Expr::MethodCall { receiver, args, .. } => {
-            bounded_expr_has_sleep(&receiver.0) || bounded_call_args_have_sleep(args)
+            calls_sleep(ctx, span)
+                || bounded_expr_has_sleep(ctx, receiver)
+                || bounded_call_args_have_sleep(ctx, args)
         }
         Expr::StructInit { fields, base, .. } => {
             fields
                 .iter()
-                .any(|(_, value)| bounded_expr_has_sleep(&value.0))
+                .any(|(_, value)| bounded_expr_has_sleep(ctx, value))
                 || base
                     .as_ref()
-                    .is_some_and(|base| bounded_expr_has_sleep(&base.0))
+                    .is_some_and(|base| bounded_expr_has_sleep(ctx, base))
         }
         Expr::Select { arms, timeout } => {
-            arms.iter().any(bounded_select_arm_has_sleep)
+            arms.iter()
+                .any(|arm| bounded_select_arm_has_sleep(ctx, arm))
                 || timeout.as_ref().is_some_and(|timeout| {
-                    bounded_expr_has_sleep(&timeout.duration.0)
-                        || bounded_expr_has_sleep(&timeout.body.0)
+                    bounded_expr_has_sleep(ctx, &timeout.duration)
+                        || bounded_expr_has_sleep(ctx, &timeout.body)
                 })
         }
         Expr::InterpolatedString(parts) => parts.iter().any(|part| match part {
             StringPart::Literal(_) => false,
             StringPart::Expr(expr) | StringPart::StructuralExpr(expr) => {
-                bounded_expr_has_sleep(&expr.0)
+                bounded_expr_has_sleep(ctx, expr)
             }
         }),
         Expr::Tuple(items) | Expr::Race(items) => {
-            items.iter().any(|item| bounded_expr_has_sleep(&item.0))
+            items.iter().any(|item| bounded_expr_has_sleep(ctx, item))
         }
         Expr::Array(elements) => elements
             .iter()
-            .any(|element| bounded_expr_has_sleep(&element.expr().0)),
+            .any(|element| bounded_expr_has_sleep(ctx, element.expr())),
         Expr::ArrayRepeat { value, count } => {
-            bounded_expr_has_sleep(&value.0) || bounded_expr_has_sleep(&count.0)
+            bounded_expr_has_sleep(ctx, value) || bounded_expr_has_sleep(ctx, count)
         }
-        Expr::MapLiteral { entries } => entries
-            .iter()
-            .any(|(key, value)| bounded_expr_has_sleep(&key.0) || bounded_expr_has_sleep(&value.0)),
+        Expr::MapLiteral { entries } => entries.iter().any(|(key, value)| {
+            bounded_expr_has_sleep(ctx, key) || bounded_expr_has_sleep(ctx, value)
+        }),
         Expr::Binary { first, steps } => {
-            Expr::binary_operands(first, steps).any(|operand| bounded_expr_has_sleep(&operand.0))
+            Expr::binary_operands(first, steps).any(|operand| bounded_expr_has_sleep(ctx, operand))
         }
         Expr::Coalesce { left, right }
         | Expr::OptionalChain {
             receiver: left,
             body: right,
-        } => bounded_expr_has_sleep(&left.0) || bounded_expr_has_sleep(&right.0),
+        } => bounded_expr_has_sleep(ctx, left) || bounded_expr_has_sleep(ctx, right),
         Expr::Handle {
             operand: left,
             body: right,
             ..
-        } => bounded_expr_has_sleep(&left.0) || bounded_expr_has_sleep(&right.0),
+        } => bounded_expr_has_sleep(ctx, left) || bounded_expr_has_sleep(ctx, right),
         Expr::Unary { operand, .. }
         | Expr::ReturnError(operand)
         | Expr::Clone(operand)
         | Expr::Await(operand)
-        | Expr::ForkChild { expr: operand, .. } => bounded_expr_has_sleep(&operand.0),
+        | Expr::ForkChild { expr: operand, .. } => bounded_expr_has_sleep(ctx, operand),
         Expr::Cast { expr, .. }
         | Expr::FieldAccess { object: expr, .. }
-        | Expr::PostfixTry(expr) => bounded_expr_has_sleep(&expr.0),
+        | Expr::PostfixTry(expr) => bounded_expr_has_sleep(ctx, expr),
         Expr::Index { object, index } => {
-            bounded_expr_has_sleep(&object.0) || bounded_expr_has_sleep(&index.0)
+            bounded_expr_has_sleep(ctx, object) || bounded_expr_has_sleep(ctx, index)
         }
         Expr::Range { start, end, .. } => {
             start
                 .as_ref()
-                .is_some_and(|start| bounded_expr_has_sleep(&start.0))
+                .is_some_and(|start| bounded_expr_has_sleep(ctx, start))
                 || end
                     .as_ref()
-                    .is_some_and(|end| bounded_expr_has_sleep(&end.0))
+                    .is_some_and(|end| bounded_expr_has_sleep(ctx, end))
         }
-        Expr::Is { lhs, rhs } => bounded_expr_has_sleep(&lhs.0) || bounded_expr_has_sleep(&rhs.0),
+        Expr::Is { lhs, rhs } => {
+            bounded_expr_has_sleep(ctx, lhs) || bounded_expr_has_sleep(ctx, rhs)
+        }
         Expr::MachineEmit { fields, .. } => fields
             .iter()
-            .any(|(_, value)| bounded_expr_has_sleep(&value.0)),
+            .any(|(_, value)| bounded_expr_has_sleep(ctx, value)),
         Expr::Yield(value) | Expr::Return(value) => value
             .as_ref()
-            .is_some_and(|value| bounded_expr_has_sleep(&value.0)),
+            .is_some_and(|value| bounded_expr_has_sleep(ctx, value)),
     }
 }
 
-fn bounded_select_arm_has_sleep(arm: &SelectArm) -> bool {
-    bounded_expr_has_sleep(&arm.source.0) || bounded_expr_has_sleep(&arm.body.0)
+fn bounded_select_arm_has_sleep(ctx: &LintCtx, arm: &SelectArm) -> bool {
+    bounded_expr_has_sleep(ctx, &arm.source) || bounded_expr_has_sleep(ctx, &arm.body)
 }
 
 fn assigns_identifier(block: &Block, name: &str) -> bool {

@@ -1,0 +1,10 @@
+[[case]]
+id = "builtin-import-spellings"
+intent = "A compiler callable imported from std.builtins by name, alias or qualified path is the same operation as its bare spelling, beside module functions that share a name."
+source = "cases/builtin-import-spellings.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "aliased\nmodule 8\nno newline\n4!\nqualified\n5\npartial\n6\n"
+exit = 3

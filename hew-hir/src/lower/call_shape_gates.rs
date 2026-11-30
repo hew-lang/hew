@@ -23,12 +23,9 @@ use crate::HirInterpolationSegment;
 //
 // The runtime ABI allowlist (`is_known_runtime_symbol`) lives in `hew-mir`;
 // `hew-hir` cannot depend on `hew-mir`. Instead the gate recomputes the same
-// callable set from sources that already exist in `hew-hir`:
-// `stdlib_catalog::entries()` for the runtime allowlist, plus the no-AST-item
-// builtin names that `LowerCtx::seed_stdlib_fn_registry` already mirrors when
-// seeding the fn registry. (The typed-builtin names resolve to
-// `ResolvedRef::Builtin` and are accepted by the gate unconditionally; their
-// entries here only matter for the by-name `Item` check.)
+// callable set from `stdlib_catalog::entries()`, the runtime allowlist that
+// already exists in `hew-hir`. A typed runtime family resolves to
+// `ResolvedRef::Builtin` and is accepted unconditionally.
 
 /// Test-only entrypoint that runs the FC-P1-B call-shape gates against a
 /// synthetic HIR module slice. Exposed so integration tests in
@@ -64,8 +61,8 @@ pub(super) fn check_call_shape_gates(items: &[HirItem], diagnostics: &mut Vec<Hi
 /// one — and a name-only gate rejects exactly those.
 ///
 /// `names` remains for every callee the checker did not resolve to a user
-/// declaration: runtime bridges, stdlib catalog entries, and the seeded
-/// registry symbols, which have no `DefId`.
+/// declaration: runtime bridges and stdlib catalog entries, which have no
+/// `DefId`.
 pub(super) struct CallShapeTargets {
     pub(super) names: std::collections::HashSet<String>,
     pub(super) declarations: std::collections::HashSet<hew_types::DefId>,
@@ -85,7 +82,6 @@ pub(super) struct CallShapeTargets {
 /// 2. Every user `HirItem::Function` name — monomorphic AND generic origin.
 ///    Generic origins are declarations; SIR requests their exact instances.
 /// 3. Every `HirItem::ExternFn` name.
-/// 4. Compiler-provided runtime symbols seeded into the function registry.
 pub(super) fn build_callable_set(items: &[HirItem]) -> CallShapeTargets {
     let mut declarations: std::collections::HashSet<hew_types::DefId> =
         std::collections::HashSet::new();
@@ -141,14 +137,6 @@ pub(super) fn build_callable_set(items: &[HirItem]) -> CallShapeTargets {
             _ => {}
         }
     }
-    // No-AST-item builtins seeded into `fn_registry` by
-    // `seed_stdlib_fn_registry`. These resolve to `ResolvedRef::Builtin`
-    // (accepted by the gate without a set lookup); the names stay here so
-    // the set continues to mirror the seeded registry contents.
-    set.insert("supervisor_stop".to_string());
-    set.insert("link".to_string());
-    set.insert("monitor".to_string());
-    set.insert("unlink".to_string());
     // Static-pool accessor symbols: the HIR pool-method intercept lowers
     // `sup.pool.get(i)` / `.len()` to a `Call` naming these runtime symbols so
     // the call-shape gate accepts them; MIR routes by site (`pool_accessor_sites`)
@@ -156,16 +144,6 @@ pub(super) fn build_callable_set(items: &[HirItem]) -> CallShapeTargets {
     // this gate.
     set.insert("hew_supervisor_pool_child_get".to_string());
     set.insert("hew_supervisor_pool_len".to_string());
-    // Pipe layout-witness recv/send symbols — seeded into `fn_registry` by
-    // `seed_stdlib_fn_registry` and lowered as suspensions by SIR.
-    for name in [
-        "hew_stream_next_layout",
-        "hew_stream_try_next_layout",
-        "hew_stream_send_layout",
-        "hew_stream_try_send_layout",
-    ] {
-        set.insert(name.to_string());
-    }
     CallShapeTargets {
         names: set,
         declarations,

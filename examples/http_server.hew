@@ -7,6 +7,8 @@
 //
 // Usage: http_server [port] [root_dir]
 // Defaults: port=8080, root_dir="."
+import std.net;
+
 import std.net.http.server as http;
 
 import std.fs;
@@ -16,9 +18,13 @@ import std.os;
 import std.net.mime;
 
 fn serve_forever(root: string, srv: http.Server) {
+    // A termination request ends the accept, and with it the server.
     loop {
-        let req = srv.accept().expect("accept request");
-        serve_request(root, req);
+        match srv.accept() {
+            .Ok(req) => serve_request(root, req),
+            .Err(net.NetError.Cancelled(_)) => return,
+            .Err(error) => panic(f"accept request: {error}"),
+        }
     }
 }
 
@@ -27,7 +33,7 @@ fn serve_request(root: string, consume req: http.Request) {
     if request_path.contains("..") {
         match req.respond_text(403, "403 Forbidden") {
             .Ok(_) => {}
-            .Err(_) => panic("failed to send forbidden response"),
+            .Err(error) => println(f"failed to send forbidden response: {error}"),
         }
     } else {
         var file_path = root + request_path;
@@ -42,7 +48,7 @@ fn serve_request(root: string, consume req: http.Request) {
             let content_type = mime.from_path(file_path);
             match req.respond(200, content_type, body) {
                 .Ok(_) => {}
-                .Err(_) => panic("failed to send file response"),
+                .Err(error) => println(f"failed to send file response: {error}"),
             }
         } else {
             let index_path = file_path + "/index.html";
@@ -54,12 +60,12 @@ fn serve_request(root: string, consume req: http.Request) {
                 let content_type = mime.from_path(index_path);
                 match req.respond(200, content_type, body) {
                     .Ok(_) => {}
-                    .Err(_) => panic("failed to send index response"),
+                    .Err(error) => println(f"failed to send index response: {error}"),
                 }
             } else {
                 match req.respond_text(404, "404 Not Found") {
                     .Ok(_) => {}
-                    .Err(_) => panic("failed to send not-found response"),
+                    .Err(error) => println(f"failed to send not-found response: {error}"),
                 }
             }
         }

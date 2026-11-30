@@ -51,7 +51,7 @@ impl ConnMethods for Conn {
             hew_smtp_send(self, from, to, subject, body)
         };
         if n < 0 {
-            return error SmtpError.Send(smtp_err("smtp send failed"));
+            return error send_error();
         }
     }
     /// Send an HTML email.
@@ -60,7 +60,7 @@ impl ConnMethods for Conn {
             hew_smtp_send_html(self, from, to, subject, html)
         };
         if n < 0 {
-            return error SmtpError.Send(smtp_err("smtp send_html failed"));
+            return error send_error();
         }
     }
 }
@@ -81,6 +81,8 @@ pub enum SmtpError {
     Connect(string);
     /// The server refused or broke off a message.
     Send(string);
+    /// A shutdown request ended or refused the exchange.
+    Cancelled;
 }
 
 impl Error for SmtpError {}
@@ -91,6 +93,24 @@ fn smtp_err(fallback: string) -> string {
         hew_smtp_last_error()
     };
     if detail.len() > 0 { detail } else { fallback }
+}
+
+fn connect_error() -> SmtpError {
+    if unsafe {
+        hew_smtp_was_cancelled()
+    } {
+        return SmtpError.Cancelled;
+    }
+    SmtpError.Connect(smtp_err("smtp connect failed"))
+}
+
+fn send_error() -> SmtpError {
+    if unsafe {
+        hew_smtp_was_cancelled()
+    } {
+        return SmtpError.Cancelled;
+    }
+    SmtpError.Send(smtp_err("smtp send failed"))
 }
 
 /// Connect to an SMTP server using STARTTLS.
@@ -119,7 +139,7 @@ pub fn connect(host: string, port: i64, username: string, password: string) -> C
         hew_smtp_conn_is_valid(conn)
     };
     if !ok {
-        return error SmtpError.Connect(smtp_err("smtp connect failed"));
+        return error connect_error();
     }
     conn
 }
@@ -150,7 +170,7 @@ pub fn connect_tls(host: string, port: i64, username: string, password: string) 
         hew_smtp_conn_is_valid(conn)
     };
     if !ok {
-        return error SmtpError.Connect(smtp_err("smtp connect failed"));
+        return error connect_error();
     }
     conn
 }
@@ -162,7 +182,7 @@ pub fn send(host: string, port: i64, username: string, password: string, from: s
         hew_smtp_send_once(host, port, username, password, from, to, subject, body)
     };
     if n < 0 {
-        return error SmtpError.Send(smtp_err("smtp send failed"));
+        return error send_error();
     }
 }
 
@@ -173,7 +193,7 @@ pub fn send_html(host: string, port: i64, username: string, password: string, fr
         hew_smtp_send_html_once(host, port, username, password, from, to, subject, html)
     };
     if n < 0 {
-        return error SmtpError.Send(smtp_err("smtp send_html failed"));
+        return error send_error();
     }
 }
 
@@ -183,6 +203,7 @@ extern "C" {
     fn hew_smtp_connect_tls(host: string, port: i64, username: string, password: string) -> Conn;
     fn hew_smtp_conn_is_valid(conn: Conn) -> bool;
     fn hew_smtp_last_error() -> string;
+    fn hew_smtp_was_cancelled() -> bool;
     fn hew_smtp_send(conn: Conn, from: string, to: string, subject: string, body: string) -> i32;
     fn hew_smtp_send_html(conn: Conn, from: string, to: string, subject: string, html: string) -> i32;
     fn hew_smtp_send_once(host: string, port: i64, username: string, password: string, from: string, to: string, subject: string, body: string) -> i32;

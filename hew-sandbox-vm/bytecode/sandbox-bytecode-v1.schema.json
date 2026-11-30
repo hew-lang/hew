@@ -658,7 +658,27 @@
         "FileWrite",
         "WebSocketAccept",
         "WebSocketSendText",
-        "WebSocketSendBinary"
+        "WebSocketSendBinary",
+        "WebSocketConnect",
+        "WebSocketRecv",
+        "HttpAccept",
+        "HttpRequestBody",
+        "HttpRespond",
+        "HttpSend",
+        "QuicConnect",
+        "QuicAccept",
+        "QuicEndpointEvent",
+        "QuicOpenStream",
+        "QuicAcceptStream",
+        "QuicConnectionEvent",
+        "QuicSend",
+        "QuicRecv",
+        "SmtpConnect",
+        "SmtpConnectTls",
+        "SmtpSend",
+        "SmtpSendHtml",
+        "SmtpSendOnce",
+        "SmtpSendHtmlOnce"
       ],
       "type": "string"
     },
@@ -6251,7 +6271,17 @@
               "type": "null"
             },
             "family": {
-              "const": "StreamForward"
+              "const": "SinkForward"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "StreamEnded"
             }
           }
         },
@@ -6344,6 +6374,26 @@
               "const": "ProcessExit"
             }
           }
+        },
+        {
+          "properties": {
+            "detail": {
+              "properties": {
+                "code": {
+                  "type": "boolean"
+                },
+                "within": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["within", "code"],
+              "type": "object"
+            },
+            "family": {
+              "const": "ProcessShutdown"
+            }
+          },
+          "required": ["detail"]
         },
         {
           "properties": {

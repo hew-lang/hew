@@ -38,6 +38,17 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/lambda-actor-private-capture.hew",
     },
     ParityCase {
+        // Closures, tasks, generators and lambda actors snapshot the state
+        // fields they name.
+        test_name: "actor_field_capture",
+        source_rel: "tests/core-acceptance/cases/actor-field-capture.hew",
+    },
+    ParityCase {
+        // A `move` closure empties a state seat that the handler fills again.
+        test_name: "actor_field_capture_move",
+        source_rel: "tests/core-acceptance/cases/actor-field-capture-move.hew",
+    },
+    ParityCase {
         test_name: "task_race",
         source_rel: "examples/sandbox-graduation/task_race.hew",
     },

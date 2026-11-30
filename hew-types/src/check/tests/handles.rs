@@ -187,15 +187,10 @@ fn main() {
     }
 }
 
-/// Regression (L23 / `SpanKey` per-module discriminator): a closure literal
-/// living in a *non-root* module must not trip the fail-closed
-/// `ClosureCaptureModeUnresolved` / `ClosureEscapeKindUnresolved` contract
-/// enforcers. The checker stamps capture/escape facts with the module's
-/// 1-based `module_idx`; the validator must look them up at that same index
-/// rather than the hardcoded root `0`. Before the fix this checked with a
-/// spurious internal error for any imported module containing a closure.
+/// A closure literal in a non-root module publishes its capture and escape
+/// facts under that module's span index, where HIR reads them back.
 #[test]
-fn closure_in_imported_module_does_not_trip_fail_closed_contract() {
+fn closure_in_imported_module_publishes_its_facts() {
     let output = check_source_in_module(
         r"
 pub fn compute(n: i64) -> i64 {
@@ -205,22 +200,12 @@ pub fn compute(n: i64) -> i64 {
 ",
         vec!["mylib".to_string()],
     );
-    assert!(
-        !output
-            .errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::ClosureCaptureModeUnresolved { .. })),
-        "closure in a non-root module must not raise ClosureCaptureModeUnresolved; got: {:?}",
-        output.errors
-    );
-    assert!(
-        !output
-            .errors
-            .iter()
-            .any(|e| e.kind == TypeErrorKind::ClosureEscapeKindUnresolved),
-        "closure in a non-root module must not raise ClosureEscapeKindUnresolved; got: {:?}",
-        output.errors
-    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let [(site, captures)] = output.closure_capture_facts.iter().collect::<Vec<_>>()[..] else {
+        panic!("one closure literal: {:?}", output.closure_capture_facts);
+    };
+    assert!(site.module_idx > 0 && captures.is_empty(), "{site:?}");
+    assert!(output.closure_escape_facts.contains_key(site), "{site:?}");
 }
 
 // ── Sub-issue 2: bind-then-return bypass regression tests ──────────────────

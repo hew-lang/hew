@@ -1,0 +1,42 @@
+[[case]]
+id = "actor-method-detached"
+intent = "Closures, tasks, generators, lambda actors, race branches and select sources cannot call the enclosing actor's methods, while a scope body and a defer can."
+source = "cases/actor-method-detached.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 19
+column = 23
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 25
+column = 31
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 27
+column = 17
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 36
+column = 34
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 45
+column = 17
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 52
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 59
+column = 24

@@ -248,10 +248,9 @@ impl TargetArch {
 }
 
 type ScopeBinding = (BindingId, ResolvedTy, std::ops::Range<usize>);
-/// An enclosing binding a capture can name: its name, type, declaration span
-/// and whether it was declared `var`.
-type OuterClosureBinding = (String, ResolvedTy, std::ops::Range<usize>, bool);
-type ClosureCaptureCandidate = (BindingId, String, std::ops::Range<usize>);
+/// An enclosing binding a capture can name, and whether it was declared `var`.
+type OuterClosureBinding = (String, bool);
+type ClosureCaptureCandidate = (BindingId, String);
 
 /// Synthetic-builtin sentinel `ItemId`s for the actor `link(target)` /
 /// `monitor(target)` builtins. These have no AST `fn` item, so

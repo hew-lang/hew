@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -68,14 +69,15 @@ def build_compiler():
     wasi_runtime = ["cargo", "build", "--locked", "-p", "hew-runtime"]
     wasi_runtime += ["--no-default-features", "--target", "wasm32-wasip1"]
     run("wasi-runtime-build", wasi_runtime)
-    return True
+    output_dir = ["scripts/cargo-output-dir.py", "--profile", "debug"]
+    return ROOT / run("output-dir", [sys.executable, *output_dir]).strip() / "hew"
 
 
-def check_compiled(target, level):
+def check_compiled(compiler, target, level):
     """Vector reads in one compiled Hew program."""
     name = f"hew-{'wasm32' if target else 'native'}-O{level}"
     path = LOGS / (name + (".wasm" if target else ""))
-    build = [ROOT / "target/debug/hew", "build", HERE / "cases/vector_width.hew"]
+    build = [compiler, "build", HERE / "cases/vector_width.hew"]
     build += ["--emit-llvm", "--opt-level", str(level), "-o", path]
     run(name + "-build", build + (["--target", target] if target else []))
     output = run(name, wasm(path) if target else [path])
@@ -106,10 +108,10 @@ def main():
         report.append(attempt(check_runtime, bits, target))
     if not args.runtime_only:
         # Without a compiler there is no program to check.
-        if attempt(build_compiler):
+        if compiler := attempt(build_compiler):
             for target in [None, "wasm32-wasip1"]:
                 for level in [0, 2]:
-                    report.append(attempt(check_compiled, target, level))
+                    report.append(attempt(check_compiled, compiler, target, level))
     if failures:
         raise SystemExit("\n".join(["Vector bounds checks failed:"] + failures))
     (LOGS / "report.json").write_text(json.dumps(report, indent=2) + "\n")

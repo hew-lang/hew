@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 from check import (
     HERE,
     ROOT,
@@ -163,7 +164,8 @@ def main():
     print("Building current compiler for LLVM certificates", flush=True)
     build_log = invoke(["make", "hew-native"], timeout=1200)
     (TARGET / "compiler-build.log").write_text(build_log)
-    compiler = ROOT / "target/debug/hew"
+    output_dir = ["scripts/cargo-output-dir.py", "--profile", "debug"]
+    compiler = ROOT / invoke([sys.executable, *output_dir]).strip() / "hew"
     cases = json.loads((HERE / "corpus.json").read_text())
     if args.case:
         ids = {case["id"] for case in cases}

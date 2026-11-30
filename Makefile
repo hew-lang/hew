@@ -125,14 +125,14 @@ prove-request-deadline: ## Verify full-width deadline composition, arithmetic, a
 prove-pipeline: hew-native wasm-runtime ## Check compiled timer, mailbox, restart and cleanup histories
 	@status=0; \
 	python3 proofs/runtime_protocols/run.py pipeline || status=1; \
-	cargo run --manifest-path proofs/runtime_protocols/Cargo.toml --locked --features pipeline --bin pipeline -- "$(CURDIR)/target/debug/hew" || status=1; \
+	cargo run --manifest-path proofs/runtime_protocols/Cargo.toml --locked --features pipeline --bin pipeline -- "$(abspath $(DEBUG_HEW))" || status=1; \
 	exit $$status
 
 prove-machines: ## Validate machine charts, dispatch, reaction progress and commit structure (Z3)
 	HEW_MACHINE_MUTATIONS=1 HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines
 
 prove-machine-codegen: hew-native wasm-runtime ## Compare actual machine outcomes across native/WASI and O0/O2
-	HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines -- --compiler "$(CURDIR)/target/debug/hew"
+	HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines -- --compiler "$(abspath $(DEBUG_HEW))"
 
 prove-one-shot: ## Verify production one-shot custody, consuming dispatch and terminal states
 	@status=0; \

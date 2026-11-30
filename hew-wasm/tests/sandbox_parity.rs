@@ -22,6 +22,23 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-reference-equality.hew",
     },
     ParityCase {
+        // One body per argument list a generic actor method's calls select, on
+        // each actor instance's own state.
+        test_name: "actor_generic_method",
+        source_rel: "tests/core-acceptance/cases/actor-generic-method.hew",
+    },
+    ParityCase {
+        // A value-less `fails` method returns `Ok(())` at the end of its body.
+        test_name: "actor_method_fails",
+        source_rel: "tests/core-acceptance/cases/actor-method-fails.hew",
+    },
+    ParityCase {
+        // Assertions, rendering and math reach the compiler's callables beside
+        // module functions that share their names.
+        test_name: "compiler_calls_beside_source_names",
+        source_rel: "tests/core-acceptance/cases/compiler-calls-beside-source-names.hew",
+    },
+    ParityCase {
         test_name: "actor_same_type_completion_chain",
         source_rel: "tests/core-acceptance/cases/actor-same-type-completion-chain.hew",
     },

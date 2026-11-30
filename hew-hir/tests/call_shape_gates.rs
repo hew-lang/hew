@@ -11,8 +11,8 @@
 //! into `run_call_shape_gates_for_test`, the test-only hook on `hew-hir`'s
 //! gate dispatcher. The current v0.5 surface syntax cannot easily produce a
 //! `BindingRef { Item(_) }` to a name absent from the callable set — every
-//! `Item`-resolved callee comes through `lower_identifier`'s `fn_registry`
-//! lookup, which is seeded from the same sources the gate consults — so
+//! `Item`-resolved callee is a registered source function or a catalogue row,
+//! the same sources the gate consults — so
 //! exercising the gate predicate from surface source would require waiting
 //! for a producer-bridge regression. The synthetic path keeps the fail-closed
 //! contract tested today and gives MIR-bridge regressions a deterministic

@@ -1014,7 +1014,7 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
     // builtin lowers to a single pointer-sized word (`*mut HewActor`) and the
     // checker classifies an actor head as `"ptr"`. The runtime ABI
     // (`hew_vec_new_ptr` + `hew_vec_{push,get,set,pop}_ptr`) already exists;
-    // these rows register the symbols with HIR's `fn_registry` and codegen's
+    // these rows register the symbols with the HIR callable set and codegen's
     // `fn_symbols` so the constructor (`hew_vec_new_ptr`) and the element ops
     // agree on the pointer-shaped path instead of tripping the runtime
     // layout-aware abort.

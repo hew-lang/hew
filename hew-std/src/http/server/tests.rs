@@ -362,8 +362,17 @@ fn a_closed_server_gives_its_address_back() {
     drop(server);
     let addr = ManagedString::new(&address);
     for _ in 0..20 {
-        // SAFETY: addr is a live managed string.
-        let again = unsafe { hew_http_server_new(addr.as_ptr()) };
+        let again = loop {
+            // SAFETY: addr is a live managed string.
+            let again = unsafe { hew_http_server_new(addr.as_ptr()) };
+            // macOS keeps a closed listener until a poll under way has returned.
+            let polled = cfg!(target_vendor = "apple")
+                && hew_http_last_listen_errno() == i64::from(libc::EADDRINUSE);
+            if !(again.is_null() && polled) {
+                break again;
+            }
+            std::thread::yield_now();
+        };
         assert!(!again.is_null(), "{}", http_last_error_text());
         // SAFETY: the server is released once.
         unsafe { hew_http_server_close(again) };

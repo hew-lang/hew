@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-owned-budget-reply-shapes"
-intent = "A budgeted actor receives unit, Option and tuple replies, and an Option reply through a forked task."
+intent = "A budgeted actor receives a unit, a present and an absent Option and a tuple reply, and an Option reply through a forked task."
 source = "cases/actor-owned-budget-reply-shapes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

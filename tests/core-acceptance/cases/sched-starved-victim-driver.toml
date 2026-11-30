@@ -9,5 +9,5 @@ timeout_seconds = 20
 HEW_DETERMINISTIC = "schedule=fifo"
 
 [case.expected]
-stdout = "1\n"
+stdout = "1\nthe rally goes on\n"
 exit = 0

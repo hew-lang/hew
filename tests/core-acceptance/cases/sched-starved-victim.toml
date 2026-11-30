@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "1"
 
 [case.expected]
-stdout = "1\n"
+stdout = "1\nthe rally goes on\n"
 exit = 0

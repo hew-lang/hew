@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-churn-stopped-one-worker"
-intent = "On one worker, twenty thousand spawn, ask, stop and wait rounds each complete every wait for the actor's end: two forked waiters, main's own wait and a wait after cleanup."
+intent = "On one worker, every wait for an actor's end returns in each of twenty thousand spawn, ask, stop and wait rounds: two forked waiters, main's own wait and a wait after cleanup."
 source = "cases/actor-churn-stopped.hew"
 suites = ["acceptance"]
 timeout_seconds = 60

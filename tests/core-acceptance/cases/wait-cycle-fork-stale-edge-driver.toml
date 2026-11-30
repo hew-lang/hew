@@ -1,6 +1,6 @@
 [[case]]
 id = "wait-cycle-fork-stale-edge-driver"
-intent = "On the deterministic driver, a call back into an actor whose forked task holds its reply is not a wait cycle; the seed runs the call back before that task resumes, which first-in-first-out never does."
+intent = "On the deterministic driver, a call back into an actor whose forked task holds its reply is not a wait cycle, in a schedule that runs some call back before that task resumes."
 source = "cases/wait-cycle-fork-stale-edge.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

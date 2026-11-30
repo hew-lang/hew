@@ -1,5 +1,6 @@
-// A budgeted actor asks handlers that reply with unit, an Option and a tuple,
-// the Option directly and through a forked task.
+// A budgeted actor asks handlers that reply with unit, with an Option that
+// holds a value or none, and with a tuple, the Option directly and through a
+// forked task.
 actor Worker {
     receive fn touch() {}
 
@@ -25,7 +26,9 @@ actor Probe {
             let task = fork worker.maybe(4);
             (await task).expect("forked option")
         };
+        let absent = worker.maybe(0).expect("empty option reply");
         let pair = worker.both(5).expect("tuple reply");
+        assert(absent.is_none() && pair.1);
         let first = match direct {
             .Some(n) => n,
             .None => 0,

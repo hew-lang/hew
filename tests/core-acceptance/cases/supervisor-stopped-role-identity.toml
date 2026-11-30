@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-stopped-role-identity"
-intent = "Direct, nested and pool roles held across their supervisor's stop keep distinct identities, and a direct role refuses calls, over 200 rounds of spawn and stop."
+intent = "Direct, nested and pool roles held across their supervisor's stop keep their identities, distinct from each other and from the round before, and a direct role refuses calls, over 200 rounds of spawn and stop."
 source = "cases/supervisor-stopped-role-identity.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60

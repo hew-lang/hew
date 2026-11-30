@@ -1,6 +1,6 @@
 [[case]]
 id = "wait-cycle-reply-chain-driver"
-intent = "On the deterministic driver, a reply chain whose tail calls back into the waiting head runs to its end without a wait-cycle fault; the seed runs the call back before the middle resumes, which first-in-first-out never does."
+intent = "On the deterministic driver, a reply chain whose tail calls back into the waiting head runs to its end without a wait-cycle fault, in a schedule that runs some call back before the middle resumes."
 source = "cases/wait-cycle-reply-chain.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

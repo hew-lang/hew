@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-owned-budget-reply-sizes"
-intent = "Replies of 8, 16 and 24 bytes, from a budgeted or an unbudgeted replier, are each charged to the budgeted receiver, refused one byte short and released; a budgeted replier pays for a reply of each size until the receiver has it."
+intent = "Replies of 8, 16 and 24 bytes, from a budgeted or an unbudgeted replier, are each charged to the budgeted receiver, refused one byte short and released; a budgeted replier pays for a reply of each size and is repaid once the receiver has it."
 source = "cases/actor-owned-budget-reply-sizes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60

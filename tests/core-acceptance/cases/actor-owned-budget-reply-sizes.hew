@@ -4,7 +4,7 @@
 // out of line. Round trips of every size fit a budget that holds the
 // receiver's state and its largest reply; one byte short refuses the reply,
 // at each size and from either replier. A budgeted replier pays for a reply
-// of each size until the receiver has it.
+// of each size, and has room for the next once the receiver has it.
 type One {
     a: i64;
 }

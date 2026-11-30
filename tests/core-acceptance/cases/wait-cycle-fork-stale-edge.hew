@@ -1,14 +1,27 @@
 // A forked call, then a call back: `a` forks a call to `b` and awaits it;
 // `b` answers and then calls back into `a`. At that moment `a`'s task has its
 // reply, so nothing waits in a circle: `a` finishes its turn and then
-// answers. No call may fault.
+// answers. No call may fault. The wait to judge is the task's, when the call
+// back overtakes its resumption.
+import std.os;
+import std.stream;
+
+// The task's call, and a notice once the task has its reply.
+fn get(b: B, a: A, consume resumed: Sink<i64>) -> i64 {
+    let value = match b.get(a) {
+        .Ok(v) => v,
+        .Err(_) => -1,
+    };
+    resumed.send(1).expect("b reads one notice a round");
+    value
+}
+
 actor A {
+    let resumed: Sink<i64>;
+
     receive fn run(b: B) -> i64 {
-        let task = fork b.get(self);
-        match await task {
-            .Ok(v) => v,
-            .Err(_) => -1,
-        }
+        let task = fork get(b, self, resumed.clone());
+        await task
     }
 
     receive fn ping() -> i64 {
@@ -17,7 +30,10 @@ actor A {
 }
 
 actor B {
+    // What a's task says once it has resumed.
+    let resumed: Stream<i64>;
     var reached: i64 = 0;
+    var overtakes: i64 = 0;
 
     receive fn get(a: A) -> i64 {
         // Queued behind this reply, so it runs as soon as the reply is out.
@@ -26,7 +42,16 @@ actor B {
     }
 
     receive fn call_back(a: A) {
+        let overtook = resumed.try_recv().is_none();
         reached += a.ping().expect("a answers once its turn ends");
+        if overtook {
+            overtakes += 1;
+            resumed.recv().expect("the task resumed before a's turn ended");
+        }
+    }
+
+    receive fn overtakes() -> i64 {
+        overtakes
     }
 
     receive fn reached() -> i64 {
@@ -34,9 +59,10 @@ actor B {
     }
 }
 
-fn main() {
-    let a = spawn A;
-    let b = spawn B;
+fn main() -> i64 {
+    let (saying, resumed): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("notice pipe");
+    let a = spawn A { resumed: saying };
+    let b = spawn B { resumed: resumed };
     var answers = 0;
     var reached = 0;
     for _ in 0..200 {
@@ -46,8 +72,14 @@ fn main() {
         reached = b.reached().expect("b answers");
     }
     println(f"{answers} from the fork, {reached} call backs");
+    // Threads race; the deterministic driver's schedule must reach the window.
+    if os.env("HEW_DETERMINISTIC").is_some() && b.overtakes().expect("b answers") == 0 {
+        println("no call back overtook the task");
+        return 1;
+    }
     stop(a);
     stopped(a);
     stop(b);
     stopped(b);
+    0
 }

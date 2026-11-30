@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-churn-stopped-driver"
-intent = "The deterministic driver completes every wait for an actor's end across twenty thousand spawn, ask, stop and wait rounds."
+intent = "On the deterministic driver, every wait for an actor's end returns in each of twenty thousand spawn, ask, stop and wait rounds."
 source = "cases/actor-churn-stopped.hew"
 suites = ["acceptance"]
 timeout_seconds = 60

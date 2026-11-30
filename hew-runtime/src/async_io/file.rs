@@ -37,7 +37,11 @@ impl FileRequest {
                 unsafe { (**sink).native_pipe_handle() }
             }
             Self::SinkFinish(pending) => pending.native_pipe_handle(),
-            Self::StreamRead(_) | Self::ReadFile(_) | Self::WriteFile(_, _) => None,
+            Self::StreamRead(stream) => {
+                // SAFETY: this request retains the exclusive stream loan.
+                unsafe { (**stream).native_pipe_handle() }
+            }
+            Self::ReadFile(_) | Self::WriteFile(_, _) => None,
         }
     }
 
@@ -102,13 +106,42 @@ pub(super) unsafe fn start_sink_finish(
 struct FileJob {
     request: FileRequest,
     operation: IoProducer,
+    /// The wait a shutdown request ends, if the request waits on a pipe.
+    #[cfg(windows)]
+    wait: super::library::LibraryWait,
+}
+
+impl FileJob {
+    fn new(operation: &Arc<HewAsyncIo>, request: FileRequest) -> Self {
+        Self {
+            #[cfg(windows)]
+            wait: match request.cancellation_handle() {
+                Some(_) => {
+                    let operation = Arc::downgrade(operation);
+                    super::library::LibraryWait::begin(move || {
+                        if let Some(operation) = operation.upgrade() {
+                            operation.file_cancel.end_wait();
+                        }
+                    })
+                }
+                None => super::library::LibraryWait::default(),
+            },
+            operation: IoProducer::new(Arc::clone(operation)),
+            request,
+        }
+    }
 }
 
 unsafe extern "C" fn run_file_job(context: *mut c_void) {
     // SAFETY: a successful submit transfers this unique Box to one pool callback.
-    let FileJob { operation, request } = *unsafe { Box::from_raw(context.cast::<FileJob>()) };
+    let job = *unsafe { Box::from_raw(context.cast::<FileJob>()) };
     #[cfg(windows)]
-    let _cancellation = match operation
+    let wait = job.wait;
+    let FileJob {
+        operation, request, ..
+    } = job;
+    #[cfg(windows)]
+    let cancellation = match operation
         .file_cancel
         .register(request.cancellation_handle())
     {
@@ -126,6 +159,12 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
         request.discard();
         return;
     }
+    #[cfg(windows)]
+    if wait.ended() {
+        request.discard();
+        operation.complete(Err(IoFailure::ended_by_shutdown("pipe")));
+        return;
+    }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| request.run()))
         .unwrap_or_else(|_| {
             Err(IoFailure::from_io(
@@ -133,6 +172,17 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
                 &std::io::Error::other("worker panicked"),
             ))
         });
+    #[cfg(windows)]
+    let result = {
+        // The job has left its pipe: nothing may cancel what comes next.
+        drop(cancellation);
+        match result {
+            Err(failure) if wait.ended() && failure.is_aborted_syscall() => {
+                Err(IoFailure::ended_by_shutdown("pipe"))
+            }
+            result => result,
+        }
+    };
     operation.complete(result);
 }
 
@@ -157,23 +207,49 @@ unsafe fn submit(
             )));
         }
         (Some(pool), Ok(request)) => {
-            let job = Box::new(FileJob {
-                operation: IoProducer::new(Arc::clone(&operation)),
-                request,
-            });
-            // SAFETY: pool is installed for this call; the job is owned until
-            // its sole callback runs. Runtime shutdown joins submitted work.
-            if let Err(job) = unsafe { submit_owned(pool, run_file_job, job) } {
-                let FileJob {
-                    request,
-                    operation: _,
-                } = *job;
-                request.discard();
-                operation.complete(Err(IoFailure::invalid("file I/O pool is stopped")));
-            }
+            submit_to(pool, &operation, request);
         }
     }
     Arc::into_raw(operation)
+}
+
+fn submit_to(pool: *mut HewBlockingPool, operation: &Arc<HewAsyncIo>, request: FileRequest) {
+    let job = Box::new(FileJob::new(operation, request));
+    // SAFETY: pool is installed for this call; the job is owned until
+    // its sole callback runs. Runtime shutdown joins submitted work.
+    if let Err(job) = unsafe { submit_owned(pool, run_file_job, job) } {
+        job.request.discard();
+        operation.complete(Err(IoFailure::invalid("file I/O pool is stopped")));
+    }
+}
+
+/// An exclusive stream loan its receive keeps until quiescence.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+pub(super) struct StreamLoan(*mut crate::stream::HewStream);
+
+// SAFETY: one operation holds the loan, and its wait and its pool job run in
+// turn.
+#[cfg(unix)]
+unsafe impl Send for StreamLoan {}
+
+#[cfg(unix)]
+impl StreamLoan {
+    pub(super) fn new(stream: *mut crate::stream::HewStream) -> Self {
+        Self(stream)
+    }
+}
+
+/// Run the read `operation` waited to make, now that it would not wait.
+#[cfg(unix)]
+pub(super) fn read_stream(operation: &Arc<HewAsyncIo>, stream: StreamLoan) {
+    let Some(pool) = shared_blocking_pool_opt() else {
+        operation.complete(Err(IoFailure::invalid(
+            "asynchronous file I/O requires an installed runtime",
+        )));
+        return;
+    };
+    submit_to(pool, operation, FileRequest::StreamRead(stream.0));
 }
 
 /// Submit a content-backed read while retaining the caller's exclusive heap
@@ -311,6 +387,17 @@ impl FileCancellation {
         // clearing registration uses this same lock before releasing its loan.
         (unsafe { CancelIoEx(handle.as_raw_handle(), std::ptr::null()) }) == 0
             && std::io::Error::last_os_error().raw_os_error() == Some(ERROR_NOT_FOUND.cast_signed())
+    }
+}
+
+#[cfg(windows)]
+impl FileCancellation {
+    /// End the pipe wait in progress. A cancellation can precede kernel
+    /// submission, so it repeats until it lands or the job has left its pipe.
+    fn end_wait(&self) {
+        while self.cancel() {
+            std::thread::yield_now();
+        }
     }
 }
 

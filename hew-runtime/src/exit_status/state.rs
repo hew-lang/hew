@@ -180,7 +180,6 @@ impl ExitStatusAuthority {
     }
 
     /// Whether this exact record is still awaiting a ruling.
-    #[cfg(test)]
     pub(super) fn is_open(&self, record: FaultRecord) -> bool {
         record.is_some()
             && self

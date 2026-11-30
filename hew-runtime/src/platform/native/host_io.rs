@@ -61,7 +61,8 @@ impl ImportedWaitOperation {
 
 #[inline]
 pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
-    code == crate::fault::HEW_FAULT_CANCELLED && crate::shutdown::hew_is_shutting_down() != 0
+    code == crate::fault::HEW_FAULT_CANCELLED
+        && (crate::shutdown::hew_is_shutting_down() != 0 || crate::program_end::is_ending())
 }
 
 #[inline]
@@ -699,6 +700,7 @@ impl StreamAsyncIo {
             _ => match unsafe { crate::async_io::write_failure(self.0) } {
                 crate::async_io::WriteFailure::Closed => 2,
                 crate::async_io::WriteFailure::TimedOut(_) => 4,
+                crate::async_io::WriteFailure::Ended => 5,
                 crate::async_io::WriteFailure::Other => 3,
             },
         }
@@ -974,6 +976,16 @@ pub(crate) unsafe fn try_start_stream_reactor_read(
                 unit_layout(&layout);
                 yields = ReadYield::Readiness;
                 crate::async_io::start_readiness_watch(handle, waker)
+            }
+            #[cfg(unix)]
+            Some(crate::stream::NativeRead::WatchedFile(handle)) => {
+                content_layout(&layout);
+                crate::async_io::start_watched_stream_read(
+                    handle,
+                    stream,
+                    waker,
+                    crate::owned_value_budget::materialize::invocation_owner(parent),
+                )
             }
             None => {
                 content_layout(&layout);

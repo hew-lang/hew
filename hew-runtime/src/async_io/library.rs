@@ -10,13 +10,116 @@ use super::{HewAsyncIo, IoFailure, IoProducer, IoValue, State};
 use crate::util::MutexExt;
 use crate::wake::HewWaker;
 
-/// Cancellation shared with a native socket job.
-/// Only an owned connection attempt publishes a socket for shutdown.
+/// A wait a native library makes. The shutdown request that takes effect while
+/// it is parked ends it; a wait that begins later runs as before.
+#[derive(Default)]
+pub struct LibraryWait(Option<Arc<ParkedWait>>);
+
+struct ParkedWait {
+    ended: AtomicBool,
+    /// The process root made it, not an actor or task.
+    root: bool,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl std::fmt::Debug for LibraryWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("LibraryWait").field(&self.ended()).finish()
+    }
+}
+
+static PARKED_WAITS: Mutex<Vec<Arc<ParkedWait>>> = Mutex::new(Vec::new());
+
+impl LibraryWait {
+    /// Begin a wait on behalf of the running code. `wake` makes a wait already
+    /// parked look at [`Self::ended`] again; it must not block.
+    #[must_use]
+    pub fn begin(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let mut parked = PARKED_WAITS.lock_or_recover();
+        if crate::program_end::request_took_effect() {
+            return Self(None);
+        }
+        let wait = Arc::new(ParkedWait {
+            ended: AtomicBool::new(false),
+            root: crate::coro_root::current_context_is_process_root(),
+            wake: Box::new(wake),
+        });
+        parked.push(Arc::clone(&wait));
+        Self(Some(wait))
+    }
+
+    /// Whether a shutdown request had taken effect when it began.
+    #[must_use]
+    pub fn began_after_close(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// Whether a shutdown request ended this wait.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|wait| wait.ended.load(Ordering::Acquire))
+    }
+}
+
+impl Drop for LibraryWait {
+    fn drop(&mut self) {
+        if let Some(wait) = &self.0 {
+            PARKED_WAITS
+                .lock_or_recover()
+                .retain(|parked| !Arc::ptr_eq(parked, wait));
+        }
+    }
+}
+
+/// End every library wait parked when a shutdown request takes effect. Returns
+/// whether the process root was parked on one.
+pub(crate) fn end_parked_waits() -> bool {
+    let parked = std::mem::take(&mut *PARKED_WAITS.lock_or_recover());
+    for wait in &parked {
+        wait.ended.store(true, Ordering::Release);
+        (wait.wake)();
+    }
+    parked.iter().any(|wait| wait.root)
+}
+
+/// Whether a shutdown request refuses new work to the running code: a
+/// connection or listener the process root would start.
+#[must_use]
+pub fn refuses_new_work() -> bool {
+    crate::shutdown::refuses_new_root_work()
+}
+
+/// Whether a shutdown request stopped listeners admitting connections.
+#[must_use]
+pub fn listeners_closed() -> bool {
+    crate::reactor::listener_admission_closed()
+}
+
+/// The errno of an operation a shutdown request refused or ended.
+pub const CANCELLED_ERRNO: i32 = crate::stream_error::CANCELLED_ERRNO;
+
+/// The message of an operation a shutdown request refused.
+#[must_use]
+pub fn refusal_message(operation: &str) -> String {
+    crate::shutdown::refusal_message(operation)
+}
+
+/// Cancellation shared with a native socket job. Only an owned connection
+/// attempt or a send publishes its socket.
 #[derive(Debug, Default)]
 pub struct SocketCancellation {
     cancelled: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
+    /// The published socket belongs to a send, which waits while its peer has
+    /// not taken what was sent.
+    sends: AtomicBool,
     listener: bool,
+    /// The operation's own wait, for as long as its job runs.
+    wait: Mutex<LibraryWait>,
+    /// The job stopped waiting because a shutdown request ended the wait.
+    stopped_waiting: AtomicBool,
 }
 
 impl SocketCancellation {
@@ -39,11 +142,57 @@ impl SocketCancellation {
         Ok(())
     }
 
+    /// Publish the connection a send writes to. A shutdown request interrupts
+    /// it there if the send waits for the peer.
+    ///
+    /// # Errors
+    /// Returns an error if cloning fails or cancellation already won.
+    pub fn bind_send(&self, socket: &TcpStream) -> std::io::Result<()> {
+        self.sends.store(true, Ordering::Release);
+        self.bind(socket)
+    }
+
     /// Whether the owning native request has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+            || self.stopped_waiting.load(Ordering::Acquire)
             || (self.listener && crate::reactor::listener_admission_closed())
+    }
+
+    /// Whether a shutdown request ended this operation's wait. A job asks
+    /// where it would block, so one that can still progress completes; an
+    /// answer of true is final.
+    #[must_use]
+    pub fn wait_ended(&self) -> bool {
+        let ended = self.wait.lock_or_recover().ended();
+        if ended {
+            self.stopped_waiting.store(true, Ordering::Release);
+        }
+        ended
+    }
+
+    /// A shutdown request ended the wait: interrupt a send that its peer holds
+    /// up, which cannot look for itself.
+    fn interrupt_parked_send(&self) {
+        if !self.sends.load(Ordering::Acquire) {
+            return;
+        }
+        let socket = self.socket.lock_or_recover();
+        if let Some(socket) = socket.as_ref() {
+            if !crate::reactor::socket_writable(socket) {
+                self.stopped_waiting.store(true, Ordering::Release);
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
+    fn describe(&self) -> &'static str {
+        if self.listener {
+            "native listener"
+        } else {
+            "native socket"
+        }
     }
 
     pub(super) fn cancel(&self) {
@@ -86,12 +235,14 @@ where
         });
     crate::blocking_pool::job_finishing();
     if cancel.is_cancelled() {
-        operation.cancel_and_wake();
+        operation.complete(Err(IoFailure::ended_by_shutdown(cancel.describe())));
     }
     operation.complete(result);
+    // The wait is over once its caller is woken.
+    drop(std::mem::take(&mut *cancel.wait.lock_or_recover()));
 }
 
-/// Submit an owned native-library socket operation to the shared pool.
+/// Submit an operation on a socket its caller holds to the shared pool.
 ///
 /// The job owns all inputs and its undelivered result. Cancellation interrupts
 /// its published socket and permits the caller to resume without lending any
@@ -108,7 +259,24 @@ where
     T: Any + Send,
 {
     // SAFETY: this forwards the caller's borrowed waker and owned inputs.
-    unsafe { submit_job(waker, run, false) }
+    unsafe { submit_job(waker, run, JobKind::Socket) }
+}
+
+/// Submit a new connection to the shared pool: new work, which a shutdown
+/// request refuses to the process root.
+///
+/// # Safety
+/// `waker` is null or a live borrowed descriptor for this call.
+///
+/// # Panics
+/// Panics if a newly created, unpublished operation is already shared.
+pub unsafe fn submit_connect_job<F, T>(waker: *const HewWaker, run: F) -> *const HewAsyncIo
+where
+    F: FnOnce(&Arc<SocketCancellation>) -> T + Send + 'static,
+    T: Any + Send,
+{
+    // SAFETY: this forwards the caller's borrowed waker and owned inputs.
+    unsafe { submit_job(waker, run, JobKind::Connect) }
 }
 
 /// Submit a native accept governed by the reactor's listener admission.
@@ -126,10 +294,17 @@ where
     T: Any + Send,
 {
     // SAFETY: this forwards the caller's borrowed waker and owned inputs.
-    unsafe { submit_job(waker, run, true) }
+    unsafe { submit_job(waker, run, JobKind::Listener) }
 }
 
-unsafe fn submit_job<F, T>(waker: *const HewWaker, run: F, listener: bool) -> *const HewAsyncIo
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobKind {
+    Socket,
+    Connect,
+    Listener,
+}
+
+unsafe fn submit_job<F, T>(waker: *const HewWaker, run: F, kind: JobKind) -> *const HewAsyncIo
 where
     F: FnOnce(&Arc<SocketCancellation>) -> T + Send + 'static,
     T: Any + Send,
@@ -137,7 +312,7 @@ where
     // SAFETY: the caller lends the descriptor through submission.
     let mut operation = unsafe { HewAsyncIo::new(waker) };
     let cancel = Arc::new(SocketCancellation {
-        listener,
+        listener: kind == JobKind::Listener,
         ..SocketCancellation::default()
     });
     // The operation has not been published or cloned yet.
@@ -146,19 +321,25 @@ where
         .native
         .socket_cancel = Some(Arc::clone(&cancel));
     if cancel.is_cancelled() {
-        operation.cancel_and_wake();
+        operation.complete(Err(IoFailure::ended_by_shutdown(cancel.describe())));
         return Arc::into_raw(operation);
     }
-    if crate::shutdown::refuses_new_root_work() {
-        // Root ingress closes before the listener sweep. An accept submitted
-        // in that interval must still unwind its caller through cancellation,
-        // rather than return an ordinary socket error to running user code.
-        if listener {
-            operation.cancel_and_wake();
-        } else {
-            operation.complete(Err(IoFailure::shutting_down("native socket operation")));
-        }
+    if kind == JobKind::Connect && refuses_new_work() {
+        operation.complete(Err(IoFailure::shutting_down("native socket connection")));
         return Arc::into_raw(operation);
+    }
+    if kind != JobKind::Connect {
+        let parked = Arc::downgrade(&cancel);
+        let wait = LibraryWait::begin(move || {
+            if let Some(cancel) = parked.upgrade() {
+                cancel.interrupt_parked_send();
+            }
+        });
+        if kind == JobKind::Listener && wait.began_after_close() {
+            operation.complete(Err(IoFailure::ended_by_shutdown(cancel.describe())));
+            return Arc::into_raw(operation);
+        }
+        *cancel.wait.lock_or_recover() = wait;
     }
     let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
         operation.complete(Err(IoFailure::invalid(

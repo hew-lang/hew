@@ -18450,32 +18450,6 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_shutdown_initiate( i64)"
-      },
-      "symbol": "hew_shutdown_initiate"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_shutdown_initiate_implicit( i64)"
-      },
-      "symbol": "hew_shutdown_initiate_implicit"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_shutdown_phase() -> c_int"
       },
       "symbol": "hew_shutdown_phase"
@@ -18494,6 +18468,21 @@
         "wasm32-wasip1": "fn hew_shutdown_register_supervisor( *mut HewSupervisor)"
       },
       "symbol": "hew_shutdown_register_supervisor"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_shutdown_request( i64, i32, bool)",
+        "wasm32-wasip1": "fn hew_shutdown_request( i64, i32, bool)"
+      },
+      "symbol": "hew_shutdown_request"
     },
     {
       "availability": [

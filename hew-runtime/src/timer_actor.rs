@@ -343,7 +343,7 @@ unsafe fn timer_new_with_envelope(
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
     };
-    let result = crate::timer_periodic::admit_timer(|| {
+    let schedule = |arm: bool| {
         let id = crate::lifetime::local_handles::resolve_current_actor(token)?;
         // SAFETY: generated code retains this checked invocation through scheduling.
         if unsafe { invocation.as_ref() }
@@ -377,6 +377,10 @@ unsafe fn timer_new_with_envelope(
                     pending: None,
                 }),
             });
+            if !arm {
+                timer.cancel();
+                return Some(Arc::into_raw(timer));
+            }
             let mut request = timer
                 .request
                 .lock()
@@ -398,8 +402,12 @@ unsafe fn timer_new_with_envelope(
             }
         })
         .flatten()
-    })
-    .flatten();
+    };
+    // A shutdown request cancels everything future-dated, including what an
+    // accepted turn schedules from then on: the turn's request is cancelled
+    // before it is armed.
+    let result =
+        crate::timer_periodic::admit_timer(|| schedule(true)).unwrap_or_else(|| schedule(false));
     if let Some(timer) = result {
         timer
     } else {

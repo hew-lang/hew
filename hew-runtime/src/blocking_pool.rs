@@ -579,6 +579,18 @@ pub fn shared_blocking_pool_opt() -> Option<*mut HewBlockingPool> {
     crate::runtime::rt_current_opt().map(crate::runtime::RuntimeInner::blocking_pool)
 }
 
+/// Whether the installed runtime's pool has a job queued, or running for a
+/// caller that still waits on it. Such a job can still wake its caller.
+pub(crate) fn runtime_has_jobs() -> bool {
+    crate::runtime::rt_default()
+        .and_then(|runtime| runtime.blocking_pool.get())
+        .is_some_and(|pool| {
+            // SAFETY: the owning runtime keeps its pool live.
+            let queue = unsafe { &*pool.as_ptr() }.inner.queue.lock_or_recover();
+            !queue.tasks.is_empty() || queue.threads - queue.detached > queue.idle
+        })
+}
+
 /// Stop the pool: reject new work, run the queue, and join every thread except
 /// those still inside an abandonable job, which finish on their own.
 ///

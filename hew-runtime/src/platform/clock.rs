@@ -20,7 +20,7 @@ pub(crate) fn shutdown_timer_reactor() {
     imp::clock::shutdown_timer_reactor();
 }
 
-/// Return whether host-side reactor work may still publish to the driver.
+/// Return whether the host may still wake work the driver cannot run itself.
 #[inline]
 pub(crate) fn host_driver_work_in_flight() -> bool {
     imp::clock::host_driver_work_in_flight()

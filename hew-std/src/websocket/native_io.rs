@@ -85,6 +85,25 @@ pub unsafe extern "C" fn hew_async_ws_send_binary(
     }
 }
 
+/// Record why the runtime ended `operation` before its job could answer.
+/// Returns false when it did not fail.
+///
+/// # Safety
+/// `operation` is a live request.
+unsafe fn record_operation_failure(operation: *const HewAsyncIo, fallback: &str) -> bool {
+    // SAFETY: the caller owns the live request.
+    let status = unsafe { hew_runtime::async_io::hew_async_io_restore_error(operation) };
+    if status != AsyncIoStatus::Error as i32 {
+        return false;
+    }
+    let errno = hew_runtime::stream_error::take_last_errno();
+    set_ws_last_error(
+        i64::from(errno),
+        hew_runtime::stream_error::take_last_error().unwrap_or_else(|| fallback.to_owned()),
+    );
+    true
+}
+
 /// Restore the send's ordinary result/error on its caller's resume thread.
 ///
 /// # Safety
@@ -108,14 +127,7 @@ pub unsafe extern "C" fn hew_async_ws_take_send(
                 }
             }
             1
-        } else if hew_runtime::async_io::hew_async_io_restore_error(operation)
-            == AsyncIoStatus::Error as i32
-        {
-            set_ws_last_error(
-                0,
-                hew_runtime::stream_error::take_last_error()
-                    .unwrap_or_else(|| "WebSocket send failed".to_owned()),
-            );
+        } else if record_operation_failure(operation, "WebSocket send failed") {
             *out = -1;
             1
         } else {
@@ -164,9 +176,7 @@ pub unsafe extern "C" fn hew_async_ws_take_accept(
         if let Some(connection) = take_library_result::<Option<HewWsConn>>(operation) {
             *out = connection.map_or(std::ptr::null_mut(), |conn| Box::into_raw(Box::new(conn)));
             1
-        } else if hew_runtime::async_io::hew_async_io_status(operation)
-            == AsyncIoStatus::Error as i32
-        {
+        } else if record_operation_failure(operation, "WebSocket accept failed") {
             *out = std::ptr::null_mut();
             1
         } else {

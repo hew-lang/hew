@@ -1,0 +1,13 @@
+// `main` parks on a semaphore nothing can release, so the program has
+// stalled: the driver reports it at once instead of hanging, cancels `main`
+// so its cleanup runs, and the run fails.
+import std.semaphore;
+
+fn main() {
+    let sem = semaphore.new(0).expect("valid permit count");
+    defer {
+        println("main cleaned up");
+    }
+    sem.acquire();
+    println("never");
+}

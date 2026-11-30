@@ -166,8 +166,30 @@ fn raw_socket(socket: &impl std::os::windows::io::AsRawSocket) -> usize {
     socket.as_raw_socket() as usize
 }
 
+/// Whether a send on `socket` would take at least one byte now.
+#[cfg(unix)]
+pub(crate) fn socket_writable(socket: &TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    fd_ready(socket.as_raw_fd(), Direction::Write)
+}
+
+#[cfg(windows)]
+pub(crate) fn socket_writable(socket: &TcpStream) -> bool {
+    /// `POLLWRNORM`: a send would not block.
+    const POLL_WRITE_NORMAL: i16 = 0x0010;
+    socket_ready(raw_socket(socket), POLL_WRITE_NORMAL)
+}
+
 #[cfg(windows)]
 fn listener_readable(listener: &TcpListener) -> bool {
+    /// `POLLRDNORM`: a connection is pending.
+    const POLL_READ_NORMAL: i16 = 0x0100;
+    socket_ready(raw_socket(listener), POLL_READ_NORMAL)
+}
+
+/// Whether a Winsock socket reports any of `events`, without waiting.
+#[cfg(windows)]
+fn socket_ready(socket: usize, events: i16) -> bool {
     #[repr(C)]
     struct WsaPollFd {
         fd: usize,
@@ -178,11 +200,9 @@ fn listener_readable(listener: &TcpListener) -> bool {
     unsafe extern "system" {
         fn WSAPoll(fds: *mut WsaPollFd, count: u32, timeout: i32) -> i32;
     }
-    /// `POLLRDNORM`: a connection is pending.
-    const POLL_READ_NORMAL: i16 = 0x0100;
     let mut poll = WsaPollFd {
-        fd: raw_socket(listener),
-        events: POLL_READ_NORMAL,
+        fd: socket,
+        events,
         revents: 0,
     };
     // SAFETY: one live socket in a local array, no wait.
@@ -258,6 +278,9 @@ impl SlotState {
 pub(crate) struct Slot {
     handle: c_int,
     object: IoObject,
+    /// A shutdown request leaves this slot's waits alone: one operation of the
+    /// program waits them out.
+    outlives_close: bool,
     closed: AtomicBool,
     nonblocking: AtomicBool,
     state: Mutex<SlotState>,
@@ -288,22 +311,28 @@ impl std::fmt::Debug for Slot {
 }
 
 /// Operations stored as a reader or writer, including those the reactor has
-/// taken but not yet woken, that hold shutdown's drain open. Shutdown's idle
-/// probe reads this. A process root's waits are not counted: the root resumes
-/// on its own thread, needs no worker and is not drained work.
+/// taken but not yet woken, that the process root did not start. The program's
+/// work probe reads this: a root's wait is its own, and the root resumes on
+/// its own thread.
 static WAITERS: AtomicUsize = AtomicUsize::new(0);
+/// The same count for the process root's own waits.
+static ROOT_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+fn waiters_of(operation: &HewAsyncIo) -> &'static AtomicUsize {
+    if operation.started_by_root() {
+        &ROOT_WAITERS
+    } else {
+        &WAITERS
+    }
+}
 
 fn waiter_added(operation: &HewAsyncIo) {
-    if operation.holds_drain() {
-        WAITERS.fetch_add(1, Ordering::SeqCst);
-    }
+    waiters_of(operation).fetch_add(1, Ordering::SeqCst);
     crate::observe::record_reactor_registration();
 }
 
 fn waiter_removed(operation: &HewAsyncIo) {
-    if operation.holds_drain() {
-        WAITERS.fetch_sub(1, Ordering::SeqCst);
-    }
+    waiters_of(operation).fetch_sub(1, Ordering::SeqCst);
     crate::observe::record_reactor_unregistration(1);
 }
 
@@ -399,16 +428,6 @@ impl Slot {
 
     pub(crate) fn is_stdin(&self) -> bool {
         matches!(self.object, IoObject::Stdin)
-    }
-
-    /// Whether the slot holds a child process's pipe or exit watch.
-    fn is_child_process(&self) -> bool {
-        match self.object {
-            IoObject::Pipe(_) => true,
-            #[cfg(unix)]
-            IoObject::ChildExit(_) => true,
-            _ => false,
-        }
     }
 
     /// What the slot holds, as its failures name it.
@@ -508,12 +527,15 @@ impl Slot {
         if state.closed {
             return Err(cancelled_failure("wait on closed I/O handle"));
         }
-        // Shutdown closes admission before sweeping under this same slot lock.
-        // An accept that just returned WouldBlock must not register behind it.
-        if self.listener().is_some() && listener_admission_closed() {
-            drop(state);
-            operation.cancel_and_wake();
-            return Ok(false);
+        // Shutdown takes effect before sweeping under this same slot lock. An
+        // accept that just returned WouldBlock must not register behind it,
+        // nor a wait that began earlier and that a readiness report which led
+        // nowhere had taken out of the sweep's reach.
+        let ends_at_close = !self.outlives_close && !operation.started_after_close();
+        if (ends_at_close && crate::program_end::request_took_effect())
+            || (self.listener().is_some() && listener_admission_closed())
+        {
+            return Err(IoFailure::ended_by_shutdown(self.describe()));
         }
         // Completion publishes the terminal operation state before withdrawing
         // from this slot. Checking it under the slot lock closes the only gap
@@ -782,12 +804,14 @@ impl Slot {
         }
     }
 
-    /// Snapshot drained work and listener waits. A process-root accept does not
-    /// hold the drain open, but it must still wake when listener admission
-    /// closes. Established root reads and writes remain registered.
-    /// Cancellation withdraws each selected operation through `forget`,
-    /// including passing a cancelled standard-input reader's turn to the next.
-    fn shutdown_waiters(&self) -> Vec<Arc<HewAsyncIo>> {
+    /// The waits parked on this slot when shutdown closes admission: those
+    /// that began before it did, and every wait on a listener. Ending one
+    /// withdraws it through `forget`, which passes a standard-input reader's
+    /// turn to the next.
+    fn parked_at_close(&self) -> Vec<Arc<HewAsyncIo>> {
+        if self.outlives_close {
+            return Vec::new();
+        }
         let listener = self.listener().is_some();
         let state = self.state.lock_or_recover();
         state
@@ -796,7 +820,7 @@ impl Slot {
             .iter()
             .chain(state.reader.iter())
             .chain(state.writer.iter())
-            .filter(|operation| listener || operation.holds_drain())
+            .filter(|operation| listener || !operation.started_after_close())
             .cloned()
             .collect()
     }
@@ -839,6 +863,20 @@ fn shard(handle: c_int) -> &'static Mutex<FxHashMap<c_int, Arc<Slot>>> {
 /// Give `object` a slot and return its handle. Handles count up and wrap to 1
 /// past `i32::MAX`, skipping any still in use.
 pub(crate) fn register(object: IoObject) -> c_int {
+    #[cfg(unix)]
+    let outlives_close = matches!(object, IoObject::ChildExit(_));
+    #[cfg(not(unix))]
+    let outlives_close = false;
+    register_slot(object, outlives_close)
+}
+
+/// Register a handle whose waits a shutdown request leaves alone: the operation
+/// that owns it reads it to its end.
+pub(crate) fn register_outliving_close(object: IoObject) -> c_int {
+    register_slot(object, true)
+}
+
+fn register_slot(object: IoObject, outlives_close: bool) -> c_int {
     let mut object = Some(object);
     loop {
         let handle = NEXT_HANDLE
@@ -852,13 +890,14 @@ pub(crate) fn register(object: IoObject) -> c_int {
             entry.insert(Arc::new(new_slot(
                 handle,
                 object.take().expect("object is placed once"),
+                outlives_close,
             )));
             return handle;
         }
     }
 }
 
-fn new_slot(handle: c_int, object: IoObject) -> Slot {
+fn new_slot(handle: c_int, object: IoObject, outlives_close: bool) -> Slot {
     #[cfg(windows)]
     let afd = {
         let socket = match &object {
@@ -872,6 +911,7 @@ fn new_slot(handle: c_int, object: IoObject) -> Slot {
     Slot {
         handle,
         object,
+        outlives_close,
         closed: AtomicBool::new(false),
         nonblocking: AtomicBool::new(false),
         state: Mutex::new(SlotState::default()),
@@ -891,7 +931,7 @@ const STDIN_HANDLE: c_int = 0;
 static STDIN_SLOT: OnceLock<Arc<Slot>> = OnceLock::new();
 
 pub(crate) fn stdin_slot() -> Arc<Slot> {
-    Arc::clone(STDIN_SLOT.get_or_init(|| Arc::new(new_slot(STDIN_HANDLE, IoObject::Stdin))))
+    Arc::clone(STDIN_SLOT.get_or_init(|| Arc::new(new_slot(STDIN_HANDLE, IoObject::Stdin, false))))
 }
 
 /// Hand new standard input to its waiter. The Windows reader thread is the
@@ -978,9 +1018,24 @@ pub(crate) fn listener_admission_closed() -> bool {
     LISTENER_ADMISSION_CLOSED.load(Ordering::SeqCst)
 }
 
-/// Whether no operation waits on readiness or is being handed its readiness.
+/// Whether no operation of the program's actors and tasks waits on readiness
+/// or is being handed its readiness.
 pub(crate) fn drain_is_idle() -> bool {
     WAITERS.load(Ordering::SeqCst) == 0
+}
+
+/// Whether any operation, the process root's included, waits on readiness.
+pub(crate) fn has_waiters() -> bool {
+    !drain_is_idle() || ROOT_WAITERS.load(Ordering::SeqCst) != 0
+}
+
+/// The reactor is ticking the process wheel: a timer it collected may still
+/// have its callback to run.
+static FIRES_TIMERS: AtomicBool = AtomicBool::new(false);
+
+/// Whether a due timer's callback may still run on the reactor.
+pub(crate) fn fires_timers() -> bool {
+    FIRES_TIMERS.load(Ordering::SeqCst)
 }
 
 /// Start the reactor thread if it is not running. Returns false when the
@@ -1063,8 +1118,10 @@ impl crate::reactor_wait::Driver for ReactorDriver<'_> {
 
     fn tick(&mut self) {
         if !self.wheel.is_null() {
+            FIRES_TIMERS.store(true, Ordering::SeqCst);
             // SAFETY: the wheel stays live until the reactor has joined.
             unsafe { crate::timer_wheel::hew_timer_wheel_tick(self.wheel) };
+            FIRES_TIMERS.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -1145,21 +1202,32 @@ pub(crate) fn cancel_all() -> usize {
     cancelled
 }
 
-/// Resolve drained work and listener waits parked when shutdown began,
-/// preserving established process-root waits and existing child process pipes
-/// and exit watches. Capture must drain the child's output to EOF alongside
-/// its exit; cancelling either pipe would fault an admitted run.
-pub(crate) fn reactor_cancel_parked_waits_for_shutdown() -> usize {
-    let mut cancelled = 0;
+/// The waits a shutdown request ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EndedWaits {
+    /// Every wait it ended.
+    pub(crate) count: usize,
+    /// Those the process root was parked on.
+    pub(crate) of_root: usize,
+}
+
+/// End every wait parked when shutdown closed admission, the process root's
+/// included: each reports its cancellation to the program, which decides what
+/// to do about it. A wait that begins later is not touched.
+///
+/// A wait for a child's exit, and the output an operation such as
+/// `process.run` captures, stay: they end with the child.
+pub(crate) fn end_parked_waits_for_shutdown() -> EndedWaits {
+    let mut ended = EndedWaits::default();
     for slot in slots() {
-        if slot.is_child_process() {
-            continue;
-        }
-        for operation in slot.shutdown_waiters() {
-            cancelled += usize::from(operation.cancel_and_wake());
+        for operation in slot.parked_at_close() {
+            if operation.complete_if_pending(Err(IoFailure::ended_by_shutdown(slot.describe()))) {
+                ended.count += 1;
+                ended.of_root += usize::from(operation.started_by_root());
+            }
         }
     }
-    cancelled
+    ended
 }
 
 /// Stop and join the reactor thread, then cancel what still waits. Runtime

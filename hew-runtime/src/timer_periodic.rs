@@ -159,10 +159,10 @@ impl ActorTimer {
 type TimerRegistry = HashMap<usize, Vec<ActorTimer>>;
 static ACTOR_TIMERS: PoisonSafe<Option<TimerRegistry>> = PoisonSafe::new(None);
 
-/// One-shot requests already admitted by handlers must finish before a guest
-/// snapshot. Periodic registrations are retained behind the guest ingress gate.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn has_pending_guest_requests() -> bool {
+/// Whether a one-shot request is pending: published and not yet started by
+/// its handler or cancelled. A pending one-shot is work the program waits
+/// for; a periodic registration is not.
+pub(crate) fn has_pending_one_shots() -> bool {
     ACTOR_TIMERS.access(|lock| {
         lock.as_ref().is_some_and(|actors| {
             actors
@@ -170,6 +170,19 @@ pub(crate) fn has_pending_guest_requests() -> bool {
                 .flatten()
                 .any(|timer| matches!(timer, ActorTimer::OneShot(_)))
         })
+    })
+}
+
+/// Whether `actor` has a pending one-shot request.
+pub(crate) fn has_pending_one_shot_for(actor: *mut HewActor) -> bool {
+    ACTOR_TIMERS.access(|lock| {
+        lock.as_ref()
+            .and_then(|actors| actors.get(&(actor as usize)))
+            .is_some_and(|timers| {
+                timers
+                    .iter()
+                    .any(|timer| matches!(timer, ActorTimer::OneShot(_)))
+            })
     })
 }
 

@@ -187,7 +187,7 @@ impl RuntimeCallFamily {
                 | FileReadOp::LastErrno
                 | FileReadOp::LastError
                 | FileReadOp::ErrnoKind,
-            ) => matches!(module, "std.fs" | "std.stream" | "std.net"),
+            ) => matches!(module, "std.fs" | "std.io" | "std.stream" | "std.net"),
             _ => false,
         };
         owner_matches

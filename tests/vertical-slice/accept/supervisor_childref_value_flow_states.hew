@@ -36,7 +36,7 @@ supervisor LivePool {
 supervisor RestartPool {
     strategy: one_for_one;
     intensity: 20 within 60s;
-    // A crash leaves the role restarting for the rest of the program.
+    // A crash leaves the role restarting until the pool stops.
     backoff: restart.exponential(initial: 60s);
 
     child worker: Worker { value: 7 };
@@ -258,4 +258,6 @@ fn main() {
     } else {
         println("CHILDREF_FLOW_STATE_MATRIX_FAILED");
     }
+    // The program waits for an armed restart; this one is never wanted.
+    stop(restart_sup);
 }

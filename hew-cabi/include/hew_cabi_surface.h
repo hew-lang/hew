@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1796u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1795u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1795] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -7218,14 +7218,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "BytesTriple\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_shutdown_initiate",
-     "{\"native\": \"fn hew_shutdown_initiate( i64)\"}", "native",
-     "non-declarable", "not-applicable", "not-applicable",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_shutdown_initiate_implicit",
-     "{\"native\": \"fn hew_shutdown_initiate_implicit( i64)\"}", "native",
-     "non-declarable", "not-applicable", "not-applicable",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_shutdown_phase", "{\"native\": \"fn hew_shutdown_phase() -> c_int\"}",
      "native", "non-declarable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
@@ -7235,6 +7227,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "hew_shutdown_register_supervisor( *mut HewSupervisor)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_shutdown_request",
+     "{\"native\": \"fn hew_shutdown_request( i64, i32, bool)\", "
+     "\"wasm32-wasip1\": \"fn hew_shutdown_request( i64, i32, bool)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_shutdown_signal_stream",
      "{\"native\": \"fn hew_shutdown_signal_stream() -> *mut HewStreamPair\"}",
      "native", "stable", "not-applicable", "no-in-signature-extent",

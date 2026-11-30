@@ -152,12 +152,15 @@ pub(crate) fn publish_requeue_entry(entry: SchedulerQueueEntry) {
 
 #[inline]
 pub(crate) fn has_runnable_work() -> bool {
-    crate::scheduler::has_runnable_work()
+    // The driver also runs programs that start no scheduler.
+    crate::driver::would_preempt() || crate::scheduler::has_runnable_work()
 }
 
+/// A full send can no longer complete once the program's work has ended: a
+/// deadline cut or the stop sequence. While accepted work finishes it waits.
 #[inline]
 pub(crate) fn send_abandoned_by_shutdown() -> bool {
-    crate::shutdown::hew_shutdown_phase() >= crate::shutdown::PHASE_DRAIN
+    crate::shutdown::hew_shutdown_phase() >= crate::shutdown::PHASE_STOPPING
 }
 
 #[inline]
@@ -320,14 +323,63 @@ pub(crate) unsafe fn fault_trap_bridge(code: std::ffi::c_int, reported: bool) {
     }
 }
 
+/// The process root returned: run the program until its work is done, stop
+/// it in order and reclaim the runtime. How the work ended reaches the exit
+/// status through [`crate::exit_status`], so this reports success unless the
+/// runtime itself failed.
 pub(crate) fn drain_to_quiescence() -> i32 {
-    if crate::driver::active() {
-        crate::driver::run_to_quiescence();
-    }
-    crate::shutdown::hew_shutdown_initiate_implicit(0);
-    let status = crate::shutdown::hew_shutdown_wait();
+    let _ = crate::shutdown::finish_program();
     crate::scheduler::hew_runtime_cleanup_after_main();
-    status
+    crate::shutdown_signal::end_as_signalled();
+    0
+}
+
+#[inline]
+pub(crate) fn publish_shutdown_phase(phase: crate::program_end::Phase) {
+    crate::shutdown::publish_phase(phase);
+}
+
+#[inline]
+pub(crate) fn close_admission_for_shutdown() -> bool {
+    crate::shutdown::close_admission()
+}
+
+#[inline]
+pub(crate) fn program_work_remains() -> bool {
+    crate::shutdown::work_remains()
+}
+
+#[inline]
+pub(crate) fn program_can_progress() -> bool {
+    crate::shutdown::can_progress()
+}
+
+pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
+    crate::observe::busy_workers()
+        .into_iter()
+        .map(|busy| crate::program_end::RunningTurn {
+            actor_id: busy.actor_id,
+            handler: crate::profiler::actor_registry::handler_name_by_ptr(
+                busy.dispatch,
+                busy.msg_type,
+            ),
+            place: match busy.worker_id {
+                0 => "the main thread".to_owned(),
+                worker => format!("worker {}", worker - 1),
+            },
+        })
+        .collect()
+}
+
+/// The deadline timer fires on the reactor thread, which a cancelled turn
+/// may still need to unwind; the cut waits for them on a thread of its own.
+pub(crate) fn start_deadline_cut() {
+    if let Err(error) = std::thread::Builder::new()
+        .name("hew-shutdown".into())
+        .spawn(crate::program_end::run_cut)
+    {
+        crate::program_end::exit_without_cut(&format!("cannot start its cut: {error}"));
+    }
 }
 
 pub(crate) const STACK_SOFT_RESERVE: usize = 256 * 1024;

@@ -1,0 +1,1559 @@
+//! When a Hew program ends (HEW-SPEC-2026 §5.9).
+//!
+//! A program runs until its work is done. Returning from `main` ends the root
+//! task; it is not a request to stop, and nothing has a default time limit.
+//! Work is `main` itself, a handler turn that is queued, running or suspended,
+//! a pending one-shot timer, or a live task. An actor waiting for messages, a
+//! periodic handler between ticks and an open listener nobody waits on are not
+//! work.
+//!
+//! A shutdown request (the `shutdown` builtin, or a termination signal that no
+//! `os.shutdown_signal()` stream receives) ends a program that still has work:
+//!
+//! ```text
+//!   Running ──request──▶ Requested{deadline, code}
+//!      │                        │
+//!      └─ root finished ────────┴─▶ done | cut | stalled ─▶ Stopping ─▶ Done
+//! ```
+//!
+//! The request closes admission and cancels everything future-dated; accepted
+//! work then finishes. A `within` deadline that arrives while work remains cuts
+//! it: `main` is cancelled, busy actors are terminated, both are reported, and
+//! the run fails. Work that nothing can ever wake is a stall, reported at once.
+//! Stopping runs the same sequence whichever way the program got there.
+//!
+//! This module owns the request record, the decision of when the program has
+//! ended and the reports it prints. The platform executor supplies what work
+//! remains, how admission closes, and how actors stop. The record belongs to
+//! the process: a program that starts no actor runtime still has a `main` that
+//! a deadline can cut. Installing a runtime starts a new program.
+
+use std::ffi::c_void;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crate::cancel_token::{
+    hew_cancel_token_cancel, hew_cancel_token_release, hew_cancel_token_retain,
+    HewCancellationToken,
+};
+use crate::internal::types::HewActorState;
+use crate::timer_wheel::HewTimerHandle;
+use crate::util::{CondvarExt as _, MutexExt as _};
+use crate::wake::blocking::Readiness;
+
+/// How long a cancelled turn, or a cancelled `main`, has to reach a suspension
+/// or safepoint before it is reported unresponsive. It bounds noticing a
+/// cancellation, not doing work, and runs on the wall clock: only foreign code
+/// can overrun it.
+const CANCELLATION_GRACE: Duration = Duration::from_secs(1);
+
+/// How a program with a finished root came to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    /// No work remains, or what remained was cut or reported already.
+    Done,
+    /// Work remains that nothing can ever wake.
+    Stalled,
+}
+
+/// The externally visible step a program has reached, published to the
+/// platform for its readers (`hew_shutdown_phase`, blocked sends).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// A shutdown request closed admission; accepted work is finishing.
+    Requested,
+    /// The program's work ended; actors are stopping.
+    Stopping,
+    /// Every actor stopped.
+    Done,
+}
+
+/// Who asked the program to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// The `shutdown` builtin.
+    Program,
+    /// A termination signal or console event with no subscriber.
+    Signal,
+}
+
+/// The deadline a request asked for, measured on the runtime clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Deadline {
+    pub(crate) at_ns: u64,
+    pub(crate) within: Duration,
+}
+
+/// Merge a request's `within` into the current deadline: the earliest
+/// absolute deadline wins. Returns the new deadline when it moved earlier.
+pub(crate) fn earlier_deadline(
+    current: Option<Deadline>,
+    now_ns: u64,
+    within: Option<Duration>,
+) -> Option<Deadline> {
+    let within = within?;
+    let at_ns = now_ns.saturating_add(u64::try_from(within.as_nanos()).unwrap_or(u64::MAX));
+    current
+        .is_none_or(|current| at_ns < current.at_ns)
+        .then_some(Deadline { at_ns, within })
+}
+
+/// How far the program's end has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Work runs. A deadline that arrives cuts it.
+    Running,
+    /// A deadline arrived and its cut is under way.
+    Cutting,
+    /// What remained was cut, or reported as a stall. `main` may still be
+    /// unwinding.
+    Ended,
+    /// Actors are stopping: a deadline no longer bounds anything.
+    Stopping,
+    /// Runtime cleanup has begun, or the process is leaving: a request has
+    /// nothing to stop.
+    Closed,
+}
+
+/// `main`'s body, once it runs as a root task that cancellation can reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MainTask {
+    /// Not started.
+    Unreachable,
+    /// Running or suspended under this registration.
+    Live(MainRoot),
+    /// Ended by its cancellation.
+    Cancelled,
+    /// Returned or faulted on its own.
+    Returned,
+}
+
+struct State {
+    requested: bool,
+    deadline: Option<Deadline>,
+    main: MainTask,
+    /// `main` returned and its children joined.
+    root_finished_ns: Option<u64>,
+    stage: Stage,
+    /// The wheel entry whose firing applies the deadline.
+    deadline_timer: Option<HewTimerHandle>,
+}
+
+// SAFETY: the timer handle names a wheel entry by address and generation, and
+// is only passed back to the process wheel, which validates it under its lock.
+// The token pointer is a retained reference to a thread-safe token, and the
+// latch address is only compared.
+unsafe impl Send for State {}
+
+impl State {
+    const fn new() -> Self {
+        Self {
+            requested: false,
+            deadline: None,
+            main: MainTask::Unreachable,
+            root_finished_ns: None,
+            stage: Stage::Running,
+            deadline_timer: None,
+        }
+    }
+}
+
+/// No deadline is armed.
+const NO_DEADLINE: u64 = u64::MAX;
+
+/// The program-end record of the process.
+struct ProgramEnd {
+    state: Mutex<State>,
+    changed: Condvar,
+    /// `main` is parked at a suspension. Written at every suspension, so it
+    /// is kept out of the lock.
+    main_parked: AtomicBool,
+    /// A request's Close has begun: it ends the waits parked before it. Read
+    /// at every wait.
+    closing: AtomicBool,
+    /// The deadline that still has work to cut, or [`NO_DEADLINE`]. Read
+    /// before every driver pick.
+    due_at_ns: AtomicU64,
+    /// A cut watches for running turns, and a running `main`, to reach a
+    /// safepoint. Read at every one.
+    watching: AtomicBool,
+    watched: Mutex<Watched>,
+}
+
+static PROGRAM: ProgramEnd = ProgramEnd {
+    state: Mutex::new(State::new()),
+    changed: Condvar::new(),
+    main_parked: AtomicBool::new(false),
+    closing: AtomicBool::new(false),
+    due_at_ns: AtomicU64::new(NO_DEADLINE),
+    watching: AtomicBool::new(false),
+    watched: Mutex::new(Watched::new()),
+};
+
+fn lock() -> MutexGuard<'static, State> {
+    PROGRAM.state.lock_or_recover()
+}
+
+/// Begin a new program: a runtime was installed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn reset() {
+    let previous = {
+        let mut state = lock();
+        let main = match state.main {
+            live @ MainTask::Live(_) => live,
+            _ => MainTask::Unreachable,
+        };
+        PROGRAM.closing.store(false, Ordering::SeqCst);
+        PROGRAM.due_at_ns.store(NO_DEADLINE, Ordering::SeqCst);
+        std::mem::replace(
+            &mut *state,
+            State {
+                main,
+                ..State::new()
+            },
+        )
+    };
+    if let Some(handle) = previous.deadline_timer {
+        remove_deadline_timer(handle);
+    }
+}
+
+/// Whether a request was made.
+pub(crate) fn is_requested() -> bool {
+    lock().requested
+}
+
+/// Whether a request's Close has taken effect. A wait that begins from here on
+/// is not one the request ends.
+pub(crate) fn request_took_effect() -> bool {
+    PROGRAM.closing.load(Ordering::SeqCst)
+}
+
+/// Take effect as a request does, without carrying out its Close.
+#[cfg(test)]
+pub(crate) fn take_effect_for_test() {
+    PROGRAM.closing.store(true, Ordering::SeqCst);
+}
+
+/// Whether the program is ending: a request was made, its work was cut or
+/// reported as a stall, or its actors are stopping. A cancellation is then how
+/// the run ends, not a fault.
+pub(crate) fn is_ending() -> bool {
+    let state = lock();
+    state.requested || !matches!(state.stage, Stage::Running | Stage::Closed)
+}
+
+/// Whether runtime cleanup has begun and requests are refused.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_closed() -> bool {
+    lock().stage == Stage::Closed
+}
+
+/// Refuse every later request; runtime cleanup has begun. Returns false while
+/// a deadline cut is running.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn close_for_cleanup() -> bool {
+    let mut state = lock();
+    if state.stage == Stage::Cutting {
+        return false;
+    }
+    state.stage = Stage::Closed;
+    true
+}
+
+/// The process root returned and there is no runtime to stop: let a cut that
+/// has begun report and fail the run before the status is read, and refuse
+/// every later one.
+pub(crate) fn leave() {
+    let timer = {
+        let mut state = lock();
+        while state.stage == Stage::Cutting {
+            state = PROGRAM.changed.wait_or_recover(state);
+        }
+        state.stage = Stage::Closed;
+        state.deadline_timer.take()
+    };
+    if let Some(handle) = timer {
+        remove_deadline_timer(handle);
+    }
+}
+
+fn now_ns() -> u64 {
+    crate::clock::runtime_now_ns()
+}
+
+// ---------------------------------------------------------------------------
+// The process root
+// ---------------------------------------------------------------------------
+
+/// `main`'s body while it runs as a root task, so a cut can cancel it: its
+/// retained token, and the latch that wakes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MainRoot {
+    token: *mut HewCancellationToken,
+    readiness: *const Readiness,
+}
+
+impl MainRoot {
+    /// Register the outermost root of the process. A root entered while
+    /// another runs, at a hosting boundary, is part of that root.
+    ///
+    /// # Safety
+    /// `token` is the live cancellation token of the root task being driven,
+    /// and `readiness` the latch its driver waits on until it ends.
+    pub(crate) unsafe fn enter(
+        token: *mut HewCancellationToken,
+        readiness: &Readiness,
+    ) -> Option<Self> {
+        let mut state = lock();
+        if matches!(state.main, MainTask::Live(_)) {
+            return None;
+        }
+        // SAFETY: the caller lends a live token; the registration keeps it.
+        unsafe { hew_cancel_token_retain(token) };
+        let main = Self { token, readiness };
+        state.main = MainTask::Live(main);
+        Some(main)
+    }
+
+    /// Wait on the root's latch at a suspension.
+    pub(crate) fn park(self, readiness: &Readiness) {
+        debug_assert!(std::ptr::eq(self.readiness, readiness));
+        PROGRAM.main_parked.store(true, Ordering::Release);
+        main_yielded();
+        readiness.wait();
+        PROGRAM.main_parked.store(false, Ordering::Release);
+    }
+
+    /// The body ended, by its cancellation when `cancelled`.
+    pub(crate) fn finish(self, cancelled: bool) {
+        {
+            let mut state = lock();
+            let cut = matches!(state.stage, Stage::Cutting | Stage::Ended);
+            state.main = if cancelled && cut {
+                MainTask::Cancelled
+            } else {
+                MainTask::Returned
+            };
+        }
+        // SAFETY: the registration owned this reference.
+        unsafe { hew_cancel_token_release(self.token) };
+        PROGRAM.changed.notify_all();
+    }
+
+    /// Whether it waits for something, rather than for its turn to run.
+    fn is_waiting(self) -> bool {
+        PROGRAM.main_parked.load(Ordering::Acquire) && !crate::driver::root_is_ready(self.readiness)
+    }
+
+    /// Cancel it at its next suspension or safepoint.
+    fn cancel(self) {
+        // SAFETY: the registration holds a reference while the record names
+        // it, and this call is made under no other owner of it.
+        unsafe { hew_cancel_token_cancel(self.token, crate::fault::HEW_FAULT_CANCELLED) };
+    }
+}
+
+/// What `main` is doing while it has not returned.
+fn main_activity(state: &State) -> Option<&'static str> {
+    if state.root_finished_ns.is_some() {
+        return None;
+    }
+    match state.main {
+        MainTask::Cancelled | MainTask::Returned => None,
+        MainTask::Live(main) if main.is_waiting() => Some(SUSPENDED),
+        MainTask::Live(_) | MainTask::Unreachable => Some(RUNNING),
+    }
+}
+
+/// Cancel `main` at its next suspension or safepoint.
+fn cancel_main() {
+    let main = {
+        let state = lock();
+        let MainTask::Live(main) = state.main else {
+            return;
+        };
+        // SAFETY: the registration's reference keeps the token live under the
+        // lock; this one keeps it through the cancellation.
+        unsafe { hew_cancel_token_retain(main.token) };
+        main
+    };
+    // Cancellation wakes the parked root.
+    main.cancel();
+    // SAFETY: the reference retained above.
+    unsafe { hew_cancel_token_release(main.token) };
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+/// Request an orderly end of the program.
+///
+/// `within_ns < 0` means no deadline; otherwise accepted work gets that many
+/// nanoseconds before it is cut. With `has_code`, `code` becomes the exit
+/// status unless `main` returns a non-zero one; a zero code, or none, leaves
+/// the status to `main` and the fault record. Repeats are idempotent: the
+/// earliest deadline and the first non-zero code win. The call only records
+/// the request and returns at once; it never suspends.
+#[no_mangle]
+pub extern "C" fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool) {
+    if has_code {
+        crate::exit_status::record_requested_code(code);
+    }
+    let within = u64::try_from(within_ns).ok().map(Duration::from_nanos);
+    request(Origin::Program, within);
+}
+
+/// Record a shutdown request and close admission on the first one.
+///
+/// Runs on the thread that made the request: a handler, `main`, the native
+/// signal dispatcher, or the driver's process thread for a signal it was
+/// handed.
+pub(crate) fn request(origin: Origin, within: Option<Duration>) {
+    let now = now_ns();
+    let (first, replaced) = {
+        let mut state = lock();
+        if state.stage == Stage::Closed {
+            return;
+        }
+        let first = !state.requested;
+        state.requested = true;
+        let moved = earlier_deadline(state.deadline, now, within);
+        if let Some(deadline) = moved {
+            state.deadline = Some(deadline);
+        }
+        let replaced = moved
+            .filter(|_| state.stage == Stage::Running)
+            .and_then(|deadline| {
+                PROGRAM.due_at_ns.store(deadline.at_ns, Ordering::SeqCst);
+                let replaced = state.deadline_timer.take();
+                state.deadline_timer = arm_deadline_timer(deadline.at_ns);
+                replaced
+            });
+        (first, replaced)
+    };
+    if let Some(replaced) = replaced {
+        remove_deadline_timer(replaced);
+    }
+    let mut released_main = false;
+    if first {
+        crate::platform::executor::publish_shutdown_phase(Phase::Requested);
+        PROGRAM.closing.store(true, Ordering::SeqCst);
+        crate::exit_status::leave_armed_restarts_to_stop();
+        released_main = crate::platform::executor::close_admission_for_shutdown();
+        crate::channel_core::close::wake_parked_waits();
+    }
+    if origin == Origin::Signal {
+        announce_signal_stop(released_main);
+    }
+    PROGRAM.changed.notify_all();
+}
+
+/// M2: a termination signal that finds work remaining says what it waits for
+/// and how to end the program now. A `main` whose own wait the request just
+/// ended is about to act on it, so it alone is not reported.
+fn announce_signal_stop(released_main: bool) {
+    let (main, bound) = {
+        let state = lock();
+        if matches!(state.stage, Stage::Stopping | Stage::Closed) {
+            return;
+        }
+        let main = main_activity(&state).filter(|_| !released_main);
+        let bound = state.deadline.map_or_else(
+            || "no deadline".to_owned(),
+            |deadline| format!("within {}", literal_duration(deadline.within)),
+        );
+        (main, bound)
+    };
+    let work = census();
+    if main.is_none() && work.is_empty() {
+        return;
+    }
+    write_report(
+        &format!(
+            "stopping; finishing {} ({bound}). Signal again to end now.",
+            actors(work.len())
+        ),
+        main,
+        &work,
+    );
+}
+
+fn arm_deadline_timer(at_ns: u64) -> Option<HewTimerHandle> {
+    let wheel = crate::timer_periodic::global_wheel();
+    if wheel.is_null() {
+        return None;
+    }
+    // SAFETY: the process wheel lives for the process; the callback owns no data.
+    let handle = unsafe {
+        crate::timer_wheel::timer_wheel_schedule_precise_handle(
+            wheel,
+            crate::timer_deadline::Deadline::from_nanos(at_ns),
+            deadline_arrived,
+            std::ptr::null_mut(),
+        )
+    };
+    (!handle.entry.is_null()).then_some(handle)
+}
+
+fn remove_deadline_timer(handle: HewTimerHandle) {
+    let wheel = crate::timer_periodic::global_wheel();
+    if !wheel.is_null() {
+        // SAFETY: the handle names this wheel's entry; a fired or removed
+        // entry is ignored after validation under the wheel lock.
+        let _ = unsafe {
+            crate::timer_wheel::hew_timer_wheel_remove(wheel, handle.entry, handle.generation)
+        };
+    }
+}
+
+/// The deadline arrived. On the threaded runtime the cut waits for turns to
+/// unwind, so it runs on the process thread once the root finished, and on a
+/// thread of its own while it runs. The driver takes it before its next pick.
+unsafe extern "C" fn deadline_arrived(_data: *mut c_void) {
+    let root_runs = {
+        let mut state = lock();
+        state.deadline_timer = None;
+        state.root_finished_ns.is_none()
+    };
+    if crate::driver::active() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if root_runs && claim_cut() {
+        crate::platform::executor::start_deadline_cut();
+    }
+    let _ = root_runs;
+    PROGRAM.changed.notify_all();
+}
+
+/// Whether the deadline has arrived with the program still running.
+pub(crate) fn deadline_due() -> bool {
+    let due = PROGRAM.due_at_ns.load(Ordering::Acquire);
+    due != NO_DEADLINE && now_ns() >= due
+}
+
+/// Claim the one cut a due deadline makes.
+fn claim_cut() -> bool {
+    let mut state = lock();
+    let due = state
+        .deadline
+        .is_some_and(|deadline| now_ns() >= deadline.at_ns);
+    let claimed = due && state.stage == Stage::Running;
+    if claimed {
+        state.stage = Stage::Cutting;
+        PROGRAM.due_at_ns.store(NO_DEADLINE, Ordering::SeqCst);
+    }
+    claimed
+}
+
+/// A due deadline cuts what remains: `main`, when the root still runs, and
+/// every actor with work.
+/// Returns whether this call made it.
+pub(crate) fn cut_if_due() -> bool {
+    let claimed = claim_cut();
+    if claimed {
+        run_cut();
+    }
+    claimed
+}
+
+/// Run the cut this caller claimed.
+pub(crate) fn run_cut() {
+    let ended = cut();
+    {
+        let mut state = lock();
+        debug_assert_eq!(state.stage, Stage::Cutting);
+        state.stage = if ended { Stage::Ended } else { Stage::Running };
+    }
+    PROGRAM.changed.notify_all();
+}
+
+/// Record an unfinished run, flush output and end the process with its status.
+fn exit_unfinished() -> ! {
+    crate::exit_status::record_unfinished_work();
+    let status = crate::exit_status::hew_runtime_exit_status();
+    crate::output::flush();
+    crate::test_report::finish(status);
+    // JUSTIFIED: a cancelled turn never yielded, so its cleanup can never
+    // run; the OS reclaims what it still holds.
+    std::process::exit(status);
+}
+
+/// The deadline arrived but nothing can apply it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn exit_without_cut(reason: &str) -> ! {
+    write_report(
+        &format!("shutdown deadline reached; {reason}"),
+        None,
+        &census(),
+    );
+    exit_unfinished();
+}
+
+// ---------------------------------------------------------------------------
+// The end loop
+// ---------------------------------------------------------------------------
+
+/// The process root finished: run until the program's work is done, cut by a
+/// shutdown deadline, or stalled.
+///
+/// Periodic handlers keep ticking, listeners keep accepting and supervisors
+/// keep restarting while work remains, exactly as before the root finished.
+pub(crate) fn finish_root() -> End {
+    lock().root_finished_ns = Some(now_ns());
+    loop {
+        if !crate::driver::active() {
+            cut_if_due();
+        }
+        {
+            let mut state = lock();
+            while state.stage == Stage::Cutting {
+                state = PROGRAM.changed.wait_or_recover(state);
+            }
+            if state.stage != Stage::Running {
+                // The cut, or the stall report, already applied to what
+                // remained; what it left is in cleanup, which Stop waits for.
+                return End::Done;
+            }
+        }
+        if !crate::platform::executor::program_work_remains() {
+            return End::Done;
+        }
+        if crate::driver::active() {
+            if crate::driver::advance_program() == crate::driver::Advance::Stuck {
+                return End::Stalled;
+            }
+        } else if has_stalled() {
+            return End::Stalled;
+        } else {
+            drop(
+                PROGRAM
+                    .changed
+                    .wait_timeout_or_recover(lock(), OBSERVE_INTERVAL),
+            );
+        }
+    }
+}
+
+/// Whether the work that remains on the threaded runtime has stalled: a turn is
+/// suspended and nothing can wake it. An armed deadline is a timer: what
+/// nothing else wakes, it cuts.
+pub(crate) fn has_stalled() -> bool {
+    !crate::platform::executor::program_can_progress()
+        && census().actors.iter().any(ActorWork::is_suspended)
+}
+
+/// How long the threaded end loop waits between observations. A request, a
+/// cut or new work found at the next sample ends the wait.
+const OBSERVE_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Report how the program's work ended. Returns once the remaining actors may
+/// stop in order.
+pub(crate) fn settle(end: End) {
+    if end == End::Stalled {
+        report_stall();
+    }
+    let timer = {
+        let mut state = lock();
+        while state.stage == Stage::Cutting {
+            state = PROGRAM.changed.wait_or_recover(state);
+        }
+        state.stage = Stage::Stopping;
+        PROGRAM.due_at_ns.store(NO_DEADLINE, Ordering::SeqCst);
+        state.deadline_timer.take()
+    };
+    if let Some(handle) = timer {
+        remove_deadline_timer(handle);
+    }
+    crate::platform::executor::publish_shutdown_phase(Phase::Stopping);
+}
+
+/// Report a stall: work remains that nothing can wake.
+pub(crate) fn report_stall() {
+    let main = {
+        let mut state = lock();
+        if state.stage == Stage::Running {
+            state.stage = Stage::Ended;
+        }
+        main_activity(&state)
+    };
+    let work = census();
+    write_report(
+        &format!(
+            "program cannot finish: {} on work that cannot arrive",
+            actors_verb(work.len(), "waits", "wait")
+        ),
+        main,
+        &work,
+    );
+    crate::exit_status::record_unfinished_work();
+}
+
+/// The driver has nothing to run while `main` waits: the program stalled.
+/// Report it and cancel `main`, whose cleanup then runs. Returns false when
+/// `main` is not what waits, or its cancellation already failed to wake it.
+pub(crate) fn stall_main() -> bool {
+    {
+        let state = lock();
+        let waits = matches!(state.main, MainTask::Live(main) if main.is_waiting());
+        if state.stage != Stage::Running || !waits {
+            return false;
+        }
+    }
+    report_stall();
+    cancel_main();
+    true
+}
+
+/// The turns, and the `main`, a cut waits for to reach a safepoint.
+struct Watched {
+    turns: Vec<WatchedTurn>,
+    /// A running `main` reached a suspension or observed its cancellation.
+    main_yielded: bool,
+}
+
+/// A turn that was running when a deadline arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WatchedTurn {
+    actor: u64,
+    /// It is all its actor holds, so it may end by itself.
+    may_return: bool,
+    outcome: Option<TurnOutcome>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TurnOutcome {
+    /// It reached a suspension or safepoint and is cancelled.
+    Cut,
+    /// It returned before it reached either. It was not cut.
+    Returned,
+}
+
+impl Watched {
+    const fn new() -> Self {
+        Self {
+            turns: Vec::new(),
+            main_yielded: false,
+        }
+    }
+
+    /// Watch what runs as the cut begins.
+    fn begin(main: Option<&str>, work: &Census) {
+        *PROGRAM.watched.lock_or_recover() = Self {
+            main_yielded: main != Some(RUNNING),
+            turns: work
+                .actors
+                .iter()
+                .filter(|line| line.running)
+                .map(|line| WatchedTurn {
+                    actor: line.id,
+                    may_return: line.may_return(),
+                    outcome: None,
+                })
+                .collect(),
+        };
+        PROGRAM.watching.store(true, Ordering::SeqCst);
+    }
+
+    /// Stop watching and take what was decided.
+    fn end() -> Self {
+        PROGRAM.watching.store(false, Ordering::SeqCst);
+        std::mem::replace(&mut PROGRAM.watched.lock_or_recover(), Self::new())
+    }
+
+    /// A running turn reached a safepoint: the cut cancels it here, unless it
+    /// is decided already.
+    fn cut_at_safepoint(&mut self, actor: u64) -> bool {
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|turn| turn.actor == actor && turn.outcome.is_none());
+        if let Some(turn) = turn {
+            turn.outcome = Some(TurnOutcome::Cut);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn is_settled(&self) -> bool {
+        self.main_yielded && self.turns.iter().all(|turn| turn.outcome.is_some())
+    }
+}
+
+/// At a safepoint: a cut that watches the running turn cancels it here.
+pub(crate) fn reach_safepoint() {
+    if !PROGRAM.watching.load(Ordering::Acquire) {
+        return;
+    }
+    let actor = crate::actor::hew_actor_self();
+    // SAFETY: the running turn pins its actor.
+    let Some(id) = (unsafe { actor.as_ref() }).map(|actor| actor.id) else {
+        return;
+    };
+    if PROGRAM.watched.lock_or_recover().cut_at_safepoint(id) {
+        // SAFETY: as above. The turn observes the request at this safepoint.
+        unsafe { crate::actor::hew_actor_terminate(actor) };
+        PROGRAM.changed.notify_all();
+    }
+}
+
+/// `main` reached a suspension, or a safepoint that cancelled it.
+pub(crate) fn main_yielded() {
+    if PROGRAM.watching.load(Ordering::Acquire) {
+        PROGRAM.watched.lock_or_recover().main_yielded = true;
+        PROGRAM.changed.notify_all();
+    }
+}
+
+/// Cancel what still holds the program: `main` at its next suspension or
+/// safepoint, and every actor with work (terminate semantics: queue discarded,
+/// `#[on(stop)]` skipped, resources still closed). One report, and a failed
+/// run. What does not yield within the acknowledgement grace ends the process
+/// without its cleanup.
+///
+/// A turn, or a `main`, that returns before it reaches a suspension or
+/// safepoint simply returns: it was not cut. Returns whether anything was.
+fn cut() -> bool {
+    let (main, within) = {
+        let state = lock();
+        let within = state
+            .deadline
+            .map_or(Duration::ZERO, |deadline| deadline.within);
+        (main_activity(&state), within)
+    };
+    let mut work = census();
+    if main.is_none() && work.is_empty() {
+        return false;
+    }
+    // On the driver one thread runs every turn and `main`: a cut takes its
+    // turn between them, so none is undecided.
+    let watches = !crate::driver::active();
+    if watches {
+        Watched::begin(main, &work);
+    }
+    // `main` first: it must not wake on the loss of an actor it waits for.
+    if main.is_some() {
+        cancel_main();
+    }
+    for line in &work.actors {
+        if !(watches && line.may_return()) {
+            terminate(line.id);
+        }
+    }
+    let mut main_unresponsive = false;
+    let mut unresponsive = Vec::new();
+    if watches {
+        await_outcomes();
+        let decided = Watched::end();
+        main_unresponsive = !decided.main_yielded;
+        let outcome = |id| decided.turns.iter().find(|turn| turn.actor == id)?.outcome;
+        work.actors
+            .retain(|line| outcome(line.id) != Some(TurnOutcome::Returned));
+        unresponsive = work
+            .actors
+            .iter()
+            .filter(|line| line.running && outcome(line.id).is_none())
+            .cloned()
+            .collect();
+    }
+    let main = main.filter(|_| main_unresponsive || !main_returned());
+    if main.is_none() && work.is_empty() {
+        return false;
+    }
+    write_report(
+        &format!(
+            "shutdown deadline ({}) reached; cancelled {}",
+            literal_duration(within),
+            actors(work.len())
+        ),
+        main,
+        &work,
+    );
+    crate::exit_status::record_unfinished_work();
+    if main_unresponsive || !unresponsive.is_empty() {
+        exit_unresponsive(main_unresponsive, &unresponsive);
+    }
+    true
+}
+
+/// Whether `main` returned or faulted on its own.
+fn main_returned() -> bool {
+    lock().main == MainTask::Returned
+}
+
+fn terminate(actor: u64) {
+    if let Some(pin) = crate::lifetime::live_actors::pin_actor_by_id(actor) {
+        // SAFETY: the identity pin keeps this exact allocation live for the
+        // request.
+        unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
+    }
+}
+
+/// Report what never yielded and end the process without its cleanup.
+fn exit_unresponsive(main: bool, turns: &[ActorWork]) -> ! {
+    let mut out = String::new();
+    if main {
+        out.push_str("hew: main did not yield after cancellation; exiting without its cleanup\n");
+    }
+    for line in turns {
+        let handler = line
+            .handler
+            .as_ref()
+            .map_or_else(String::new, |handler| format!(" (handler {handler})"));
+        let _ = writeln!(
+            out,
+            "hew: {}#{} did not yield after cancellation{handler}; exiting without its cleanup",
+            line.type_name, line.id
+        );
+    }
+    crate::output::write(crate::output::Stream::Err, out.as_bytes());
+    exit_unfinished();
+}
+
+/// Wait, within the acknowledgement grace, until every turn that was running
+/// and a running `main` either returned or was cancelled.
+fn await_outcomes() {
+    let started = Instant::now();
+    loop {
+        {
+            let mut watched = PROGRAM.watched.lock_or_recover();
+            decide_outcomes(&mut watched.turns);
+            watched.main_yielded |= main_activity(&lock()).is_none();
+            if watched.is_settled() {
+                return;
+            }
+        }
+        let left = CANCELLATION_GRACE.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return;
+        }
+        // A safepoint and `main` notify; a turn's end does not yet.
+        drop(
+            PROGRAM
+                .changed
+                .wait_timeout_or_recover(lock(), left.min(Duration::from_millis(2))),
+        );
+    }
+}
+
+/// Decide the watched turns that no longer run: one that suspended, or whose
+/// actor found more work, is cancelled; one whose actor went idle returned.
+fn decide_outcomes(turns: &mut [WatchedTurn]) {
+    for turn in turns.iter_mut().filter(|turn| turn.outcome.is_none()) {
+        let Some(pin) = crate::lifetime::live_actors::pin_actor_by_id(turn.actor) else {
+            turn.outcome = Some(turn.ended());
+            continue;
+        };
+        let state = pin.actor().actor_state.load(Ordering::Acquire);
+        if state == HewActorState::Suspended as i32
+            || state == HewActorState::Runnable as i32
+            || (turn.may_return && queued_messages(pin.actor()) > 0)
+        {
+            // SAFETY: the identity pin keeps this exact allocation live for
+            // the request.
+            unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
+            turn.outcome = Some(TurnOutcome::Cut);
+        } else if state != HewActorState::Running as i32 {
+            turn.outcome = Some(turn.ended());
+        }
+    }
+}
+
+impl WatchedTurn {
+    /// How a turn whose actor no longer runs it ended.
+    fn ended(self) -> TurnOutcome {
+        if self.may_return {
+            TurnOutcome::Returned
+        } else {
+            TurnOutcome::Cut
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reports
+// ---------------------------------------------------------------------------
+
+/// The activity of a turn parked at a suspension.
+const SUSPENDED: &str = "suspended";
+/// The activity of a `main` that runs, or is ready to.
+const RUNNING: &str = "running";
+
+/// A turn a worker is running now.
+pub(crate) struct RunningTurn {
+    pub(crate) actor_id: u64,
+    pub(crate) handler: Option<String>,
+    /// Where it runs: `worker 0`, or `the main thread`.
+    pub(crate) place: String,
+}
+
+/// What one actor holding the program open is doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActorWork {
+    pub(crate) id: u64,
+    pub(crate) type_name: String,
+    /// The handler a worker is running for it, when one is.
+    pub(crate) handler: Option<String>,
+    pub(crate) activity: Option<String>,
+    /// A worker runs its turn now.
+    pub(crate) running: bool,
+    pub(crate) queued: i64,
+    pub(crate) timer_pending: bool,
+}
+
+/// What holds the program open besides `main`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Census {
+    /// Every live actor that holds work, sorted by id.
+    pub(crate) actors: Vec<ActorWork>,
+    /// The role path of each crashed child whose restart is armed.
+    pub(crate) restarts: Vec<String>,
+}
+
+impl Census {
+    /// How many actors hold the program, a child to be restarted included.
+    pub(crate) fn len(&self) -> usize {
+        self.actors.len() + self.restarts.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl ActorWork {
+    fn is_suspended(&self) -> bool {
+        self.activity.as_deref() == Some(SUSPENDED)
+    }
+
+    /// A running turn is all it holds, so it may end by itself at any moment.
+    fn may_return(&self) -> bool {
+        self.running && self.queued == 0 && !self.timer_pending
+    }
+
+    /// `Type#id[ handler name]: activity[, N queued][, timer pending]`.
+    fn line(&self) -> String {
+        let mut line = format!("{}#{}", self.type_name, self.id);
+        if let Some(handler) = &self.handler {
+            let _ = write!(line, " handler {handler}");
+        }
+        let mut parts = Vec::new();
+        if let Some(activity) = &self.activity {
+            parts.push(activity.clone());
+        }
+        if self.queued > 0 {
+            parts.push(format!("{} queued", self.queued));
+        }
+        if self.timer_pending {
+            parts.push("timer pending".to_owned());
+        }
+        let _ = write!(line, ": {}", parts.join(", "));
+        line
+    }
+}
+
+/// Write one report: its heading, `main`'s line when it has not returned, and
+/// one line per actor. The heading's count is the number of actor lines, and
+/// the report is one write, so a reader that has the heading knows how many
+/// lines complete it.
+fn write_report(heading: &str, main: Option<&str>, work: &Census) {
+    crate::output::write(
+        crate::output::Stream::Err,
+        render_report(heading, main, work).as_bytes(),
+    );
+}
+
+fn render_report(heading: &str, main: Option<&str>, work: &Census) -> String {
+    let mut out = format!("hew: {heading}\n");
+    if let Some(activity) = main {
+        let _ = writeln!(out, "hew:   main: {activity}");
+    }
+    for line in &work.actors {
+        let _ = writeln!(out, "hew:   {}", line.line());
+    }
+    for role in &work.restarts {
+        let _ = writeln!(out, "hew:   {role}: restart pending");
+    }
+    out
+}
+
+/// Everything besides `main` that holds the program. Empty without a runtime.
+pub(crate) fn census() -> Census {
+    let running = crate::platform::executor::running_turns();
+    let mut actors: Vec<ActorWork> = live_actor_ids()
+        .into_iter()
+        .filter_map(|id| {
+            let pin = crate::lifetime::live_actors::pin_actor_by_id(id)?;
+            let actor = pin.actor();
+            describe(actor, &running)
+        })
+        .collect();
+    actors.sort_by_key(|line| line.id);
+    Census {
+        actors,
+        restarts: crate::exit_status::armed_restart_roles(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn live_actor_ids() -> Vec<u64> {
+    crate::lifetime::live_actors::snapshot_live_actor_ids()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn live_actor_ids() -> Vec<u64> {
+    crate::lifetime::live_actors::snapshot_live_incarnations()
+        .into_iter()
+        .map(crate::lifetime::live_actors::ActorIncarnation::actor_id)
+        .collect()
+}
+
+/// Describe one actor if it holds work: a turn queued, running or suspended,
+/// queued messages, or a pending one-shot timer. A suspended turn whose ask
+/// was cancelled no longer holds the program, as the scheduler's drain rule
+/// has it.
+fn describe(actor: &crate::actor::HewActor, running: &[RunningTurn]) -> Option<ActorWork> {
+    let turn = running.iter().find(|turn| turn.actor_id == actor.id);
+    let state = actor.actor_state.load(Ordering::Acquire);
+    let is_running = state == HewActorState::Running as i32;
+    let activity = if is_running {
+        Some(turn.map_or_else(
+            || RUNNING.to_owned(),
+            |turn| format!("running on {}", turn.place),
+        ))
+    } else if state == HewActorState::Runnable as i32 {
+        Some("runnable".to_owned())
+    } else if state == HewActorState::Suspended as i32 && suspended_turn_holds_work(actor) {
+        Some(SUSPENDED.to_owned())
+    } else if state == HewActorState::Stopping as i32 {
+        Some("stopping".to_owned())
+    } else {
+        None
+    };
+    let queued = queued_messages(actor);
+    let timer_pending =
+        crate::timer_periodic::has_pending_one_shot_for(std::ptr::from_ref(actor).cast_mut());
+    if activity.is_none() && queued <= 0 && !timer_pending {
+        return None;
+    }
+    let dispatch = actor.dispatch.map_or(0, |dispatch| dispatch as usize);
+    let type_name = crate::profiler::actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch);
+    // The registry holds `Type.handler`; the line already names the type.
+    let handler = turn.and_then(|turn| turn.handler.as_ref()).map(|name| {
+        name.strip_prefix(&type_name)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .unwrap_or(name)
+            .to_owned()
+    });
+    Some(ActorWork {
+        id: actor.id,
+        type_name,
+        handler,
+        activity,
+        running: is_running,
+        queued: queued.max(0),
+        timer_pending,
+    })
+}
+
+fn queued_messages(actor: &crate::actor::HewActor) -> i64 {
+    let mailbox = actor.mailbox.cast::<crate::mailbox::HewMailbox>();
+    // SAFETY: the caller's pin keeps the actor, and so its mailbox, live.
+    unsafe { mailbox.as_ref() }.map_or(0, |mailbox| mailbox.count.load(Ordering::Acquire))
+}
+
+fn suspended_turn_holds_work(actor: &crate::actor::HewActor) -> bool {
+    if !actor.checked_invocation.load(Ordering::Acquire).is_null() {
+        return true;
+    }
+    let gate = actor.parked_ask_channel.load(Ordering::Acquire);
+    // SAFETY: the actor pin retains the parked gate until the actor releases
+    // it; only its cancellation flag is read.
+    gate.is_null()
+        || !unsafe {
+            (*gate.cast::<crate::reply_channel::HewReplyChannel>())
+                .cancelled
+                .load(Ordering::Acquire)
+        }
+}
+
+/// M1: what holds the program open. Printed on SIGQUIT, SIGINFO and
+/// Ctrl-Break, where the program carries on, and when a deterministic run
+/// spends its step budget. Exactly the counted actor lines follow the heading.
+pub(crate) fn write_held_open_report() {
+    let finished = lock().root_finished_ns;
+    let work = census();
+    write_report(&held_open_heading(finished, work.len()), None, &work);
+}
+
+fn held_open_heading(root_finished_ns: Option<u64>, held: usize) -> String {
+    match root_finished_ns {
+        Some(finished) => format!(
+            "main returned {} ago; held open by {}",
+            elapsed_duration(Duration::from_nanos(now_ns().saturating_sub(finished))),
+            actors(held)
+        ),
+        None => format!(
+            "main is running; {} work",
+            actors_verb(held, "holds", "hold")
+        ),
+    }
+}
+
+/// The held-open report of a program that started no actor runtime. A signal
+/// handler writes it, so it is a constant.
+#[cfg(unix)]
+pub(crate) const NO_RUNTIME_REPORT: &str = "hew: main is running; 0 actors hold work\n";
+
+fn actors(count: usize) -> String {
+    if count == 1 {
+        "1 actor".to_owned()
+    } else {
+        format!("{count} actors")
+    }
+}
+
+fn actors_verb(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 actor {singular}")
+    } else {
+        format!("{count} actors {plural}")
+    }
+}
+
+const UNITS: [(u128, &str); 6] = [
+    (3_600_000_000_000, "h"),
+    (60_000_000_000, "m"),
+    (1_000_000_000, "s"),
+    (1_000_000, "ms"),
+    (1_000, "us"),
+    (1, "ns"),
+];
+
+/// A requested duration as the Hew literal that spells it: the largest unit
+/// that divides it exactly (`25s`, `1500ms`, `2m`).
+pub(crate) fn literal_duration(duration: Duration) -> String {
+    let nanos = duration.as_nanos();
+    if nanos == 0 {
+        return "0s".to_owned();
+    }
+    let (size, unit) = UNITS
+        .iter()
+        .find(|(size, _)| nanos.is_multiple_of(*size))
+        .copied()
+        .unwrap_or(UNITS[5]);
+    format!("{}{unit}", nanos / size)
+}
+
+/// An observed duration in the largest whole unit it reaches (`42s`, `58m`).
+pub(crate) fn elapsed_duration(duration: Duration) -> String {
+    let nanos = duration.as_nanos();
+    let (size, unit) = UNITS
+        .iter()
+        .find(|(size, _)| nanos >= *size)
+        .copied()
+        .unwrap_or(UNITS[2]);
+    format!("{}{unit}", nanos / size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_earliest_absolute_deadline_wins() {
+        let first = earlier_deadline(None, 1_000, Some(Duration::from_nanos(500)))
+            .expect("a first deadline is taken");
+        assert_eq!(first.at_ns, 1_500);
+        assert_eq!(
+            earlier_deadline(Some(first), 1_200, Some(Duration::from_nanos(400))),
+            None,
+            "1600 is later than 1500"
+        );
+        let earlier = earlier_deadline(Some(first), 1_200, Some(Duration::from_nanos(100)))
+            .expect("1300 is earlier");
+        assert_eq!(earlier.at_ns, 1_300);
+        assert_eq!(earlier.within, Duration::from_nanos(100));
+        assert_eq!(
+            earlier_deadline(Some(first), 1_200, None),
+            None,
+            "a request without `within` keeps the deadline"
+        );
+    }
+
+    #[test]
+    fn report_lines_name_the_actor_its_turn_and_its_queue() {
+        let mut line = sink(61);
+        assert_eq!(line.line(), "Sink#4: 61 queued");
+        line.activity = Some("suspended".to_owned());
+        line.timer_pending = true;
+        assert_eq!(line.line(), "Sink#4: suspended, 61 queued, timer pending");
+        line.handler = Some("write".to_owned());
+        line.activity = Some("running on worker 1".to_owned());
+        line.queued = 0;
+        line.timer_pending = false;
+        assert_eq!(line.line(), "Sink#4 handler write: running on worker 1");
+    }
+
+    #[test]
+    fn report_counts_agree_with_their_noun() {
+        assert_eq!(actors(1), "1 actor");
+        assert_eq!(actors(2), "2 actors");
+        assert_eq!(actors_verb(1, "waits", "wait"), "1 actor waits");
+        assert_eq!(actors_verb(0, "waits", "wait"), "0 actors wait");
+    }
+
+    /// A deadline that has arrived, claimed by the test's cut.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn claim_for_test() {
+        let mut state = lock();
+        state.deadline = Some(Deadline {
+            at_ns: 0,
+            within: Duration::ZERO,
+        });
+        state.stage = Stage::Cutting;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn await_flag(flag: &AtomicBool) {
+        while !flag.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
+
+    /// A deadline that finds `main` parked cancels it and fails the run. The
+    /// root's own ending then goes straight to Stop: a second cut would
+    /// terminate what its cleanup started.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_cut_cancels_a_parked_main_once() {
+        let _runtime = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the token is owned here until released below.
+        let token =
+            unsafe { crate::cancel_token::hew_cancel_token_new_child(std::ptr::null_mut()) };
+        let (readiness, waker) = Readiness::new();
+        // SAFETY: the token is live, and the latch outlives the root.
+        let main =
+            unsafe { MainRoot::enter(token, &readiness) }.expect("the outermost root is main");
+        assert!(
+            // SAFETY: as above.
+            unsafe { MainRoot::enter(token, &readiness) }.is_none(),
+            "a nested root is part of main"
+        );
+        // SAFETY: the token stays live through both reads.
+        let requested = || unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) };
+        assert_eq!(requested(), 0);
+        claim_for_test();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                await_flag(&PROGRAM.main_parked);
+                run_cut();
+                waker.wake();
+            });
+            main.park(&readiness);
+        });
+        assert_ne!(requested(), 0, "the parked root is cancelled");
+        assert!(crate::exit_status::unfinished_work());
+        assert!(is_ending(), "its cancellation is how the run ends");
+
+        main.finish(true);
+        assert_eq!(lock().main, MainTask::Cancelled);
+        assert_eq!(finish_root(), End::Done);
+        crate::exit_status::reset_process_exit_status();
+        reset();
+        // SAFETY: the creator reference is consumed once.
+        unsafe { hew_cancel_token_release(token) };
+    }
+
+    /// A `main` that returns before it observes its cancellation simply
+    /// returns, and the deadline that passed is not a failed run.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_main_that_returns_before_it_yields_was_not_cut() {
+        let _runtime = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the token is owned here until released below.
+        let token =
+            unsafe { crate::cancel_token::hew_cancel_token_new_child(std::ptr::null_mut()) };
+        let (readiness, _waker) = Readiness::new();
+        // SAFETY: the token is live, and the latch outlives the root.
+        let main =
+            unsafe { MainRoot::enter(token, &readiness) }.expect("the outermost root is main");
+        claim_for_test();
+        std::thread::scope(|scope| {
+            let cutting = scope.spawn(run_cut);
+            // The cut waits for `main`, which is running, to yield or return.
+            // SAFETY: the token stays live through the scope.
+            while unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) } == 0 {
+                std::thread::yield_now();
+            }
+            main.finish(false);
+            cutting.join().expect("the cut returns with main");
+        });
+        assert!(!crate::exit_status::unfinished_work());
+        assert_eq!(lock().stage, Stage::Running, "nothing was cut");
+        assert_eq!(finish_root(), End::Done);
+        reset();
+        // SAFETY: the creator reference is consumed once.
+        unsafe { hew_cancel_token_release(token) };
+    }
+
+    /// A running turn is cut only where it can observe it: at a safepoint it
+    /// is terminated there, and one that returns first was never cut.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_running_turn_is_cut_at_its_safepoint_or_not_at_all() {
+        for reaches_safepoint in [true, false] {
+            let _runtime = crate::runtime_test_guard();
+            crate::exit_status::reset_process_exit_status();
+            let actor =
+                crate::test_actor::TrackedTestActor::install(crate::test_actor::stub_actor());
+            actor
+                .actor_state
+                .store(HewActorState::Running as i32, Ordering::Release);
+            lock().root_finished_ns = Some(0);
+            claim_for_test();
+            std::thread::scope(|scope| {
+                let cutting = scope.spawn(run_cut);
+                await_flag(&PROGRAM.watching);
+                if reaches_safepoint {
+                    let _turn = crate::execution_context::TestExecutionContext::install(
+                        crate::execution_context::HewExecutionContext {
+                            actor: actor.ptr(),
+                            actor_id: actor.id,
+                            ..Default::default()
+                        },
+                    );
+                    reach_safepoint();
+                } else {
+                    actor
+                        .actor_state
+                        .store(HewActorState::Idle as i32, Ordering::Release);
+                }
+                cutting.join().expect("the cut decides the turn");
+            });
+            assert_eq!(crate::exit_status::unfinished_work(), reaches_safepoint);
+            let cut = if reaches_safepoint {
+                Stage::Ended
+            } else {
+                Stage::Running
+            };
+            assert_eq!(lock().stage, cut);
+            crate::exit_status::reset_process_exit_status();
+            reset();
+        }
+    }
+
+    /// A program with no runtime leaves only once a cut in flight has failed
+    /// the run, and refuses every later one.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn leaving_waits_for_the_cut_in_flight() {
+        let _runtime = crate::runtime_test_guard();
+        claim_for_test();
+        std::thread::scope(|scope| {
+            let leaving = scope.spawn(leave);
+            lock().stage = Stage::Ended;
+            PROGRAM.changed.notify_all();
+            leaving.join().expect("the cut has ended");
+        });
+        assert!(is_closed());
+        assert!(!cut_if_due(), "no deadline applies from here on");
+        reset();
+    }
+
+    fn sink(queued: i64) -> ActorWork {
+        ActorWork {
+            id: 4,
+            type_name: "Sink".to_owned(),
+            handler: None,
+            activity: None,
+            running: false,
+            queued,
+            timer_pending: false,
+        }
+    }
+
+    fn held<const N: usize>(actors: [ActorWork; N]) -> Census {
+        Census {
+            actors: actors.into(),
+            restarts: Vec::new(),
+        }
+    }
+
+    /// A crashed child whose restart is armed holds the program like an actor.
+    #[test]
+    fn an_armed_restart_is_named_and_counted() {
+        let work = Census {
+            actors: vec![sink(1)],
+            restarts: vec!["App#2/sink".to_owned()],
+        };
+        assert_eq!(
+            render_report(&held_open_heading(None, work.len()), None, &work),
+            "hew: main is running; 2 actors hold work\n\
+             hew:   Sink#4: 1 queued\n\
+             hew:   App#2/sink: restart pending\n"
+        );
+    }
+
+    /// The held-open heading counts the lines that complete its report.
+    #[test]
+    fn a_report_is_its_heading_and_one_line_for_each_actor_it_counts() {
+        let work = held([sink(1), sink(2)]);
+        let report = render_report(&held_open_heading(None, work.len()), None, &work);
+        assert_eq!(
+            report,
+            "hew: main is running; 2 actors hold work\n\
+             hew:   Sink#4: 1 queued\n\
+             hew:   Sink#4: 2 queued\n"
+        );
+    }
+
+    #[test]
+    fn main_is_listed_first_and_not_counted() {
+        assert_eq!(
+            render_report(
+                "shutdown deadline (2s) reached; cancelled 1 actor",
+                Some(SUSPENDED),
+                &held([sink(3)])
+            ),
+            "hew: shutdown deadline (2s) reached; cancelled 1 actor\n\
+             hew:   main: suspended\n\
+             hew:   Sink#4: 3 queued\n"
+        );
+    }
+
+    /// The signal handler's constant is the report of a program with no actors.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_without_a_runtime_reports_like_any_other() {
+        assert_eq!(
+            NO_RUNTIME_REPORT,
+            render_report(&held_open_heading(None, 0), None, &Census::default())
+        );
+    }
+
+    #[test]
+    fn requested_durations_render_as_the_literal_that_spells_them() {
+        assert_eq!(literal_duration(Duration::from_secs(25)), "25s");
+        assert_eq!(literal_duration(Duration::ZERO), "0s");
+        assert_eq!(literal_duration(Duration::from_millis(500)), "500ms");
+        assert_eq!(literal_duration(Duration::from_millis(1_500)), "1500ms");
+        assert_eq!(literal_duration(Duration::from_mins(2)), "2m");
+        assert_eq!(literal_duration(Duration::from_hours(2)), "2h");
+    }
+
+    #[test]
+    fn elapsed_durations_render_in_their_largest_whole_unit() {
+        assert_eq!(elapsed_duration(Duration::from_millis(42_700)), "42s");
+        assert_eq!(elapsed_duration(Duration::from_mins(58)), "58m");
+        assert_eq!(elapsed_duration(Duration::from_millis(7)), "7ms");
+        assert_eq!(elapsed_duration(Duration::ZERO), "0s");
+    }
+}

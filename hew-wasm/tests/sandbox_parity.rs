@@ -1190,6 +1190,28 @@ fn stack_overflow_matches_native() {
     }
 }
 
+/// Both engines number actors by spawn order, so a program prints the same
+/// identities, and crash reports name the same actors.
+#[cfg(unix)]
+#[test]
+fn actor_identities_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    ensure_parity_runner_built();
+    for case in [
+        ParityCase {
+            test_name: "actor_identity_spawn_order",
+            source_rel: "tests/core-acceptance/cases/actor-identity-spawn-order.hew",
+        },
+        ParityCase {
+            test_name: "actor_identity_wait_cycle",
+            source_rel: "tests/core-acceptance/cases/actor-identity-wait-cycle.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn authored_error_sources_match_native() {

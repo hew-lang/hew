@@ -6350,6 +6350,8 @@ class ExecutorV1 {
           } else {
             act.context.cancel = undefined;
             owner.restartBusy = false;
+            // A started supervisor takes the next identity, as natively.
+            this.actorIdentity++;
             this.completeShim(act, term, { kind: "supervisor", id: owner.id });
             this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
             const pending = owner.pendingRestarts.shift();

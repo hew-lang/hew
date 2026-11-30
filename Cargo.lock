@@ -6586,8 +6586,10 @@ name = "xtask"
 version = "0.11.3"
 dependencies = [
  "hew-parser",
+ "hew-testutil",
  "hew-types",
  "hew-wasm",
+ "libc",
  "quick-xml",
  "serde",
  "serde_json",

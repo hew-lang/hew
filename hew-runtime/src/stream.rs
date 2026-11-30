@@ -65,7 +65,7 @@ pub use hew_cabi::sink::{into_sink_ptr, into_write_sink_ptr, HewSink, TrySendRes
 // (the single owner of the C ABI); hew-cabi only declares them as imports so that
 // native packages resolve them against libhew.a at final link.
 
-mod generator;
+pub(crate) mod generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod library;
 pub(crate) mod native;
@@ -1773,7 +1773,7 @@ pub unsafe extern "C" fn hew_stream_from_file_read(path: *const HewString) -> *m
         set_last_error("path contains interior NUL".into());
         return ptr::null_mut();
     }
-    match fs::File::open(path_str) {
+    match crate::file_wait::open(std::path::Path::new(path_str)) {
         Ok(f) => into_stream_ptr(FileReadStream::new(f)),
         Err(e) => {
             set_last_error_with_errno_and_kind(

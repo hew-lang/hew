@@ -5,7 +5,7 @@
 //! consuming release; the runtime retains no second handle or registry entry.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::sync::Mutex;
 
 use hew_cabi::string::HewString;
@@ -73,7 +73,21 @@ impl HewWriteFile {
                 "WASI file resources require a regular file",
             ));
         }
-        file.write_all(bytes)
+        crate::file_wait::write_all(&mut file, bytes)
+    }
+
+    /// [`Self::write`], for a caller that can give up.
+    #[cfg(unix)]
+    pub(crate) fn write_for(
+        &self,
+        bytes: &[u8],
+        caller: &crate::async_io::library::SocketCancellation,
+    ) -> io::Result<()> {
+        let mut file = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("file resource lock poisoned"))?;
+        crate::file_wait::write_all_for(&mut file, bytes, caller)
     }
 }
 
@@ -109,12 +123,9 @@ pub unsafe extern "C" fn hew_file_open_write(path: *const HewString) -> *mut Hew
     let Some(path) = (unsafe { file_path(path, "open write file", Access::Write) }) else {
         return std::ptr::null_mut();
     };
-    match OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
-    {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    match crate::file_wait::open_with(&path, &options) {
         Ok(file) => {
             clear_file_io_error();
             Box::into_raw(Box::new(HewWriteFile::new(file)))

@@ -23,7 +23,11 @@ enum FileRequest {
         *const crate::file_resources::HewReadFile,
         Arc<super::library::SocketCancellation>,
     ),
-    WriteFile(*const crate::file_resources::HewWriteFile, Vec<u8>),
+    WriteFile(
+        *const crate::file_resources::HewWriteFile,
+        Vec<u8>,
+        Arc<super::library::SocketCancellation>,
+    ),
 }
 
 // SAFETY: submissions retain their heap-resource loans until the caller
@@ -62,7 +66,7 @@ impl FileRequest {
                 // SAFETY: this request retains the exclusive stream loan.
                 unsafe { (**stream).native_pipe_handle() }
             }
-            Self::ReadFile(..) | Self::WriteFile(_, _) => None,
+            Self::ReadFile(..) | Self::WriteFile(..) => None,
         }
     }
 
@@ -83,12 +87,18 @@ impl FileRequest {
                     .map(IoValue::Bytes)
                     .map_err(|error| IoFailure::from_io("read file resource", &error))
             }
-            Self::WriteFile(file, bytes) => {
+            Self::WriteFile(file, bytes, caller) => {
                 // SAFETY: the producer retains the caller's resource loan.
                 let file = unsafe { file.as_ref() }
                     .ok_or_else(|| IoFailure::invalid("closed write resource"))?;
-                file.write(&bytes)
-                    .map_err(|error| IoFailure::from_io("write file resource", &error))?;
+                #[cfg(unix)]
+                let written = file.write_for(&bytes, &caller);
+                #[cfg(not(unix))]
+                let written = {
+                    drop(caller);
+                    file.write(&bytes)
+                };
+                written.map_err(|error| IoFailure::from_io("write file resource", &error))?;
                 // The source wrapper declares a status, not a byte count.
                 Ok(IoValue::Count(0))
             }
@@ -234,7 +244,7 @@ unsafe fn submit(
 ) -> *const HewAsyncIo {
     // SAFETY: the start entrypoint lends the waker for this call.
     let mut operation = unsafe { HewAsyncIo::with_net(waker, None, stream_owner) };
-    if let Ok(FileRequest::ReadFile(_, caller)) = &request {
+    if let Ok(FileRequest::ReadFile(_, caller) | FileRequest::WriteFile(_, _, caller)) = &request {
         // The operation has not been published or cloned yet.
         Arc::get_mut(&mut operation)
             .expect("unpublished file operation")
@@ -393,7 +403,7 @@ pub unsafe extern "C" fn hew_async_file_write(
                 }
                 .to_vec()
             };
-            Ok(FileRequest::WriteFile(file, bytes))
+            Ok(FileRequest::WriteFile(file, bytes, Arc::default()))
         },
     );
     // SAFETY: the job owns its bytes and the compiler retains the file loan.

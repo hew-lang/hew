@@ -1443,7 +1443,14 @@ fn main() {{
                 if cleanup_fails {
                     assert!(stderr.contains("shutdown cleanup failed"), "{stderr}");
                 } else {
-                    assert!(stderr.is_empty(), "a clean end says nothing: {stderr}");
+                    // Only a request that finds `main` still on its way to the
+                    // accept has work to report.
+                    let running = "hew: stopping; finishing 0 actors (no deadline). Signal \
+                                   again to end now.\nhew:   main: running\n";
+                    assert!(
+                        stderr.is_empty() || stderr == running,
+                        "a clean end says nothing: {stderr}"
+                    );
                 }
             }
         }
@@ -2117,13 +2124,9 @@ fn only_a_running_node_can_wake_the_program() {
             r#"
 import std.stream;
 
-actor Keep {{
-    let out: Sink<i64>;
-    receive fn hold() {{}}
-}}
-
 actor Consumer {{
     let input: Stream<i64>;
+    let _out: Sink<i64>;
     receive fn go() {{
         match input.recv() {{
             .Some(item) => println(f"{{item}}"),
@@ -2139,8 +2142,7 @@ fn main() {{
         .Err(_) => panic("node start failed"),
     }}
     let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    let _keep = spawn Keep {{ out: out }};
-    let consumer = spawn Consumer {{ input: input }};
+    let consumer = spawn Consumer {{ input: input, _out: out }};
     let _ = mailbox(consumer).go();
     {after}
     println("MAIN_DONE");
@@ -2153,10 +2155,16 @@ fn main() {{
     let fixture = spawn_fixture(&running);
     wait_for_line(&fixture.lines, "MAIN_DONE");
     // Two reports in a row are the program's end loop finding it held open.
-    for _ in 0..2 {
+    let mut waits = 0;
+    while waits < 2 {
         signal(&fixture, libc::SIGQUIT);
         wait_for_line(&fixture.err_lines, "hew: main returned ");
-        wait_for_line(&fixture.err_lines, "hew:   Consumer#");
+        let held = wait_for_line(&fixture.err_lines, "hew:   Consumer#");
+        waits = if held.ends_with(": suspended") {
+            waits + 1
+        } else {
+            0
+        };
     }
     signal(&fixture, libc::SIGTERM);
     let (status, stdout, stderr) = finish_fixture(fixture);

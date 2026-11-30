@@ -1234,6 +1234,8 @@ mod tests {
         reset_shutdown_state();
         shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
 
+        // The preceding test's reactor may still be settling a waiter it woke.
+        reactor::reactor_shutdown();
         let timeout = Duration::from_millis(250);
         assert!(scheduler::drain_is_idle() && reactor::drain_is_idle());
         assert!(drain_until_idle(timeout), "idle drain must converge");
@@ -1317,9 +1319,6 @@ mod tests {
         unsafe { hew_shutdown_register_supervisor(sup) };
         shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
 
-        let _simtime = crate::deterministic::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::deterministic::hew_simtime_enable(1_000);
         let clock = SimulatedClock;
         // Keep the drain loop from ever converging.

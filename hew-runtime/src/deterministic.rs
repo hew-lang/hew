@@ -348,17 +348,16 @@ pub extern "C" fn hew_deterministic_reset() {
 
 // ── Tests ──────────────────────────────────────────────────────────────
 
-/// Serialize tests that mutate the process-wide deterministic controls.
-#[cfg(test)]
-pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Every test takes the runtime guard: these controls are process-wide, and
+    // any runtime test reads them.
+
     #[test]
     fn seed_control() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_set_seed(42);
         assert_eq!(hew_deterministic_get_seed(), 42);
 
@@ -374,8 +373,7 @@ mod tests {
 
     #[test]
     fn simulated_time() {
-        let _runtime = crate::runtime_test_guard();
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_simtime_enable(1000);
         assert_eq!(hew_simtime_is_enabled(), 1);
         assert_eq!(hew_simtime_now_ms(), 1000);
@@ -398,7 +396,7 @@ mod tests {
 
     #[test]
     fn crash_fault_injection() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
 
         // Inject crash for actor 100, 2 times
@@ -420,7 +418,7 @@ mod tests {
 
     #[test]
     fn delay_fault_injection() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
 
         hew_fault_inject_delay(100, 50);
@@ -436,7 +434,7 @@ mod tests {
 
     #[test]
     fn drop_fault_injection() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
 
         hew_fault_inject_drop(100, 3);
@@ -453,7 +451,7 @@ mod tests {
 
     #[test]
     fn clear_faults() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
 
         hew_fault_inject_crash(100, 5);
@@ -476,8 +474,7 @@ mod tests {
 
     #[test]
     fn full_reset() {
-        let _runtime = crate::runtime_test_guard();
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_set_seed(99);
         hew_simtime_enable(5000);
         hew_fault_inject_crash(1, 1);

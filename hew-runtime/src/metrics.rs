@@ -1777,7 +1777,12 @@ mod tests {
     /// no runtime there is no registry, so any name reads as absent.
     #[test]
     fn read_u64_tolerates_no_runtime() {
-        // No `guard()`: this thread has no runtime installed.
+        // Exclude every test that installs a runtime, and install none.
+        let _lock = crate::scheduler::SchedTestLock::acquire();
+        assert!(
+            crate::runtime::rt_default().is_none(),
+            "test requires the runtime slot to be empty"
+        );
         assert_eq!(read_u64("does.not.exist"), None);
         // A name that a runtime-installed test would register also reads None
         // here, since there is no registry to hold it.

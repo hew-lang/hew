@@ -356,6 +356,8 @@ struct StopReactor;
 
 impl StopReactor {
     fn start() -> Self {
+        // The preceding test's reactor may still be settling a waiter it woke.
+        crate::reactor::reactor_shutdown();
         // Each serialized test owns a fresh listener-admission generation.
         // A preceding runtime shutdown may have closed the global gate.
         crate::reactor::reset_listener_admission();
@@ -1335,6 +1337,7 @@ fn closed_root_admission_admits_waits_on_held_handles_and_refuses_connects() {
 #[test]
 fn a_process_root_wait_does_not_hold_the_drain() {
     let _runtime = crate::runtime_test_guard();
+    let _reactor = StopReactor::start();
     let (handle, _peer) = crate::transport::tcp_socketpair_conn_for_test();
     let signal = Arc::new(ReadySignal::default());
     // SAFETY: nothing is sent; the operation is freed below.

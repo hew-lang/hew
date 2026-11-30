@@ -385,15 +385,6 @@ pub unsafe extern "C" fn hew_xnode_unregister_code(owner: *const hew_cabi::code:
     }
 }
 
-/// Clear both codec registries. Test-only: the global registries persist across
-/// `#[test]` functions in one process, so a collision test that asserts on the
-/// registry contents must reset them to stay hermetic.
-#[cfg(test)]
-pub(crate) fn clear_codec_registries_for_test() {
-    THUNK_REGISTRY.lock().unwrap().clear();
-    REPLY_REGISTRY.lock().unwrap().clear();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -635,19 +626,10 @@ mod tests {
         v
     }
 
-    /// Serializes the codec-registry collision tests: both share the global
-    /// `THUNK_REGISTRY` / `REPLY_REGISTRY` statics and each clears them at the
-    /// end, so they must not interleave.
-    static REGISTRY_TEST_MUTEX: Mutex<()> = Mutex::new(());
-
     #[test]
     fn colliding_actors_route_to_own_codec() {
         // Both actors share one SipHash-colliding msg_type.
         const COLLIDING_MSG_TYPE: i32 = 0x5151_5151;
-
-        let _guard = REGISTRY_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // SAFETY: register two distinct codecs under the SAME msg_type but
         // DIFFERENT dispatch keys (modeling two distinct actor types).
@@ -726,8 +708,5 @@ mod tests {
             crate::cabi::free_cstring(b_str_ptr);
             crate::mem::buf_free(b_val);
         }
-
-        // Clean the registry so the serial test ordering is hermetic.
-        clear_codec_registries_for_test();
     }
 }

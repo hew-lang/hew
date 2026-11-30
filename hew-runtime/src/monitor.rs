@@ -2874,11 +2874,14 @@ mod tests {
     /// to sweep, so both calls must be silent no-ops rather than panicking.
     #[test]
     fn death_path_tolerates_no_runtime() {
-        // No runtime guard installed on this thread. Before the fix the
-        // fail-closed `monitor_state` resolver aborted "no runtime installed"
-        // here; both calls must now return silently. (A global default runtime
-        // installed by a concurrent scheduler test would also be tolerated —
-        // it resolves an empty table and no-ops just the same.)
+        // Exclude every test that installs a runtime, and install none. Before
+        // the fix the fail-closed `monitor_state` resolver aborted "no runtime
+        // installed" here; both calls must now return silently.
+        let _lock = crate::scheduler::SchedTestLock::acquire();
+        assert!(
+            crate::runtime::rt_default().is_none(),
+            "test requires the runtime slot to be empty"
+        );
         notify_monitors_on_death(70_200, HewActorState::Crashed as i32, 0);
 
         let actor = create_test_actor(70_200);

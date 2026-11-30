@@ -1261,4 +1261,6 @@ pub(crate) fn waiter_count() -> usize {
 }
 
 #[cfg(test)]
-pub(crate) static REACTOR_TEST_MUTEX: Mutex<()> = Mutex::new(());
+pub(crate) fn wake_for_test() {
+    poller().expect("readiness poller").wake();
+}

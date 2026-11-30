@@ -5744,28 +5744,6 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Direct,
                 c_return: RuntimeCReturn::Storage,
             },
-            Self::StreamForward => RuntimeOpRow {
-                authority: RuntimeAuthority::Service,
-                symbol: "hew_stream_pipe",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[
-                        A {
-                            ty: K::PipeHalf(PipeHalfKind::Stream),
-                            effect: E::Move,
-                        },
-                        A {
-                            ty: K::PipeHalf(PipeHalfKind::Sink),
-                            effect: E::Move,
-                        },
-                    ],
-                    result: R::Unit,
-                    failures: &[],
-                }),
-                staging: RuntimeStaging::PreStaged,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
             Self::StreamFromGenerator => RuntimeOpRow {
                 authority: RuntimeAuthority::Service,
                 symbol: "hew_stream_from_generator",

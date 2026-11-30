@@ -1561,6 +1561,26 @@ fn user_codec_stream_matches_native() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn forwarded_streams_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    ensure_parity_runner_built();
+    for case in [
+        ParityCase {
+            test_name: "stream-forward-owned",
+            source_rel: "tests/core-acceptance/cases/stream-forward-owned.hew",
+        },
+        ParityCase {
+            test_name: "stream-adaptors-consume",
+            source_rel: "tests/core-acceptance/cases/stream-adaptors-consume.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
 /// Standard input reaches both engines as the same bytes: the VM serves the
 /// stdin line read that native suspends on, with line endings, an empty line
 /// and the unterminated tail intact.

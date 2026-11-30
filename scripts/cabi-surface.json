@@ -19427,21 +19427,6 @@
         "native",
         "wasm32-wasip1"
       ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_stream_pipe( *mut HewStream, *mut HewSink)",
-        "wasm32-wasip1": "fn hew_stream_pipe( *mut HewStream, *mut HewSink)"
-      },
-      "symbol": "hew_stream_pipe"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
       "classification": "non-declarable",
       "extent": "length-or-count",
       "nul": "not-applicable",

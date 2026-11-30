@@ -1,0 +1,10 @@
+[[case]]
+id = "stream-forward-owned"
+intent = "`stream.forward` moves typed items between pipes, stops once the destination takes no more, and releases every item exactly once."
+source = "cases/stream-forward-owned.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "took 0\nclosed 0\ntook 1\nclosed 1\ntook 2\nclosed 2\nclosed 0\nclosed 1\nstopped\n"
+exit = 0

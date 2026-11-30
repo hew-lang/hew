@@ -106,7 +106,8 @@ pub fn open(path: string) -> Result<Stream<bytes>, string> {
 /// Drain `from` into `to`, then finish `to` and release both halves.
 ///
 /// This is the streaming equivalent of `io.Copy`: it reads until EOF and
-/// writes each item downstream, waiting on the destination's capacity.
+/// writes each item downstream, waiting on the destination's capacity. It
+/// stops early once `to` takes no more.
 ///
 /// # Examples
 ///
@@ -134,8 +135,14 @@ pub fn open(path: string) -> Result<Stream<bytes>, string> {
 ///     }
 /// }
 /// ```
-#[intrinsic("stream.forward")]
-pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {}
+pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
+    for item in from {
+        if to.send(item).is_err() {
+            return;
+        }
+    }
+    to.finish();
+}
 
 // ── Codecs ────────────────────────────────────────────────────────────
 /// Why a frame could not be decoded.

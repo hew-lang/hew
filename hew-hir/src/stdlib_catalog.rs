@@ -2337,13 +2337,6 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
     direct(
-        "stream.forward",
-        BuiltinClass::ClassB,
-        &[BuiltinTy::Pointer, BuiltinTy::Pointer],
-        BuiltinTy::Unit,
-        BuiltinLinkage::CalleeNameDispatchOnly,
-    ),
-    direct(
         "stream.from_generator",
         BuiltinClass::ClassB,
         &[BuiltinTy::Pointer],

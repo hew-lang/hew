@@ -6251,16 +6251,6 @@
               "type": "null"
             },
             "family": {
-              "const": "StreamForward"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
               "const": "StreamPairSink"
             }
           }

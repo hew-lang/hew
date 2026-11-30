@@ -1033,7 +1033,6 @@ const UNIT_FAMILIES = {
   ReplyPayloadFree: refused("ReplyPayloadFree"),
   ReplyWait: refused("ReplyWait"),
   SelectFirst: refused("SelectFirst"),
-  StreamForward: refused("StreamForward"),
   StreamNextLayout: refused("StreamNextLayout"),
   StreamSendLayout: refused("StreamSendLayout"),
   StreamTake: refused("StreamTake"),

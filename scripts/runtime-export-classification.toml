@@ -603,7 +603,6 @@ stable = [
   "hew_stream_pair_is_valid",
   "hew_stream_pair_sink",
   "hew_stream_pair_stream",
-  "hew_stream_pipe",
   "hew_stream_pop_layout",
   "hew_stream_recv_cancel_cleanup",
   "hew_stream_send_layout",
@@ -3425,10 +3424,10 @@ discharge-depth = "none"
 # hew_tcp_stream_from_conn hand back a Box'd HewStreamPair whose free also
 # drops unextracted handles (deep). hew_stream_pair_sink/_stream (and _bytes
 # aliases) null-out the pair slot and MOVE the handle to the caller (fresh;
-# released via hew_sink_close / hew_stream_close). hew_stream_pipe takes
-# Box::from_raw ownership of BOTH handles; hew_stream_collect_string consumes
-# its stream and returns a fresh alloc_cstring string. The returned string's
-# transfer is measured in hew-runtime/tests/os_io_string_result_retention.rs.
+# released via hew_sink_close / hew_stream_close). hew_stream_collect_string
+# consumes its stream and returns a fresh alloc_cstring string. The returned
+# string's transfer is measured in
+# hew-runtime/tests/os_io_string_result_retention.rs.
 [[ownership.contracts]]
 symbol = "hew_sink_is_valid"
 result = "none"
@@ -3668,13 +3667,6 @@ resource-param-types = ["std.stream.StreamPair"]
 release-symbol = "hew_stream_close"
 discharge-depth = "shallow"
 result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_stream_pipe"
-result = "none"
-params = ["consume", "consume"]
-release-symbol = ""
-discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_tcp_stream_from_conn"

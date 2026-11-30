@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1795u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1794u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1795] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1794] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -7587,12 +7587,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1795] = {
      "{\"native\": \"fn hew_stream_pair_stream( *mut HewStreamPair) -> *mut "
      "HewStream\", \"wasm32-wasip1\": \"fn hew_stream_pair_stream( *mut "
      "HewStreamPair) -> *mut HewStream\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_stream_pipe",
-     "{\"native\": \"fn hew_stream_pipe( *mut HewStream, *mut HewSink)\", "
-     "\"wasm32-wasip1\": \"fn hew_stream_pipe( *mut HewStream, *mut "
-     "HewSink)\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_stream_pipe_native",

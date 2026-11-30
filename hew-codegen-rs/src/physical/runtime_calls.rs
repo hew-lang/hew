@@ -249,13 +249,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 )?;
             }
 
-            RuntimeCallFamily::StreamForward => {
-                self.emit_direct_runtime_call(
-                    hew_types::RuntimeCallFamily::StreamForward,
-                    arguments,
-                    result,
-                )?;
-            }
             RuntimeCallFamily::StreamPipe => {
                 self.emit_stream_pipe_pair(source(0)?, required_result()?)?;
             }

@@ -820,7 +820,6 @@ export type RuntimeCallFamily =
   | "SinkClone"
   | "SinkClose"
   | "StreamClose"
-  | "StreamForward"
   | "StreamPipe"
   | "StreamFromGenerator"
   | "SinkFromEncoder"

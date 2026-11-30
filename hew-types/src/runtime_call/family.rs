@@ -293,9 +293,6 @@ pub enum RuntimeCallFamily {
     // `true` for `StreamClose`/`SinkClose` to mirror
     // `runtime_symbol_consumes_receiver`.
     StreamClose,
-    /// `stream.forward(from, to)`: drain `from` into `to`, finishing `to` at
-    /// EOF. Both halves are consumed.
-    StreamForward,
     StreamPipe,
     StreamFromGenerator,
     SinkFromEncoder,
@@ -1103,7 +1100,6 @@ impl RuntimeCallFamily {
             Self::StreamPipe => Some("std.stream.pipe_halves"),
             Self::StreamPairSink => Some("std.stream.pair_sink"),
             Self::StreamPairStream => Some("std.stream.pair_stream"),
-            Self::StreamForward => Some("std.stream.forward"),
             Self::StreamFromGenerator => Some("std.stream.from_generator"),
             Self::SinkFromEncoder => Some("std.stream.from_encoder"),
             Self::BytesDecodeUtf8 => Some("std.encoding.utf8.decode"),
@@ -1119,7 +1115,6 @@ impl RuntimeCallFamily {
             Self::StreamPipe
             | Self::StreamPairSink
             | Self::StreamPairStream
-            | Self::StreamForward
             | Self::StreamFromGenerator
             | Self::SinkFromEncoder => &["T"],
             _ => &[],
@@ -1139,7 +1134,6 @@ impl RuntimeCallFamily {
             "stream.pipe" => Some(Self::StreamPipe),
             "stream.pair_sink" => Some(Self::StreamPairSink),
             "stream.pair_stream" => Some(Self::StreamPairStream),
-            "stream.forward" => Some(Self::StreamForward),
             "stream.from_generator" => Some(Self::StreamFromGenerator),
             "stream.from_encoder" => Some(Self::SinkFromEncoder),
             "println_i32" => Some(Self::Print {

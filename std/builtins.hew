@@ -1423,7 +1423,7 @@ pub fn sleep_until(target: instant) {}
 /// This function never returns and does not run scope cleanup. Return from
 /// `main` for orderly cleanup. An unrecovered fault instead reports its
 /// diagnostic and exits with status 1 on the native path.
-pub fn exit(code: i32) {}
+pub fn exit(code: i64) {}
 
 /// Request an orderly stop and return at once.
 ///

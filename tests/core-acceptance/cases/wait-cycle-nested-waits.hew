@@ -1,0 +1,93 @@
+// One real wait cycle through each wait a turn can park on besides a plain
+// call: a producer it iterates, a resource it closes, an actor's termination
+// and a full mailbox. None of them may leave a deadlock behind.
+#[resource]
+type Lease {
+    b: B;
+    a: A;
+}
+
+impl Lease {
+    fn close(consume self) {
+        match self.b.call_back(self.a) {
+            .Ok(v) => println(f"closed {v}"),
+            .Err(_) => println("closed after b failed"),
+        }
+    }
+}
+
+actor A {
+    receive fn produced(b: B) -> i64 {
+        var total = 0;
+        let items = gen {
+            yield 1;
+            yield match b.call_back(self) {
+                .Ok(v) => v,
+                .Err(_) => 10,
+            };
+            yield 100;
+        };
+        for item in items {
+            total += item;
+        }
+        total
+    }
+
+    receive fn closed(b: B) -> i64 {
+        let _lease = Lease { b: b, a: self };
+        2
+    }
+
+    receive fn stops(b: B) -> i64 {
+        fork b.call_back(self);
+        sleep(10ms);
+        stopped(b);
+        3
+    }
+
+    receive fn admits(b: B) -> i64 {
+        // `b` waits on this actor with its mailbox of one full, so the second
+        // message can be admitted only after this turn ends.
+        let _ = mailbox(b, on_full: .Reject).hold(self);
+        sleep(50ms);
+        let _ = mailbox(b, on_full: .Reject).note();
+        let _ = mailbox(b, on_full: .Wait).note();
+        4
+    }
+
+    receive fn ping() -> i64 {
+        -1
+    }
+}
+
+actor B {
+    mailbox 1;
+
+    receive fn call_back(a: A) -> i64 {
+        sleep(20ms);
+        match a.ping() {
+            .Ok(v) => v,
+            .Err(_) => -2,
+        }
+    }
+
+    receive fn hold(a: A) {
+        sleep(20ms);
+        let _ = a.ping();
+    }
+
+    receive fn note() {}
+}
+
+fn main() {
+    let a = spawn A;
+    println(a.produced(spawn B).expect("produced"));
+    println(a.closed(spawn B).expect("closed"));
+    println(a.stops(spawn B).expect("stops"));
+    match a.admits(spawn B) {
+        .Ok(v) => println(f"missed {v}"),
+        .Err(_) => println("wait cycle reported"),
+    }
+    stop(a);
+    stopped(a);
+}

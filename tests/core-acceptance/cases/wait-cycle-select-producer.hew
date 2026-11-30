@@ -1,0 +1,69 @@
+// A selection over a stream whose codec asks an actor waits on that actor.
+// With a timer arm the program wrote a way out, and the timer wins; without
+// one the call back closes a wait cycle, which is reported.
+import std.stream;
+import std.stream.{Codec, CodecError, Decoded};
+
+type AskCodec {
+    b: B;
+    a: A;
+}
+
+impl Codec<i64> for AskCodec {
+    fn decode(self, buf: bytes) -> Result<Decoded<i64>, CodecError> {
+        if buf.len() == 0 {
+            return .Ok(Decoded.Incomplete(buf));
+        }
+        let v = match self.b.call_back(self.a) {
+            .Ok(v) => v,
+            .Err(_) => -1,
+        };
+        Result.Ok(Decoded.Frame(v, b""))
+    }
+
+    fn encode(self, _item: i64) -> bytes {
+        b"x"
+    }
+}
+
+actor A {
+    receive fn run(b: B, timed: bool) -> string {
+        let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(2).expect("pipe");
+        output.send(b"x").expect("sent");
+        let frames: Stream<Result<i64, CodecError>> = input.frames(AskCodec { b: b, a: self });
+        let won = if timed {
+            select {
+                item from frames.recv() => if item.is_some() { "item" } else { "closed" }
+                after 200ms => "timer",
+            }
+        } else {
+            select {
+                item from frames.recv() => if item.is_some() { "item" } else { "closed" }
+            }
+        };
+        output.close();
+        won
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor B {
+    receive fn call_back(a: A) -> i64 {
+        sleep(20ms);
+        match a.ping() {
+            .Ok(v) => v,
+            .Err(_) => -2,
+        }
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    println(a.run(spawn B, true).expect("timed"));
+    println(a.run(spawn B, false).expect("untimed"));
+    stop(a);
+    stopped(a);
+}

@@ -1335,6 +1335,36 @@ fn seeded_driver_covers_serialized_and_lost_deposits() {
 }
 
 #[test]
+fn wait_cycles_end_as_the_native_manifests_state_on_every_schedule() {
+    for name in [
+        "wait-cycle-reply-chain-driver",
+        "wait-cycle-fork-stale-edge-driver",
+        "wait-cycle-fork-lost-edge",
+        "wait-cycle-fork-lost-edge-swapped",
+        "wait-cycle-fork-timed-sibling",
+        "wait-cycle-fork-shapes",
+        "wait-cycle-construction",
+        "wait-cycle-construction-answered-driver",
+        "wait-cycle-nested-waits",
+        "wait-cycle-scope-deadline",
+        "wait-cycle-select-producer",
+    ] {
+        for options in [
+            serde_json::json!({}),
+            serde_json::json!({"schedulerPolicy": "chaos", "replay": {"seed": 1}}),
+            serde_json::json!({"schedulerPolicy": "chaos", "replay": {"seed": 42}}),
+        ] {
+            assert_native_manifest_options(
+                name,
+                hew_compile::SourceSet::in_memory(),
+                &options.to_string(),
+                "ok",
+            );
+        }
+    }
+}
+
+#[test]
 fn an_owned_return_transfers_its_close_fault_to_the_caller() {
     let trace = execute_expected(
         include_str!("../../tests/core-acceptance/cases/resource-close-fault-returned-owner.hew"),

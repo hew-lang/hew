@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-reply-chain-driver"
+intent = "On the deterministic driver a reply chain whose tail calls back into the waiting head runs to its end without a wait-cycle fault."
+source = "cases/wait-cycle-reply-chain.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "1400 from the chain, 200 call backs\n"
+exit = 0

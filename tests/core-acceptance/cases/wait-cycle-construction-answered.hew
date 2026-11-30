@@ -1,0 +1,65 @@
+// A construction that was answered, then a call back: `a` spawns `b`, whose
+// init asks `c`; `c` answers and then calls `b`. At that moment the
+// construction has its reply, so nothing waits in a circle: `b` is constructed
+// and then answers. No call may fault.
+actor C {
+    var reached: i64 = 0;
+
+    receive fn get(b: B) -> i64 {
+        // Queued behind this reply, so it runs as soon as the reply is out.
+        let _ = mailbox(self).call_back(b);
+        7
+    }
+
+    receive fn call_back(b: B) {
+        reached += b.ping().expect("b answers once it is constructed");
+    }
+
+    receive fn reached() -> i64 {
+        reached
+    }
+}
+
+actor B {
+    let c: C;
+    var got: i64 = 0;
+
+    init() {
+        got = c.get(self).expect("c answers");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    receive fn got() -> i64 {
+        got
+    }
+}
+
+actor A {
+    receive fn make(c: C) -> i64 {
+        let b = spawn B { c: c };
+        let got = b.got().expect("b answers");
+        // Queued behind the call back, so `b` stops only after it.
+        let _ = c.reached().expect("c answers");
+        stop(b);
+        stopped(b);
+        got
+    }
+}
+
+fn main() {
+    let c = spawn C;
+    let a = spawn A;
+    var answers = 0;
+    for _ in 0..200 {
+        answers += a.make(c).expect("a answers");
+    }
+    let reached = c.reached().expect("c answers");
+    println(f"{answers} from construction, {reached} call backs");
+    stop(a);
+    stopped(a);
+    stop(c);
+    stopped(c);
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-select-producer"
+intent = "On the deterministic driver, a selection over a stream whose codec asks an actor lets its timer win and reports a real wait cycle without one."
+source = "cases/wait-cycle-select-producer.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "timer\nitem\n"
+exit = 1

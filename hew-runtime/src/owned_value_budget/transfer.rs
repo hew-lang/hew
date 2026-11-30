@@ -213,10 +213,10 @@ impl ValueTransfer {
     fn walk_mut(&mut self) -> &mut TransferWalk {
         let deferred = &mut self.deferred_destination;
         self.walk.get_or_insert_with(|| {
-            let destination = deferred.take();
             Box::new(TransferWalk {
-                binding: destination.as_ref().and_then(ValueOwner::execution_binding),
-                destination,
+                destination: deferred.take(),
+                // The bind that makes this walk run supplies its identity.
+                binding: None,
                 waker: None,
                 seen: SeenStorage::default(),
             })

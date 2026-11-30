@@ -130,13 +130,7 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         let container =
             self.emit_typed(provenance.clone(), ty, SemOpKind::LoadTake { place: leaf })?;
-        if matches!(
-            self.places[leaf.0 as usize].origin,
-            crate::PlaceOrigin::ActorState { .. }
-        ) || self.in_var_self_receiver(leaf)
-        {
-            self.state_taken.insert(leaf);
-        }
+        self.note_taken_seat(leaf);
         self.fault_restores.push((container, leaf));
         Ok(container)
     }

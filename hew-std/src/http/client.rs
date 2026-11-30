@@ -547,16 +547,17 @@ pub unsafe extern "C" fn hew_async_http_send(
             };
             let interrupted = Arc::new(Notify::new());
             let notify = Arc::clone(&interrupted);
-            operation.on_interrupt(move |_| notify.notify_one());
+            operation.on_interrupt(move |operation| {
+                if operation.ended_by_request() {
+                    operation.end_by_shutdown();
+                }
+                notify.notify_one();
+            });
             runtime.spawn(async move {
                 tokio::select! {
                     biased;
                     answer = execute_request(outbound) => operation.complete(answer),
-                    () = interrupted.notified() => {
-                        if operation.ended_by_request() {
-                            operation.end_by_shutdown();
-                        }
-                    }
+                    () = interrupted.notified() => {}
                 }
             });
         })

@@ -426,13 +426,7 @@ async fn read_body(
             return;
         }
         // The request is as it was: a later read continues where this one was.
-        None => {
-            drop(slot);
-            if operation.ended_by_request() {
-                operation.end_by_shutdown();
-            }
-            return;
-        }
+        None => return,
         Some(Err(error)) => error,
     };
     let exchange = slot.take().expect("the exchange this read holds");
@@ -825,7 +819,12 @@ pub unsafe extern "C" fn hew_async_http_request_body(
             };
             let interrupted = Arc::new(Notify::new());
             let notify = Arc::clone(&interrupted);
-            operation.on_interrupt(move |_| notify.notify_one());
+            operation.on_interrupt(move |operation| {
+                if operation.ended_by_request() {
+                    operation.end_by_shutdown();
+                }
+                notify.notify_one();
+            });
             runtime.spawn(read_body(inner, limit, timeout, interrupted, operation));
         })
     }

@@ -92,6 +92,8 @@ struct HewWsConnInner {
     pending: Mutex<Vec<u8>>,
     /// What a receive its caller gave up on read, for the next one.
     unread: Mutex<VecDeque<Received>>,
+    /// Held by a receive until its caller has the message, or the next receive.
+    receiving: Mutex<()>,
 }
 
 type HewWs = WebSocket<MaybeTlsStream<DeadlineTcp>>;
@@ -242,7 +244,7 @@ enum Received {
     /// The peer closed the connection, or this side did.
     Closed,
     TimedOut,
-    /// A shutdown request took effect while the receive waited.
+    /// The receive was over before a message arrived.
     Cancelled,
     Failed(tungstenite::Error),
 }
@@ -390,6 +392,7 @@ impl HewWsConn {
                 subprotocol,
                 pending: Mutex::new(Vec::new()),
                 unread: Mutex::new(VecDeque::new()),
+                receiving: Mutex::new(()),
             }),
         }
     }
@@ -792,8 +795,9 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
     Ok(())
 }
 
-/// Read the next data message, answering control frames, until `deadline`,
-/// until a shutdown request ends the wait, or until its caller gives up.
+/// Read the next data message, answering control frames, until `deadline` or
+/// until the receive is `over`: a shutdown request ended it, or its caller gave
+/// up.
 ///
 /// The lock and each socket read are bounded by the reader pacing interval
 /// so a concurrent close or an attached reader holding the framer cannot
@@ -801,7 +805,7 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
 fn receive(
     inner: &Arc<HewWsConnInner>,
     deadline: Option<Instant>,
-    cancellation: &SocketCancellation,
+    over: impl Fn() -> bool,
 ) -> Received {
     if let Some(unread) = lock_or_recover(&inner.unread).pop_front() {
         return unread;
@@ -810,7 +814,7 @@ fn receive(
         if inner.closed.load(Ordering::Acquire) {
             return Received::Closed;
         }
-        if cancellation.is_cancelled() || cancellation.wait_ended() {
+        if over() {
             return Received::Cancelled;
         }
         let slice = match deadline {
@@ -1776,7 +1780,7 @@ mod tests {
             .ok()
             .map(|ms| Instant::now() + Duration::from_millis(ms));
         let _receiving = ActiveCallGuard::new(&inner.active_recvs);
-        let received = receive(&inner, deadline, &SocketCancellation::default());
+        let received = receive(&inner, deadline, || false);
         native_io::publish_received(&inner, received)
     }
 
@@ -3292,10 +3296,7 @@ mod tests {
         let inner = unsafe { &*conn }.inner.clone();
         let recv_thread = std::thread::spawn(move || {
             let _recv_guard = ActiveCallGuard::new(&inner.active_recvs);
-            matches!(
-                receive(&inner, None, &SocketCancellation::default()),
-                Received::Closed
-            )
+            matches!(receive(&inner, None, || false), Received::Closed)
         });
 
         // Recv loop should become active before cancellation.

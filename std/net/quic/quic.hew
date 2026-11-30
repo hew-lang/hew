@@ -209,6 +209,8 @@ impl QUICEndpointMethods for QUICEndpoint {
             hew_quic_conn_is_valid(value)
         } {
             value
+        } else if wait_was_cancelled() {
+            return error net.net_error_cancelled();
         } else {
             return error net.NetError.Protocol(unsafe {
                 hew_quic_endpoint_last_error(self)
@@ -288,6 +290,8 @@ impl QUICConnectionMethods for QUICConnection {
             hew_quic_stream_is_valid(value)
         } {
             value
+        } else if wait_was_cancelled() {
+            return error net.net_error_cancelled();
         } else {
             return error net.NetError.Protocol(unsafe {
                 hew_quic_conn_last_error(self)
@@ -408,7 +412,7 @@ impl QUICStreamMethods for QUICStream {
     fn send(self, data: bytes) -> Result<(), net.NetError> {
         // Capture the stream failure before another operation changes its observation.
         unsafe {
-            let status = hew_quic_stream_send(self, data);
+            let status = hew_quic_stream_send_timeout_hew(self, data, 0);
             if status == QUIC_ABSENT_HANDLE {
                 .Err(net.NetError.InvalidArgument("this QUIC stream was never opened"))
             } else if status == QUIC_CANCELLED {
@@ -715,8 +719,6 @@ extern "C" {
     fn hew_quic_conn_last_error(conn: QUICConnection) -> string;
 
     // Stream methods
-    fn hew_quic_stream_send(stream: QUICStream, data: bytes) -> i32;
-    fn hew_quic_stream_recv(stream: QUICStream) -> bytes;
     fn hew_quic_stream_send_timeout_hew(stream: QUICStream, data: bytes, deadline_ms: i32) -> i32; // INTERNAL-ABI: 0=ok, -1=error, -2=timeout
     fn hew_quic_stream_recv_timeout_hew(stream: QUICStream, deadline_ms: i32) -> bytes;
     fn hew_quic_stream_last_recv_timed_out() -> i32; // INTERNAL-ABI: thread-local timeout sentinel; 1=timeout, 0=ok-or-error

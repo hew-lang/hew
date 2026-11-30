@@ -375,6 +375,67 @@ pub unsafe fn start_operation<T: Any + Send>(
     Arc::into_raw(operation)
 }
 
+/// Submit blocking work that answers a wait to the shared pool. The wait is
+/// over once its caller gives up or a shutdown request ends it: `run` may see
+/// that its operation is no longer pending, and what it returns is dropped.
+///
+/// # Safety
+/// `waker` is null or a live borrowed descriptor for this call.
+pub unsafe fn submit_blocking_job<F, T>(
+    waker: *const HewWaker,
+    kind: OperationKind,
+    run: F,
+) -> *const HewAsyncIo
+where
+    F: FnOnce(&LibraryOperation<T>) -> T + Send + 'static,
+    T: Any + Send,
+{
+    // SAFETY: this forwards the caller's borrowed waker and owned inputs.
+    unsafe {
+        start_operation(waker, kind, |operation: LibraryOperation<T>| {
+            operation.on_interrupt(|operation| {
+                if operation.ended_by_request() {
+                    operation.end_by_shutdown();
+                }
+            });
+            let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
+                return;
+            };
+            let job = Box::new(BlockingJob { operation, run });
+            // An operation whose job goes unsubmitted ends as it is dropped.
+            let _ = crate::blocking_pool::submit_waiting_owned(pool, run_blocking_job::<F, T>, job);
+        })
+    }
+}
+
+struct BlockingJob<F, T> {
+    operation: LibraryOperation<T>,
+    run: F,
+}
+
+unsafe extern "C" fn run_blocking_job<F, T>(context: *mut c_void)
+where
+    F: FnOnce(&LibraryOperation<T>) -> T + Send + 'static,
+    T: Any + Send,
+{
+    // SAFETY: successful pool admission transfers this unique job to one call.
+    let BlockingJob { operation, run } =
+        *unsafe { Box::from_raw(context.cast::<BlockingJob<F, T>>()) };
+    if !operation.is_pending() {
+        return;
+    }
+    if let Some(detach) = crate::blocking_pool::Detach::current() {
+        operation.shared.operation.produced_by(detach);
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&operation))) {
+        Ok(value) => {
+            crate::blocking_pool::job_finishing();
+            operation.complete(value);
+        }
+        Err(payload) => crate::util::quarantine_panic_payload(payload),
+    }
+}
+
 struct Job<F> {
     operation: IoProducer,
     cancel: Arc<SocketCancellation>,
@@ -550,7 +611,7 @@ where
     });
     // SAFETY: the job owns all inputs and successful admission transfers it.
     let submission =
-        unsafe { crate::blocking_pool::submit_abandonable_owned(pool, run_job::<F, T>, job) };
+        unsafe { crate::blocking_pool::submit_waiting_owned(pool, run_job::<F, T>, job) };
     if let Err(job) = submission {
         drop(job);
         operation.complete(Err(IoFailure::invalid(

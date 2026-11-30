@@ -132,7 +132,8 @@ public-host-stdlib = [
   "hew_host_json_set_text",
 ]
 
-# Compiler-private native TLS, HTTP and WebSocket request submission and result transfer.
+# Compiler-private native TLS, HTTP, WebSocket, QUIC and SMTP request submission and
+# result transfer.
 non-declarable-stdlib = [
   "hew_peer_session_close",
   "hew_service_close",
@@ -145,6 +146,27 @@ non-declarable-stdlib = [
   "hew_async_http_take_request",
   "hew_async_http_take_respond",
   "hew_async_http_take_response",
+  "hew_async_quic_accept",
+  "hew_async_quic_accept_stream",
+  "hew_async_quic_connect",
+  "hew_async_quic_connection_event",
+  "hew_async_quic_endpoint_event",
+  "hew_async_quic_open_stream",
+  "hew_async_quic_recv",
+  "hew_async_quic_send",
+  "hew_async_quic_take_connection",
+  "hew_async_quic_take_event",
+  "hew_async_quic_take_recv",
+  "hew_async_quic_take_send",
+  "hew_async_quic_take_stream",
+  "hew_async_smtp_connect",
+  "hew_async_smtp_connect_tls",
+  "hew_async_smtp_send",
+  "hew_async_smtp_send_html",
+  "hew_async_smtp_send_html_once",
+  "hew_async_smtp_send_once",
+  "hew_async_smtp_take_connect",
+  "hew_async_smtp_take_send",
   "hew_async_tls_connect",
   "hew_async_tls_read",
   "hew_async_tls_take_connect",
@@ -1086,13 +1108,8 @@ stable-stdlib = [
   "hew_sha512_hew",
   "hew_smtp_close",
   "hew_smtp_conn_is_valid",
-  "hew_smtp_connect",
-  "hew_smtp_connect_tls",
   "hew_smtp_last_error",
-  "hew_smtp_send",
-  "hew_smtp_send_html",
-  "hew_smtp_send_html_once",
-  "hew_smtp_send_once",
+  "hew_smtp_was_cancelled",
   "hew_tls_close",
   "hew_tls_connect",
   "hew_tls_connect_errno",
@@ -5391,6 +5408,13 @@ release-symbol = "hew_smtp_close"
 discharge-depth = "shallow"
 result-retention = "resource-transfer"
 result-retention-basis = "after the implicit-TLS transport probe succeeds, returns one fresh Box::into_raw(HewSmtpConn), reclaimed by hew_smtp_close"
+
+[[ownership.contracts]]
+symbol = "hew_smtp_was_cancelled"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_smtp_last_error"

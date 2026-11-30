@@ -535,6 +535,20 @@ const schema19 = {
         "HttpRequestBody",
         "HttpRespond",
         "HttpSend",
+        "QuicConnect",
+        "QuicAccept",
+        "QuicEndpointEvent",
+        "QuicOpenStream",
+        "QuicAcceptStream",
+        "QuicConnectionEvent",
+        "QuicSend",
+        "QuicRecv",
+        "SmtpConnect",
+        "SmtpConnectTls",
+        "SmtpSend",
+        "SmtpSendHtml",
+        "SmtpSendOnce",
+        "SmtpSendHtmlOnce",
       ],
       type: "string",
     },
@@ -34414,6 +34428,20 @@ const schema70 = {
     "HttpRequestBody",
     "HttpRespond",
     "HttpSend",
+    "QuicConnect",
+    "QuicAccept",
+    "QuicEndpointEvent",
+    "QuicOpenStream",
+    "QuicAcceptStream",
+    "QuicConnectionEvent",
+    "QuicSend",
+    "QuicRecv",
+    "SmtpConnect",
+    "SmtpConnectTls",
+    "SmtpSend",
+    "SmtpSendHtml",
+    "SmtpSendOnce",
+    "SmtpSendHtmlOnce",
   ],
   type: "string",
 };
@@ -34470,7 +34498,21 @@ function validate234(
       data === "HttpAccept" ||
       data === "HttpRequestBody" ||
       data === "HttpRespond" ||
-      data === "HttpSend"
+      data === "HttpSend" ||
+      data === "QuicConnect" ||
+      data === "QuicAccept" ||
+      data === "QuicEndpointEvent" ||
+      data === "QuicOpenStream" ||
+      data === "QuicAcceptStream" ||
+      data === "QuicConnectionEvent" ||
+      data === "QuicSend" ||
+      data === "QuicRecv" ||
+      data === "SmtpConnect" ||
+      data === "SmtpConnectTls" ||
+      data === "SmtpSend" ||
+      data === "SmtpSendHtml" ||
+      data === "SmtpSendOnce" ||
+      data === "SmtpSendHtmlOnce"
     )
   ) {
     validate234.errors = [

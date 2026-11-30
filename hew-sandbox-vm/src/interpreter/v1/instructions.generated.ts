@@ -105,7 +105,21 @@ export type AsyncIoOp =
   | "HttpAccept"
   | "HttpRequestBody"
   | "HttpRespond"
-  | "HttpSend";
+  | "HttpSend"
+  | "QuicConnect"
+  | "QuicAccept"
+  | "QuicEndpointEvent"
+  | "QuicOpenStream"
+  | "QuicAcceptStream"
+  | "QuicConnectionEvent"
+  | "QuicSend"
+  | "QuicRecv"
+  | "SmtpConnect"
+  | "SmtpConnectTls"
+  | "SmtpSend"
+  | "SmtpSendHtml"
+  | "SmtpSendOnce"
+  | "SmtpSendHtmlOnce";
 export type BlockV1 = {
   id: number;
   params: Array<ValueDef>;

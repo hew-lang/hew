@@ -1,8 +1,8 @@
 //! WebSocket operations use the shared cancellable native I/O lifecycle.
 
 use hew_runtime::async_io::library::{
-    submit_connect_job, submit_listener_job, submit_socket_job, take_library_result,
-    SocketCancellation,
+    submit_blocking_job, submit_connect_job, submit_listener_job, submit_socket_job,
+    take_library_result, OperationKind, SocketCancellation,
 };
 use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
 use hew_runtime::wake::HewWaker;
@@ -143,16 +143,18 @@ pub unsafe extern "C" fn hew_async_ws_recv(
         .map(|ms| Instant::now() + Duration::from_millis(ms));
     // SAFETY: the caller lends the descriptor; the job retains its connection.
     unsafe {
-        submit_socket_job(waker, move |cancellation| {
+        submit_blocking_job(waker, OperationKind::Socket, move |operation| {
             let inner = inner?;
+            let _receiving = lock_or_recover(&inner.receiving);
             let received = {
-                let _receiving = ActiveCallGuard::new(&inner.active_recvs);
-                receive(&inner, deadline, cancellation)
+                let _active = ActiveCallGuard::new(&inner.active_recvs);
+                receive(&inner, deadline, || !operation.is_pending())
             };
-            Some(Receipt {
-                inner,
+            operation.complete(Some(Receipt {
+                inner: Arc::clone(&inner),
                 received: Some(received),
-            })
+            }));
+            None
         })
     }
 }

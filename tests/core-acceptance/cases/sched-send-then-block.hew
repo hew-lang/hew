@@ -40,6 +40,10 @@ actor Driver {
 }
 
 fn main() -> i64 {
+    if observe.read("observe.hot_enabled") != .Some(1) {
+        println("actor turns are not counted");
+        return 1;
+    }
     let listener = spawn Listener;
     let driver = spawn Driver { peer: listener };
     let ran = driver.send_then_block().expect("driver answers");

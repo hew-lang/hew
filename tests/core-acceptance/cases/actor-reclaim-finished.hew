@@ -11,10 +11,8 @@ actor Job {
     }
 }
 
-fn live_bytes() -> i64 {
-    let allocated = observe.read("heap.allocated_total").expect("heap counters are collected");
-    let freed = observe.read("heap.freed_total").expect("heap counters are collected");
-    allocated - freed
+fn heap_counter(name: string) -> i64 {
+    observe.read(name).expect("heap counters are collected")
 }
 
 fn churn(count: i64) {
@@ -29,9 +27,16 @@ fn churn(count: i64) {
 fn main() -> i64 {
     // Fill the caches before measuring.
     churn(1000);
-    let before = live_bytes();
+    let allocated_before = heap_counter("heap.allocated_total");
+    let freed_before = heap_counter("heap.freed_total");
     churn(200000);
-    let grown = live_bytes() - before;
+    let allocated = heap_counter("heap.allocated_total") - allocated_before;
+    let grown = allocated - (heap_counter("heap.freed_total") - freed_before);
+    // Counters that miss what the actors allocate would miss a residue too.
+    if allocated < 8 * 200000 {
+        println(f"200000 actors allocated {allocated} bytes: not measured");
+        return 1;
+    }
     if grown >= 8 * 200000 {
         println(f"200000 finished actors left {grown} bytes behind");
         return 1;

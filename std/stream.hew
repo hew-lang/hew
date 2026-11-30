@@ -108,8 +108,9 @@ pub fn open(path: string) -> Result<Stream<bytes>, string> {
 /// This is the streaming equivalent of `io.Copy`: it reads until EOF and
 /// writes each item downstream, waiting on the destination's capacity. It
 /// stops early once `to` takes no more. A shutdown request that finds it
-/// waiting for `from` ends it; it delivers what it has read, and leaves `to`
-/// unfinished.
+/// waiting for `from` ends it: it delivers what it has read, then releases
+/// `to` without finishing it, so that the client of an HTTP response sees an
+/// incomplete one.
 ///
 /// # Examples
 ///

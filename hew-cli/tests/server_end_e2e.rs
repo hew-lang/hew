@@ -694,6 +694,39 @@ fn main() {
     );
 }
 
+/// What a framed source had when a request ended its wait is not all of it,
+/// though its last, partial item arrives by a later receive.
+#[test]
+fn an_ended_source_leaves_its_response_unfinished() {
+    let source = responder(
+        r#"
+        let (out, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("pipe");
+        out.send("partial".to_bytes()).expect("send");
+        stream.forward(input.lines(), body);
+        out.close();
+"#,
+    );
+    each_server(
+        "a source is ended",
+        &source,
+        &[],
+        |server, mut client, context| {
+            client.write_all(GET).expect("request");
+            server.output("begun");
+            server.await_parked("Responder#", 1);
+            server.signal(libc::SIGTERM);
+            assert_eq!(
+                read_body(client),
+                ("begunpartial".len(), false),
+                "{context}"
+            );
+            let (status, output, stderr) = server.finish();
+            assert_clean(status, &stderr, context);
+            assert_eq!(output, ["idle stopped"], "{context}");
+        },
+    );
+}
+
 /// The item of an ended send went nowhere, so the body has a hole; one that a
 /// later send accepts fills it.
 #[test]

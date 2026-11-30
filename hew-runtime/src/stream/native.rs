@@ -149,19 +149,21 @@ impl StreamState {
     }
 
     /// Whether the end this receive found is that of a wait a shutdown request
-    /// ended: a reactor's own, or one a generator's body may have met.
+    /// ended: a reactor's own, or one a generator's body met.
     fn reports_ended_wait(&self) -> bool {
         match &self.backing {
             // SAFETY: this operation owns the live async request.
             Backing::Io(io) => unsafe { io.ended_by_shutdown() },
-            Backing::Generator { .. } => {
-                self.ending == Ending::AtClose && crate::program_end::request_took_effect()
+            // SAFETY: the operation retains the exclusive stream loan.
+            Backing::Generator { stream, .. } => {
+                unsafe { (**stream).inner.generator() }.is_some_and(|generator| generator.ended())
             }
             _ => false,
         }
     }
 
     fn mark_ended(&self) {
+        super::generator::note_ended_wait();
         if let Some(stream) = self.read_stream {
             // SAFETY: the operation holds its source loan through cleanup.
             unsafe { (*stream).ended = true };
@@ -782,6 +784,7 @@ pub unsafe extern "C" fn hew_stream_write_poll_native(operation: *mut HewNativeS
     let operation = unsafe { &mut **(*operation).state.get() };
     // A write that waited for its turn does not take it once the wait ended.
     if matches!(operation.backing, Backing::Shared(_)) && operation.send_ended() {
+        super::generator::note_ended_wait();
         return 5;
     }
     let status = match &mut operation.backing {
@@ -807,6 +810,7 @@ pub unsafe extern "C" fn hew_stream_write_poll_native(operation: *mut HewNativeS
         Backing::Finished => 2,
     };
     if status == 0 && operation.send_ended() {
+        super::generator::note_ended_wait();
         return 5;
     }
     status

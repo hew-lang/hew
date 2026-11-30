@@ -7186,7 +7186,9 @@ annotation. `open` reads a file as chunks of bytes. `forward` drains
 `from` into `to` and finishes `to` at EOF; it stops early once `to` takes
 no more. It has no outcome to report an ended send through, so a shutdown
 request (§5.9) leaves its sends alone; one that ends its wait on `from`
-ends it once it has delivered what it read, and leaves `to` unfinished.
+ends it once it has delivered what it read. It then releases `to` without
+finishing it, and the client of an HTTP response body released that way
+sees an incomplete response.
 `split` consumes a `Connection` and gives its two directions
 separate owners.
 

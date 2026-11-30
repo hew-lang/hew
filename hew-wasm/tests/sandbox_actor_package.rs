@@ -3652,6 +3652,16 @@ actor Feeder {
     }
 }
 
+actor Drain {
+    let i: stream.Stream<i64>;
+    receive fn run() {
+        sleep(2s);
+        for n in i {
+            println(n);
+        }
+    }
+}
+
 actor Reader {
     let input: stream.Stream<i64>;
     receive fn run() {
@@ -3710,7 +3720,36 @@ fn a_shutdown_request_ends_the_stream_waits_already_parked() {
     // A send reports that it was cancelled.
     quiet(
         "let _h = spawn Holder { i: i }; let w = spawn Writer { o: o }; let _ = mailbox(w).run();",
-        "sent 0\nCancelled: the caller cancelled the send before it completed\n",
+        "sent 0\nCancelled: the send was cancelled before it completed\n",
+    );
+    // A forwarder delivers what it has read, and ends with its source.
+    quiet(
+        r#"let d = spawn Drain { i: j };
+    let _ = mailbox(d).run();
+    o.send(1).expect("send");
+    o.close();
+    p.send(0).expect("send");
+    stream.forward(i, p);"#,
+        "0\n1\n",
+    );
+    quiet(
+        r#"let _k = spawn Keep { o: o };
+    let d = spawn Drain { i: j };
+    let _ = mailbox(d).run();
+    stream.forward(i, p);
+    println("ended");"#,
+        "ended\n",
+    );
+    // An adapter of an ended source has ended with it.
+    quiet(
+        r#"let (b, c): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(1).expect("pipe");
+    b.send(b"one\nhal\xc3").expect("send");
+    for line in c.chunks(16).lines() {
+        println(line);
+    }
+    b.close();
+    o.close();"#,
+        "one\nhal\n",
     );
     // A selection ends with one of its streams, and only that one.
     let picked = quiet(

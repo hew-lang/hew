@@ -15,12 +15,25 @@ pub(super) struct GeneratorStream {
     released: bool,
     done: bool,
     yield_ready: bool,
+    /// Its body met a wait that a shutdown request ended, so its end is not
+    /// that of its data.
+    ended: bool,
     owner: Option<crate::owned_value_budget::ValueOwner>,
     _code: crate::code_owner::CodeRoot,
 }
 
 // SAFETY: source admission proves Send for every captured value; polling is exclusive.
 unsafe impl Send for GeneratorStream {}
+
+thread_local! {
+    static ENDED_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tell the generator whose body this thread runs, if any, that a shutdown
+/// request ended the wait the body has just observed.
+pub(crate) fn note_ended_wait() {
+    ENDED_WAIT.set(true);
+}
 
 impl GeneratorStream {
     pub(super) unsafe fn poll_native(&mut self, parent: *mut HewCoroState) -> i32 {
@@ -32,9 +45,11 @@ impl GeneratorStream {
         } else {
             parent
         };
+        let outer = ENDED_WAIT.replace(false);
         // SAFETY: the unique Stream loan retains the generator and polling parent.
         let status =
             unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, false) };
+        self.ended |= ENDED_WAIT.replace(outer);
         if status == CoroStatus::Yielded as i32 {
             self.yield_ready = true;
             1
@@ -56,6 +71,10 @@ impl GeneratorStream {
         unsafe { generator_checked::hew_checked_generator_take(self.generator, out) };
         self.yield_ready = false;
         true
+    }
+
+    pub(super) fn ended(&self) -> bool {
+        self.ended
     }
 
     pub(super) fn owner(&self) -> Option<crate::owned_value_budget::ValueOwner> {
@@ -240,6 +259,7 @@ pub unsafe extern "C" fn hew_stream_from_generator(
         released: false,
         done: false,
         yield_ready: false,
+        ended: false,
         owner,
     });
     if let Some(reservation) = reservation {

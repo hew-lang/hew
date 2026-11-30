@@ -185,6 +185,9 @@ interface GeneratorEntry {
   callable: VmValue;
   started: boolean;
   done: boolean;
+  /// Its body met a wait that a shutdown request ended, so its end is not that
+  /// of its data.
+  ended: boolean;
   fault: Fault | null;
   resume?: () => void;
   receive?: (value: VmValue | null, fault: Fault | null) => void;
@@ -197,8 +200,6 @@ interface GeneratorStream {
   pending: VmValue | null;
   fault: Fault | null;
   receiving: boolean;
-  /// It ended under a receive that a shutdown request found waiting.
-  ended: boolean;
   observers: Set<() => void>;
   waiting?: (value: VmValue | null, fault: Fault | null) => void;
 }
@@ -657,14 +658,13 @@ class ExecutorV1 {
           pending: null,
           fault: null,
           receiving: false,
-          ended: false,
           observers: new Set(),
         });
         return { kind: "stream", channelId: id };
       },
       streamEnded: (value) =>
         value.kind === "stream"
-          ? (this.generatorStreams.get(value.channelId)?.ended ??
+          ? (this.generatorStreams.get(value.channelId)?.generator.ended ??
             this.pipes.ended(value))
           : false,
       forwardSink: (value) => {
@@ -1981,6 +1981,7 @@ class ExecutorV1 {
           callable,
           started: false,
           done: false,
+          ended: false,
           fault: null,
           closed: [],
           frame: this.activate(
@@ -3998,6 +3999,7 @@ class ExecutorV1 {
           (status, fault) => {
             if (status === 0)
               for (const lease of act.managedInputs.splice(0)) lease.release();
+            if (status === SEND_CANCELLED) this.noteEndedWait(act);
             wake(UNIT, fault, status);
           },
           act.rcOwner,
@@ -4033,6 +4035,7 @@ class ExecutorV1 {
           term.detail.park,
           (value, fault, released) => {
             releaseEnvelope = released ?? (() => {});
+            if (this.pipes.ended(stream)) this.noteEndedWait(act);
             if (fault !== null) wake(UNIT, { kind: "panic", message: fault });
             else
               wake(
@@ -4805,10 +4808,8 @@ class ExecutorV1 {
     adapter: GeneratorStream,
   ): void {
     const wake = this.park(act, term);
-    const running = this.phase === "running";
-    adapter.ended = false;
     const receive = (value: VmValue | null, fault: Fault | null) => {
-      adapter.ended = value === null && running && this.phase !== "running";
+      if (value === null && adapter.generator.ended) this.noteEndedWait(act);
       if (fault) wake(UNIT, fault);
       else
         wake(
@@ -4841,6 +4842,11 @@ class ExecutorV1 {
         );
       };
     this.pollGeneratorStream(adapter);
+  }
+
+  /** A shutdown request ended the wait that this frame observes. */
+  private noteEndedWait(act: Activation): void {
+    if (act.context.generator) act.context.generator.ended = true;
   }
 
   /** Readiness drives the same producer as recv but leaves a published item

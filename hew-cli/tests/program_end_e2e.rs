@@ -646,6 +646,11 @@ fn stream_adapters_end_with_the_receive_a_request_ended() {
             "one\nhal\n",
         ),
         (
+            "for line in input.chunks(16).lines() { println(line); }",
+            r#"b"one\nhal\xc3""#,
+            "one\nhal\n",
+        ),
+        (
             "for chunk in input.chunks(4) { println(chunk.len()); }",
             r#"b"abcdef""#,
             "4\n2\n",

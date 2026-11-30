@@ -2,13 +2,13 @@
 //! independent ledger.
 //!
 //! Each history moves value slots between budget accounts through the
-//! production transfer protocol: `begin`, any destination binds (a retained
-//! binding or a live actor) and a waker before the first poll, then a commit,
-//! or an abort before polling, while a provider is pending, after the freeze
-//! or after acquisition, or the one-call `prepare`. Source and destination may
-//! be the same account, and either may be unbounded. One account belongs to a
-//! registered actor and one to an actor that is gone. Two transfers that reach
-//! one provider at once are checked apart.
+//! production transfer protocol: `begin`, up to three destination binds (a
+//! retained binding, a live actor or none) and wakers in any order before the
+//! first poll, then a commit, or an abort before polling, while a provider is
+//! pending, after the freeze or after acquisition, or the one-call `prepare`.
+//! Source and destination may be the same account, and either may be unbounded.
+//! One account belongs to a registered actor and one to an actor that is gone.
+//! Two transfers that reach one provider at once are checked apart.
 //!
 //! The test provider follows the contract production providers do. In every
 //! phase it first reports its identity and stops where the walk has been
@@ -31,8 +31,9 @@
 //! never otherwise. It is rebound to that account, once the source has released
 //! it, and to the execution identity the client bound last, else the live actor
 //! the account belongs to, else none. A commit resumes it last and once. A
-//! provider a transfer waits on is handed the waker the client supplied, or
-//! none, and nothing keeps that waker once the transfer ends.
+//! provider a transfer waits on is handed the waker supplied last, or none. A
+//! waker it replaced is never woken, and nothing keeps a waker once the transfer
+//! ends.
 //!
 //! A value whose walk freezes a provider and then refuses is never moved. A
 //! refused transfer stays refused however often it is asked, and holds nothing.
@@ -122,7 +123,7 @@ struct Actors {
     owner: NativeActor,
     /// Owned the third account, and is gone.
     retired: NativeActor,
-    /// The destination a client binds.
+    /// The live actor a client binds.
     bound: NativeActor,
     _runtime: crate::RuntimeTestGuard,
 }
@@ -191,6 +192,9 @@ impl Client {
         Rc::strong_count(self) - 1
     }
 }
+
+/// The clients that supply wakers to one transfer.
+type Clients = [Rc<Client>; 2];
 
 /// A managed value that freezes for a transfer and is pending while
 /// publications into it are running.
@@ -553,46 +557,96 @@ fn backing_of(handle: *mut HewString, text: &str) -> Option<(usize, u64)> {
     (!handle.is_null()).then_some((handle as usize, text.len() as u64))
 }
 
-/// What one destination bind, waker or both a client supplies between
-/// `begin` and the first poll.
+/// One thing supplied to a transfer between `begin` and the first poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Prelude {
-    Nothing,
-    Waker,
-    Unbound,
-    WakerThenBinding,
-    BindingThenWaker,
-    /// A binding, then another in its place.
-    Twice,
-    /// A live destination actor, then a waker, as actor construction and
-    /// delivery bind them.
-    ActorThenWaker,
+enum Supply {
+    /// A waker of one of the two clients.
+    Waker(usize),
+    /// The destination's identity, cleared.
+    Unbind,
+    /// A retained binding, of an actor that has since gone.
+    Binding,
+    /// A live destination actor.
+    Actor,
 }
 
+/// What a transfer is supplied, in order, before its first poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Prelude([Option<Supply>; 3]);
+
 impl Prelude {
-    const ALL: [Self; 7] = [
-        Self::Nothing,
-        Self::Waker,
-        Self::Unbound,
-        Self::WakerThenBinding,
-        Self::BindingThenWaker,
-        Self::Twice,
-        Self::ActorThenWaker,
-    ];
+    const NOTHING: Self = Self([None; 3]);
+    /// A waker, then a binding.
+    const WAKER_THEN_BINDING: Self = Self([Some(Supply::Waker(0)), Some(Supply::Binding), None]);
 
-    /// Whether the client supplies a destination, if only to clear it.
+    const fn only(supply: Supply) -> Self {
+        Self([Some(supply), None, None])
+    }
+
+    /// Nothing, or any one, two or three supplies in any order.
+    fn every() -> Vec<Self> {
+        let supplies = [
+            Supply::Waker(0),
+            Supply::Waker(1),
+            Supply::Unbind,
+            Supply::Binding,
+            Supply::Actor,
+        ]
+        .map(Some);
+        let mut every = vec![Self::NOTHING];
+        for first in supplies {
+            every.push(Self([first, None, None]));
+            for second in supplies {
+                every.push(Self([first, second, None]));
+                every.extend(supplies.map(|third| Self([first, second, third])));
+            }
+        }
+        every
+    }
+
+    fn supplies(self) -> impl DoubleEndedIterator<Item = Supply> {
+        self.0.into_iter().flatten()
+    }
+
+    /// The last destination supplied, if only to clear it.
+    fn destination(self) -> Option<Supply> {
+        let mut last = self.supplies().rev();
+        last.find(|supply| !matches!(supply, Supply::Waker(_)))
+    }
+
     fn binds(self) -> bool {
-        !matches!(self, Self::Nothing | Self::Waker)
+        self.destination().is_some()
     }
 
-    /// Whether the client supplies a waker.
-    fn wakes(self) -> bool {
-        !matches!(self, Self::Nothing | Self::Unbound | Self::Twice)
+    /// The identity the last destination supplied names.
+    fn identity(self, actors: &Actors) -> Option<Identity> {
+        match self.destination()? {
+            Supply::Binding => Some(actors.retired.identity()),
+            Supply::Actor => Some(actors.bound.identity()),
+            Supply::Waker(_) | Supply::Unbind => None,
+        }
     }
 
-    /// The identity a client names, where it supplies a destination.
-    fn bound(self, actors: &Actors) -> Option<Identity> {
-        (self.binds() && self != Self::Unbound).then(|| actors.bound.identity())
+    /// The client whose waker was supplied last.
+    fn waker(self) -> Option<usize> {
+        self.supplies().rev().find_map(|supply| match supply {
+            Supply::Waker(client) => Some(client),
+            _ => None,
+        })
+    }
+
+    fn apply(self, transfer: &mut ValueTransfer, actors: &Actors, clients: &Clients) {
+        for supply in self.supplies() {
+            match supply {
+                Supply::Waker(client) => transfer.set_waker(clients[client].waker()),
+                Supply::Unbind => transfer.set_destination_binding(None),
+                Supply::Binding => {
+                    transfer.set_destination_binding(Some(actors.retired.binding()));
+                }
+                // SAFETY: the actor outlives every transfer.
+                Supply::Actor => unsafe { transfer.set_destination_actor(actors.bound.0.ptr()) },
+            }
+        }
     }
 }
 
@@ -655,39 +709,6 @@ struct Plan {
     answer: Result<(), i32>,
     /// Polls the transfer waits for the providers it rebinds.
     pending: u32,
-}
-
-/// Supply what the client gives a transfer before its first poll.
-fn apply_prelude(
-    transfer: &mut ValueTransfer,
-    prelude: Prelude,
-    actors: &Actors,
-    client: &Rc<Client>,
-) {
-    let binding = || Some(actors.bound.binding());
-    let waker = || client.waker();
-    match prelude {
-        Prelude::Nothing => {}
-        Prelude::Waker => transfer.set_waker(waker()),
-        Prelude::Unbound => transfer.set_destination_binding(None),
-        Prelude::WakerThenBinding => {
-            transfer.set_waker(waker());
-            transfer.set_destination_binding(binding());
-        }
-        Prelude::BindingThenWaker => {
-            transfer.set_destination_binding(binding());
-            transfer.set_waker(waker());
-        }
-        Prelude::Twice => {
-            transfer.set_destination_binding(Some(actors.retired.binding()));
-            transfer.set_destination_binding(binding());
-        }
-        Prelude::ActorThenWaker => {
-            // SAFETY: the actor outlives every transfer.
-            unsafe { transfer.set_destination_actor(actors.bound.0.ptr()) };
-            transfer.set_waker(waker());
-        }
-    }
 }
 
 /// Paths a run must reach, so a generator change cannot silently skip one.
@@ -899,8 +920,8 @@ impl<'a> World<'a> {
 
     /// While a provider is pending the sender still owns everything, each
     /// provider the walk reached keeps its gate, and the pending one holds the
-    /// waker the client supplied. Returns the pending provider.
-    fn check_pending(&self, plan: &Plan, client: &Rc<Client>) -> &Provider {
+    /// waker supplied last. Returns the pending provider.
+    fn check_pending(&self, plan: &Plan, clients: &Clients) -> &Provider {
         let context = &plan.context;
         self.check_ledgers(context, None);
         let slot = &self.slots[plan.step.slot];
@@ -922,28 +943,32 @@ impl<'a> World<'a> {
             .iter()
             .map(|waker| waker.descriptor().context.cast_const().cast::<Client>())
             .collect();
-        let supplied: &[_] = if plan.step.prelude.wakes() {
-            &[Rc::as_ptr(client)]
-        } else {
-            &[]
-        };
+        let supplied: Vec<_> = plan
+            .step
+            .prelude
+            .waker()
+            .iter()
+            .map(|&client| Rc::as_ptr(&clients[client]))
+            .collect();
         assert_eq!(wakers, supplied, "{context}: waker of a pending transfer");
         pending
     }
 
-    /// The pending provider's publication ends, which wakes the client.
-    fn settle(&self, plan: &Plan, client: &Rc<Client>, reach: &mut Reach) {
-        let wakes = client.wakes.get();
-        self.check_pending(plan, client).publish();
-        let woken = client.wakes.get() - wakes;
+    /// The pending provider's publication ends, which wakes the client whose
+    /// waker was supplied last.
+    fn settle(&self, plan: &Plan, clients: &Clients, reach: &mut Reach) {
+        let client = plan.step.prelude.waker().map(|client| &clients[client]);
+        let wakes = || client.map(|client| client.wakes.get());
+        let before = wakes();
+        self.check_pending(plan, clients).publish();
         assert_eq!(
-            woken,
-            u32::from(plan.step.prelude.wakes()),
+            wakes(),
+            before.map(|wakes| wakes + 1),
             "{}: wakes of a transfer whose provider settled",
             plan.context
         );
         reach.pending_polls += 1;
-        reach.wakes += woken;
+        reach.wakes += u32::from(client.is_some());
     }
 
     fn check_at_rest(&self, context: &str) {
@@ -973,7 +998,7 @@ impl<'a> World<'a> {
         let binds = step.end != End::Prepare && step.prelude.binds();
         let rebinds = !same || binds;
         let identity = if binds {
-            step.prelude.bound(self.actors)
+            step.prelude.identity(self.actors)
         } else {
             // The second account alone belongs to a live actor.
             (step.to == Some(1)).then(|| self.actors.owner.identity())
@@ -1011,7 +1036,7 @@ impl<'a> World<'a> {
         for provider in &self.slots[step.slot].providers {
             provider.publishing.set(step.pending);
         }
-        let client = Rc::new(Client::default());
+        let clients = Clients::default();
         let (source, destination) = (self.owner(plan.from), self.owner(step.to));
         let (layout, slot) = (self.slots[step.slot].layout(), self.slots[step.slot].slot());
         let committed = if step.end == End::Prepare {
@@ -1021,15 +1046,16 @@ impl<'a> World<'a> {
         } else {
             // SAFETY: the slot stays live and unchanged until commit or drop.
             let mut transfer = unsafe { ValueTransfer::begin(source, destination, layout, slot) };
-            apply_prelude(&mut transfer, step.prelude, self.actors, &client);
-            self.finish(&plan, transfer, &client, reach)
+            step.prelude.apply(&mut transfer, self.actors, &clients);
+            self.finish(&plan, transfer, &clients, reach)
         };
-        assert_eq!(
-            client.held(),
-            0,
-            "{}: waker kept past its transfer",
-            plan.context
-        );
+        let context = &plan.context;
+        for (index, client) in clients.iter().enumerate() {
+            assert_eq!(client.held(), 0, "{context}: waker kept past its transfer");
+            if step.prelude.waker() != Some(index) {
+                assert_eq!(client.wakes.get(), 0, "{context}: woke a replaced waker");
+            }
+        }
         self.check_rebinds(&plan, committed, reach);
         if committed {
             self.record_commit(&plan, reach);
@@ -1134,7 +1160,7 @@ impl<'a> World<'a> {
         &self,
         plan: &Plan,
         mut transfer: ValueTransfer,
-        client: &Rc<Client>,
+        clients: &Clients,
         reach: &mut Reach,
     ) -> bool {
         let context = &plan.context;
@@ -1150,9 +1176,9 @@ impl<'a> World<'a> {
                     let frozen = unsafe { transfer.poll_freeze() };
                     assert_eq!(frozen, Ok(false), "{context}: freeze while publishing");
                     if poll < last {
-                        self.settle(plan, client, reach);
+                        self.settle(plan, clients, reach);
                     } else {
-                        self.check_pending(plan, client);
+                        self.check_pending(plan, clients);
                         reach.aborts_while_pending += 1;
                     }
                 }
@@ -1161,7 +1187,7 @@ impl<'a> World<'a> {
             End::AbortFrozen => {
                 // SAFETY: the slot stays live and unchanged until drop.
                 let frozen =
-                    self.poll_ready(plan, client, reach, || unsafe { transfer.poll_freeze() });
+                    self.poll_ready(plan, clients, reach, || unsafe { transfer.poll_freeze() });
                 if plan.answer == Err(UNDESCRIBED) {
                     assert_eq!(frozen, plan.answer, "{context}: freeze");
                     reach.walk_refusals += 1;
@@ -1175,7 +1201,7 @@ impl<'a> World<'a> {
             End::AbortAcquired | End::Commit => {
                 // SAFETY: the slot stays live and unchanged until commit or drop.
                 let answer =
-                    self.poll_ready(plan, client, reach, || unsafe { transfer.poll_prepare() });
+                    self.poll_ready(plan, clients, reach, || unsafe { transfer.poll_prepare() });
                 admitted(plan, answer, reach);
                 if answer.is_err() {
                     self.check_ledgers(context, None);
@@ -1200,7 +1226,7 @@ impl<'a> World<'a> {
     fn poll_ready(
         &self,
         plan: &Plan,
-        client: &Rc<Client>,
+        clients: &Clients,
         reach: &mut Reach,
         mut poll: impl FnMut() -> Result<bool, i32>,
     ) -> Result<(), i32> {
@@ -1213,7 +1239,7 @@ impl<'a> World<'a> {
             }
             polls += 1;
             assert!(polls <= plan.pending, "{context}: never settles");
-            self.settle(plan, client, reach);
+            self.settle(plan, clients, reach);
         };
         assert_eq!(polls, plan.pending, "{context}: pending polls");
         assert_eq!(poll(), settled, "{context}: polled again");
@@ -1369,7 +1395,7 @@ fn every_step(slots: &[usize], preludes: &[Prelude], ends: &[End]) -> Vec<Step> 
         for to in [None, Some(0), Some(1), Some(2)] {
             for &end in ends {
                 for &prelude in preludes {
-                    if end == End::Prepare && prelude != Prelude::Nothing {
+                    if end == End::Prepare && prelude != Prelude::NOTHING {
                         continue;
                     }
                     for &pending in pendings(slot) {
@@ -1395,7 +1421,7 @@ fn every_step(slots: &[usize], preludes: &[Prelude], ends: &[End]) -> Vec<Step> 
 fn every_single_transfer_keeps_each_account_exact() {
     let actors = Actors::install();
     let mut reach = Reach::default();
-    for step in every_step(&[0, 1, 2, 3, 4, 5, 6, 7], &Prelude::ALL, &End::ALL) {
+    for step in every_step(&[0, 1, 2, 3, 4, 5, 6, 7], &Prelude::every(), &End::ALL) {
         history(&actors, &[step], &mut reach);
     }
     reach.assert_all_reached();
@@ -1405,7 +1431,7 @@ fn every_single_transfer_keeps_each_account_exact() {
 fn every_pair_of_transfers_keeps_each_account_exact() {
     let mut steps = every_step(
         &[0, 1, 3, 4, 5, 6, 7],
-        &[Prelude::Nothing, Prelude::WakerThenBinding],
+        &[Prelude::NOTHING, Prelude::WAKER_THEN_BINDING],
         &[
             End::AbortLastPending,
             End::AbortFrozen,
@@ -1413,7 +1439,11 @@ fn every_pair_of_transfers_keeps_each_account_exact() {
             End::Commit,
         ],
     );
-    steps.extend(every_step(&[5, 6], &[Prelude::Unbound], &[End::Commit]));
+    steps.extend(every_step(
+        &[5, 6],
+        &[Prelude::only(Supply::Unbind)],
+        &[End::Commit],
+    ));
     let actors = Actors::install();
     let mut reach = Reach::default();
     for &first in &steps {
@@ -1447,7 +1477,18 @@ impl SplitMix {
 
 #[test]
 fn generated_transfer_histories_keep_each_account_exact() {
-    let alphabet = every_step(&[0, 1, 2, 3, 4, 5, 6, 7], &Prelude::ALL, &End::ALL);
+    let preludes = [
+        Prelude::NOTHING,
+        Prelude::only(Supply::Waker(0)),
+        Prelude::only(Supply::Unbind),
+        Prelude::WAKER_THEN_BINDING,
+        // As a receiver supplies them.
+        Prelude([Some(Supply::Binding), Some(Supply::Waker(0)), None]),
+        // As actor construction and delivery supply them.
+        Prelude([Some(Supply::Actor), Some(Supply::Waker(0)), None]),
+        Prelude([Some(Supply::Binding), Some(Supply::Actor), None]),
+    ];
+    let alphabet = every_step(&[0, 1, 2, 3, 4, 5, 6, 7], &preludes, &End::ALL);
     let actors = Actors::install();
     let mut random = SplitMix(0x4D45_4D2D_3038);
     let mut reach = Reach::default();

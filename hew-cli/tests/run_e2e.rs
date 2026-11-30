@@ -2631,7 +2631,7 @@ fn run_string_path_imported_record_annotated_param_field_access() {
 /// Revision-2 regression: a FILE-IMPORTED actor whose receive body exercises
 /// checker-owned `SpanKey`-keyed facts that are consumed during HIR body
 /// lowering — a closure literal (`closure_capture_facts` / `closure_escape_facts`)
-/// and a `for i in 0..n` range loop (`deferred_range_bounds`).
+/// and a `for i in 0..n` range loop (the literal bound's settled width).
 ///
 /// HIR must lower the imported body under the same file index the checker
 /// stamped its facts with; otherwise every `mk_key` lookup misses and the

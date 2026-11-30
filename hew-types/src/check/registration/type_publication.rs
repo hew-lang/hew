@@ -69,8 +69,8 @@ impl Checker {
             | Ty::Usize
             | Ty::F32
             | Ty::F64
-            | Ty::IntLiteral
-            | Ty::FloatLiteral
+            | Ty::IntLiteral { .. }
+            | Ty::FloatLiteral(_)
             | Ty::Bool
             | Ty::Char
             | Ty::String

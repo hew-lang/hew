@@ -14,14 +14,14 @@ use super::*;
 /// Platform-sized `Isize`/`Usize` are handled by exact-type arms, NOT by the
 /// fixed-width "pick the wider" rule. On a 64-bit target `isize` is 64-bit
 /// signed exactly like `i64`, but Hew keeps them distinct: `isize` combines
-/// only with `isize` (and `IntLiteral`), `usize` only with `usize`. Falling
+/// only with `isize` (and an open literal), `usize` only with `usize`. Falling
 /// into the width comparison would wrongly admit `isize op i64` — implicit
 /// cross-width/cross-platform coercion stays a checker error (explicit `as`
 /// required).
 pub(super) fn common_integer_type(a: &Ty, b: &Ty, ptr_width: u8) -> Option<Ty> {
     match (a, b) {
-        (Ty::IntLiteral, Ty::IntLiteral) => return Some(Ty::IntLiteral),
-        (Ty::IntLiteral, ty) | (ty, Ty::IntLiteral)
+        (Ty::IntLiteral { .. }, Ty::IntLiteral { .. }) => return Some(a.clone()),
+        (Ty::IntLiteral { .. }, ty) | (ty, Ty::IntLiteral { .. })
             if integer_type_info(ty, ptr_width).is_some() =>
         {
             return Some(ty.clone());
@@ -54,20 +54,12 @@ pub(super) fn common_numeric_type(a: &Ty, b: &Ty, ptr_width: u8) -> Option<Ty> {
         } else if *a == Ty::F32 || *b == Ty::F32 {
             Some(Ty::F32)
         } else {
-            Some(Ty::FloatLiteral)
-        }
-    } else if a.is_float() && b.is_integer() {
-        if a.is_float_literal() {
-            Some(Ty::FloatLiteral)
-        } else {
             Some(a.clone())
         }
+    } else if a.is_float() && b.is_integer() {
+        Some(a.clone())
     } else if a.is_integer() && b.is_float() {
-        if b.is_float_literal() {
-            Some(Ty::FloatLiteral)
-        } else {
-            Some(b.clone())
-        }
+        Some(b.clone())
     } else {
         common_integer_type(a, b, ptr_width)
     }
@@ -318,12 +310,12 @@ impl Checker {
         })
     }
 
-    /// Check if an expression is a numeric literal or a reference to an untyped const
-    /// with a known compile-time value (eligible for coercion).
+    /// Whether an expression is a numeric literal or a constant of a default
+    /// width, whose written value decides which contextual types it takes.
     pub(super) fn is_coercible_numeric(&self, expr: &Expr) -> bool {
         is_integer_literal(expr)
             || is_float_literal(expr)
-            || matches!(expr, Expr::Ident(name) if self.coercible_literal_value(*name).is_some())
+            || matches!(expr, Expr::Ident(name) if self.constant_numeric_value(*name).is_some())
     }
 
     /// Unify two branch types (if/else, if-let/else).
@@ -371,7 +363,12 @@ impl Checker {
             if let Some(common_ty) =
                 common_numeric_type(&then_resolved, &else_resolved, self.pointer_width())
             {
-                return common_ty;
+                for branch in [&then_resolved, &else_resolved] {
+                    if branch.is_numeric_literal() {
+                        self.expect_type(&common_ty, branch, span);
+                    }
+                }
+                return self.subst.resolve(&common_ty);
             }
         }
         if then_resolved.contains_callable() || else_resolved.contains_callable() {
@@ -416,26 +413,6 @@ impl Checker {
         }
     }
 
-    /// Commit an inference unification without losing the source inference
-    /// variable that owns a literal-backed binding.
-    ///
-    /// `normalize_for_use` deliberately resolves substitutions before a normal
-    /// type boundary. That is correct for nominal identity, but it turns a
-    /// `Var -> IntLiteral` binding into `IntLiteral` and leaves no variable for
-    /// `unify` to promote when its first concrete use is discovered. Preserve
-    /// the raw carrier here while applying the same owner-aware guard first.
-    /// Callers must use this only when their syntax has already established an
-    /// inference variable is the intended authority (rather than a general
-    /// coercion path).
-    pub(super) fn try_unify_inference_with_owner_identity(
-        &mut self,
-        expected: &Ty,
-        actual: &Ty,
-    ) -> bool {
-        let expected_resolved = self.normalize_for_use(expected);
-        unify(&mut self.subst, &expected_resolved, actual).is_ok()
-    }
-
     /// Coerce `actual` into `expected`; a closure or named function entering a
     /// written callable type owes that type its suspension contract.
     fn coerce_with_obligations(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> bool {
@@ -478,6 +455,9 @@ impl Checker {
         let actual_projected = self.normalize_for_use(actual);
         let expected = &expected_projected;
         let actual = &actual_projected;
+        if self.convert_integer_result(expected, actual, span) {
+            return;
+        }
         if self.specialize_callable_value(expected, actual, span) {
             return;
         }
@@ -485,13 +465,15 @@ impl Checker {
             return;
         }
         // Snapshot substitution so partial bindings are rolled back on failure
-        let snapshot = self.subst.snapshot();
+        let snapshot = self.relation_snapshot(expected, actual);
         if self.coerce_with_obligations(expected, actual, span) {
             self.record_generic_callable_coercion(actual, expected, span);
             return;
         }
         // Restore substitution to avoid partial corruption
-        self.subst.restore(snapshot);
+        if let Some(snapshot) = snapshot {
+            self.subst.restore(snapshot);
+        }
         let expected_resolved = self.subst.resolve(expected);
         let actual_resolved = self.subst.resolve(actual);
         // Allow concrete type → dyn Trait coercion when the type implements all traits.
@@ -504,6 +486,7 @@ impl Checker {
             if concrete_type_name_for_dyn(&defaulted_concrete).is_some()
                 && self.try_record_dyn_trait_coercion(traits, &defaulted_concrete, span)
             {
+                self.commit_literal_defaults(&actual_resolved);
                 return;
             }
         }
@@ -579,15 +562,6 @@ impl Checker {
         // widths and directs the user to an explicit `as` cast.  This covers
         // same-sign widening (i32 → i64) and narrowing alike.  Neither is
         // allowed implicitly; the LLVM IR verifier rejects the silent widen.
-        //
-        // Safety note: `Ty::is_integer()` returns true for `Ty::IntLiteral`
-        // as well as concrete integer types.  This guard is entered only
-        // from the `unify(...) == Err` arm above, and `unify` returns `Ok`
-        // for `IntLiteral` vs any concrete integer width (see unify.rs
-        // ~line 178-187).  Therefore untyped integer literals never reach
-        // this branch and are never spuriously rejected.  If a future
-        // refactor changes the `unify`-Ok path for literals, re-examine
-        // this guard before the `is_integer()` check becomes over-eager.
         if actual_resolved.is_integer() && expected_resolved.is_integer() {
             self.report_error(
                 TypeErrorKind::Mismatch {
@@ -957,6 +931,9 @@ impl Checker {
                 .map(ErrorConversion::Binder)
         });
         if let Some(conversion) = conversion {
+            if !matches!(conversion, ErrorConversion::Same) {
+                self.commit_literal_defaults(&source);
+            }
             self.error_conversions.insert(
                 SpanKey::in_module(span, self.current_module_idx),
                 conversion,

@@ -49,6 +49,12 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-field-capture-move.hew",
     },
     ParityCase {
+        // A literal's width follows its first constraining use through every
+        // value built from it.
+        test_name: "literal_inference",
+        source_rel: "tests/core-acceptance/cases/literal-inference.hew",
+    },
+    ParityCase {
         test_name: "task_race",
         source_rel: "examples/sandbox-graduation/task_race.hew",
     },

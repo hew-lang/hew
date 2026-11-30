@@ -10,6 +10,14 @@
   reaches a later actor. A stopped supervisor's identity and the roles taken
   from it likewise go with their last handle values, including pool views, so
   spawning and stopping supervisors no longer grows memory.
+- A literal without a contextual type takes the type its first constraining use
+  selects through every value built from it, such as a generic record, a
+  collection, arithmetic, a call result or a closure, instead of failing in
+  lowering when that use is narrower than `i64`. A literal that does not fit is
+  refused where it is written.
+- A closure, task, generator or lambda actor inside an actor can capture state
+  fields, each as an independent snapshot. Calling one of the actor's own
+  methods from such code is `E_ACTOR_METHOD_OUTSIDE`.
 
 ## [0.11.2] - 2026-11-23
 

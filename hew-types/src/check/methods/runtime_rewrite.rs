@@ -616,7 +616,8 @@ impl Checker {
             );
             return false;
         };
-        let resolved_type_arg = self.subst.resolve(type_arg).materialize_literal_defaults();
+        // The endpoint spells the element's width.
+        let resolved_type_arg = self.commit_literal_defaults(type_arg);
         let expanded = match spec
             .template
             .expand(&resolved_type_arg, self.type_def_view())

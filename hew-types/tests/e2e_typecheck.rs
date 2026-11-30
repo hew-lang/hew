@@ -286,13 +286,9 @@ fn main() {
 
 #[test]
 fn array_repeat_unannotated_local_count_in_fixed_array_position_is_rejected() {
-    // Regression: an unannotated immutable integer literal binding (`let n = 4`)
-    // is inserted into the checker's `const_values` map purely to retain
-    // literal-coercion semantics. It is NOT a declared compile-time constant,
-    // so it must not satisfy a fixed-array length. Before the declared-const
-    // provenance gate, `const_eval_env` trusted every `const_values` entry and
-    // this program type-checked with zero errors, silently bypassing the
-    // non-constant-count rejection policy.
+    // An unannotated immutable integer literal binding (`let n = 4`) is not a
+    // declared compile-time constant, so it does not satisfy a fixed-array
+    // length.
     let output = typecheck_inline(
         r"
 fn main() {

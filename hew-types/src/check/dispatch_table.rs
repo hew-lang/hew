@@ -113,6 +113,15 @@ impl DispatchTable {
         found
     }
 
+    /// Whether a method `name` is filed for one instance of `head`, so
+    /// selecting it depends on the receiver's arguments.
+    #[must_use]
+    pub fn selects_by_instance(&self, head: TypeHead, name: Symbol) -> bool {
+        self.specialized
+            .keys()
+            .any(|(instance, method)| instance.head == head && *method == name)
+    }
+
     /// Select the method a dot call `recv.name()` reaches (rule R1): the
     /// inherent method wins; otherwise exactly one trait method of the name;
     /// two or more is ambiguous.

@@ -203,14 +203,6 @@ impl Checker {
             .map(|constant| constant.ty.clone())
     }
 
-    pub(super) fn coercible_literal_value(&self, name: Ident) -> Option<&ConstValue> {
-        if let Some(id) = self.constant_declaration(name) {
-            return self.source_constants.get(&id)?.value.as_ref();
-        }
-        self.env.lookup_ref(name)?;
-        self.const_values.get(&name)
-    }
-
     pub(super) fn constant_integer_value(&self, expr: &Expr) -> Option<i128> {
         let Expr::Ident(name) = *expr else {
             return None;

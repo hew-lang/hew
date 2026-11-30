@@ -77,7 +77,7 @@ fn test_literal_types() {
     // Integer literals synthesize as a first-class literal kind.
     let int_expr = make_int_literal(42, 0..2);
     let int_ty = checker.synthesize(&int_expr.0, &int_expr.1);
-    assert_eq!(int_ty, Ty::IntLiteral);
+    assert!(int_ty.is_integer_literal(), "{int_ty:?}");
 
     // Test boolean literal
     let bool_expr = make_bool_literal(true, 0..4);

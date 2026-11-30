@@ -733,7 +733,7 @@ fn test_float_literal_type() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let expr = (Expr::Literal(Literal::Float(3.14)), 0..4);
     let ty = checker.synthesize(&expr.0, &expr.1);
-    assert_eq!(ty, Ty::FloatLiteral);
+    assert!(ty.is_float_literal(), "{ty:?}");
 }
 
 #[test]
@@ -1017,12 +1017,9 @@ fn integer_string_comparison_stays_rejected() {
 // checker must propagate the concrete width back to the literal local so the
 // HIR and MIR see matching widths at binary operation sites.
 //
-// Background: commit 53aa2a06 fixed the case where a literal is a direct
-// binary operand; the `let target = 7` path works through the `const_values`
-// table + `expect_inferable_literal_binding` machinery.  Without this path
-// the literal materialises to I64 at binding time, causing
-// `IntCmp{I32, I64}` or `IntArithChecked{I32, I64}` in MIR that the
-// fail-closed codegen correctly rejects.
+// The binding shares its literal's identity, so the first use that fixes a
+// width fixes both. A binding that kept its own default would hand MIR
+// `IntCmp{I32, I64}` or `IntArithChecked{I32, I64}`.
 //
 // This cluster also tests that the for-range loop variable adopts the correct
 // element width (the checker infers the element type from the range bounds;
@@ -1030,9 +1027,6 @@ fn integer_string_comparison_stays_rejected() {
 
 /// The let-bound literal path (`let target = 7; fn_returning_i32() == target`)
 /// must produce no type errors and the literal must be recorded as I32.
-/// Regression: if `infer_integer_literal_binding_type` stops creating a Var
-/// for the literal, the 7 stays `IntLiteral` → `I64` at output and downstream
-/// MIR sees `IntCmp{I32, I64}`.
 #[test]
 fn let_bound_literal_unifies_to_i32_width_when_compared_against_i32_fn() {
     let source = r"
@@ -1519,9 +1513,8 @@ fn for_range_step_by_and_compose_accepted() {
 }
 
 /// #1857 interaction guard: `.rev()` on a range whose bound element type is
-/// still an unconstrained inference variable at method dispatch must default
-/// through `deferred_range_bounds` to `i64`, never leave a `Ty::Var` hole that
-/// breaks the loop-body arithmetic.  Mirrors
+/// still an open literal at method dispatch must default to `i64`, never leave
+/// a hole that breaks the loop-body arithmetic.  Mirrors
 /// `for_range_loop_var_infers_i32_from_i32_bound` for the descending adapter.
 #[test]
 fn for_range_rev_defaults_unconstrained_bound_to_i64() {

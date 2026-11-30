@@ -7,7 +7,6 @@ use crate::resolved_ty::{BoundaryError, ResolvedTy};
 use crate::traits::MarkerTrait;
 use crate::ty::{Ty, TypeVar};
 use crate::type_facts::{TypeFactContext, TypeFactService, TypeFacts, TypeInstanceKey};
-use crate::unify::unify;
 use crate::{WasmFeatureDisposition, WasmUnsupportedFeature};
 use hew_parser::ast::condition_exprs;
 use hew_parser::ast::{
@@ -64,6 +63,7 @@ mod generator_send;
 mod generics;
 mod items;
 mod lints;
+mod literals;
 /// The one exhaustive AST walk, shared with tools that rewrite source.
 pub use lints::{walk_block, walk_expr, NodeVisitor};
 mod race;
@@ -133,8 +133,8 @@ pub use self::types::{
 };
 use self::util::{
     collect_unresolved_inference_vars, extract_float_literal_value, extract_integer_literal_value,
-    first_infer_span_in_extern_fn, first_infer_span_in_type_expr, float_fits_type,
-    integer_fits_type, integer_type_info, integer_type_range, is_float_literal, is_integer_literal,
+    first_infer_span_in_extern_fn, first_infer_span_in_type_expr, integer_fits_type,
+    integer_type_info, integer_type_range, is_float_literal, is_integer_literal,
     lookup_scoped_item, scoped_module_item_name,
 };
 use crate::lowering_facts::LoweringFact;
@@ -3104,8 +3104,8 @@ impl Checker {
             method_call_rewrites: self.method_call_rewrites.clone(),
             serial_layouts: self.serial_layouts.clone(),
             resolved_calls: self.resolved_calls.clone(),
-            width_cast_lowerings: self.width_cast_lowerings.clone(),
-            try_width_cast_lowerings: self.try_width_cast_lowerings.clone(),
+            width_casts: self.width_casts.clone(),
+            try_width_casts: self.try_width_casts.clone(),
             actor_method_dispatch: self.actor_method_dispatch.clone(),
             actor_delivery_calls: self.actor_delivery_calls.clone(),
             machine_method_dispatch: self.machine_method_dispatch.clone(),
@@ -3301,7 +3301,8 @@ impl Checker {
             finalization_memo: self.finalization_memo.fork(),
             wasm_warning_spans: self.wasm_warning_spans.clone(),
             wasm_reject_spans: self.wasm_reject_spans.clone(),
-            const_values: self.const_values.clone(),
+            open_rewrites: self.open_rewrites.clone(),
+            open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
             call_type_args: self.call_type_args.clone(),
             callable_value_specializations: self.callable_value_specializations.clone(),
@@ -3309,8 +3310,6 @@ impl Checker {
             builtin_result_output_type_args: self.builtin_result_output_type_args.clone(),
             deferred_bound_checks: self.deferred_bound_checks.clone(),
             deferred_wire_codecs: self.deferred_wire_codecs.clone(),
-            deferred_range_bounds: self.deferred_range_bounds.clone(),
-            literal_binding_value_spans: self.literal_binding_value_spans.clone(),
             intrinsic_declarations: self.intrinsic_declarations.clone(),
             pending_pattern_resolutions: self.pending_pattern_resolutions.clone(),
             variant_constructor_plans: self.variant_constructor_plans.clone(),
@@ -3666,7 +3665,7 @@ impl Checker {
         self.prepare_associated_schema_parameters();
 
         // Apply final substitutions to all recorded types
-        let mut expr_types: HashMap<SpanKey, Ty> = self
+        let expr_types: HashMap<SpanKey, Ty> = self
             .expr_types
             .iter()
             .map(|(k, v)| (k.clone(), self.normalize_for_use(v)))
@@ -3715,9 +3714,8 @@ impl Checker {
 
         self.emit_dead_code_warnings();
 
-        // Re-record range bound spans with their concrete element types
-        // (resolved after inference + defaulting) and validate fits.
-        self.apply_deferred_range_bound_types(&mut expr_types);
+        self.report_literal_misfits(&expr_types);
+        self.settle_open_rewrites();
         // Drain deferred trait-bound checks after inference/defaulting settles,
         // but before unresolved-hole reporting so concrete bound failures stay
         // specific and unresolved holes remain authoritative.
@@ -4204,10 +4202,17 @@ impl Checker {
             supervisor_wiring: std::mem::take(&mut self.supervisor_wiring),
             supervisor_startup_order: std::mem::take(&mut self.supervisor_startup_order),
             expr_types: resolved_expr_types,
-            interpolation_display_types: std::mem::take(&mut self.interpolation_display_types),
+            // An alias that owns a `Display` impl keeps its authored head.
+            interpolation_display_types: std::mem::take(&mut self.interpolation_display_types)
+                .into_iter()
+                .map(|(key, ty)| (key, self.subst.resolve(&ty).materialize_literal_defaults()))
+                .collect(),
             unrendered_assertion_operands: std::mem::take(&mut self.unrendered_assertion_operands),
             user_comparison_dispatch: std::mem::take(&mut self.user_comparison_dispatch),
-            numeric_operand_coercions: std::mem::take(&mut self.numeric_operand_coercions),
+            numeric_operand_coercions: std::mem::take(&mut self.numeric_operand_coercions)
+                .into_iter()
+                .map(|(key, ty)| (key, self.finalize_type_for_handoff(&ty)))
+                .collect(),
             extern_method_signatures: std::mem::take(&mut self.extern_method_signatures),
             actor_self_state_fields: std::mem::take(&mut self.actor_self_state_fields),
             actor_deferred_field_decls: std::mem::take(&mut self.actor_deferred_field_decls),
@@ -4239,8 +4244,8 @@ impl Checker {
             module_import_bindings: std::mem::take(&mut self.module_import_bindings),
             published_bare_const_owners: std::mem::take(&mut self.published_bare_const_owners),
             import_fn_name_aliases: std::mem::take(&mut self.import_fn_name_aliases),
-            width_cast_lowerings: std::mem::take(&mut self.width_cast_lowerings),
-            try_width_cast_lowerings: std::mem::take(&mut self.try_width_cast_lowerings),
+            width_cast_lowerings: self.width_cast_lowerings(),
+            try_width_cast_lowerings: self.try_width_cast_lowerings(),
             actor_method_dispatch: std::mem::take(&mut self.actor_method_dispatch),
             actor_delivery_calls: std::mem::take(&mut self.actor_delivery_calls),
             machine_method_dispatch: std::mem::take(&mut self.machine_method_dispatch),
@@ -4295,7 +4300,21 @@ impl Checker {
             dyn_trait_method_calls: std::mem::take(&mut self.dyn_trait_method_calls),
             trait_object_layouts,
             closure_capture_facts: resolved_closure_capture_facts,
-            generator_capture_facts: self.generator_capture_facts.clone(),
+            generator_capture_facts: self
+                .generator_capture_facts
+                .iter()
+                .map(|(body, facts)| {
+                    let facts = facts
+                        .iter()
+                        .cloned()
+                        .map(|mut fact| {
+                            fact.ty = self.finalize_type_for_handoff(&fact.ty);
+                            fact
+                        })
+                        .collect();
+                    (body.clone(), facts)
+                })
+                .collect(),
             closure_escape_facts: std::mem::take(&mut self.closure_escape_facts),
             actor_protocol_descriptors,
             lambda_actor_declarations: std::mem::take(&mut self.lambda_actor_declarations),

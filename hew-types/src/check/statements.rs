@@ -353,6 +353,7 @@ impl Checker {
                     Vec::new(),
                 )
             } else {
+                self.commit_receiver_instance(&receiver, method);
                 let (head, instance) = self.dispatch_receiver(&receiver)?;
                 let super::dispatch_table::MethodSelection::Unique(_, declaration) =
                     self.dispatch.select_trait(
@@ -557,7 +558,7 @@ impl Checker {
             Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::Modulo
         );
         let admitted = match &resolved {
-            Ty::Var(_) | Ty::Error | Ty::IntLiteral => true,
+            Ty::Var(_) | Ty::Error => true,
             Ty::Bool => matches!(op, Op::BitAnd | Op::BitOr | Op::BitXor),
             Ty::String | Ty::Bytes => op == Op::Add,
             ty if ty.is_integer() => true,
@@ -591,38 +592,6 @@ impl Checker {
             span,
             format!("cannot apply `{spelling}` to `{}`", resolved.user_facing()),
         );
-    }
-
-    fn numeric_update_reads_binding(expr: &Expr, binding: &str) -> bool {
-        hew_parser::stack::ensure_sufficient_stack(|| {
-            Self::numeric_update_reads_binding_inner(expr, binding)
-        })
-    }
-
-    fn numeric_update_reads_binding_inner(expr: &Expr, binding: &str) -> bool {
-        match expr {
-            Expr::Ident(name) => name.name.as_str() == binding,
-            Expr::Binary { first, steps } => Expr::binary_operands(first, steps)
-                .any(|operand| Self::numeric_update_reads_binding(&operand.0, binding)),
-            Expr::Coalesce { left, right }
-            | Expr::OptionalChain {
-                receiver: left,
-                body: right,
-            } => {
-                Self::numeric_update_reads_binding(&left.0, binding)
-                    || Self::numeric_update_reads_binding(&right.0, binding)
-            }
-            Expr::Handle {
-                operand: left,
-                body: right,
-                ..
-            } => {
-                Self::numeric_update_reads_binding(&left.0, binding)
-                    || Self::numeric_update_reads_binding(&right.0, binding)
-            }
-            Expr::Unary { operand, .. } => Self::numeric_update_reads_binding(&operand.0, binding),
-            _ => false,
-        }
     }
 
     fn stream_source_actor_handler(&mut self, iterable: &Expr) -> Option<crate::DefId> {
@@ -688,9 +657,6 @@ impl Checker {
 
     pub(super) fn check_block(&mut self, block: &Block, expected: Option<&Ty>) -> Ty {
         self.env.push_scope();
-        // Snapshot const_values so let-bound literal entries added in this
-        // scope are cleaned up when the scope exits.
-        let const_values_snapshot: HashMap<Ident, ConstValue> = self.const_values.clone();
         let num_stmts = block.stmts.len();
         let mut terminated = false;
         for (i, (stmt, span)) in block.stmts.iter().enumerate() {
@@ -722,7 +688,6 @@ impl Checker {
                 for (s, sp) in &block.stmts[i..] {
                     self.check_stmt(s, sp);
                 }
-                self.const_values = const_values_snapshot;
                 self.emit_scope_warnings();
                 return Ty::Never;
             }
@@ -733,7 +698,6 @@ impl Checker {
                 if !matches!(ty, Ty::Never) {
                     self.recheck_current_scope_defers();
                 }
-                self.const_values = const_values_snapshot;
                 self.emit_scope_warnings();
                 return ty;
             }
@@ -793,7 +757,6 @@ impl Checker {
         if !terminated && !matches!(ty, Ty::Never) {
             self.recheck_current_scope_defers();
         }
-        self.const_values = const_values_snapshot;
         self.emit_scope_warnings();
         ty
     }
@@ -1067,40 +1030,6 @@ impl Checker {
         }
     }
 
-    fn infer_integer_literal_binding_type(
-        &mut self,
-        value: Option<&Spanned<Expr>>,
-        val_ty: Ty,
-    ) -> Ty {
-        let Some((expr, span)) = value else {
-            return val_ty;
-        };
-        if is_integer_literal(expr) && val_ty.is_integer_literal() {
-            let var = TypeVar::fresh();
-            let inferred = Ty::Var(var);
-            self.expect_type(&inferred, &val_ty, span);
-            self.record_integer_literal_type(expr, span, &inferred);
-            // Remember where this var's literal was recorded so a later
-            // promotion (e.g. `apply_deferred_range_bound_types` narrowing a
-            // range-bound identifier's own var to a concrete width) can
-            // re-record the DECLARATION-site span too, not just the
-            // reference site that triggered the promotion. Without this, an
-            // unannotated `let n = 6;` later used as a range bound
-            // (`0 .. n`) that gets narrowed via loop-variable usage keeps
-            // its declaration-site span defaulted to `i64` in the exported
-            // `expr_types` snapshot (`check_program` takes that snapshot
-            // once, before defaulting/promotion runs) even though the
-            // reference site inside the range is correctly narrowed — HIR's
-            // identifier lowering reads the DECLARATION site, not the
-            // reference site, so the stale entry is the one that matters.
-            self.literal_binding_value_spans
-                .insert(var, (span.clone(), self.current_module_idx));
-            inferred
-        } else {
-            val_ty
-        }
-    }
-
     /// Does an identifier in `let`/binding position name a unit variant — a
     /// refutable tag-test that binds NOTHING — rather than introduce a fresh
     /// binder? This is the single authority for the let-side binder-vs-tag-test
@@ -1226,11 +1155,6 @@ impl Checker {
                     .as_ref()
                     .and_then(|(expr, span)| self.collection_borrow_origin(expr, span));
                 self.pending_let_closure_name = prev_pending;
-                let val_ty = if ty.is_none() {
-                    self.infer_integer_literal_binding_type(value.as_ref(), val_ty)
-                } else {
-                    val_ty
-                };
                 // A required optional binding is the existing Some-pattern
                 // bind-or-diverge operation. Preserve the user's binder span
                 // so resolution and HIR use its ordinary binding identity.
@@ -1362,24 +1286,6 @@ impl Checker {
                     }
                     self.env
                         .set_collection_borrow(*name, collection_borrow.clone());
-                    // Track let-bound numeric literals for later coercion at
-                    // use sites. Only an unannotated immutable binding records
-                    // its literal value here; an annotated binding already has
-                    // its width, and a `var` takes the width its first
-                    // arithmetic use requires.
-                    if ty.is_none() {
-                        if let Some((val, _)) = value {
-                            if is_integer_literal(val) {
-                                if let Some(v) = extract_integer_literal_value(val) {
-                                    self.const_values.insert(*name, ConstValue::Integer(v));
-                                }
-                            } else if val_ty.is_float_literal() {
-                                if let Some(v) = extract_float_literal_value(val) {
-                                    self.const_values.insert(*name, ConstValue::Float(v));
-                                }
-                            }
-                        }
-                    }
                 } else {
                     // Refutability gate for `let` (not in `bind_pattern`, which
                     // `match` arms share).  A `let` binding has no failure arm,
@@ -1538,12 +1444,6 @@ impl Checker {
                         self.record_value_transfer(value, span);
                     }
                 }
-                let val_ty = if ty.is_none() {
-                    self.infer_integer_literal_binding_type(value.as_ref(), val_ty)
-                        .materialize_literal_defaults()
-                } else {
-                    val_ty
-                };
                 if !val_ty.contains_callable() {
                     if let Some((_, vs)) = value {
                         self.record_type(vs, &val_ty);
@@ -1856,12 +1756,14 @@ impl Checker {
                 if let Some(op) = op {
                     self.check_compound_operator(*op, &target_ty, span);
                 }
-                let value_ty = if op.is_some() && self.subst.resolve(&target_ty).is_timestamp() {
-                    self.check_against(&value.0, &value.1, &Ty::Duration)
-                } else {
-                    self.rebind_inferred_closure_binding(&target.0, value, &target_ty)
-                        .unwrap_or_else(|| self.check_against(&value.0, &value.1, &target_ty))
-                };
+                if op.is_some() && self.subst.resolve(&target_ty).is_timestamp() {
+                    self.check_against(&value.0, &value.1, &Ty::Duration);
+                } else if self
+                    .rebind_inferred_closure_binding(&target.0, value, &target_ty)
+                    .is_none()
+                {
+                    self.check_against(&value.0, &value.1, &target_ty);
+                }
                 if !first_store {
                     self.record_assignment_cleanup_effect(target, &target_ty);
                 }
@@ -1869,36 +1771,6 @@ impl Checker {
                 let collection_borrow = self.collection_borrow_origin(&value.0, &value.1);
                 if collection_borrow.is_none() || !matches!(target.0, Expr::Ident(_)) {
                     self.record_value_transfer(&value.0, &value.1);
-                }
-                // An unannotated literal binding (`var best = 0`) carries a
-                // literal-defaulting `Ty::Var` that `check_against` cannot
-                // promote: it resolves the expected type first, materializing
-                // `IntLiteral` and losing the var identity, so a concrete
-                // narrower RHS (`best = dp[i]` with `dp: Vec<i32>`) was
-                // accepted by literal-compat while the binding later defaulted
-                // to `i64` — handing MIR a Move whose source and destination
-                // widths disagree (codegen-front fail-closed). Unify the
-                // binding's OWN var with the concrete RHS width here, the same
-                // promotion the range-bound machinery performs, so the binding
-                // adopts the assigned width. A second assignment at a different
-                // width then fails `check_against`'s ordinary implicit-convert
-                // gate instead of drifting.
-                if let Expr::Ident(name) = &target.0 {
-                    if let Some(binding) = self.env.lookup_ref(*name) {
-                        if let binding_ty @ Ty::Var(_) = binding.ty.clone() {
-                            let value_resolved = self.subst.resolve(&value_ty);
-                            if self.subst.resolve(&binding_ty).is_numeric_literal()
-                                && !value_resolved.is_numeric_literal()
-                                && value_resolved.is_numeric()
-                                && !Self::numeric_update_reads_binding(&value.0, name.name.as_str())
-                            {
-                                let _ = self.try_unify_inference_with_owner_identity(
-                                    &value_resolved,
-                                    &binding_ty,
-                                );
-                            }
-                        }
-                    }
                 }
                 // A plain `=` gives the target place a fresh owner, discharging
                 // the consume obligation on it and on everything under it. This

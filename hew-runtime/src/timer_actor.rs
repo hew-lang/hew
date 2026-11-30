@@ -354,6 +354,10 @@ unsafe fn timer_new_with_envelope(
         crate::lifetime::live_actors::with_actor_send_by_id(id, |actor| {
             // SAFETY: the send guard pins the actor through registration.
             let target = unsafe { &*actor };
+            // SAFETY: the pinned actor keeps its mailbox live.
+            if !arm && unsafe { crate::mailbox::mailbox_is_closed(target.mailbox.cast()) } {
+                return None;
+            }
             let wheel = crate::timer_periodic::global_wheel();
             if wheel.is_null() {
                 return None;
@@ -405,7 +409,8 @@ unsafe fn timer_new_with_envelope(
     };
     // A shutdown request cancels everything future-dated, including what an
     // accepted turn schedules from then on: the turn's request is cancelled
-    // before it is armed.
+    // before it is armed. An actor that is stopping refuses the request either
+    // way.
     let result =
         crate::timer_periodic::admit_timer(|| schedule(true)).unwrap_or_else(|| schedule(false));
     if let Some(timer) = result {

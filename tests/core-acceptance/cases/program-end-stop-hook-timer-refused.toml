@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stop-hook-timer-refused"
+intent = "A stop hook that arms a timer faults at the end of the program as it does after an explicit stop, and the timer's payload is released."
+source = "cases/program-end-stop-hook-timer-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "plain turn\nholder hook\nlease 1 closed\nmain done\nplain hook\n"
+exit = 1

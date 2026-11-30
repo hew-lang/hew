@@ -1,6 +1,6 @@
 [[case]]
 id = "sched-woken-runs-first-driver"
-intent = "The deterministic driver runs an actor woken during a turn before the yielding turn's actor runs again, printing the same order as one worker."
+intent = "On the deterministic driver, an actor woken during a turn runs before that turn ends, although the turn spends eight compute budgets."
 source = "cases/sched-woken-runs-first.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

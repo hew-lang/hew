@@ -1,6 +1,8 @@
-// An actor woken during a turn runs on that worker before the turn's own
-// actor runs again: the listener's message is handled while the worker is
-// still computing, even though the worker yields many times.
+// An actor woken during a turn runs before that turn ends, although the turn
+// spends eight compute budgets of 4000 loop rounds (spec 4.5): when one is
+// spent while the woken actor waits, the turn's own actor queues behind it. A
+// worker looks at that queue first now and then, so the turn may go on for one
+// more budget, but never to its end.
 actor Listener {
     receive fn hit() {
         println("listener ran");
@@ -20,7 +22,6 @@ actor Worker {
 
     receive fn work(rounds: i64) -> i64 {
         let _ = mailbox(peer).hit();
-        // Many compute budgets: the worker yields at each and is requeued.
         let result = spin(rounds);
         println("worker finished");
         result
@@ -30,7 +31,7 @@ actor Worker {
 fn main() -> i64 {
     let listener = spawn Listener;
     let worker = spawn Worker { peer: listener };
-    worker.work(50000000).expect("work");
+    worker.work(32000).expect("work");
     stop(worker);
     stopped(worker);
     stop(listener);

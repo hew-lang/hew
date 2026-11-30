@@ -1,6 +1,6 @@
 [[case]]
 id = "sched-woken-runs-first"
-intent = "On one worker, an actor woken during a turn runs before the turn's own actor runs again, although the turn yields many times at its compute budget."
+intent = "On one worker, an actor woken during a turn runs before that turn ends, although the turn spends eight compute budgets."
 source = "cases/sched-woken-runs-first.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

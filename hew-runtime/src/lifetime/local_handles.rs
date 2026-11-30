@@ -159,6 +159,18 @@ impl LocalHandleState {
             .filter(|identity| identity.runtime_id == runtime_id)
     }
 
+    /// The control of the supervisor `token` names while its direct route is
+    /// open.
+    fn open_control(
+        &self,
+        runtime_id: RuntimeId,
+        token: HewLocalPidId,
+    ) -> Option<Arc<SupervisorControl>> {
+        self.supervisor_in(runtime_id, token)
+            .filter(|identity| !identity.retired)?;
+        self.controls.get(&token).cloned()
+    }
+
     /// The canonical role `(owner, slot, kind)` names, with one reference
     /// added for the caller, or `None` when `owner` is no identity here.
     fn mint_role(
@@ -930,19 +942,21 @@ impl LocalHandles {
         runtime_id: RuntimeId,
         token: HewLocalPidId,
     ) -> Option<SupervisorPin> {
-        let (root, path) = self.state.access(|state| {
+        // One critical section resolves the owner path and its root's control:
+        // every role lookup in the runtime takes this lock.
+        let (control, path) = self.state.access(|state| {
             let mut current = token;
             let mut path = Vec::new();
             while let Some(role) = state.supervisor_roles.get(&current) {
                 if role.kind != SupervisorRoleKind::Supervisor {
-                    return (HewLocalPidId::INVALID, Vec::new());
+                    return None;
                 }
                 path.push(role.slot);
                 current = role.owner;
             }
-            (current, path)
-        });
-        let mut pin = self.pin_direct_supervisor(runtime_id, root)?;
+            Some((state.open_control(runtime_id, current)?, path))
+        })?;
+        let mut pin = control.try_pin()?;
         for slot in path.into_iter().rev() {
             let child = crate::supervisor::nested_child_token(pin.supervisor(), slot)?;
             let child_pin = self.pin_direct_supervisor(runtime_id, child)?;
@@ -956,12 +970,9 @@ impl LocalHandles {
         runtime_id: RuntimeId,
         token: HewLocalPidId,
     ) -> Option<SupervisorPin> {
-        let control = self.state.access(|state| {
-            state
-                .supervisor_in(runtime_id, token)
-                .filter(|identity| !identity.retired)?;
-            state.controls.get(&token).cloned()
-        })?;
+        let control = self
+            .state
+            .access(|state| state.open_control(runtime_id, token))?;
         control.try_pin()
     }
 

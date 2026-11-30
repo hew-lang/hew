@@ -53,4 +53,11 @@ fn restart_budget_above_32_cannot_turn_into_unbounded_restart_storm() {
         1,
         "restart: expired budget did not recover"
     );
+    let mut none = RestartHistory::default();
+    none.record(100, 0);
+    assert_eq!(
+        none.recent(100, 1),
+        0,
+        "restart: a budget of no restarts kept one"
+    );
 }

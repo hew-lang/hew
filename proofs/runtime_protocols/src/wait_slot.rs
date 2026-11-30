@@ -226,3 +226,54 @@ fn loom_replaced_registration_cannot_touch_its_successor() {
         ESCAPING.assert_whole(&node);
     });
 }
+
+/// The end of a wait revives neither it nor the one it replaced, and leaves the
+/// slot to the next.
+#[test]
+fn loom_ended_wait_is_never_revived() {
+    model(|| {
+        let slot = ActorWaitSlot::default();
+        let first = ASK.pend(&slot);
+        let second = SELECT.pend(&slot);
+        slot.clear_on_free(second, true);
+        for ended in [first, second] {
+            slot.prepare(ended);
+            assert!(!slot.try_mark_pending(ended), "an ended wait pended again");
+        }
+        let third = ESCAPING.pend(&slot);
+        let node = slot.snapshot_if_pending().expect("pending");
+        ESCAPING.assert_whole(&node);
+        for ended in [first, second] {
+            slot.prepare(ended);
+            assert!(!slot.try_mark_pending(ended), "an ended wait pended again");
+            slot.clear_on_free(ended, true);
+        }
+        assert_eq!(node.seq, third);
+        assert!(slot.pending_since(&node), "an ended wait ended another");
+    });
+}
+
+/// Two actors closing a cycle at once: at least one's walk reads the other's
+/// registration. The slot's own model covers the pending read alone.
+#[test]
+fn loom_concurrent_cycle_is_walked_by_one_member() {
+    model(|| {
+        let slots = Arc::new([ActorWaitSlot::default(), ActorWaitSlot::default()]);
+        let confirm = |slots: &[ActorWaitSlot; 2], own: usize, seq| {
+            assert!(slots[own].try_mark_pending(seq));
+            slots[1 - own].snapshot_if_pending().is_some()
+        };
+        let [first, second] = [0, 1].map(|n| {
+            let seq = ASK.install(&slots[n]);
+            slots[n].prepare(seq);
+            seq
+        });
+        let others = slots.clone();
+        let other = loom::thread::spawn(move || confirm(&others, 1, second));
+        let walked = confirm(&slots, 0, first);
+        assert!(
+            other.join().unwrap() || walked,
+            "both members missed the cycle"
+        );
+    });
+}

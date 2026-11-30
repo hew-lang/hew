@@ -102,6 +102,8 @@ enum Before {
     Spun,
     /// Another worker already spun, so the spinning set refused it.
     RefusedSpin,
+    /// Another worker parks and finds work in its final probe.
+    AnotherLeft,
 }
 
 /// One worker runs out of work while one item is published.
@@ -119,6 +121,10 @@ fn park_race(before: Before) {
     let publisher = {
         let (shared, item) = (shared.clone(), item.clone());
         loom::thread::spawn(move || {
+            if before == Before::AnotherLeft {
+                wake::enter_parked(&shared.parked);
+                wake::leave_parked(&shared.parked);
+            }
             item.push();
             shared.wake_one();
             shared.publisher_done();
@@ -176,10 +182,11 @@ fn pass_on_race() {
 pub fn verify(selection: Option<&str>) {
     // Two workers and a publisher need a preemption bound; every lost wake
     // here needs at most one preemption.
-    let checks: [(_, Option<usize>, fn()); 4] = [
+    let checks: [(_, Option<usize>, fn()); 5] = [
         ("park", None, || park_race(Before::Nothing)),
         ("spin", None, || park_race(Before::Spun)),
         ("refused_spin", None, || park_race(Before::RefusedSpin)),
+        ("another_left", None, || park_race(Before::AnotherLeft)),
         ("pass_on", Some(4), pass_on_race),
     ];
     let models = checks.map(|(name, bound, check)| {

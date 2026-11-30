@@ -72,7 +72,7 @@
       "A content channel holds no more than its capacity, accepts nothing once its last sink or its stream closes or it is faulted, and promotes senders parked on a read slot in arrival order, one for each message received.",
       "A content channel notifies a waiting receiver of a message and a waiting sender of room, every waiting receiver of its last sink's close, every waiting sender of its stream's close, and all of them of its fault.",
       "The fault authority reports a crash from its publication until it is settled as handled; no crash overwrites another's open record, and a full table or exhausted ids leave the authority failing.",
-      "A restart history counts a crash until its window passes, across clock wrap."
+      "A restart history of the restarts a budget allowed counts each until its window passes, across clock wrap."
     ],
     "basis": "Full-width gate arithmetic, bounded production compositions under Loom and generated restart histories",
     "confidence": "Bounded lifecycle evidence; some unbounded scalar rules",
@@ -108,7 +108,7 @@
     ],
     "basis": "Kani and Loom on the production executor over a hosted actor and frame; Loom on the production wait slot",
     "confidence": "Bounded per-slot and per-frame evidence",
-    "missing": "The real actor record behind the executor, the wait graph's walk and fault decision, the scheduler and run state, actor lifetime and identity reuse, and the wait slot's seqlock fences and publication order, which Loom cannot distinguish.",
+    "missing": "The real actor record behind the executor, wakes that reach a frame while it parks, the wait graph's walk and fault decision, the scheduler and run state, actor lifetime and identity reuse, and the wait slot's seqlock fences and publication order, which Loom cannot distinguish.",
     "summary": "One worker owns a frame; wait registrations are read whole and claimed once."
   },
   {

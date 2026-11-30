@@ -95,6 +95,7 @@ pub mod cont {
     }
 
     pub unsafe fn hew_cont_resume(handle: *mut c_void) {
+        assert!(!handle.is_null(), "executor: resumed without a frame");
         let frame = &*handle.cast::<Frame>();
         assert!(
             !frame.done.load(Ordering::Relaxed),
@@ -168,6 +169,22 @@ mod symbolic {
         };
         actor.cont_tag.store(raw, Ordering::Relaxed);
         actor.suspended_cont.store(slot, Ordering::Relaxed);
+        let admitted = raw == 1 && occupied;
+        assert_eq!(
+            unsafe { coro_exec::resume_park(&actor) },
+            admitted.then_some(cont::ResumePoll::Pending),
+            "executor: resumed without a parked frame, or not with one"
+        );
+        assert_eq!(
+            frame.resumes.load(Ordering::Relaxed),
+            usize::from(admitted),
+            "executor: refused resume touched frame"
+        );
+        assert_eq!(
+            actor.cont_tag.load(Ordering::Relaxed),
+            raw,
+            "executor: a pending or refused resume left another tag"
+        );
         assert_eq!(
             coro_exec::begin_resume(&actor).is_ok(),
             raw == 1,
@@ -412,6 +429,7 @@ pub fn verify(selection: Option<&str>) {
         "two_destroys",
         "crash_destroy",
         "two_crashes",
+        "park_resume",
     ];
     let mut models = Vec::new();
     for scenario in scenarios {
@@ -427,13 +445,14 @@ pub fn verify(selection: Option<&str>) {
                 builder.check(move || {
                     let frame = Arc::new(Frame::new(ready));
                     let actor = Arc::new(actor::HewActor::new());
-                    park(&actor, &frame);
+                    if scenario != "park_resume" {
+                        park(&actor, &frame);
+                    }
                     let mut workers = Vec::new();
                     for n in 0..2 {
                         let a = actor.clone();
                         let f = frame.clone();
                         workers.push(thread::spawn(move || {
-                            let _keep_frame_live = f;
                             let crash = scenario == "two_crashes"
                                 || (scenario == "crash_destroy" && n == 0);
                             if crash {
@@ -446,6 +465,9 @@ pub fn verify(selection: Option<&str>) {
                                     "executor: a crash lost its own frame"
                                 );
                                 crashed
+                            } else if scenario == "park_resume" && n == 0 {
+                                park(&a, &f);
+                                false
                             } else if scenario.ends_with("_destroys")
                                 || (scenario.ends_with("_destroy") && n == 1)
                             {
@@ -475,6 +497,13 @@ pub fn verify(selection: Option<&str>) {
                                 "executor: crash repeated suspended cleanup"
                             );
                             assert_eq!(resumes, 0, "executor: crash resumed a frame");
+                        }
+                        "park_resume" => {
+                            assert_eq!(
+                                resumes, successes,
+                                "executor: refused resume touched frame"
+                            );
+                            assert_eq!(destroys, 0, "executor: resume destroyed a frame");
                         }
                         "two_destroys" => {
                             assert_eq!(successes, 1, "executor: teardown lost or duplicated");

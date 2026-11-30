@@ -126,11 +126,13 @@ lost wake.
 | `park`         | A worker that parks while an item is published sees it in its final probe or is woken for it                                                                | One worker, one publisher, no preemption bound |
 | `spin`         | The same after one spin round and the search that follows it                                                                                                | One worker, one publisher, no preemption bound |
 | `refused_spin` | The same after the spinning set refused the worker                                                                                                          | One worker, one publisher, no preemption bound |
+| `another_left` | The same while another worker parks and finds work in its own final probe                                                                                   | One worker, one publisher, no preemption bound |
 | `pass_on`      | A spinner leaving the set with its own work passes on a wake for an item whose publisher skipped the wake for it, so the item does not wait behind its turn | Two workers, one publisher, four preemptions   |
 
 Run them with `python3 proofs/runtime_protocols/run.py worker_wake`. The
-mutation runner removes each of the three fences in turn, and leaves a refused
-spinner counted, and requires a named `worker wake:` counterexample for each.
+mutation runner removes each of the three fences in turn, leaves a refused
+spinner counted and stops counting two parked workers for one, and requires a
+named `worker wake:` counterexample for each.
 The host stands in for the scheduler's own calls: that every publication and
 every park goes through the handshake, and that its final probe looks at every
 queue, is not checked here.
@@ -204,11 +206,13 @@ walks and wakes run on other threads.
 | `loom_ended_wait_is_read_whole_or_not_at_all`                                                     | A walk during the end of a wait sees all of it or none; afterwards it is neither pending nor armable        |
 | `loom_wait_pends_once_per_arming`                                                                 | One arming confirms one pending period; a woken or claimed wait is armed anew                               |
 | `loom_replaced_registration_cannot_touch_its_successor`                                           | Arming, confirming or ending a replaced registration leaves the newer one's arming and waiting as they were |
+| `loom_ended_wait_is_never_revived`                                                                | Ending a wait revives neither it nor the one it replaced, and the slot then takes the next wait             |
+| `loom_concurrent_cycle_is_walked_by_one_member`                                                   | Two actors closing a cycle at once: at least one's walk reads the other's registration                      |
 
 The slot's own models run with three preemptions, the others without a bound.
 An escaping wait is one an outside source can also complete. Run them with
 `python3 proofs/runtime_protocols/run.py wait_slot`. The mutation runner
-requires a counterexample for 19 slot defects, at least one for each model:
+requires a counterexample for 22 slot defects, at least one for each model:
 among them an unbumped epoch, a missing sequence recheck, flags stored before
 the old wait is withdrawn, lost or stale alternatives, a pending state that
 outlives its registration, and operations that ignore which registration they
@@ -216,12 +220,14 @@ name.
 
 The sequence counter, the state word and the second checks repeat one another,
 so removing one of some pairs changes no outcome under the rule above: the
-rechecks that follow arming and confirmation, the odd-sequence and second state
-checks of a read, the filter on alternatives and a claim's sequence check. The
-seqlock fences in `install` and `snapshot_if_pending`, and the release order of
-the published sequence, are not covered: a torn read also needs the slot to
-stay pending in the same epoch, which the `SeqCst` state word already excludes
-in every execution Loom explores.
+rechecks that follow arming and confirmation, the odd sequence, its checks and
+the second state check of a read, the filter on alternatives and a claim's
+sequence check. The seqlock fences in `install` and `snapshot_if_pending`, the
+release order of the published sequence, and the order of the reads that only
+spare a claim its try (`pending_since`, the second state check) are not
+covered: a torn read also needs the slot to stay pending in the same epoch,
+which the `SeqCst` state word already excludes in every execution Loom
+explores.
 
 ## Vectors
 

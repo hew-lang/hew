@@ -810,7 +810,7 @@ mod tests {
 
         // Releases beyond the cap return to the allocator.
         let cap = TLS_POOL_CAP as usize;
-        let items: Vec<_> = (0..cap + 16)
+        let mut items: Vec<_> = (0..cap + 16)
             .map(|word0| {
                 POOL.alloc(Item {
                     word0,
@@ -818,9 +818,21 @@ mod tests {
                 })
             })
             .collect();
-        for item in items {
+        for item in items.drain(..cap) {
             // SAFETY: each pointer came from `POOL.alloc` and is freed once.
             unsafe { POOL.free(item) };
+        }
+        let _watch = WATCH.lock_or_recover();
+        for item in items {
+            assert_eq!(cached(), if cfg!(hew_sanitized) { 0 } else { TLS_POOL_CAP });
+            test_allocator::watch_release(item.cast());
+            // SAFETY: as above.
+            unsafe { POOL.free(item) };
+            assert_eq!(
+                test_allocator::watched_release(),
+                Some(Layout::new::<Item>()),
+                "a full pool kept or leaked a released block"
+            );
         }
         assert_eq!(cached(), if cfg!(hew_sanitized) { 0 } else { TLS_POOL_CAP });
     }

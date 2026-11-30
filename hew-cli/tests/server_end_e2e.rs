@@ -144,9 +144,8 @@ impl Server {
         }
     }
 
-    /// Wait until the only work is `count` actors of type `name`, all of them
-    /// parked: the held-open report says what holds the program and what each
-    /// holder does.
+    /// Wait until everything that holds the program is parked, `count` actors of
+    /// type `name` among it: the held-open report says what each holder does.
     fn await_parked(&self, name: &str, count: usize) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
@@ -161,15 +160,17 @@ impl Server {
                 .collect();
             let parked = holders.iter().all(|holder| {
                 holder
-                    .strip_prefix("hew:   ")
-                    .and_then(|holder| holder.split_once(": "))
-                    .is_some_and(|(actor, state)| {
-                        actor.starts_with(name)
-                            && !state.starts_with("running")
-                            && !state.starts_with("runnable")
+                    .split_once(": ")
+                    .and_then(|(_, holder)| holder.split_once(": "))
+                    .is_some_and(|(_, state)| {
+                        !state.starts_with("running") && !state.starts_with("runnable")
                     })
             });
-            if parked && holders.len() == count {
+            let named = holders
+                .iter()
+                .filter(|holder| holder.starts_with(&format!("hew:   {name}")))
+                .count();
+            if parked && named == count {
                 return;
             }
             assert!(Instant::now() < deadline, "never parked: {holders:?}");

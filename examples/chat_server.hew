@@ -4,7 +4,7 @@
 // TCP Chat Server — idiomatic Hew actor-based design.
 //
 // Architecture:
-//   main          — accept loop over `incoming`; spawns a ClientHandler and a
+//   Acceptor      — accept loop over `incoming`; spawns a ClientHandler and a
 //                   ClientReader per connection and forks the reader's pump, so
 //                   the loop never waits on a connection. A termination request
 //                   ends the loop, and the parked reads end with `None`; a
@@ -131,6 +131,35 @@ actor ClientReader {
     }
 }
 
+// Acceptor owns the accept loop. Its turn is accepted work, so the connection
+// it is admitting as a termination request arrives still gets its actors.
+actor Acceptor {
+    let room: ChatRoom;
+    let addr: string;
+    receive fn run() {
+        let listener = match net.listen(addr) {
+            .Ok(listener) => listener,
+            .Err(_) => panic(f"[server] listen on {addr} failed"),
+        };
+        println("=== Hew TCP Chat Server ===");
+        println(f"Listening on {addr}");
+        var next_id: i32 = 1;
+        for conn in listener.incoming() {
+            let name = f"client-{next_id}";
+            let (input, sink) = conn.split();
+            let handler = spawn ClientHandler { sink: sink, name: name.clone(), room: room, registered: true };
+            let _ = room.register(handler, name);
+            let _ = handler.welcome();
+            // The pump runs as a forked task owned by this turn's scope, so the
+            // loop returns to the next connection at once.
+            let reader = spawn ClientReader { input: input, client: handler };
+            fork reader.start();
+            next_id = next_id + 1;
+        }
+        shutdown(within: 10s);
+    }
+}
+
 fn main() {
     var port: string = "9000";
     let arguments = os.args();
@@ -140,28 +169,9 @@ fn main() {
             port = value;
         }
     }
-    let addr = f"0.0.0.0:{port}";
-    let listener = match net.listen(addr) {
-        .Ok(listener) => listener,
-        .Err(_) => panic(f"[server] listen on {addr} failed"),
-    };
-    println("=== Hew TCP Chat Server ===");
-    println(f"Listening on {addr}");
     let handlers: Vec<ClientHandler> = Vec.new();
     let names: Vec<string> = Vec.new();
     let room = spawn ChatRoom { handlers: handlers, names: names };
-    var next_id: i32 = 1;
-    for conn in listener.incoming() {
-        let name = f"client-{next_id}";
-        let (input, sink) = conn.split();
-        let handler = spawn ClientHandler { sink: sink, name: name.clone(), room: room, registered: true };
-        let _ = room.register(handler, name);
-        let _ = handler.welcome();
-        // The pump runs as a forked task owned by this function's scope, so the
-        // loop returns to the next connection at once.
-        let reader = spawn ClientReader { input: input, client: handler };
-        fork reader.start();
-        next_id = next_id + 1;
-    }
-    shutdown(within: 10s);
+    let acceptor = spawn Acceptor { room: room, addr: f"0.0.0.0:{port}" };
+    let _ = mailbox(acceptor).run();
 }

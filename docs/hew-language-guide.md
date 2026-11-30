@@ -2393,7 +2393,7 @@ actor Counter {
 
 An actor method has no mailbox slot, so it is unreachable from outside the actor — `Counter.next()` from `main` is `E_ACTOR_METHOD_OUTSIDE`. Call the actor through one of its `receive fn` handlers instead; those handlers are reachable through a handle of the actor's own type.
 
-Inside the actor the bare name is the method, even when the module declares or imports a function with that name. A method runs in the actor's turn, so call it there and pass its result into a closure, task, generator or lambda actor; calling it inside one is also `E_ACTOR_METHOD_OUTSIDE`.
+Inside the actor the bare name is the method, even when the module declares or imports a function with that name. A method may not take the name of one of the actor's fields; a `receive fn` may. A method runs in the actor's turn, so call it there and pass its result into a closure, task, generator or lambda actor; calling it inside one is also `E_ACTOR_METHOD_OUTSIDE`.
 
 ### Actor-to-actor messaging
 

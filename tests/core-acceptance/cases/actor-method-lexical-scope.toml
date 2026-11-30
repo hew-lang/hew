@@ -6,5 +6,5 @@ suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "module 0\nimport 0\nimport stop 0\n method 1method label 2 desk method 42\nmethod stop 3\nmethod sleep 4\nmethod mailbox 5\nmethod policy 6\nmethod link 7\nmethod supervisor_child 8\nmethod exit 9\n10\n41\nmodule nap 10\nimport 11\n method 1\nturn\n method 12\n42\n18\n5\n-1\n method 13\nmethod label 14 desk method 42\n method 15\n"
+stdout = "module 0\nimport 0\nimport stop 0\n method 1method label 2 desk method 42\nmethod stop 3\nmethod sleep 4\nmethod mailbox 5\nmethod policy 6\nmethod link 7\nmethod supervisor_child 8\nmethod exit 9\n10\n41\nmodule nap 10\nimport 11\n method 1\nturn\n method 12\n42\n18\n5\n-1\n42\n method 13\nmethod label 14 desk method 42\n method 15\n"
 exit = 0

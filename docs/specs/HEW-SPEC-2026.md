@@ -2587,6 +2587,11 @@ source, a generator block and a lambda actor cannot make one
 (`E_ACTOR_METHOD_OUTSIDE`), and a method is not a value. A field default runs
 before the state exists and names module items only.
 
+Fields and methods are both bare names in an actor's bodies, so a method may
+not take a field's name. Methods, handlers and hooks declare each name once. A
+handler is reached through a handle and a hook is entered by the runtime, so
+either may share a field's name.
+
 ```hew
 actor Counter {
     var count: i64 = 0;

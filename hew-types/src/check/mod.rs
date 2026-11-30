@@ -953,7 +953,6 @@ impl Checker {
         self.named_item_declaration(declaration.name)
     }
 
-    /// Select the callable a source operand names in the current file.
     /// The callable a bare name denotes among the module's declarations, its
     /// imports and the prelude.
     pub(super) fn visible_fn_declaration(&self, ident: Ident) -> Option<crate::DefId> {
@@ -2464,6 +2463,7 @@ impl Checker {
                         false,
                     );
                 }
+                self.report_actor_member_collisions(module, decl);
             }
             Item::Supervisor(decl) => {
                 let name = decl.name;

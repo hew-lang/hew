@@ -26,8 +26,11 @@ actor Desk {
     fn seed() -> i64 {
         -1
     }
-    // A state field and a method share one spelling.
-    fn count() -> i64 {
+    fn total() -> i64 {
+        count
+    }
+    // A handler is reached through a handle, so it may share a field's name.
+    receive fn count() -> i64 {
         count
     }
     fn tidy(x: i64) -> string {
@@ -73,7 +76,7 @@ actor Desk {
         println(supervisor_child(8));
         println(exit(9));
         println(sum(4));
-        println(count() + items());
+        println(total() + items());
         println(nap(10));
         println(util.label(11));
         for i in 0..2 {
@@ -115,6 +118,7 @@ fn main() {
     let desk = spawn Desk { start: 2 };
     desk.methods().expect("methods");
     desk.locals(treble).expect("locals");
+    println(desk.count().expect("count"));
     for item in desk.stream() {
         println(item);
     }

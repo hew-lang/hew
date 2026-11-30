@@ -595,7 +595,8 @@ fn closing_a_server_turns_away_what_it_did_not_accept() {
 
 // -- Responses ----------------------------------------------------------
 
-/// More than a connection's buffers hold.
+/// More than a connection's buffers hold, though Windows takes one write of any
+/// size into an empty buffer.
 fn large_body() -> String {
     "0123456789abcdef".repeat(1 << 20)
 }
@@ -608,7 +609,7 @@ fn a_response_waits_until_its_client_has_taken_it() {
     let body = large_body();
     let request = server.accept();
     let respond = request.start_respond(200, "", &body);
-    assert!(respond.is_pending());
+    assert!(cfg!(windows) || respond.is_pending());
     let mut response = Vec::new();
     client.read_to_end(&mut response).unwrap();
     take_respond(&respond).unwrap();
@@ -681,7 +682,7 @@ fn finishing_a_stream_waits_until_its_client_has_taken_it() {
     // SAFETY: the sink is live.
     unsafe { (*sink).write_item(body.as_bytes()) };
     let finish = start_finish(sink);
-    assert!(finish.is_pending());
+    assert!(cfg!(windows) || finish.is_pending());
     let mut response = Vec::new();
     client.read_to_end(&mut response).unwrap();
     finish.wait();

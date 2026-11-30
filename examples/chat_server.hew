@@ -131,8 +131,7 @@ actor ClientReader {
     }
 }
 
-// Acceptor owns the accept loop. Its turn is accepted work, so the connection
-// it is admitting as a termination request arrives still gets its actors.
+// Acceptor owns the accept loop.
 actor Acceptor {
     let room: ChatRoom;
     let addr: string;

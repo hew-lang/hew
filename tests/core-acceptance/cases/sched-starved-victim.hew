@@ -1,7 +1,7 @@
-// Two chatters keep one worker busy for ever, each turn also waking an idler.
-// The victim's first message was queued before the chatter took the handoff
-// slot, so it waits in the worker's own queue: it must still be served, and
-// its answer must reach main while the others chat.
+// Two actors pass a ball for as long as the program runs, and every turn wakes
+// a third. On one worker each turn's last wake runs next and an earlier one
+// joins the worker's queue. The victim was queued before the rally began, so
+// it must still get its turn and answer main while the rally goes on.
 actor Idler {
     receive fn tick() {}
 }
@@ -39,14 +39,12 @@ actor Victim {
 
 actor Starter {
     receive fn go(victim: Victim, first: Chatter) {
-        // The victim takes the handoff slot; the chatter then evicts it to
-        // the worker's own queue.
         let _ = mailbox(victim).note();
         let _ = mailbox(first).ball();
     }
 }
 
-fn main() -> i64 {
+fn main() {
     let idler = spawn Idler;
     let p = spawn Chatter;
     let q = spawn Chatter;
@@ -54,12 +52,10 @@ fn main() -> i64 {
     q.wire(p, idler).expect("wire q");
     let victim = spawn Victim;
     let starter = spawn Starter;
-    starter.go(victim, p).expect("start");
-    let seen = victim.count().expect("victim answers while the others chat");
-    println(seen);
+    starter.go(victim, p).expect("start the rally");
+    println(victim.count().expect("the victim answers during the rally"));
     stop(p);
     stopped(p);
     stop(q);
     stopped(q);
-    0
 }

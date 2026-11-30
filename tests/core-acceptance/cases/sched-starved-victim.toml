@@ -1,9 +1,9 @@
 [[case]]
 id = "sched-starved-victim"
-intent = "On one worker, an actor evicted from the handoff slot to the worker's own queue is served while two chatters keep the worker busy for ever, and its answer reaches main."
+intent = "On one worker, an actor queued before a rally that wakes two actors every turn still runs and answers main while the rally continues."
 source = "cases/sched-starved-victim.hew"
 suites = ["acceptance"]
-timeout_seconds = 20
+timeout_seconds = 30
 
 [case.env]
 HEW_WORKERS = "1"

@@ -592,7 +592,7 @@ fn a_pipeline_finishes_the_items_an_accepted_turn_gave_it() {
         "pipeline.map(upto(20, false), |v: i64| -> i64 { step(v); v }, concurrency: 3)",
     ];
     for pipeline in pipelines {
-        let source = r#"
+        let source = r"
 import std.pipeline;
 
 fn step(i: i64) {
@@ -625,7 +625,7 @@ fn main() {
     let batch = spawn Batch;
     let _ = mailbox(batch).run();
 }
-"#;
+";
         check(&Case {
             intent: "the waits inside std.pipeline lose nothing",
             engines: SERIAL,

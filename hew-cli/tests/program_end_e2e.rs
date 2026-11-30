@@ -583,52 +583,57 @@ fn main() {
 
 #[test]
 fn a_pipeline_finishes_the_items_an_accepted_turn_gave_it() {
-    check(&Case {
-        intent: "the waits inside std.pipeline lose nothing",
-        source: r#"
+    // The step that makes the request, and the pipeline it is a step of. On one
+    // thread a sleep ends once everything else waits, so every wait inside the
+    // pipeline is parked as the request takes effect.
+    let pipelines = [
+        "pipeline.prefetch(upto(20, true), capacity: 2)",
+        "pipeline.map(upto(20, true), |v: i64| -> i64 { v }, concurrency: 3)",
+        "pipeline.map(upto(20, false), |v: i64| -> i64 { step(v); v }, concurrency: 3)",
+    ];
+    for pipeline in pipelines {
+        let source = r#"
 import std.pipeline;
 
-gen fn upto(n: i64, pause: duration) -> i64 {
+fn step(i: i64) {
+    sleep(1ms);
+    if i == 10 {
+        request();
+    }
+}
+
+gen fn upto(n: i64, requests: bool) -> i64 {
     for i in 0..n {
-        sleep(pause);
+        if requests {
+            step(i);
+        }
         yield i;
     }
 }
 
 actor Batch {
-    receive fn run(source: duration, work: duration) {
-        var mapped = 0;
-        for item in pipeline.map(upto(20, source), |v: i64| -> i64 { sleep(work); v }, concurrency: 3) {
-            mapped += item;
+    receive fn run() {
+        var total = 0;
+        for v in PIPELINE {
+            total += v;
         }
-        var fetched = 0;
-        for item in pipeline.prefetch(upto(20, source), capacity: 2) {
-            sleep(work);
-            fetched += item;
-        }
-        println(f"{mapped} {fetched}");
+        println(total);
     }
 }
 
 fn main() {
-    let slow_source = spawn Batch;
-    let _ = mailbox(slow_source).run(4ms, 0ms);
-    let slow_work = spawn Batch;
-    let _ = mailbox(slow_work).run(0ms, 4ms);
-    let late = spawn Late;
-    let _ = mailbox(late).stop();
+    let batch = spawn Batch;
+    let _ = mailbox(batch).run();
 }
-
-actor Late {
-    receive fn stop() {
-        sleep(10ms);
-        request();
+"#;
+        check(&Case {
+            intent: "the waits inside std.pipeline lose nothing",
+            engines: SERIAL,
+            source: source.replace("PIPELINE", pipeline).leak(),
+            stdout: "190\n",
+            ..QUIET
+        });
     }
-}
-"#,
-        stdout: "190 190\n190 190\n",
-        ..QUIET
-    });
 }
 
 #[test]
@@ -751,10 +756,13 @@ fn main() {
     let _ = mailbox(late).stop();
     println(f"main {show(updates.recv())}");
     println(f"main {show(updates.recv())}");
-    owner.close();
+    var lifecycle = owner;
+    let _ = lifecycle.step(.Initialise);
+    println("main stepped on");
+    lifecycle.close();
 }
 "#,
-        stdout: "main ended\nmain ended\nactor ended\nactor Initialising\n",
+        stdout: "main ended\nmain ended\nmain stepped on\nactor ended\nactor Initialising\n",
         ..QUIET
     });
 }

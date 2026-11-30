@@ -1582,6 +1582,129 @@ fn shutdown_ends_every_parked_wait_and_leaves_later_ones_alone() {
     assert_eq!(crate::transport::hew_tcp_close(handle), 0);
 }
 
+/// Begin a receive on a file stream the way a native receive does.
+unsafe fn start_file_stream_read(
+    stream: *mut crate::stream::HewStream,
+    signal: &Arc<ReadySignal>,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller keeps the stream live through the operation's drain.
+    unsafe {
+        match (*stream).native_read() {
+            #[cfg(unix)]
+            Some(crate::stream::NativeRead::WatchedFile(handle)) => {
+                start_watched_stream_read(handle, stream, &descriptor(signal), None)
+            }
+            _ => start_stream_read(stream, &descriptor(signal), None),
+        }
+    }
+}
+
+/// The chunk a finished receive took, once its producer has left the stream.
+unsafe fn take_chunk(operation: *const HewAsyncIo, signal: &Arc<ReadySignal>) -> Vec<u8> {
+    // SAFETY: the caller owns this live operation.
+    unsafe {
+        assert_eq!(drive(operation, signal), AsyncIoStatus::Success as i32);
+        let (status, content) = take_managed_stream_item(operation);
+        assert_eq!(status, 1);
+        let chunk = content.expect("a chunk").to_vec();
+        drain(operation, signal);
+        hew_async_io_free(operation);
+        chunk
+    }
+}
+
+/// Wait until no producer holds the operation's loan.
+unsafe fn drain(operation: *const HewAsyncIo, signal: &Arc<ReadySignal>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = *signal.notifications.lock().unwrap();
+    // SAFETY: the caller owns this live operation.
+    while unsafe { hew_async_io_cleanup_status(operation, &descriptor(signal)) } == 0 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "the producer never left");
+        let guard = signal.notifications.lock().unwrap();
+        seen = *signal
+            .ready
+            .wait_timeout_while(guard, remaining, |count| *count == seen)
+            .unwrap()
+            .0;
+    }
+}
+
+/// A file stream over a pipe waits where a shutdown request, or the reader
+/// itself, can end it; a receive that begins later, or finds bytes the stream
+/// already holds, is untouched.
+#[test]
+fn a_file_stream_over_a_pipe_parks_its_reader() {
+    let _runtime = crate::runtime_test_guard();
+    let _reactor = StopReactor::start();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    #[cfg(unix)]
+    let reader = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+    #[cfg(windows)]
+    let reader = std::fs::File::from(std::os::windows::io::OwnedHandle::from(reader));
+    let stream = crate::stream::file_stream(reader, 16);
+    let signal = Arc::new(ReadySignal::default());
+    // SAFETY: each operation is drained and freed before the stream closes.
+    unsafe {
+        let abandoned = start_file_stream_read(stream, &signal);
+        assert_eq!(
+            hew_async_io_status(abandoned),
+            AsyncIoStatus::Pending as i32
+        );
+        assert_eq!(hew_async_io_cancel(abandoned), 1);
+        drain(abandoned, &signal);
+        hew_async_io_free(abandoned);
+
+        writer.write_all(&[7; 20]).unwrap();
+        let first = start_file_stream_read(stream, &signal);
+        assert_eq!(take_chunk(first, &signal), [7; 16]);
+        let buffered = start_file_stream_read(stream, &signal);
+        assert_eq!(take_chunk(buffered, &signal), [7; 4]);
+
+        let parked = start_file_stream_read(stream, &signal);
+        assert_eq!(hew_async_io_status(parked), AsyncIoStatus::Pending as i32);
+        crate::program_end::request(crate::program_end::Origin::Program, None);
+        assert_eq!(drive(parked, &signal), AsyncIoStatus::Error as i32);
+        assert_ended_by_shutdown(parked);
+        assert_eq!(take_managed_stream_item(parked).0, 2, "the stream ends");
+        drain(parked, &signal);
+        hew_async_io_free(parked);
+
+        let later = start_file_stream_read(stream, &signal);
+        assert_eq!(hew_async_io_status(later), AsyncIoStatus::Pending as i32);
+        writer.write_all(b"late").unwrap();
+        assert_eq!(take_chunk(later, &signal), b"late");
+        crate::stream::hew_stream_close(stream);
+    }
+}
+
+/// A write that waits for a child to read its pipe ends with the request.
+#[cfg(windows)]
+#[test]
+fn a_request_ends_a_write_parked_on_a_child_pipe() {
+    let _runtime = crate::runtime_test_guard();
+    let _reactor = StopReactor::start();
+    let (_reader, writer) = std::io::pipe().unwrap();
+    let pair = crate::stream::child_pipe_sink(std::fs::File::from(
+        std::os::windows::io::OwnedHandle::from(writer),
+    ));
+    let signal = Arc::new(ReadySignal::default());
+    // SAFETY: the operation is drained and freed before the sink closes.
+    unsafe {
+        let sink = crate::stream::hew_stream_pair_sink(pair);
+        crate::stream::hew_stream_pair_free(pair);
+        let data = content::Content::unbounded(vec![0; 1024 * 1024]);
+        let write = start_sink_write(sink, Arc::clone(&data), &descriptor(&signal));
+        assert_eq!(hew_async_io_status(write), AsyncIoStatus::Pending as i32);
+        crate::program_end::request(crate::program_end::Origin::Program, None);
+        assert_eq!(drive(write, &signal), AsyncIoStatus::Error as i32);
+        assert_ended_by_shutdown(write);
+        drain(write, &signal);
+        hew_async_io_free(write);
+        crate::stream::hew_sink_close(sink);
+    }
+}
+
 /// A stream receive that shutdown ends is the end of the stream, not a fault.
 /// A handle closed under its reader shares the OS code and stays a fault.
 #[test]

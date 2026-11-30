@@ -44,6 +44,8 @@ pub(crate) mod stdin;
 pub use connect::{hew_async_tcp_connect, hew_async_tcp_connect_timeout};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use file::{start_sink_write, start_stream_read};
+#[cfg(unix)]
+pub(crate) use net::start_watched_stream_read;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use net::{
     accept_now, start_readiness_watch, start_tcp_stream_read, start_tcp_stream_write,
@@ -150,6 +152,12 @@ impl IoFailure {
             message,
             trap: None,
         }
+    }
+
+    /// Whether a cancellation aborted the syscall.
+    #[cfg(windows)]
+    fn is_aborted_syscall(&self) -> bool {
+        self.errno == windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED.cast_signed()
     }
 
     fn is_cancelled_by_shutdown(&self) -> bool {

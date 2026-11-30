@@ -123,6 +123,9 @@ pub(crate) enum NativeRead {
         expect(dead_code, reason = "descriptor readiness streams are Unix-only")
     )]
     Readiness(i32),
+    /// Read this stream's file once its watched descriptor would not wait.
+    #[cfg(unix)]
+    WatchedFile(i32),
 }
 
 trait StreamBacking: Send + std::fmt::Debug {
@@ -143,6 +146,12 @@ trait StreamBacking: Send + std::fmt::Debug {
     /// one; see [`NativeRead`].
     #[cfg(not(target_arch = "wasm32"))]
     fn native_read(&self) -> Option<NativeRead> {
+        None
+    }
+
+    /// The pipe this backing reads on the blocking pool, if it reads one.
+    #[cfg(windows)]
+    fn native_pipe_handle(&self) -> Option<usize> {
         None
     }
 
@@ -259,6 +268,12 @@ impl HewStream {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn native_read(&self) -> Option<NativeRead> {
         self.inner.native_read()
+    }
+
+    /// The pipe this stream reads on the blocking pool, if it reads one.
+    #[cfg(windows)]
+    pub(crate) fn native_pipe_handle(&self) -> Option<usize> {
+        self.inner.native_pipe_handle()
     }
 
     /// The shared pipe core when this stream is the read half of an
@@ -425,9 +440,81 @@ impl StreamBacking for VecStream {
 struct FileReadStream {
     reader: BufReader<fs::File>,
     chunk_size: usize,
+    /// A FIFO, device or terminal, whose next read can wait indefinitely.
+    #[cfg(unix)]
+    watch: Option<DescriptorWatch>,
+}
+
+impl FileReadStream {
+    fn new(file: fs::File) -> Self {
+        Self {
+            #[cfg(unix)]
+            watch: DescriptorWatch::of_waiting_file(&file),
+            reader: BufReader::new(file),
+            chunk_size: 4096,
+        }
+    }
+}
+
+/// A file stream over an open file, for tests of its waits.
+#[cfg(test)]
+pub(crate) fn file_stream(file: fs::File, chunk_size: usize) -> *mut HewStream {
+    let mut stream = FileReadStream::new(file);
+    stream.chunk_size = chunk_size;
+    into_stream_ptr(stream)
+}
+
+/// A file stream's own duplicate of its descriptor, on the reactor. A receive
+/// waits here, where a shutdown request or a cancellation can end it, and
+/// holds a pool thread only for a read that does not wait.
+#[cfg(unix)]
+#[derive(Debug)]
+struct DescriptorWatch {
+    handle: i32,
+}
+
+#[cfg(unix)]
+impl DescriptorWatch {
+    fn of_waiting_file(file: &fs::File) -> Option<Self> {
+        if file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+            return None;
+        }
+        let duplicate = file.try_clone().ok()?;
+        Some(Self {
+            handle: crate::reactor::register(crate::reactor::IoObject::Foreign(
+                duplicate.into(),
+                crate::reactor::Direction::Read,
+            )),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DescriptorWatch {
+    fn drop(&mut self) {
+        drop(crate::reactor::unregister(self.handle));
+    }
 }
 
 impl StreamBacking for FileReadStream {
+    /// Bytes already buffered are read without waiting.
+    #[cfg(unix)]
+    fn native_read(&self) -> Option<NativeRead> {
+        self.watch
+            .as_ref()
+            .filter(|_| self.reader.buffer().is_empty())
+            .map(|watch| NativeRead::WatchedFile(watch.handle))
+    }
+
+    #[cfg(windows)]
+    fn native_pipe_handle(&self) -> Option<usize> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
+        let handle = self.reader.get_ref().as_raw_handle();
+        // SAFETY: the reader owns this live handle.
+        (unsafe { GetFileType(handle) } == FILE_TYPE_PIPE).then_some(handle as usize)
+    }
+
     /// Only a regular file answers its next read at once. A FIFO, a device or
     /// a terminal opens like a file, but its next read can wait indefinitely.
     fn select_readiness(&self) -> SelectReadiness {
@@ -1692,10 +1779,7 @@ pub unsafe extern "C" fn hew_stream_from_file_read(path: *const HewString) -> *m
         return ptr::null_mut();
     }
     match fs::File::open(path_str) {
-        Ok(f) => into_stream_ptr(FileReadStream {
-            reader: BufReader::new(f),
-            chunk_size: 4096,
-        }),
+        Ok(f) => into_stream_ptr(FileReadStream::new(f)),
         Err(e) => {
             set_last_error_with_errno_and_kind(
                 format!("{e}"),
@@ -3615,13 +3699,7 @@ mod tests {
     fn file_stream_select_readiness_follows_the_file_type() {
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::OpenOptionsExt;
-        let readiness = |file: fs::File| {
-            FileReadStream {
-                reader: BufReader::new(file),
-                chunk_size: 4096,
-            }
-            .select_readiness()
-        };
+        let readiness = |file: fs::File| FileReadStream::new(file).select_readiness();
         let dir = tempfile::tempdir().unwrap();
         let regular = dir.path().join("regular.bin");
         std::fs::write(&regular, b"data").unwrap();
@@ -3659,10 +3737,7 @@ mod tests {
         let mut file = std::fs::File::create(path).unwrap();
         // A real file opened only for writing must fail when read on every host.
         let expected = file.read(&mut [0u8; 1]).unwrap_err();
-        let stream = into_stream_ptr(FileReadStream {
-            reader: BufReader::new(file),
-            chunk_size: 4096,
-        });
+        let stream = into_stream_ptr(FileReadStream::new(file));
         // SAFETY: collection takes the sole live stream owner.
         let value = unsafe { hew_file_read_stream_collect_string(stream) };
         assert!(value.is_null());

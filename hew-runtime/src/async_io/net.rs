@@ -38,6 +38,10 @@ enum Action {
     Accept,
     /// One line of standard input, taken from the process buffer.
     StdinLine,
+    /// A file stream's next read, which the pool runs once the watched
+    /// descriptor would not make it wait.
+    #[cfg(unix)]
+    StreamRead(super::file::StreamLoan),
     Write {
         data: WriteData,
         written: usize,
@@ -164,6 +168,8 @@ fn attempt(slot: &Slot, action: &mut Action) -> Attempt {
             }
         }
         Action::StdinLine => unreachable!("standard input advances under its buffer lock"),
+        #[cfg(unix)]
+        Action::StreamRead(_) => unreachable!("the pool reads a watched file stream"),
         Action::Write { data, written, .. } => {
             let Some(channel) = slot.bytes() else {
                 return closed(&format!("write {}", slot.describe()));
@@ -273,6 +279,11 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         super::stdin::advance(operation, &net.slot);
         return;
     }
+    #[cfg(unix)]
+    if let Action::StreamRead(stream) = *net.action.lock_or_recover() {
+        advance_stream_read(operation, &net.slot, stream);
+        return;
+    }
     let attempt = attempt(&net.slot, &mut net.action.lock_or_recover());
     match attempt {
         Attempt::Done(result) => operation.complete(result),
@@ -296,6 +307,27 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
     }
 }
 
+/// Read the stream on the pool, or wait on the reactor while that read would
+/// wait. A descriptor the reactor cannot watch is read on the pool.
+#[cfg(unix)]
+fn advance_stream_read(
+    operation: &Arc<HewAsyncIo>,
+    slot: &Arc<Slot>,
+    stream: super::file::StreamLoan,
+) {
+    if !slot.watch_ready() {
+        match slot.wait(Direction::Read, operation) {
+            Ok(_) => return,
+            Err(error) if error.is_cancelled_by_shutdown() || slot.is_closed() => {
+                operation.complete(Err(error));
+                return;
+            }
+            Err(_) => {}
+        }
+    }
+    super::file::read_stream(operation, stream);
+}
+
 /// Admit a wait on a handle the program already holds. Shutdown does not
 /// refuse it: a termination request refuses new root work (connections,
 /// listeners, processes), never a wait on an existing handle.
@@ -309,6 +341,8 @@ fn admit(slot: &Slot, action: &Action, direction: Direction) -> Result<(), IoFai
         Action::Accept => slot.listener().is_some(),
         Action::StdinLine => slot.is_stdin(),
         Action::Readiness => !slot.is_stdin(),
+        #[cfg(unix)]
+        Action::StreamRead(_) => !slot.is_stdin(),
         _ => slot.bytes().is_some(),
     };
     if !kind_matches {
@@ -428,6 +462,29 @@ pub(crate) unsafe fn start_tcp_stream_read(
 ) -> *const HewAsyncIo {
     // SAFETY: the native stream operation retains the transport loan and wake descriptor.
     unsafe { start(connection, Action::Read, waker, Some(owner)) }
+}
+
+/// Start a read of the file stream whose descriptor `handle` watches.
+///
+/// # Safety
+/// `stream` remains live and untouched until the operation's cleanup status is
+/// ready. `waker` is a borrowed live descriptor.
+#[cfg(unix)]
+pub(crate) unsafe fn start_watched_stream_read(
+    handle: i32,
+    stream: *mut crate::stream::HewStream,
+    waker: *const HewWaker,
+    owner: Option<crate::owned_value_budget::ValueOwner>,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller keeps the stream loan live through quiescence.
+    unsafe {
+        start(
+            handle,
+            Action::StreamRead(super::file::StreamLoan::new(stream)),
+            waker,
+            Some(owner),
+        )
+    }
 }
 
 /// Watch a stream until its selected I/O direction can make progress. A

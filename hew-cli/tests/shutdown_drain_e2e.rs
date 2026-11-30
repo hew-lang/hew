@@ -1689,6 +1689,109 @@ fn a_request_ends_what_is_parked_on_the_process_and_nothing_else() {
     }
 }
 
+/// A file stream over a FIFO waits like any other stream: a request ends the
+/// receives parked on it, one that begins later reads what comes, and a
+/// deadline cuts one that nothing feeds.
+#[test]
+fn a_request_ends_a_file_stream_receive_parked_on_a_fifo() {
+    require_codegen();
+    let source = r#"
+import std.stream;
+
+fn show(data: Option<bytes>) -> string {
+    match data {
+        .Some(chunk) => f"{chunk.len()} bytes",
+        .None => "ended",
+    }
+}
+
+actor Reader {
+    let path: string;
+    receive fn read() {
+        let input = stream.open(path).expect("open");
+        println(f"actor {show(input.recv())}");
+    }
+}
+
+fn main() {
+    let reader = spawn Reader { path: "ACTOR_FIFO" };
+    let _ = mailbox(reader).read();
+    let input = stream.open("MAIN_FIFO").expect("open");
+    let stopper = spawn Stopper;
+    let _ = mailbox(stopper).stop();
+    println(f"main {show(input.recv())}");
+    println(f"main {show(input.recv())}");
+}
+"#;
+    let cut = r#"
+import std.stream;
+
+actor Reader {
+    let path: string;
+    receive fn read() {
+        unsafe { hew_shutdown_request(50ms.nanos(), 0, false) };
+        let input = stream.open(path).expect("open");
+        let _ = input.recv();
+        println("read");
+    }
+}
+
+fn main() {
+    let reader = spawn Reader { path: "ACTOR_FIFO" };
+    let _ = mailbox(reader).read();
+}
+"#;
+    for opt_level in [0, 2] {
+        let dir = tempfile::tempdir().expect("create FIFO directory");
+        // Opened both ways, so opening either end in the program never waits
+        // and the reader never sees end of file.
+        let [(main_path, mut main_fifo), (actor_path, _actor_fifo)] =
+            ["main", "actor"].map(|name| {
+                let path = dir.path().join(name);
+                let c_path = std::ffi::CString::new(path.to_str().expect("UTF-8 path"))
+                    .expect("a path has no NUL");
+                // SAFETY: the path is a valid NUL-terminated string.
+                assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+                let fifo = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .expect("open FIFO");
+                (path, fifo)
+            });
+        let compile = |source: &str, name: &str| {
+            let source = format!("{source}{STOPPER}")
+                .replace("MAIN_FIFO", main_path.to_str().expect("UTF-8 path"))
+                .replace("ACTOR_FIFO", actor_path.to_str().expect("UTF-8 path"));
+            let dir = dir.path().join(name);
+            std::fs::create_dir(&dir).expect("create fixture directory");
+            compile_fixture(&source, &dir, opt_level)
+        };
+        let fixture =
+            spawn_fixture_with_env(&compile(source, "ended"), &[("HEW_DETERMINISTIC", "")]);
+        wait_for_line(&fixture.lines, "main ended");
+        main_fifo.write_all(b"late").expect("write FIFO");
+        let (status, mut lines, stderr) = finish_fixture(fixture);
+        lines.sort();
+        assert_eq!(
+            lines,
+            ["actor ended", "main 4 bytes", "main ended"],
+            "O{opt_level}: {stderr}"
+        );
+        assert!(status.success(), "O{opt_level}: {status} {stderr}");
+        assert!(stderr.is_empty(), "O{opt_level}: {stderr}");
+
+        let fixture = spawn_fixture(&compile(cut, "cut"));
+        let (status, lines, stderr) = finish_fixture(fixture);
+        assert_eq!(status.code(), Some(1), "O{opt_level}: {stderr}");
+        assert!(lines.is_empty(), "O{opt_level}: {lines:?}");
+        assert!(
+            stderr.contains("cancelled 1 actor"),
+            "O{opt_level}: {stderr}"
+        );
+    }
+}
+
 /// A library's accept ends like a TCP one, in `main` and in an actor, and one
 /// that begins after the request is refused the same way.
 #[test]

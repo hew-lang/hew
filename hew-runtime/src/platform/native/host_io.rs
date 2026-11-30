@@ -977,6 +977,16 @@ pub(crate) unsafe fn try_start_stream_reactor_read(
                 yields = ReadYield::Readiness;
                 crate::async_io::start_readiness_watch(handle, waker)
             }
+            #[cfg(unix)]
+            Some(crate::stream::NativeRead::WatchedFile(handle)) => {
+                content_layout(&layout);
+                crate::async_io::start_watched_stream_read(
+                    handle,
+                    stream,
+                    waker,
+                    crate::owned_value_budget::materialize::invocation_owner(parent),
+                )
+            }
             None => {
                 content_layout(&layout);
                 crate::async_io::start_stream_read(

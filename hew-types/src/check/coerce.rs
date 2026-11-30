@@ -312,10 +312,10 @@ impl Checker {
 
     /// Whether an expression is a numeric literal or a constant of a default
     /// width, whose written value decides which contextual types it takes.
-    pub(super) fn is_coercible_numeric(&self, expr: &Expr) -> bool {
+    pub(super) fn is_coercible_numeric(&mut self, expr: &Expr, span: &Span) -> bool {
         is_integer_literal(expr)
             || is_float_literal(expr)
-            || matches!(expr, Expr::Ident(name) if self.constant_numeric_value(*name).is_some())
+            || self.numeric_constant(expr, span).is_some()
     }
 
     /// Unify two branch types (if/else, if-let/else).

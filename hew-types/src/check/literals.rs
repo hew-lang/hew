@@ -162,37 +162,59 @@ impl Checker {
         false
     }
 
-    /// The value of a numeric constant declared with its literal's default
-    /// width, which converts to a contextual type the value fits.
-    pub(super) fn constant_numeric_value(&self, name: Ident) -> Option<&ConstValue> {
-        let id = self.constant_declaration(name)?;
-        self.source_constants.get(&id)?.value.as_ref()
+    /// The name and value of the constant `expr` names when it was declared
+    /// with its literal's default width, which converts to a contextual type
+    /// the value fits.
+    pub(super) fn numeric_constant(
+        &mut self,
+        expr: &Expr,
+        span: &Span,
+    ) -> Option<(Ident, ConstValue)> {
+        let (name, id) = match expr {
+            Expr::Ident(name) => (*name, self.constant_declaration(*name)?),
+            Expr::FieldAccess { object, field } => {
+                let mut path = super::nominal_identity::value_path(&object.0, &object.1)?;
+                path.push((field.0, span.clone()));
+                let site = super::scope::ScopeSite {
+                    publish: false,
+                    ..self.scope_site()?
+                };
+                let resolved =
+                    self.scopes
+                        .resolve(&self.env, site, super::scope::Namespace::Value, &path);
+                let Ok(super::scope::Resolution::Def(id)) = resolved else {
+                    return None;
+                };
+                (field.0, id)
+            }
+            _ => return None,
+        };
+        let value = self.source_constants.get(&id)?.value.clone()?;
+        Some((name, value))
     }
 
     /// Check a default-width numeric constant against a concrete numeric type.
     /// The declaration keeps its own type; HIR converts the value at this use.
     pub(super) fn check_numeric_constant(
         &mut self,
-        name: Ident,
+        (name, value): (Ident, ConstValue),
         expr: &Expr,
         span: &Span,
         expected: &Ty,
     ) -> Ty {
-        let value = self
-            .constant_numeric_value(name)
-            .cloned()
-            .expect("the caller selected a numeric constant");
         let misfit = self.numeric_misfit(&value, Some(name), expected);
         if !self.require_fit(misfit, span) {
             return Ty::Error;
         }
-        let actual = self.synthesize_identifier(name, span);
-        self.record_value_path_resolution(expr, span);
-        if matches!(value, ConstValue::Float(_)) && !expected.is_float() {
+        let actual = self.synthesize(expr, span);
+        let actual = self.subst.resolve(&actual);
+        if matches!(actual, Ty::Error)
+            || (matches!(value, ConstValue::Float(_)) && !expected.is_float())
+        {
             self.expect_type(expected, &actual, span);
             return actual;
         }
-        if self.subst.resolve(&actual) != *expected {
+        if actual != *expected {
             self.numeric_operand_coercions.insert(
                 SpanKey::in_module(span, self.current_module_idx),
                 expected.clone(),

@@ -1220,12 +1220,15 @@ impl Checker {
 
             // A constant of a default width converts to the contextual numeric
             // type its value fits.
-            (Expr::Ident(name), ty)
+            (Expr::Ident(_) | Expr::FieldAccess { .. }, ty)
                 if ty.is_numeric()
                     && !ty.is_numeric_literal()
-                    && self.constant_numeric_value(*name).is_some() =>
+                    && self.numeric_constant(expr, span).is_some() =>
             {
-                self.check_numeric_constant(*name, expr, span, expected)
+                let constant = self
+                    .numeric_constant(expr, span)
+                    .expect("the guard found this constant");
+                self.check_numeric_constant(constant, expr, span, expected)
             }
 
             // Unit literal coercion
@@ -1771,8 +1774,8 @@ impl Checker {
     ) -> Ty {
         let left_is_coercible = left
             .operand()
-            .is_some_and(|left| self.is_coercible_numeric(&left.0));
-        let right_is_coercible = self.is_coercible_numeric(&right.0);
+            .is_some_and(|left| self.is_coercible_numeric(&left.0, &left.1));
+        let right_is_coercible = self.is_coercible_numeric(&right.0, &right.1);
 
         // When one side is a numeric literal (or default-width constant) and the
         // other is a concrete numeric type, use check_against so the literal

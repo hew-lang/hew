@@ -77,6 +77,8 @@ impl<M> Subscription<M> {
     pub fn initial(self) -> Snapshot<M> {
         self.snapshot
     }
+    /// Wait for the next committed notice. `None` means that the owner closed,
+    /// or that a shutdown request ended the wait.
     pub fn recv(self) -> Result<Option<Notice<M>>, Lag> {
         self.receive_notice()
     }
@@ -272,6 +274,7 @@ pub fn observe<M: Machine + Send>(initial: M, capacity: i64, subscribers: i64) -
                 let (snapshot, id, input) = pair;
                 let registration = Registration { core: core, id: id, input: input };
                 let receive_notice = move || -> Result<Option<Notice<M>>, Lag> {
+                    var ended = false;
                     loop {
                         // Cancellation can consume a wake without advancing the cursor.
                         // Check committed history before parking again.
@@ -290,8 +293,15 @@ pub fn observe<M: Machine + Send>(initial: M, capacity: i64, subscribers: i64) -
                                 return .Ok(.None);
                             }
                             .Ok(.Pending) => {
-                                let _ready = registration.input.recv();
+                                // The wait ended and nothing was committed: a
+                                // shutdown request ended it.
+                                if ended {
+                                    return .Ok(.None);
+                                }
+                                ended = registration.input.recv().is_none();
                             }
+                            // A shutdown request refuses this call of `main`.
+                            .Err(.NodeNotRunning) => return .Ok(.None),
                             .Err(_) => {
                                 let ready = registration.input.recv();
                                 if ready.is_none() {

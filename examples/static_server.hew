@@ -8,6 +8,8 @@
 //
 // Usage: hew build static_server.hew -o serve && ./serve [port] [root]
 // Defaults: port 8080, root "."
+import std.net;
+
 import std.net.http.server as http;
 
 import std.fs;
@@ -32,10 +34,13 @@ fn resolve_path(root: string, url_path: string) -> string {
 }
 
 fn serve_forever(root: string, server: http.Server) {
-    // Accept loop: serve each request.
+    // A termination request ends the accept, and with it the server.
     loop {
-        let req = server.accept().expect("accept request");
-        serve_request(root, req);
+        match server.accept() {
+            .Ok(req) => serve_request(root, req),
+            .Err(net.NetError.Cancelled(_)) => return,
+            .Err(error) => panic(f"accept request: {error}"),
+        }
     }
 }
 

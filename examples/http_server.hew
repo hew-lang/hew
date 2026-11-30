@@ -7,6 +7,8 @@
 //
 // Usage: http_server [port] [root_dir]
 // Defaults: port=8080, root_dir="."
+import std.net;
+
 import std.net.http.server as http;
 
 import std.fs;
@@ -16,9 +18,13 @@ import std.os;
 import std.net.mime;
 
 fn serve_forever(root: string, srv: http.Server) {
+    // A termination request ends the accept, and with it the server.
     loop {
-        let req = srv.accept().expect("accept request");
-        serve_request(root, req);
+        match srv.accept() {
+            .Ok(req) => serve_request(root, req),
+            .Err(net.NetError.Cancelled(_)) => return,
+            .Err(error) => panic(f"accept request: {error}"),
+        }
     }
 }
 

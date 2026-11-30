@@ -4030,7 +4030,7 @@ fn a_restart_in_progress_is_work_that_a_deadline_cuts() {
         "flaky started\nflaky ready\nflaky started\n",
         &format!(
             "{crash}hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-             hew:   Flaky#3: suspended\n"
+             hew:   supervisor#2/flaky: restart pending\n"
         ),
         1,
     );
@@ -4040,7 +4040,7 @@ fn a_restart_in_progress_is_work_that_a_deadline_cuts() {
 #[test]
 fn a_cut_leaves_the_rest_of_a_group_restart_down() {
     // The group is stopping a sibling when the deadline arrives. The sibling
-    // is cut, and no member starts again.
+    // and the restart are cut, and no member starts again.
     let trace = execute(
         r#"
 actor Other {
@@ -4085,8 +4085,9 @@ fn main() {
         "other start\nboom start\nother stop\n",
         "hew: failure: UserPanic (212): boom\n\
          hew: actor crash in Boom.boom (actor 2): UserPanic\n\
-         hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-         hew:   Other#1: suspended\n",
+         hew: shutdown deadline (1s) reached; cancelled 2 actors\n\
+         hew:   Other#1: suspended\n\
+         hew:   supervisor#3/b: restart pending\n",
         1,
     );
     assert_eq!(virtual_ms(&trace), 2_000);

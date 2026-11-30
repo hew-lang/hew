@@ -1198,18 +1198,19 @@ fn crash_reports_match_native() {
         (
             "actor-crash-names-running-handler",
             "tests/core-acceptance/cases/actor-crash-names-running-handler.hew",
-            [
+            &[
                 "hew:   in actor Reader#1 handler Reader.read",
                 "hew:   in actor Closer#2",
-            ],
+            ][..],
         ),
         (
             "actor-one-way-failure-text",
             "tests/core-acceptance/cases/actor-one-way-failure-text.hew",
-            [
+            &[
                 "hew:   in actor Finder#2 handler Finder.find",
-                "hew:   in actor Plain#3 handler Plain.run",
-            ],
+                "hew:   in actor Locker#3 handler Locker.lock",
+                "hew:   in actor Plain#4 handler Plain.run",
+            ][..],
         ),
     ] {
         let case = ParityCase {

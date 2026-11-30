@@ -343,8 +343,8 @@ Reports carry the native runtime's text. An actor's activity is `runnable`
 when its turn is ready, `suspended` when it waits, and `running on the main
 thread` for the turn an exhausted step budget interrupts, which writes the
 held-open report. The entry is `running` when it is ready and `suspended` when
-it waits. A child whose restart backoff is armed counts as an actor and prints
-its role path.
+it waits. A crashed child whose restart backoff is armed, or whose restart is
+under way, counts as an actor and prints its role path.
 
 ### Checked arithmetic
 

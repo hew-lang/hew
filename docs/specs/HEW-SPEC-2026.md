@@ -7238,8 +7238,8 @@ whose handler the line names; `runnable` for one that waits for its turn;
 `suspended` for one that waits for something, a stop hook included; and
 `stopping` for an actor whose end is under way. An actor that only has queued
 messages or a pending one-shot timer shows no activity. A crashed child whose
-restart waits on its backoff counts as an actor. Its line comes after the
-others and gives its role path, the outermost supervisor first.
+restart waits on its backoff or is under way counts as an actor. Its line comes
+after the others and gives its role path, the outermost supervisor first.
 
 The other reports have these forms:
 

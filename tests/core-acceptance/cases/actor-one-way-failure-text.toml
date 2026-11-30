@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-one-way-failure-text"
-intent = "A declared error that no caller receives faults its actor with the error's text, and a called handler's error reaches its caller."
+intent = "A declared error that no caller receives faults its actor with the error's text and is released, and a called handler's error reaches its caller."
 source = "cases/actor-one-way-failure-text.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
@@ -9,5 +9,5 @@ timeout_seconds = 20
 HEW_DETERMINISTIC = ""
 
 [case.expected]
-stdout = "Failed: wrench is missing\n"
+stdout = "Failed: wrench is missing\nlease 1 closed\n"
 exit = 1

@@ -316,7 +316,8 @@ interface SupervisorInstance {
   /// Slots belonging to an in-flight group restart; `restarted(role)` waits
   /// until every member of the group has finished starting (matching native).
   groupSettling: Set<number>;
-  restartBusy: boolean;
+  /// The faults a restart under way would recover. The first start is one too.
+  restarting: number[] | null;
   constructor: FrameContext | null;
   /// Crashes queued behind a busy restart, with the incarnation that crashed.
   pendingRestarts: Array<{
@@ -6445,7 +6446,7 @@ class ExecutorV1 {
           offsets: layout.children.map((_child, index) => index),
           recovering: new Set(),
           groupSettling: new Set(),
-          restartBusy: true,
+          restarting: [],
           constructor: null,
           pendingRestarts: [],
           spent: new Set(),
@@ -6493,7 +6494,7 @@ class ExecutorV1 {
             this.startChild(owner, child, next, fail);
           } else {
             act.context.cancel = undefined;
-            owner.restartBusy = false;
+            owner.restarting = null;
             // The supervisor's own actor takes the identity after its
             // children's, as natively.
             owner.identity = ++this.actorIdentity;
@@ -7594,7 +7595,7 @@ class ExecutorV1 {
     if (owner.spent.has(role.child)) return false;
     const childValue = owner.children[role.child];
     if (!owner.recovering.has(role.child) && childValue !== null) return false;
-    if (owner.restartTimers.has(role.child) || owner.restartBusy) return true;
+    if (owner.restartTimers.has(role.child) || owner.restarting) return true;
     const spec = owner.specs[role.child];
     if (!spec || spec.restart === "temporary") return false;
     const backoff = owner.backoffs[role.child];
@@ -7658,7 +7659,7 @@ class ExecutorV1 {
       this.wakeRoles();
       return;
     }
-    if (owner.restartBusy) {
+    if (owner.restarting) {
       owner.pendingRestarts.push({
         child,
         debts,
@@ -7705,7 +7706,7 @@ class ExecutorV1 {
       return;
     }
     owner.restartTimes.push(now);
-    owner.restartBusy = true;
+    owner.restarting = debts;
     const affected = owner.children
       .map((_, index) => index)
       .filter(
@@ -7740,7 +7741,7 @@ class ExecutorV1 {
     );
     const start = () => {
       if (!owner.alive) {
-        owner.restartBusy = false;
+        owner.restarting = null;
         owner.groupSettling.clear();
         this.wakeRoles();
         return;
@@ -7755,7 +7756,7 @@ class ExecutorV1 {
           owner.spent.add(down);
           owner.recovering.delete(down);
         }
-        owner.restartBusy = false;
+        owner.restarting = null;
         owner.groupSettling.clear();
         this.wakeRoles();
         return;
@@ -7775,7 +7776,7 @@ class ExecutorV1 {
         owner.pendingRestarts = owner.pendingRestarts.filter(
           (pending) => !replaced(pending),
         );
-        owner.restartBusy = false;
+        owner.restarting = null;
         owner.groupSettling.clear();
         this.wakeRoles();
         const pending = owner.pendingRestarts.shift();
@@ -7801,7 +7802,7 @@ class ExecutorV1 {
             start();
             return;
           }
-          owner.restartBusy = false;
+          owner.restarting = null;
           owner.groupSettling.clear();
           this.restartChild(owner, index, debts);
         },
@@ -8126,7 +8127,7 @@ class ExecutorV1 {
       if (
         !owner.completed &&
         (!owner.alive ||
-          owner.restartBusy ||
+          owner.restarting !== null ||
           owner.restartTimers.size > 0 ||
           owner.constructor !== null)
       )
@@ -8193,12 +8194,10 @@ class ExecutorV1 {
     this.ended = true;
     this.workLost = true;
     const cut = this.actorsWithWork();
-    const restarts = this.pendingRestartRoles();
     this.writeReport(
-      `shutdown deadline (${literalDuration(within)}) reached; cancelled ${actorCount(cut.length + restarts.length)}`,
+      (count) =>
+        `shutdown deadline (${literalDuration(within)}) reached; cancelled ${actorCount(count)}`,
       !this.rootComplete,
-      cut,
-      restarts,
     );
     this.cancelMain();
     for (const actor of cut) this.requestActorTerminate(actor);
@@ -8229,15 +8228,13 @@ class ExecutorV1 {
   }
 
   private reportStall(): void {
-    const stuck = this.actorsWithWork();
     this.stallReported = true;
     this.ended = true;
     this.workLost = true;
     this.writeReport(
-      `program cannot finish: ${actorCount(stuck.length, "waits", "wait")} on work that cannot arrive`,
+      (count) =>
+        `program cannot finish: ${actorCount(count, "waits", "wait")} on work that cannot arrive`,
       !this.rootComplete,
-      stuck,
-      [],
     );
   }
 
@@ -8288,34 +8285,28 @@ class ExecutorV1 {
 
   /// What holds the program open, for an exhausted step budget.
   private reportHeldOpen(): void {
-    const holding = this.actorsWithWork();
-    const restarts = this.pendingRestartRoles();
-    const held = holding.length + restarts.length;
     this.writeReport(
-      this.rootComplete
-        ? `main returned ${elapsedDuration(this.trace.virtualTimeMs - this.rootReturnedAt)} ago; held open by ${actorCount(held)}`
-        : `main is running; ${actorCount(held, "holds", "hold")} work`,
+      (count) =>
+        this.rootComplete
+          ? `main returned ${elapsedDuration(this.trace.virtualTimeMs - this.rootReturnedAt)} ago; held open by ${actorCount(count)}`
+          : `main is running; ${actorCount(count, "holds", "hold")} work`,
       false,
-      holding,
-      restarts,
     );
   }
 
   /// One report, in the native runtime's form: its heading, a `main` that the
-  /// end of the program cancels, then the actors and the armed restarts the
-  /// heading counts. A cut and a stall take effect between frames, so that
+  /// end of the program cancels, then what the heading counts: the actors with
+  /// work and the restarts pending. A restart names its role rather than the
+  /// actor it starts. A cut and a stall take effect between frames, so that
   /// `main` is suspended unless it waits for its turn to run.
-  private writeReport(
-    heading: string,
-    main: boolean,
-    actors: ActorInstance[],
-    restarts: string[],
-  ): void {
+  private writeReport(heading: (count: number) => string, main: boolean): void {
+    const actors = this.actorsWithWork().filter((actor) => !actor.constructing);
+    const restarts = this.pendingRestartRoles();
     const activity = this.scheduler.isReady(this.root.id)
       ? "running"
       : "suspended";
     this.trace.writeStderr(
-      `hew: ${heading}\n` +
+      `hew: ${heading(actors.length + restarts.length)}\n` +
         (main ? `hew:   main: ${activity}\n` : "") +
         actors.map((actor) => `hew:   ${this.workLine(actor)}\n`).join("") +
         restarts.map((role) => `hew:   ${role}: restart pending\n`).join(""),
@@ -8333,12 +8324,15 @@ class ExecutorV1 {
     return debt;
   }
 
-  /// The role path of each crash whose restart waits on its backoff.
+  /// The role path of each crash whose restart waits on its backoff or is
+  /// under way and has yet to recover it.
   private pendingRestartRoles(): string[] {
     return [...this.supervisors.values()]
-      .flatMap((owner) => [...owner.restartTimers.values()])
-      .flatMap(({ debts }) => debts)
-      .map((debt) => this.faultDebts.get(debt) ?? "")
+      .flatMap((owner) => [
+        ...[...owner.restartTimers.values()].flatMap(({ debts }) => debts),
+        ...(owner.restarting ?? []),
+      ])
+      .flatMap((debt) => this.faultDebts.get(debt) ?? [])
       .sort();
   }
 

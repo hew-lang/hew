@@ -47,10 +47,12 @@ impl Display for Lag {
 
 #[resource]
 pub type Owner<E, R> {
-    drive: fn[suspends](E) -> R;
+    drive: fn[var, suspends](E) -> R;
 }
 
 impl<E, R> Owner<E, R> {
+    /// Step the machine and let its observers know. After a shutdown request,
+    /// the steps `main` makes go unobserved.
     pub fn step(var self, event: E) -> R {
         self.drive(event)
     }
@@ -104,7 +106,7 @@ enum Read<M> {
     Lagged(Lag, bool);
 }
 
-actor Core<M: Machine<Event = E, Step = R> + Send, E: Send, R: Send> {
+actor Core<M: Machine + Send> {
     var committed: State<M>;
     var cursors: Vec<Cursor>;
     var closed: bool;
@@ -112,36 +114,17 @@ actor Core<M: Machine<Event = E, Step = R> + Send, E: Send, R: Send> {
     let capacity: i64;
     let limit: i64;
 
-    receive fn step(event: E) -> Result<R, string> {
-        if closed {
-            return .Err("observed machine is closed");
+    receive fn publish(notice: Notice<M>) {
+        var notices = committed.notices;
+        notices.push(notice);
+        if notices.len() > capacity {
+            let _old = notices.remove(0);
         }
-        if committed.revision == 9223372036854775807 {
-            return .Err("observed machine revision exhausted");
+        committed = State { current: notice.state, revision: notice.revision, notices: notices };
+        // Readers awakened here queue behind this same actor turn.
+        for cursor in cursors {
+            let _ready = cursor.wake.try_send(());
         }
-        let result: Result<R, string> = scope {
-            var candidate = committed.current;
-            let report = candidate.step(event).expect("machine step failed");
-            let notice = Notice { state: candidate, revision: committed.revision + 1, transition: candidate.step_info(report) };
-            var notices = committed.notices;
-            notices.push(notice);
-            if notices.len() > capacity {
-                let _old = notices.remove(0);
-            }
-            let replacement = State { current: candidate, revision: notice.revision, notices: notices };
-            // Readers awakened here queue behind this same actor turn.
-            for cursor in cursors {
-                let _ready = cursor.wake.try_send(());
-            }
-            committed = replacement;
-            Result.Ok(report)
-        } handle failure {
-            match failure {
-                .Fault { message } => Result.Err(message),
-                .Deadline { message } => Result.Err(message),
-            }
-        };
-        result
     }
 
     receive fn subscribe() -> Result<(Snapshot<M>, i64, stream.Stream<()>), SubscribeError> {
@@ -229,11 +212,11 @@ actor Core<M: Machine<Event = E, Step = R> + Send, E: Send, R: Send> {
 }
 
 #[resource]
-type Lifetime<M: Machine<Event = E, Step = R> + Send, E: Send, R: Send> {
-    core: Core<M, E, R>;
+type Lifetime<M: Machine + Send> {
+    core: Core<M>;
 }
 
-impl<M: Machine<Event = E, Step = R> + Send, E: Send, R: Send> Lifetime<M, E, R> {
+impl<M: Machine + Send> Lifetime<M> {
     fn close(consume self) {
         match self.core.finish() {
             .Ok(true) => stop(self.core),
@@ -243,13 +226,13 @@ impl<M: Machine<Event = E, Step = R> + Send, E: Send, R: Send> Lifetime<M, E, R>
 }
 
 #[resource]
-type Registration<M: Machine<Event = E, Step = R> + Send, E: Send, R: Send> {
-    core: Core<M, E, R>;
+type Registration<M: Machine + Send> {
+    core: Core<M>;
     id: i64;
     input: stream.Stream<()>;
 }
 
-impl<M: Machine<Event = E, Step = R> + Send, E: Send, R: Send> Registration<M, E, R> {
+impl<M: Machine + Send> Registration<M> {
     fn close(consume self) {
         match self.core.detach(self.id) {
             .Ok(true) => stop(self.core),
@@ -263,10 +246,24 @@ pub fn observe<M: Machine + Send>(initial: M, capacity: i64, subscribers: i64) -
     if capacity <= 0 || subscribers <= 0 {
         return .Err("observation capacity and subscriber limit must be positive");
     }
-    let core = spawn Core<M, M.Event, M.Step> { committed: State { current: initial, revision: 0, notices: [] }, cursors: [], closed: false, next_id: 0, capacity: capacity, limit: subscribers };
+    let core = spawn Core<M> { committed: State { current: initial, revision: 0, notices: [] }, cursors: [], closed: false, next_id: 0, capacity: capacity, limit: subscribers };
     let life = Lifetime { core: core };
+    var current = initial;
+    var revision = 0;
     let drive = move |event: M.Event| -> M.Step {
-        life.core.step(event).expect("observation owner failed").expect("machine step failed")
+        if revision == 9223372036854775807 {
+            panic("observed machine revision exhausted");
+        }
+        let report = current.step(event).expect("machine step failed");
+        revision = revision + 1;
+        let notice = Notice { state: current, revision: revision, transition: current.step_info(report) };
+        match life.core.publish(notice) {
+            .Ok(_) => {}
+            // A shutdown request refuses this call of `main`.
+            .Err(.NodeNotRunning) => {}
+            .Err(error) => panic(f"observation owner failed: {error}"),
+        }
+        report
     };
     let subscribe_to = || -> Result<Subscription<M>, SubscribeError> {
         match core.subscribe() {

@@ -2245,3 +2245,38 @@ fn main() {
         "the unshadowed case still asks for `var`; got: {error:#?}"
     );
 }
+
+#[test]
+fn a_refused_actor_method_call_keeps_its_result_type() {
+    // A closure's tail gives the closure its result type, so each use of the
+    // closure is checked against the method's own result.
+    let output = check_source(
+        r#"actor Meter {
+    var unit: i64 = 2;
+    fn cost(x: i64) -> i64 {
+        x * unit
+    }
+    fn same<T>(x: T) -> T {
+        x
+    }
+    receive fn read() -> i64 {
+        let price = |x: i64| cost(x);
+        let copy = |s: string| same(s);
+        println(price(1));
+        println(f"{price(2)} {copy("text")}");
+        price(3) + copy("text").len()
+    }
+}
+
+fn main() {
+    let total: i64 = Meter.cost(3) + 1;
+    println(total);
+}
+"#,
+    );
+    assert_eq!(output.errors.len(), 3, "{:#?}", output.errors);
+    assert!(output
+        .errors
+        .iter()
+        .all(|error| error.kind == TypeErrorKind::ActorMethodOutsideActor));
+}

@@ -1773,8 +1773,8 @@ impl Checker {
     }
 
     /// The enclosing actor's helper a bare callee names, and whether a local
-    /// binding hides every item of that spelling instead. Actor state shares
-    /// the helper's scope, so a field hides only the items outside the actor.
+    /// binding hides every item of that spelling instead. A helper spelled like
+    /// a field is refused where it is declared, and its calls still name it.
     pub(super) fn innermost_callee(&self, ident: Ident) -> (Option<crate::DefId>, bool) {
         let helper = self.enclosing_actor_method(ident);
         let local = self
@@ -2779,14 +2779,14 @@ impl Checker {
                     owner,
                     span,
                 );
-                return Ty::Error;
-            }
-            // A method reads the whole state, so `init` may call one only once
-            // every deferred field holds a value (D447).
-            if self.checking_actor_init {
+            } else if self.checking_actor_init {
+                // A method reads the whole state, so `init` may call one only
+                // once every deferred field holds a value (D447).
                 self.require_deferred_fields_initialized_for_call(&resolved_fn_name, span);
             }
         }
+        // A refused call keeps its signature's result type, so its uses report
+        // nothing of their own.
         if let Some((declaration, sig)) =
             declaration.and_then(|id| Some((id, self.fn_sigs.get(&id)?.clone())))
         {

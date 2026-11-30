@@ -34,6 +34,11 @@
   instead of hanging. A selection inside `scope within` reports a cycle at
   once, as a plain call does. The sandbox reports the same cycles in place of
   an internal error.
+- Actors on different workers no longer meet at one lock on every message, so
+  independent actors scale with the workers that run them.
+- The `heap.*` counters report what reaches the allocator, as documented. A
+  coroutine frame or message envelope the runtime keeps for reuse stays live,
+  and reusing it adds to no total.
 
 ## [0.11.2] - 2026-11-23
 

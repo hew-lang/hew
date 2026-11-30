@@ -832,31 +832,45 @@ fn shutdown_is_a_unit_request_from_functions_and_handlers() {
 
 #[test]
 fn shutdown_refuses_positional_unknown_and_repeated_arguments() {
-    for (call, suggestion) in [
-        ("shutdown(5s)", None),
-        ("shutdown(5s, code: 2)", None),
-        ("shutdown(deadline: 5s)", None),
-        ("shutdown(withn: 5s)", Some("did you mean `within`?")),
-        ("shutdown(code: 1, code: 2)", None),
-        ("shutdown(within: 1s, code: 2, within: 3s)", None),
+    // Each refusal points at the marked source; a near-miss label is replaced
+    // by the parameter it may have meant, unless the call supplies that one.
+    for (call, at, replacement) in [
+        ("shutdown(«5s»)", "5s", None),
+        ("shutdown(«5s», code: 2)", "5s", None),
+        ("shutdown(«deadline»: 5s)", "deadline", None),
+        ("shutdown(«withn»: 5s)", "withn", Some("within")),
+        ("shutdown(within: 1s, «withn»: 5s)", "withn", None),
+        ("shutdown(«withn»: 1s, within: 5s)", "withn", None),
+        ("shutdown(code: 1, «code»: 2)", "code", None),
+        (
+            "shutdown(within: 1s, code: 2, «within»: 3s)",
+            "within",
+            None,
+        ),
     ] {
-        let output = check_source(&format!("fn main() {{ {call}; }}"));
-        let refusals: Vec<_> = output
-            .errors
+        let marked = format!("fn main() {{ {call}; }}");
+        let start = marked.find('«').expect("a marked refusal");
+        let output = check_source(&marked.replace(['«', '»'], ""));
+        let [refusal] = output.errors.as_slice() else {
+            panic!(
+                "{call}: one refusal and nothing cascades: {:?}",
+                output.errors
+            );
+        };
+        assert_eq!(refusal.kind, TypeErrorKind::ShutdownArgument, "{call}");
+        assert_eq!(refusal.kind.as_kind_str(), "E_SHUTDOWN_ARG");
+        assert_eq!(refusal.span, start..start + at.len(), "{call}");
+        let edits: Vec<_> = refusal
+            .fixes
             .iter()
-            .filter(|error| error.kind == TypeErrorKind::ShutdownArgument)
+            .flat_map(|fix| &fix.edits)
+            .map(|edit| (edit.span, edit.new_text.as_str()))
             .collect();
-        assert_eq!(refusals.len(), 1, "{call}: {:?}", output.errors);
-        assert_eq!(
-            output.errors.len(),
-            1,
-            "{call}: one refusal and nothing cascades: {:?}",
-            output.errors
-        );
-        assert_eq!(refusals[0].kind.as_kind_str(), "E_SHUTDOWN_ARG");
-        if let Some(suggestion) = suggestion {
-            assert_eq!(refusals[0].suggestions, [suggestion], "{call}");
-        }
+        let expected: Vec<_> = replacement
+            .map(|text| (refusal.span.clone().into(), text))
+            .into_iter()
+            .collect();
+        assert_eq!(edits, expected, "{call}");
         assert!(shutdown_targets(&output).is_empty(), "{call}");
     }
 }
@@ -916,6 +930,18 @@ fn named_argument_refusals_point_at_their_label() {
 }
 
 #[test]
+fn shutdown_parameters_come_from_its_registered_signature() {
+    let output = check_source("fn main() { shutdown(); }");
+    let signature = output
+        .visible_callable_signature("shutdown")
+        .expect("the builtin is registered");
+    assert_eq!(signature.param_names, ["within", "code"]);
+    let types: Vec<_> = signature.params.iter().map(|param| &param.ty).collect();
+    assert_eq!(types, [&Ty::Duration, &Ty::I32]);
+    assert_eq!(signature.return_type, Ty::Unit);
+}
+
+#[test]
 fn shutdown_argument_types_are_ordinary_mismatches() {
     for call in ["shutdown(within: 5)", "shutdown(code: \"two\")"] {
         let output = check_source(&format!("fn main() {{ {call}; }}"));
@@ -956,14 +982,10 @@ fn a_source_binding_named_shutdown_owns_its_call_sites() {
 #[test]
 fn shutdown_takes_no_type_arguments() {
     let output = check_source("fn main() { shutdown<i32>(code: 2); }");
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| error.kind == TypeErrorKind::InvalidOperation),
-        "{:?}",
-        output.errors
-    );
+    let [refusal] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors);
+    };
+    assert_eq!(refusal.kind, TypeErrorKind::InvalidOperation);
 }
 
 #[test]
@@ -1023,15 +1045,14 @@ fn an_imported_function_named_shutdown_owns_the_spellings_it_binds() {
 
 #[test]
 fn shutdown_is_not_a_function_value() {
-    let output = check_source("fn main() { let request = shutdown; request(); }");
-    assert!(
-        output.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::InvalidOperation
-                && error.message.contains("cannot be used as a value")
-        }),
-        "{:?}",
-        output.errors
-    );
+    let source = "fn main() { let request = shutdown; request(); }";
+    let output = check_source(source);
+    let [refusal] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors);
+    };
+    assert_eq!(refusal.kind, TypeErrorKind::InvalidOperation);
+    let start = source.find("shutdown").expect("the value use");
+    assert_eq!(refusal.span, start..start + "shutdown".len());
     let wrapped = check_source("fn main() { let request = || shutdown(within: 5s); request(); }");
     assert!(wrapped.errors.is_empty(), "{:?}", wrapped.errors);
     assert_eq!(shutdown_targets(&wrapped).len(), 1);

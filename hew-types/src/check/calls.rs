@@ -539,17 +539,17 @@ impl Checker {
         }
     }
 
-    /// `shutdown(within: d, code: c)`: both labels optional, in any order,
-    /// each at most once. The written shape is the runtime family; its
-    /// operands are the written arguments in `within`, `code` order.
+    /// `shutdown(within: d, code: c)`: the call writes any of the signature's
+    /// parameters by label, each at most once. The written shape is the
+    /// runtime family; its operands are the written arguments in parameter
+    /// order.
     fn check_shutdown_request(
         &mut self,
+        sig: &FnSig,
         type_args: Option<&[Spanned<TypeExpr>]>,
         args: &[CallArg],
         span: &Span,
     ) -> Ty {
-        // The labels in operand order.
-        const LABELS: [&str; 2] = ["within", "code"];
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.named_argument_calls.insert(key.clone());
         let mut refused = false;
@@ -562,68 +562,78 @@ impl Checker {
             );
             refused = true;
         }
-        let mut written = [false; 2];
+        let parameters: Vec<_> = sig
+            .param_names
+            .iter()
+            .zip(&sig.params)
+            .map(|(name, param)| format!("`{name}: {}`", param.ty.user_facing()))
+            .collect();
+        let mut written = vec![false; sig.params.len()];
         let mut slots = Vec::with_capacity(args.len());
         for arg in args {
             let (expr, arg_span) = arg.expr();
-            let Some(label) = arg.name() else {
+            let Some(written_label @ (name, label)) = arg.label() else {
                 self.report_error_with_suggestions(
                     TypeErrorKind::ShutdownArgument,
                     arg_span,
                     "E_SHUTDOWN_ARG: `shutdown` takes labelled arguments only".to_string(),
-                    vec!["write `within: <duration>` or `code: <i32>`".to_string()],
+                    vec![format!("label the argument: {}", parameters.join(" or "))],
                 );
                 self.synthesize(expr, arg_span);
                 refused = true;
                 continue;
             };
-            let Some(slot) = LABELS.iter().position(|name| *name == label.name.as_str()) else {
-                let similar = crate::error::find_similar(label.name.as_str(), LABELS);
-                self.report_error_with_suggestions(
+            let Some(slot) = Self::named_parameter_slot(&sig.param_names, name.name.as_str())
+            else {
+                self.report_unknown_label(
                     TypeErrorKind::ShutdownArgument,
-                    arg_span,
+                    written_label,
+                    &sig.param_names,
+                    args,
                     format!(
-                        "E_SHUTDOWN_ARG: `shutdown` has no argument `{label}`; it takes `within:` and `code:`"
+                        "E_SHUTDOWN_ARG: `shutdown` has no argument `{name}`; it takes {}",
+                        parameters.join(" and ")
                     ),
-                    similar
-                        .into_iter()
-                        .map(|candidate| format!("did you mean `{candidate}`?"))
-                        .collect(),
                 );
                 self.synthesize(expr, arg_span);
                 refused = true;
                 continue;
             };
-            let expected = if slot == 0 { Ty::Duration } else { Ty::I32 };
-            self.check_against(expr, arg_span, &expected);
-            self.record_value_transfer(expr, arg_span);
-            if written[slot] {
+            self.check_against(expr, arg_span, &sig.params[slot].ty);
+            self.record_declared_argument_consumption(sig, slot, expr, arg_span);
+            if std::mem::replace(&mut written[slot], true) {
                 self.report_error(
                     TypeErrorKind::ShutdownArgument,
-                    arg_span,
-                    format!("E_SHUTDOWN_ARG: `shutdown` argument `{label}` is already supplied"),
+                    label,
+                    format!("E_SHUTDOWN_ARG: `shutdown` argument `{name}` is already supplied"),
                 );
                 refused = true;
                 continue;
             }
-            written[slot] = true;
             slots.push(slot);
         }
         if refused {
             return Ty::Error;
         }
-        // Operands follow the label order; evaluation follows the source.
-        if slots == [1, 0] {
-            self.call_argument_slots.insert(key, slots);
+        // Operands follow the parameter order; evaluation follows the source.
+        if !slots.is_sorted() {
+            let operands = slots
+                .iter()
+                .map(|slot| slots.iter().filter(|other| *other < slot).count())
+                .collect();
+            self.call_argument_slots.insert(key, operands);
         }
+        let [within, code] = written[..] else {
+            unreachable!("a shutdown request has two parameters");
+        };
         self.record_direct_call_target(
             span,
             CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::ProcessShutdown {
-                within: written[0],
-                code: written[1],
+                within,
+                code,
             }),
         );
-        Ty::Unit
+        sig.return_type.clone()
     }
 
     #[expect(
@@ -2578,17 +2588,6 @@ impl Checker {
             return Ty::Error;
         }
 
-        // A source binding of the spelling owns its call site, as for `stop`.
-        let requests_shutdown = !source_owned
-            && callee_ident.is_some_and(|ident| self.env.lookup_ref(ident).is_none())
-            && matches!(
-                self.call_target_for_signature(&func_name),
-                CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::ProcessShutdown { .. })
-            );
-        if requests_shutdown {
-            return self.check_shutdown_request(type_args, args, span);
-        }
-
         // Handle polymorphic constructors with fresh linked type vars
         match func_name.as_str() {
             _ if shadows_module_items => {}
@@ -2890,6 +2889,12 @@ impl Checker {
                         .unwrap_or_else(|| self.source_call_target(id))
                 },
             );
+            if matches!(
+                target,
+                CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::ProcessShutdown { .. })
+            ) {
+                return self.check_shutdown_request(&sig, type_args, args, span);
+            }
             let assertion = target
                 == CallTarget::Builtin {
                     endpoint: crate::stdlib_catalog_identity::ASSERT.to_string(),

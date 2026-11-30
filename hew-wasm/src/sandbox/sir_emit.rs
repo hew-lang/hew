@@ -2651,9 +2651,14 @@ mod shutdown_tests {
             ("shutdown()", false, false, 0),
             ("shutdown(within: 1s)", true, false, 1),
             ("shutdown(code: 2, within: 1s)", true, true, 2),
+            ("finish(code: 2)", false, true, 1),
+            ("builtins.shutdown(within: 1s)", true, false, 1),
         ] {
-            let output =
-                compile_to_sandbox_bytecode(&format!("fn main() {{ {call}; }}"), None).unwrap();
+            let source = format!(
+                "import std.builtins; import std.builtins.{{shutdown as finish}};
+                 fn main() {{ {call}; }}"
+            );
+            let output = compile_to_sandbox_bytecode(&source, None).unwrap();
             assert!(
                 output
                     .diagnostics

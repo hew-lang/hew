@@ -138,9 +138,19 @@ impl Checker {
         self.register_builtin_fn("close", vec![Ty::Var(TypeVar::fresh())], Ty::Unit);
         self.register_builtin_fn("closed", vec![Ty::Var(TypeVar::fresh())], Ty::Unit);
         self.register_builtin_fn("exit", vec![Ty::I64], Ty::Never);
-        // A request that returns at once; the call-site arm binds its
-        // optional `within:` and `code:` labels.
-        self.register_builtin_fn("shutdown", Vec::new(), Ty::Unit);
+        // A request that returns at once. Each call writes any of these
+        // parameters by label.
+        self.register_builtin_sig(
+            "shutdown",
+            FnSig {
+                param_names: vec!["within".to_string(), "code".to_string()],
+                params: [Ty::Duration, Ty::I32]
+                    .map(crate::CallableParameter::borrowed)
+                    .into(),
+                return_type: Ty::Unit,
+                ..FnSig::default()
+            },
+        );
         self.register_builtin_fn("panic", vec![Ty::String], Ty::Never);
 
         // Link and monitor share the closed LinkError vocabulary. A monitor

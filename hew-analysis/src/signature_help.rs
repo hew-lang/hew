@@ -440,6 +440,34 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_offers_the_labels_it_has_not_been_given() {
+        for (written, offered) in [
+            ("fn main() { shutdown(", &["within:", "code:"][..]),
+            ("fn main() { shutdown(within: 1s, ", &["code:"][..]),
+            ("fn main() { shutdown(code: 2, w", &["within:"][..]),
+        ] {
+            let labels: Vec<_> =
+                named_argument_completions(written, &check(written), written.len())
+                    .into_iter()
+                    .map(|item| item.label)
+                    .collect();
+            assert_eq!(labels, offered, "{written}");
+        }
+    }
+
+    #[test]
+    fn sig_help_shows_the_shutdown_parameters() {
+        let source = "fn main() { shutdown(code: 2, within: 1s); }";
+        let output = check(source);
+        for (label, active) in [("code", 1), ("within", 0)] {
+            let offset = source.find(label).expect("a written label") + label.len() + 1;
+            let help = build_signature_help(source, &output, offset).expect("signature help");
+            assert_eq!(parameter_labels(&help), ["within: duration", "code: i32"]);
+            assert_eq!(help.active_parameter, Some(active), "{label}");
+        }
+    }
+
+    #[test]
     fn sig_help_in_an_actor_shows_its_method_before_a_module_function() {
         let source = "fn tidy(wide: i64) {}
             actor Svc {

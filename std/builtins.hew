@@ -1441,7 +1441,7 @@ pub fn exit(code: i32) {}
 ///     shutdown(within: 25s, code: 2);
 /// }
 /// ```
-pub fn shutdown() {}
+pub fn shutdown(within: duration, code: i32) {}
 
 /// Terminate the program with an error message.
 ///

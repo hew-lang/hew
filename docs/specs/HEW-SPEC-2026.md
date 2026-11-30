@@ -9079,6 +9079,7 @@ values and closures carry no default-argument contract.
 | A parameter supplied twice, by name or by name after position | `E_NAMED_ARG_DUPLICATE` |
 | A call that names arguments and leaves required parameters unsupplied | `E_NAMED_ARG_MISSING` |
 | A name on a callee whose parameters carry none | `E_NAMED_ARG_UNNAMED_CALLEE` |
+| A positional, unknown or repeated argument to `shutdown` | `E_SHUTDOWN_ARG` |
 
 **Callees.** Free and module functions, generic functions, `extern` functions
 with named parameters, inherent methods, `var self` methods, trait methods
@@ -9086,7 +9087,8 @@ with named parameters, inherent methods, `var self` methods, trait methods
 `receive fn` calls accept names. Closures and function values do not,
 because a function type carries no parameter names; nor do tuple-record and
 tuple-variant constructors, or builtin methods whose parameters are
-positional. `self` is never named.
+positional. `self` is never named. The prelude's `shutdown` takes each of its
+parameters by name, and each may be omitted.
 
 **Names are part of the API.** An `impl` of a trait method keeps the trait's
 parameter names (`E_IMPL_PARAM_NAME_MISMATCH`), so a named call binds alike

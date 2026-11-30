@@ -1,6 +1,6 @@
 [[case]]
 id = "sched-starved-victim-driver"
-intent = "The deterministic driver serves an actor queued behind two endlessly chattering actors and answers main with the same line as one worker."
+intent = "On the deterministic driver, an actor queued before a rally that wakes two actors every turn still runs and answers main while the rally continues."
 source = "cases/sched-starved-victim.hew"
 suites = ["acceptance"]
 timeout_seconds = 20

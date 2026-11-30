@@ -1,6 +1,6 @@
 [[case]]
 id = "sched-fair-bystander-driver"
-intent = "The deterministic driver serves a bystander beside eight endless relay pairs, and no relay falls below a sixteenth of the fastest while it does."
+intent = "On the deterministic driver, a bystander asked from main beside eight endless relay pairs answers at least 500 calls, and every relay makes at least 100 passes and a sixteenth of the fastest's."
 source = "cases/sched-fair-bystander.hew"
 suites = ["acceptance"]
 timeout_seconds = 60

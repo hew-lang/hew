@@ -27,9 +27,10 @@ actor A {
         };
         let first = match await looped {
             .Ok(v) => f"b={v}",
+            .Err(.Trapped(info)) => info.message,
             .Err(_) => "b failed",
         };
-        f"{first} {second}"
+        f"{second} {first}"
     }
 
     receive fn ping() -> i64 {
@@ -54,18 +55,22 @@ actor C {
     }
 }
 
+fn reported(message: string) -> bool {
+    message.contains("local actor wait cycle")
+}
+
 fn main() {
     let a = spawn A;
     let b = spawn B;
     let c = spawn C;
-    // Whichever member reports the cycle, `a`'s run fails or reports that
-    // its call to `b` failed.
-    let reported = match a.run(b, c) {
-        .Ok(text) => text == "b failed c=7",
-        .Err(.Trapped(_)) => true,
+    // Whichever member reports the cycle, `a`'s run fails with the report or
+    // answers with the report its call to `b` failed with.
+    let found = match a.run(b, c) {
+        .Ok(text) => text.starts_with("c=7 ") && reported(text),
+        .Err(.Trapped(info)) => reported(info.message),
         .Err(_) => false,
     };
-    if reported {
+    if found {
         println("wait cycle reported");
     } else {
         println("wait cycle missed");

@@ -1,7 +1,8 @@
 // A turn sends to a listener and then stays inside foreign calls until
-// another actor has taken a turn. The loop stays under one compute budget,
-// so the sender never yields: only another worker can run the listener, and
-// it must, even though the woken listener sits in the blocked worker's slot.
+// another actor has taken a turn. The loop stays under one compute budget of
+// 4000 rounds and calls (spec 4.5), so the sender never yields: only another
+// worker can run the listener, and it must, even though the woken listener
+// sits in the blocked worker's slot.
 import std.observe;
 
 extern "C" {
@@ -26,13 +27,13 @@ actor Driver {
     receive fn send_then_block() -> bool {
         let before = observe.read("actors.turns_total").expect("turn counter is collected");
         let _ = mailbox(peer).hit();
-        for _ in 0..3000 {
+        for _ in 0..1000 {
             let now = observe.read("actors.turns_total").expect("turn counter is collected");
             if now > before {
                 return true;
             }
             unsafe {
-                usleep(1000);
+                usleep(3000);
             }
         }
         false

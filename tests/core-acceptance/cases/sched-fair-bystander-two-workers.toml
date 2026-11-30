@@ -1,6 +1,6 @@
 [[case]]
 id = "sched-fair-bystander-two-workers"
-intent = "With two workers saturated by relay pairs, a bystander asked from main through the global queue is served at least 500 times while no relay falls below a sixteenth of the fastest."
+intent = "With two workers saturated by eight relay pairs, a bystander asked from main answers at least 500 calls, and every relay makes at least 100 passes and a sixteenth of the fastest's."
 source = "cases/sched-fair-bystander.hew"
 suites = ["acceptance"]
 timeout_seconds = 60

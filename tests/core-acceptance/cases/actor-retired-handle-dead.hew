@@ -1,9 +1,8 @@
-// A handle to an actor that has ended stays dead while many successors come
-// and go after the actor's storage is reclaimed: a call reports `Dead`,
-// `stop` and `terminate` touch no successor, `stopped` returns at once, a late monitor
-// still reports how its own actor ended, and the handle is never equal to a
-// successor's. An identity is issued once: every successor's end is reported
-// under an identity no earlier actor had.
+// A handle to an actor that has ended stays dead while a thousand successors
+// come and go: a call reports `Dead`, `stop` and `terminate` touch no
+// successor, `stopped` returns, a late monitor still reports how its own actor
+// ended, and the handle is never equal to a successor's. An identity is issued
+// once: every end is reported under an identity no other actor had.
 import std.link_monitor;
 
 actor Counter {
@@ -89,11 +88,12 @@ fn main() -> i64 {
     stop(first);
     terminate(first);
     stopped(first);
-    println("stop, terminate and stopped on a retired handle return at once");
+    println("stop, terminate and stopped on a retired handle return");
     let late = observer.watch(first).expect("watch an ended actor");
     while observer.ended().expect("observer answers") != 1001 {}
     late.close();
     println(f"{observer.terminated().expect("observer answers")} terminated end reported");
+    println(f"{observer.distinct().expect("observer answers")} identities in all");
     var untouched = 0;
     for next in successors {
         assert(!(next is first));

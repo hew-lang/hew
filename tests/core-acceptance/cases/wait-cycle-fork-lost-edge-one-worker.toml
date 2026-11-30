@@ -1,6 +1,6 @@
 [[case]]
 id = "wait-cycle-fork-lost-edge-one-worker"
-intent = "On one worker, a wait cycle through the earlier of two forked calls is reported by a member; the other call is answered while the cycle forms."
+intent = "On one worker, a wait cycle through the earlier of two forked calls is reported by a member."
 source = "cases/wait-cycle-fork-lost-edge.hew"
 suites = ["acceptance"]
 timeout_seconds = 20

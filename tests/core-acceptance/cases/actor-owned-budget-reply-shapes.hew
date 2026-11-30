@@ -1,6 +1,5 @@
 // A budgeted actor asks handlers that reply with unit, an Option and a tuple,
-// directly and through a forked task. Every reply shape is charged through
-// its handler's own descriptor.
+// the Option directly and through a forked task.
 actor Worker {
     receive fn touch() {}
 

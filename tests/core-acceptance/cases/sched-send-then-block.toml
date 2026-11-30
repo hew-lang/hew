@@ -1,6 +1,6 @@
 [[case]]
 id = "sched-send-then-block"
-intent = "With two workers, an actor woken by a turn that then blocks inside foreign calls without yielding is run by the other worker exactly once."
+intent = "With two workers, an actor woken by a turn that then blocks inside foreign calls without yielding takes a turn while its sender is still blocked."
 source = "cases/sched-send-then-block.hew"
 suites = ["acceptance"]
 platforms = ["linux", "macos", "freebsd"]

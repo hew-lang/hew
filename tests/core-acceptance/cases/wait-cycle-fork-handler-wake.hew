@@ -12,6 +12,7 @@ actor A {
         b_holds.recv().expect("b holds its call");
         match await looped {
             .Ok(v) => f"b={v}",
+            .Err(.Trapped(info)) => info.message,
             .Err(_) => "b failed",
         }
     }
@@ -28,17 +29,21 @@ actor B {
     }
 }
 
+fn reported(message: string) -> bool {
+    message.contains("local actor wait cycle")
+}
+
 fn main() {
     let a = spawn A;
     let b = spawn B;
-    // Whichever member reports the cycle, `a`'s run fails or reports that
-    // its call to `b` failed.
-    let reported = match a.run(b) {
-        .Ok(text) => text == "b failed",
-        .Err(.Trapped(_)) => true,
+    // Whichever member reports the cycle, `a`'s run fails with the report or
+    // answers with the report its call to `b` failed with.
+    let found = match a.run(b) {
+        .Ok(text) => reported(text),
+        .Err(.Trapped(info)) => reported(info.message),
         .Err(_) => false,
     };
-    if reported {
+    if found {
         println("wait cycle reported");
     } else {
         println("wait cycle missed");

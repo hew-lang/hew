@@ -1,9 +1,10 @@
 // Eight pairs of relays pass a message back and forth for ever, keeping
 // every worker busy. A bystander asked from main must still be served, and
-// every relay must get a share of the turns: while it is served, no relay
-// falls below a sixteenth of the fastest. A pair alone on one worker takes as
-// many turns as the seven pairs sharing the other, so shares differ by seven;
-// sixteen leaves room for the bystander and the reads.
+// every relay must get a share of the turns: at least a hundred passes and a
+// sixteenth of the fastest's, counted after every 500 of the bystander's
+// answers until the fastest has made 100000. A pair alone on one worker takes
+// as many turns as the seven pairs sharing the other, so shares differ by
+// seven; sixteen leaves room for the bystander and the reads.
 actor Relay {
     var peer: Option<Relay> = .None;
     var passes: i64 = 0;

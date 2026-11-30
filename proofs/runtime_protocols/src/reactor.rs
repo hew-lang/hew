@@ -20,6 +20,8 @@ fn inserted_hook(wheel: *mut HewTimerWheel, deadline_ns: u64) {
                 wheel, shared.wheel.0,
                 "reactor: hook must target the published wheel"
             );
+            // The woken reactor reads the wheel, so its lock is free here.
+            let _ = shared.wheel.next();
             reactor_wait::inserted(&shared.sleep_until, deadline_ns, || shared.wake());
         }
     });
@@ -387,8 +389,9 @@ impl Driver for FirstSleep {
     }
 }
 
-/// Over both orders of every pair of timers at the edges of each wheel level,
-/// and from two cursors, the reactor sleeps until the earlier of the two.
+/// Over every pair of timers at the edges of each wheel level, in both orders
+/// and with the second made at once or as the cursor nears the first, the
+/// reactor sleeps until the earlier of the two.
 fn earliest_timer() {
     const MS: u64 = 1_000_000;
     // Two in one millisecond, two in one second-level bucket, and the first
@@ -404,32 +407,43 @@ fn earliest_timer() {
         16_384 * MS,
         20_000 * MS,
     ];
-    for now in [0, 300 * MS + 5].map(Deadline::from_nanos) {
+    // How far the cursor moves between the two, within a level and into the
+    // next.
+    const MOVED: [u64; 5] = [0, MS, 255 * MS, 299 * MS + 1, 16_100 * MS];
+    // Cursors in even and odd slots and buckets.
+    for start in [0, 300 * MS + 5, 301 * MS, 601 * MS + 5] {
         for first in AFTER {
-            for second in AFTER {
-                loom::model(move || {
-                    let shared = Arc::new(Shared::new());
-                    unsafe { timer_wheel::timer_wheel_tick_at(shared.wheel.0, now) };
-                    for after in [first, second] {
-                        shared
-                            .wheel
-                            .add(Deadline::from_nanos(now.saturated_nanos() + after));
-                    }
-                    let mut driver = FirstSleep {
-                        shared: shared.clone(),
-                        now,
-                        slept: None,
-                    };
-                    reactor_wait::run(&shared.sleep_until, &mut driver).unwrap();
-                    assert_eq!(
-                        driver.slept,
-                        Some(Duration::from_nanos(first.min(second))),
-                        "reactor: slept past its earliest timer, or short of it"
-                    );
-                });
+            for moved in MOVED.into_iter().filter(|moved| *moved < first) {
+                for second in AFTER {
+                    loom::model(move || earlier_of_two(start, first, moved, second));
+                }
             }
         }
     }
+}
+
+/// A timer due `first` after `start`, then one due `second` after the cursor
+/// has `moved` on.
+fn earlier_of_two(start: u64, first: u64, moved: u64, second: u64) {
+    let shared = Arc::new(Shared::new());
+    let tick =
+        |ns| unsafe { timer_wheel::timer_wheel_tick_at(shared.wheel.0, Deadline::from_nanos(ns)) };
+    tick(start);
+    shared.wheel.add(Deadline::from_nanos(start + first));
+    let now = start + moved;
+    assert_eq!(tick(now), 0, "reactor: a timer fired early");
+    shared.wheel.add(Deadline::from_nanos(now + second));
+    let mut driver = FirstSleep {
+        shared: shared.clone(),
+        now: Deadline::from_nanos(now),
+        slept: None,
+    };
+    reactor_wait::run(&shared.sleep_until, &mut driver).unwrap();
+    assert_eq!(
+        driver.slept,
+        Some(Duration::from_nanos((first - moved).min(second))),
+        "reactor: slept past its earliest timer, or short of it"
+    );
 }
 
 fn later_insert_is_quiet() {
@@ -467,6 +481,9 @@ pub fn verify(selection: Option<&str>) {
                 Some(Deadline::from_millis(u64::MAX - 1)),
                 Deadline::from_millis(u64::MAX / 2),
             )
+        }),
+        ("empty_saturated_insert", || {
+            insertion_race(None, Deadline::from_millis(u64::MAX / 2))
         }),
         ("idle_block", || scripted(Scenario::Drain)),
         ("interrupt", || scripted(Scenario::Interrupted)),

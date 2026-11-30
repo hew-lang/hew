@@ -10,6 +10,10 @@
   reaches a later actor. A stopped supervisor's identity and the roles taken
   from it likewise go with their last handle values, including pool views, so
   spawning and stopping supervisors no longer grows memory.
+- A sleep, deadline or timer is no longer late because another, due after it,
+  was set as it came near: the reactor and the virtual clock slept until the
+  later one. A periodic handler that runs exactly one interval late no longer
+  runs twice at once.
 
 ## [0.11.2] - 2026-11-23
 

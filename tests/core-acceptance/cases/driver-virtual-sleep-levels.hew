@@ -1,0 +1,22 @@
+// Sleeps that cross the timer wheel's levels. One sleep is set while another,
+// longer ago and further out, is nearly due; each must return at its own
+// instant on the virtual clock, not at the later one's.
+fn slept(first: duration, second: duration) -> i64 {
+    let started = instant.now();
+    sleep(first);
+    sleep(second);
+    started.elapsed().millis()
+}
+
+fn main() {
+    scope {
+        let later = fork slept(255ms, 200ms);
+        let sooner = fork slept(300ms, 0ms);
+        println(f"{await sooner}ms, {await later}ms");
+    };
+    scope {
+        let later = fork slept(15s, 10s);
+        let sooner = fork slept(20s, 0s);
+        println(f"{await sooner}ms, {await later}ms");
+    };
+}

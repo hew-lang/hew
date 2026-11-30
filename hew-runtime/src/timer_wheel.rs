@@ -721,43 +721,38 @@ fn list_earliest(mut entry: *mut HewTimerEntry) -> Option<Deadline> {
     earliest
 }
 
-/// The earliest live deadline, visiting slots in time order from the cursor
-/// and stopping at the first level that holds one. Each level's slots cover
-/// consecutive, non-overlapping ranges, so the first non-empty slot holds the
-/// level's earliest entry; entries left in a slot the cursor has passed are
-/// overdue and found in the cursor's own slot first.
+/// The earliest live deadline: the earliest of the levels' own.
+///
+/// A level's slots, visited in time order from the cursor, cover consecutive
+/// ranges, so its first slot with a live entry holds its earliest. The ranges
+/// of two levels overlap: an entry stays where it was inserted while the
+/// cursor nears it, so one in a higher level can be earlier than all below it.
 fn earliest_deadline(w: &WheelInner) -> Option<Deadline> {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "masked to the level size, which fits in usize"
     )]
     let l0_start = (w.current_ms / L0_MS) as usize & (L0_SIZE - 1);
-    for offset in 0..L0_SIZE {
-        if let Some(deadline) = list_earliest(w.l0[(l0_start + offset) & (L0_SIZE - 1)]) {
-            return Some(deadline);
-        }
-    }
+    let l0 =
+        (0..L0_SIZE).find_map(|offset| list_earliest(w.l0[(l0_start + offset) & (L0_SIZE - 1)]));
     // The current L1 bucket was already cascaded. A newly inserted entry
-    // there belongs to the next rotation, so visit that bucket last. Starting
-    // there can hide a nearer deadline after a large-gap re-bucket.
+    // there belongs to the next rotation, so visit that bucket last.
     let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 1);
-    for offset in 0..L1_SIZE {
-        if let Some(deadline) = list_earliest(w.l1[(l1_start + offset) & (L1_SIZE - 1)]) {
-            return Some(deadline);
-        }
-    }
-    // Overflow is kept sorted, so its first live entry is the earliest.
+    let l1 =
+        (0..L1_SIZE).find_map(|offset| list_earliest(w.l1[(l1_start + offset) & (L1_SIZE - 1)]));
+    // Overflow is kept sorted, so its first live entry is its earliest.
     let mut entry = w.overflow;
-    while !entry.is_null() {
+    let mut overflow = None;
+    while !entry.is_null() && overflow.is_none() {
         // SAFETY: overflow entries are owned by the wheel under its lock.
         unsafe {
             if (*entry).cancelled == 0 {
-                return Some((*entry).deadline());
+                overflow = Some((*entry).deadline());
             }
             entry = (*entry).next;
         }
     }
-    None
+    [l0, l1, overflow].into_iter().flatten().min()
 }
 
 /// Return milliseconds until the next pending timer, or −1 if none exist,
@@ -1612,6 +1607,26 @@ mod tests {
             hew_timer_wheel_free(tw);
         }
     }
+
+    #[test]
+    fn next_deadline_compares_levels_whose_ranges_overlap() {
+        // SAFETY: this fixture owns the wheel and uses inert callbacks.
+        unsafe {
+            let tw = make_timer_wheel(0);
+            timer_wheel_schedule_at_handle(tw, 300, test_cb, ptr::null_mut());
+            timer_wheel_schedule_at_handle(tw, 20_000, test_cb, ptr::null_mut());
+            // Near the second-level timer, a first-level one is later.
+            timer_wheel_tick_to(tw, 255);
+            timer_wheel_schedule_at_handle(tw, 455, test_cb, ptr::null_mut());
+            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 45);
+            // Near the overflow timer, a second-level one is later.
+            assert_eq!(timer_wheel_tick_to(tw, 15_000), 2);
+            timer_wheel_schedule_at_handle(tw, 25_000, test_cb, ptr::null_mut());
+            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 5_000);
+            hew_timer_wheel_free(tw);
+        }
+    }
+
     #[test]
     fn next_deadline_after_large_gap_orders_l1_rotation_correctly() {
         // SAFETY: this fixture owns the wheel and uses inert callbacks.
@@ -1629,7 +1644,8 @@ mod tests {
     }
 
     // Independent absolute-nanosecond oracle, exercising bucket rollover,
-    // cancellation, cascades and overflow with arbitrary fractional deadlines.
+    // cancellation, cascades and overflow with arbitrary fractional deadlines,
+    // each registered at an arbitrary cursor.
     #[cfg(not(target_arch = "wasm32"))]
     mod failure_properties {
         use super::*;
@@ -1652,7 +1668,7 @@ mod tests {
             #![proptest_config(ProptestConfig { cases: 1024, ..ProptestConfig::default() })]
             #[test]
             fn exact_wheel_matches_absolute_deadline_oracle(
-                entries in prop::collection::vec((prop_oneof![0u64..2_000_000, 0u64..50_000_000_000, 255_999_900u64..256_000_100, 16_383_999_900u64..16_384_000_100], any::<bool>()), 1..64),
+                entries in prop::collection::vec((prop_oneof![0u64..2_000_000, 0u64..50_000_000_000, 255_999_900u64..256_000_100, 16_383_999_900u64..16_384_000_100], any::<bool>(), 0usize..32), 1..64),
                 mut ticks in prop::collection::vec(prop_oneof![0u64..2_000_000, 0u64..50_000_000_000, 255_999_900u64..256_000_100, 16_383_999_900u64..16_384_000_100], 1..32),
             ) {
                 let counters: Vec<_> = entries.iter().map(|_| AtomicI32::new(0)).collect();
@@ -1663,23 +1679,34 @@ mod tests {
                 unsafe {
                     let owner = TestWheel(make_timer_wheel(0));
                     let wheel = owner.0;
-                    for (index, &(ns, cancel)) in entries.iter().enumerate() {
-                        let handle = timer_wheel_schedule_precise_handle(wheel, Deadline::from_nanos(ns), count, std::ptr::from_ref(&counters[index]).cast_mut().cast());
-                        assert!(!handle.entry.is_null());
-                        if cancel {
-                            let removed = hew_timer_wheel_remove(wheel, handle.entry, handle.generation);
-                            assert_eq!(removed, std::ptr::from_ref(&counters[index]).cast_mut().cast());
+                    // The live registrations' deadlines, by entry.
+                    let mut deadlines = vec![None; entries.len()];
+                    let mut cursor = 0;
+                    for (tick, &now) in ticks.iter().enumerate() {
+                        for (index, &(delay, cancel, at)) in entries.iter().enumerate() {
+                            if at % ticks.len() != tick {
+                                continue;
+                            }
+                            let data = std::ptr::from_ref(&counters[index]).cast_mut().cast();
+                            let deadline = cursor + delay;
+                            let handle = timer_wheel_schedule_precise_handle(wheel, Deadline::from_nanos(deadline), count, data);
+                            assert!(!handle.entry.is_null());
+                            if cancel {
+                                let removed = hew_timer_wheel_remove(wheel, handle.entry, handle.generation);
+                                assert_eq!(removed, data);
+                            } else {
+                                deadlines[index] = Some(deadline);
+                            }
                         }
-                    }
-                    for now in ticks {
+                        let earliest = || deadlines.iter().zip(&counters).filter(|(_, fired)| fired.load(Ordering::Relaxed) == 0).filter_map(|(deadline, _)| *deadline).min();
+                        assert_eq!(timer_wheel_next_deadline(wheel).map(Deadline::saturated_nanos), earliest(), "before the tick to {now}");
                         timer_wheel_tick_at(wheel, Deadline::from_nanos(now));
-                        for (index, &(deadline, cancel)) in entries.iter().enumerate() {
-                            assert_eq!(counters[index].load(Ordering::Relaxed), i32::from(!cancel && deadline <= now), "deadline={deadline} now={now} cancelled={cancel}");
+                        for (index, deadline) in deadlines.iter().enumerate() {
+                            assert_eq!(counters[index].load(Ordering::Relaxed), i32::from(deadline.is_some_and(|deadline| deadline <= now)), "deadline={deadline:?} now={now}");
                         }
-                        let expected = entries.iter().filter(|(deadline, cancel)| !cancel && *deadline > now).map(|(deadline, _)| *deadline).min();
-                        assert_eq!(timer_wheel_next_deadline(wheel).map(Deadline::saturated_nanos), expected);
+                        assert_eq!(timer_wheel_next_deadline(wheel).map(Deadline::saturated_nanos), earliest(), "after the tick to {now}");
+                        cursor = now;
                     }
-
                 }
             }
         }

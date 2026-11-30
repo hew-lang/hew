@@ -55,50 +55,20 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "ask must borrow its target".into(),
             ));
         };
-        let ptr = self.ctx.ptr_type(AddressSpace::default());
-        let wait_edge_slot = frame.storage(self.ctx, ptr.into(), "ask.wait.edge.slot")?;
-        self.builder
-            .build_store(wait_edge_slot, ptr.const_null())
-            .llvm_ctx("initialize lazy wait edge")?;
+        let wait_edge = self.new_actor_wait_edge_for_call(operation, 0)?;
         let poll = self.ctx.append_basic_block(self.value, "ask.poll");
-        let prepare_edge = self.ctx.append_basic_block(self.value, "ask.prepare.edge");
-        let check_cancel = self.ctx.append_basic_block(self.value, "ask.check.cancel");
         let inspect = self.ctx.append_basic_block(self.value, "ask.inspect");
         let pending = self.ctx.append_basic_block(self.value, "ask.pending");
-        let register_edge = self.ctx.append_basic_block(self.value, "ask.register.edge");
-        let check_cycle = self.ctx.append_basic_block(self.value, "ask.check.cycle");
-        let suspend_block = self.ctx.append_basic_block(self.value, "ask.suspend");
         let completed = self.ctx.append_basic_block(self.value, "ask.completed");
         let cancelled = self.ctx.append_basic_block(self.value, "ask.cancelled");
         let destroyed = self.ctx.append_basic_block(self.value, "ask.destroyed");
         let failed = self.ctx.append_basic_block(self.value, "ask.failed");
         let cycle = self.ctx.append_basic_block(self.value, "ask.cycle");
-        let free_edge = self.ctx.append_basic_block(self.value, "ask.free.edge");
-        let after_free_edge = self
-            .ctx
-            .append_basic_block(self.value, "ask.after.free.edge");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll completion")?;
         self.builder.position_at_end(poll);
-        let current_edge = self
-            .builder
-            .build_load(ptr, wait_edge_slot, "ask.wait.edge")
-            .llvm_ctx("load lazy wait edge")?
-            .into_pointer_value();
-        let has_edge = self
-            .builder
-            .build_is_not_null(current_edge, "ask.has.edge")
-            .llvm_ctx("check lazy wait edge")?;
-        self.builder
-            .build_conditional_branch(has_edge, prepare_edge, check_cancel)
-            .llvm_ctx("arm wait edge only when registered")?;
-        self.builder.position_at_end(prepare_edge);
-        self.prepare_actor_wait_edge(current_edge)?;
-        self.builder
-            .build_unconditional_branch(check_cancel)
-            .llvm_ctx("continue after arming wait edge")?;
-        self.builder.position_at_end(check_cancel);
+        self.prepare_actor_wait_edge(wait_edge)?;
         let cancelling = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
         let cancelling = self
             .builder
@@ -125,38 +95,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("inspect completion readiness")?;
         self.builder.position_at_end(pending);
-        let pending_edge = self
-            .builder
-            .build_load(ptr, wait_edge_slot, "ask.pending.edge")
-            .llvm_ctx("load wait edge before suspend")?
-            .into_pointer_value();
-        let edge_missing = self
-            .builder
-            .build_is_null(pending_edge, "ask.edge.missing")
-            .llvm_ctx("check if wait edge needs lazy registration")?;
-        self.builder
-            .build_conditional_branch(edge_missing, register_edge, check_cycle)
-            .llvm_ctx("register wait edge lazily on first pending poll")?;
-        self.builder.position_at_end(register_edge);
-        let new_edge = self.new_actor_wait_edge_for_call(operation, 0)?;
-        self.builder
-            .build_store(wait_edge_slot, new_edge)
-            .llvm_ctx("store registered wait edge")?;
-        let registered = self
-            .builder
-            .build_is_not_null(new_edge, "ask.edge.registered")
-            .llvm_ctx("check if actor wait edge was created")?;
-        // If registered, re-enter poll to arm and re-check readiness before
-        // confirming pending, closing any registration/wake race.
-        self.builder
-            .build_conditional_branch(registered, poll, suspend_block)
-            .llvm_ctx("re-poll after wait edge registration")?;
-        self.builder.position_at_end(check_cycle);
-        self.check_actor_wait_cycle(pending_edge, cycle)?;
-        self.builder
-            .build_unconditional_branch(suspend_block)
-            .llvm_ctx("suspend after acyclic confirmation")?;
-        self.builder.position_at_end(suspend_block);
+        self.check_actor_wait_cycle(wait_edge, cycle)?;
         frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
         self.builder.position_at_end(destroyed);
         self.builder
@@ -173,35 +112,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.initialize_cancellation_fault()?;
         self.leave(&mut join, suspend::EXIT_CANCEL)?;
         self.builder.position_at_end(cycle);
-        let cycle_edge = self
-            .builder
-            .build_load(ptr, wait_edge_slot, "ask.cycle.edge")
-            .llvm_ctx("load diagnosed wait edge")?
-            .into_pointer_value();
-        self.initialize_actor_cycle_fault(cycle_edge)?;
+        self.initialize_actor_cycle_fault(wait_edge)?;
         self.leave(&mut join, suspend::EXIT_UNWIND)?;
         self.builder.position_at_end(failed);
         self.initialize_active_fault(HEW_TRAP_USER_PANIC)?;
         self.leave(&mut join, suspend::EXIT_UNWIND)?;
         let selected = self.enter_join(&join)?;
-        let exit_edge = self
-            .builder
-            .build_load(ptr, wait_edge_slot, "ask.exit.edge")
-            .llvm_ctx("load wait edge for release")?
-            .into_pointer_value();
-        let has_exit_edge = self
-            .builder
-            .build_is_not_null(exit_edge, "ask.has.exit.edge")
-            .llvm_ctx("check if wait edge was registered")?;
-        self.builder
-            .build_conditional_branch(has_exit_edge, free_edge, after_free_edge)
-            .llvm_ctx("free wait edge only when registered")?;
-        self.builder.position_at_end(free_edge);
-        self.free_handle("hew_actor_wait_edge_free", exit_edge)?;
-        self.builder
-            .build_unconditional_branch(after_free_edge)
-            .llvm_ctx("continue after freeing wait edge")?;
-        self.builder.position_at_end(after_free_edge);
+        self.free_handle("hew_actor_wait_edge_free", wait_edge)?;
         frame.clear_operation(self.ctx, &self.builder)?;
         self.release_handle(release::Handle::ActorCall, operation)?;
         let ([normal_block, cancel_block], unwind_block) = self.dispatch_exits(

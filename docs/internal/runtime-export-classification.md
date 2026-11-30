@@ -21,9 +21,6 @@ The combined classification feeds these consumers:
   codegen-rs runtime lowering
 - the C ABI surface generator (`make cabi-surface`) and the FFI ownership
   contract projection
-- codegen-rs runtime declarations, which carry each row's `call-effects`
-  (`nounwind`, `willreturn`, read-only memory, and `noalias` on a fresh
-  result) as LLVM attributes; a row may state call effects alone
 
 ## Two-tier model
 

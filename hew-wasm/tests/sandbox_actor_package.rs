@@ -3558,7 +3558,7 @@ fn a_cut_cancels_main_wherever_it_waits() {
         &spun,
         unwound,
         "hew: shutdown deadline (10ms) reached; cancelled 0 actors\n\
-         hew:   main: suspended\n",
+         hew:   main: running\n",
         1,
     );
     assert_eq!(virtual_ms(&spun), 10);
@@ -3994,7 +3994,10 @@ fn a_supervisor_recovers_a_crash_while_accepted_work_finishes() {
     ends(
         &cut,
         "flaky started\n",
-        &format!("{crash}hew: shutdown deadline (1s) reached; cancelled 0 actors\n"),
+        &format!(
+            "{crash}hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
+             hew:   supervisor#2/flaky: restart pending\n"
+        ),
         1,
     );
     assert_eq!(virtual_ms(&cut), 1_000);

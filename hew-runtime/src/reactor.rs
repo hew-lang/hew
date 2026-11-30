@@ -1029,6 +1029,15 @@ pub(crate) fn has_waiters() -> bool {
     !drain_is_idle() || ROOT_WAITERS.load(Ordering::SeqCst) != 0
 }
 
+/// The reactor is ticking the process wheel: a timer it collected may still
+/// have its callback to run.
+static FIRES_TIMERS: AtomicBool = AtomicBool::new(false);
+
+/// Whether a due timer's callback may still run on the reactor.
+pub(crate) fn fires_timers() -> bool {
+    FIRES_TIMERS.load(Ordering::SeqCst)
+}
+
 /// Start the reactor thread if it is not running. Returns false when the
 /// poller or the thread cannot be created.
 pub(crate) fn ensure_reactor_started() -> bool {
@@ -1109,8 +1118,10 @@ impl crate::reactor_wait::Driver for ReactorDriver<'_> {
 
     fn tick(&mut self) {
         if !self.wheel.is_null() {
+            FIRES_TIMERS.store(true, Ordering::SeqCst);
             // SAFETY: the wheel stays live until the reactor has joined.
             unsafe { crate::timer_wheel::hew_timer_wheel_tick(self.wheel) };
+            FIRES_TIMERS.store(false, Ordering::SeqCst);
         }
     }
 }

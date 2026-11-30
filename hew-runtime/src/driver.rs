@@ -508,11 +508,21 @@ pub(crate) fn advance_program() -> Advance {
     if run_to_quiescence() || advance_to_next_timer() {
         return Advance::Moved;
     }
-    if host_work_in_flight() {
-        wait_for_host();
+    if await_host() {
         return Advance::Moved;
     }
     Advance::Stuck
+}
+
+/// Wait for the host operations in flight. Returns whether the driver may have
+/// something to run: an operation publishes its wake before it stops counting,
+/// so a wake that landed since the queue was found empty is in it now.
+fn await_host() -> bool {
+    if host_work_in_flight() {
+        wait_for_host();
+        return true;
+    }
+    has_queued_work()
 }
 
 /// Report a run the driver cannot continue and end the process.
@@ -546,8 +556,7 @@ pub(crate) fn step() {
     if fire_due_timers() > 0 || advance_to_next_timer() {
         return;
     }
-    if host_work_in_flight() {
-        wait_for_host();
+    if await_host() {
         return;
     }
     if crate::program_end::stall_main() {

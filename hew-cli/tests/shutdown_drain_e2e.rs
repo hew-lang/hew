@@ -1689,6 +1689,22 @@ fn a_request_ends_what_is_parked_on_the_process_and_nothing_else() {
     }
 }
 
+/// A FIFO opened both ways, so opening either end in the program never waits
+/// and the reader never sees end of file.
+fn open_fifo(dir: &Path, name: &str) -> (PathBuf, std::fs::File) {
+    let path = dir.join(name);
+    let c_path =
+        std::ffi::CString::new(path.to_str().expect("UTF-8 path")).expect("a path has no NUL");
+    // SAFETY: the path is a valid NUL-terminated string.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    let fifo = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("open FIFO");
+    (path, fifo)
+}
+
 /// A file stream over a FIFO waits like any other stream: a request ends the
 /// receives parked on it, one that begins later reads what comes, and a
 /// deadline cuts one that nothing feeds.
@@ -1743,22 +1759,8 @@ fn main() {
 "#;
     for opt_level in [0, 2] {
         let dir = tempfile::tempdir().expect("create FIFO directory");
-        // Opened both ways, so opening either end in the program never waits
-        // and the reader never sees end of file.
-        let [(main_path, mut main_fifo), (actor_path, _actor_fifo)] =
-            ["main", "actor"].map(|name| {
-                let path = dir.path().join(name);
-                let c_path = std::ffi::CString::new(path.to_str().expect("UTF-8 path"))
-                    .expect("a path has no NUL");
-                // SAFETY: the path is a valid NUL-terminated string.
-                assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
-                let fifo = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&path)
-                    .expect("open FIFO");
-                (path, fifo)
-            });
+        let (main_path, mut main_fifo) = open_fifo(dir.path(), "main");
+        let (actor_path, _actor_fifo) = open_fifo(dir.path(), "actor");
         let compile = |source: &str, name: &str| {
             let source = format!("{source}{STOPPER}")
                 .replace("MAIN_FIFO", main_path.to_str().expect("UTF-8 path"))
@@ -1789,6 +1791,72 @@ fn main() {
             stderr.contains("cancelled 1 actor"),
             "O{opt_level}: {stderr}"
         );
+    }
+}
+
+/// Host wakes land at any moment, also while the driver looks for work: a read
+/// answered just then is not a deadlock, in `main` or in an actor that outlives
+/// it.
+#[test]
+fn a_host_wake_is_never_missed() {
+    const ROUNDS: usize = 2000;
+    require_codegen();
+    let read = format!(
+        r#"
+fn answer(path: string) {{
+    let input = stream.open(path).expect("open");
+    for _ in 0..{ROUNDS} {{
+        match input.recv() {{
+            .Some(_) => println("pong"),
+            .None => panic("ended"),
+        }}
+    }}
+}}
+"#
+    );
+    let in_main = format!(
+        r#"import std.stream;
+{read}
+fn main() {{
+    answer("PATH");
+}}
+"#
+    );
+    let in_actor = format!(
+        r#"import std.stream;
+{read}
+actor Reader {{
+    receive fn read(path: string) {{
+        answer(path);
+    }}
+}}
+
+fn main() {{
+    let reader = spawn Reader;
+    let _ = mailbox(reader).read("PATH");
+}}
+"#
+    );
+    for source in [in_main, in_actor] {
+        let dir = tempfile::tempdir().expect("create FIFO directory");
+        let (path, mut fifo) = open_fifo(dir.path(), "ping");
+        let source = source.replace("PATH", path.to_str().expect("UTF-8 path"));
+        let binary = compile_fixture(&source, dir.path(), 2);
+        for env in [&[("HEW_DETERMINISTIC", "")][..], &[]] {
+            let fixture = spawn_fixture_with_env(&binary, env);
+            let mut answered = 0;
+            while answered < ROUNDS {
+                fifo.write_all(b"x").expect("write FIFO");
+                if fixture.lines.recv_timeout(PROCESS_TIMEOUT).is_err() {
+                    break;
+                }
+                answered += 1;
+            }
+            let (status, _, stderr) = finish_fixture(fixture);
+            assert_eq!(answered, ROUNDS, "{env:?}: {status} {stderr}");
+            assert!(status.success(), "{env:?}: {status} {stderr}");
+            assert!(stderr.is_empty(), "{env:?}: {stderr}");
+        }
     }
 }
 

@@ -605,7 +605,6 @@ pub(crate) fn exit_without_cut(reason: &str) -> ! {
 /// keep restarting while work remains, exactly as before the root finished.
 pub(crate) fn finish_root() -> End {
     lock().root_finished_ns = Some(now_ns());
-    let mut stall = StallWatch::default();
     loop {
         if !crate::driver::active() {
             cut_if_due();
@@ -628,7 +627,7 @@ pub(crate) fn finish_root() -> End {
             if crate::driver::advance_program() == crate::driver::Advance::Stuck {
                 return End::Stalled;
             }
-        } else if stall.observe() {
+        } else if has_stalled() {
             return End::Stalled;
         } else {
             drop(
@@ -640,28 +639,12 @@ pub(crate) fn finish_root() -> End {
     }
 }
 
-/// Detects a stall on the threaded runtime. One observation is a sample, not a
-/// snapshot: a stall needs a suspended turn that nothing can wake, seen on two
-/// samples one poll apart. Work that is only in passage between workers shows
-/// no waiter and resolves on its own. An armed deadline is a timer: what
+/// Whether the work that remains on the threaded runtime has stalled: a turn is
+/// suspended and nothing can wake it. An armed deadline is a timer: what
 /// nothing else wakes, it cuts.
-#[derive(Default)]
-pub(crate) struct StallWatch {
-    samples: u32,
-}
-
-impl StallWatch {
-    /// Take one sample. Returns whether the remaining work has stalled.
-    pub(crate) fn observe(&mut self) -> bool {
-        if !crate::platform::executor::program_can_progress()
-            && census().actors.iter().any(ActorWork::is_suspended)
-        {
-            self.samples += 1;
-        } else {
-            self.samples = 0;
-        }
-        self.samples >= 2
-    }
+pub(crate) fn has_stalled() -> bool {
+    !crate::platform::executor::program_can_progress()
+        && census().actors.iter().any(ActorWork::is_suspended)
 }
 
 /// How long the threaded end loop waits between observations. A request, a

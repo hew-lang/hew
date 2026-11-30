@@ -17,7 +17,7 @@
 //! request (see [`crate::shutdown_signal`]).
 
 use std::ffi::c_int;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{fence, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -354,7 +354,30 @@ fn child_exit_awaited() -> bool {
 /// threaded runtime: runnable or running turns, live tasks, any armed timer
 /// (periodic ones included), an armed restart, which waits on a thread of its
 /// own, a producer mid-publication, or the host.
+///
+/// The sources are read one at a time, while a turn moves between them: its
+/// wake leaves one, and its run parks it on another. Every wake schedules an
+/// actor before its source stops counting, and every run parks or finishes a
+/// turn, so a scan that found nothing holds only if none of that happened
+/// while it looked.
 pub(crate) fn can_progress() -> bool {
+    let opening = turns_moved();
+    // The sources are read after the opening count.
+    fence(Ordering::Acquire);
+    has_wake_source()
+        || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
+        || turns_moved() != opening
+}
+
+/// Grows whenever an actor is scheduled and whenever a turn parks or ends.
+fn turns_moved() -> u64 {
+    scheduler::TASKS_SPAWNED
+        .load(Ordering::Relaxed)
+        .wrapping_add(crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Relaxed))
+        .wrapping_add(crate::observe::coroutine_snapshot().suspends_total)
+}
+
+fn has_wake_source() -> bool {
     use crate::internal::types::HewActorState;
 
     scheduler::has_runnable_work()
@@ -375,10 +398,13 @@ pub(crate) fn can_progress() -> bool {
             })
 }
 
+/// Whether a timer is pending, or due with its callback still to run.
 fn timer_armed() -> bool {
     let wheel = crate::timer_periodic::process_wheel();
     // SAFETY: the process wheel lives for the process once created.
-    !wheel.is_null() && unsafe { crate::timer_wheel::timer_wheel_next_deadline(wheel) }.is_some()
+    !wheel.is_null()
+        && (unsafe { crate::timer_wheel::timer_wheel_next_deadline(wheel) }.is_some()
+            || reactor::fires_timers())
 }
 
 /// The process root finished: run the program to its end and stop it.
@@ -459,7 +485,6 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
     crate::timer_periodic::quiesce_periodic_timers();
     reactor::close_listener_admission();
     let mut deadline = crate::clock::RuntimeDeadline::after(timeout);
-    let mut stall = crate::program_end::StallWatch::default();
     let mut requested = std::collections::HashSet::new();
     let mut terminated = std::collections::HashSet::new();
     let mut stopping = Vec::new();
@@ -527,10 +552,9 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
             continue;
         }
         deadline.polled(interval);
-        if progressed && (crate::driver::active() || !stall.observe()) {
+        if progressed && (crate::driver::active() || !crate::program_end::has_stalled()) {
             continue;
         }
-        stall = crate::program_end::StallWatch::default();
         if terminated.is_empty() {
             crate::program_end::report_stall();
         }

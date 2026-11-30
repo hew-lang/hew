@@ -1421,7 +1421,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             if a.native.is_none() {
                 // Native completion publishes DOWN after typed state cleanup.
                 crate::actor::notify_monitors_on_death(
-                    a.id,
+                    ActorIncarnation::from_parts(a.id, a.local_pid_id),
                     HewActorState::Stopped as i32,
                     0,
                     crate::internal::types::ActorEndReason::from_terminal(
@@ -1974,7 +1974,7 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
             if a.native.is_none() {
                 // Native completion publishes DOWN after typed state cleanup.
                 crate::actor::notify_monitors_on_death(
-                    a.id,
+                    ActorIncarnation::from_parts(a.id, a.local_pid_id),
                     HewActorState::Stopped as i32,
                     0,
                     crate::internal::types::ActorEndReason::from_terminal(

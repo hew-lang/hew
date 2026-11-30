@@ -336,7 +336,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
         unsafe { notice.publish_terminal_notification(completion.close_fault_payload().as_ref()) };
     } else if state == HewActorState::Stopped as i32 {
         crate::actor::notify_monitors_on_death(
-            actor_id,
+            live_actors::ActorIncarnation::from_parts(actor_id, actor.local_pid_id),
             state,
             0,
             crate::internal::types::ActorEndReason::from_terminal(

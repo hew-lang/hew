@@ -2806,13 +2806,13 @@ pub unsafe extern "C" fn hew_local_pid_ask_with_channel(
 
 /// Publish a DOWN notification after terminal cleanup.
 pub(crate) fn notify_monitors_on_death(
-    actor_id: u64,
+    actor: live_actors::ActorIncarnation,
     state: i32,
     reason: u32,
     end: crate::internal::types::ActorEndReason,
     close_fault: Option<&(i32, String)>,
 ) {
-    crate::monitor::notify_monitors_on_end(actor_id, state, reason, end, close_fault);
+    crate::monitor::notify_monitors_on_end(actor, state, reason, end, close_fault);
 }
 
 /// Trap (panic) an actor: store an error code, close the mailbox, and
@@ -3015,7 +3015,7 @@ fn publish_crash_fault_record(
 /// Retained terminal observation, published only after native state cleanup.
 #[derive(Debug)]
 pub(crate) struct TerminalNotification {
-    actor_id: u64,
+    actor: live_actors::ActorIncarnation,
     terminal: i32,
     end_reason: crate::internal::types::ActorEndReason,
     error_code: i32,
@@ -3032,7 +3032,7 @@ impl TerminalNotification {
     /// Publish after cleanup while the actor still retains its supervisor.
     pub(crate) unsafe fn publish_terminal_notification(self, close_fault: Option<&(i32, String)>) {
         let Self {
-            actor_id,
+            actor,
             terminal,
             end_reason,
             error_code,
@@ -3040,6 +3040,7 @@ impl TerminalNotification {
             supervisor_child_index,
             fault_record,
         } = self;
+        let actor_id = actor.actor_id();
         let lifecycle_event = if terminal == HewActorState::Crashed as i32 {
             crate::tracing::SPAN_CRASH
         } else {
@@ -3063,7 +3064,7 @@ impl TerminalNotification {
         } else {
             0
         };
-        notify_monitors_on_death(actor_id, terminal, crash_kind, end_reason, close_fault);
+        notify_monitors_on_death(actor, terminal, crash_kind, end_reason, close_fault);
 
         // Wake any actor group condvars waiting on this actor.
         crate::actor_group::notify_actor_death(actor_id);
@@ -3269,7 +3270,7 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     let fault_record =
         publish_crash_fault_record(terminal, error_code, supervisor, supervisor_child_index);
     let notice = TerminalNotification {
-        actor_id,
+        actor: live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id),
         terminal,
         end_reason: crate::internal::types::ActorEndReason::from_terminal(
             terminal,

@@ -17,7 +17,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::actor::HewActor;
 use crate::internal::types::HewActorState;
-use crate::lifetime::live_actors::{pin_actor_by_id, pin_incarnation};
+use crate::lifetime::live_actors::{pin_actor_by_id, pin_incarnation, ActorIncarnation};
 use crate::lifetime::local_handles::{resolve_current_actor, HewLocalPidId};
 use crate::lifetime::poison_safe::PoisonSafeRw;
 #[cfg(test)]
@@ -54,12 +54,15 @@ pub(crate) struct TerminalMonitorReason {
     pub(crate) end: crate::internal::types::ActorEndReason,
 }
 
-/// Terminal causes have the same lifetime as their actor identities. Take the
-/// shard before checking the identity so a concurrent terminal publication
-/// cannot recreate a cause after the final value has released it.
-pub(crate) fn forget_unreferenced_actor_terminal(actor_id: u64) {
+/// Terminal causes have the same lifetime as their actor identities: drop the
+/// cause of an identity that has just been reclaimed. A terminal publication
+/// checks the identity under the same shard, so one that saw it live is undone
+/// here and a later one records nothing.
+pub(crate) fn forget_actor_terminal(actor_id: u64) {
     if let Some(state) = monitor_state_opt() {
-        state.forget_unreferenced_actor_terminal(actor_id);
+        state.table[get_shard_index(actor_id)].access(|shard| {
+            shard.terminal_reasons.remove(&actor_id);
+        });
     }
 }
 
@@ -124,13 +127,6 @@ struct ObservationEntry {
 }
 
 impl MonitorState {
-    pub(crate) fn forget_unreferenced_actor_terminal(&self, actor_id: u64) {
-        self.table[get_shard_index(actor_id)].access(|shard| {
-            if crate::lifetime::live_actors::identity(actor_id).is_none() {
-                shard.terminal_reasons.remove(&actor_id);
-            }
-        });
-    }
     /// Construct an empty monitor table for a fresh runtime.
     pub(crate) fn new() -> Self {
         Self {
@@ -177,11 +173,11 @@ impl MonitorState {
 #[cfg(not(target_arch = "wasm32"))]
 mod remote {
     use super::{
-        deliver_down_message, get_shard_index, terminal_monitor_reason, Arc, AtomicU64, HashMap,
-        HewActor, HewDownMessage, HewNotificationTarget, Location, MonitorState, Mutex, NodeId,
-        ObservationEntry, ObservationTarget, Ordering, PoisonError, TerminalMonitorReason,
-        WatcherAction, DOWN_REASON_CRASHED, DOWN_REASON_STOPPED, DOWN_REASON_TERMINATED,
-        MONITOR_REASON_LOST,
+        deliver_down_message, get_shard_index, terminal_monitor_reason, ActorIncarnation, Arc,
+        AtomicU64, HashMap, HewActor, HewDownMessage, HewNotificationTarget, Location,
+        MonitorState, Mutex, NodeId, ObservationEntry, ObservationTarget, Ordering, PoisonError,
+        TerminalMonitorReason, WatcherAction, DOWN_REASON_CRASHED, DOWN_REASON_STOPPED,
+        DOWN_REASON_TERMINATED, MONITOR_REASON_LOST,
     };
 
     pub(super) const DOWN_TARGET_REMOTE: u32 = 1;
@@ -700,7 +696,7 @@ mod remote {
         )]
         pub(crate) fn register_admitted_watcher(
             &self,
-            actor: crate::lifetime::live_actors::ActorIncarnation,
+            actor: ActorIncarnation,
             destination: Location,
             watcher: Location,
             id: u64,
@@ -724,7 +720,7 @@ mod remote {
 
         pub(crate) fn register_reciprocal_watcher(
             &self,
-            actor: crate::lifetime::live_actors::ActorIncarnation,
+            actor: ActorIncarnation,
             payload: &crate::envelope::LinkReqPayload,
             publication: u64,
         ) -> RemoteWatcherSetup {
@@ -787,7 +783,7 @@ mod remote {
 
         fn register_remote_watcher_kind(
             &self,
-            selected: crate::lifetime::live_actors::ActorIncarnation,
+            selected: ActorIncarnation,
             registration: RemoteWatcher,
             reciprocal: Option<&crate::envelope::LinkReqPayload>,
         ) -> RemoteWatcherSetup {
@@ -889,7 +885,7 @@ mod remote {
         /// terminal result its identity retains, as a local `stopped` does.
         fn retained_watcher_setup(
             &self,
-            selected: crate::lifetime::live_actors::ActorIncarnation,
+            selected: ActorIncarnation,
             reciprocal: bool,
             refused: impl Fn(Option<&std::sync::MutexGuard<'_, HashMap<u64, ObservationEntry>>>) -> bool,
         ) -> RemoteWatcherSetup {
@@ -1768,12 +1764,13 @@ pub extern "C" fn hew_actor_demonitor(ref_id: u64) {
 /// transitioned to a terminal state. It removes all monitors for the
 /// dead actor and sends DOWN messages to all monitoring actors.
 pub(crate) fn notify_monitors_on_end(
-    actor_id: u64,
+    target: ActorIncarnation,
     reason: i32,
     crash_kind: u32,
     end: crate::internal::types::ActorEndReason,
     close_fault: Option<&(i32, String)>,
 ) {
+    let actor_id = target.actor_id();
     let shard_index = get_shard_index(actor_id);
     // No runtime → no per-runtime monitor table → no monitors to notify. This
     // path is reachable from `hew_actor_trap` without an installed runtime
@@ -1786,7 +1783,7 @@ pub(crate) fn notify_monitors_on_end(
     // Take all monitors for this actor ID.
     let (monitors, remote_watchers) = state.table[shard_index].access(|shard| {
         let monitors = shard.monitors.remove(&actor_id).unwrap_or_default();
-        if crate::lifetime::live_actors::identity(actor_id).is_some() {
+        if crate::lifetime::live_actors::has_identity(target) {
             shard.terminal_reasons.insert(
                 actor_id,
                 TerminalMonitorReason {
@@ -1850,8 +1847,10 @@ pub(crate) fn notify_monitors_on_end(
 
 #[cfg(test)]
 pub(crate) fn notify_monitors_on_death(actor_id: u64, reason: i32, crash_kind: u32) {
+    let target = crate::lifetime::live_actors::identity(actor_id)
+        .unwrap_or_else(|| ActorIncarnation::from_parts(actor_id, HewLocalPidId::INVALID));
     notify_monitors_on_end(
-        actor_id,
+        target,
         reason,
         crash_kind,
         crate::internal::types::ActorEndReason::from_terminal(reason, false),
@@ -3192,7 +3191,7 @@ mod tests {
         // SAFETY: the actor remains live throughout its observation registrations.
         let actor_id = unsafe { (*actor).id };
         // SAFETY: this fixture retains the same actor until all registrations retire.
-        let selected = unsafe { crate::lifetime::live_actors::ActorIncarnation::of(actor) };
+        let selected = unsafe { ActorIncarnation::of(actor) };
         let local = remote_location(91, crate::pid::hew_pid_serial(actor_id), 1);
         let remote = remote_location(92, 11, 3);
         let state = monitor_state();
@@ -3282,7 +3281,7 @@ mod tests {
         let actor =
             unsafe { crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch)) };
         // SAFETY: the allocation remains live until both registrations retire.
-        let selected = unsafe { crate::lifetime::live_actors::ActorIncarnation::of(actor) };
+        let selected = unsafe { ActorIncarnation::of(actor) };
         let watcher = remote_location(93, 19, 1);
         let role = Location::role(watcher.node(), (1_u64 << 60) + 7, 1).unwrap();
         let direct = Location::direct(role.node(), role.target().id(), 1).unwrap();
@@ -3343,7 +3342,7 @@ mod tests {
             let destination = remote_location(94, crate::pid::hew_pid_serial((*actor).id), 1);
             assert_eq!(
                 state.register_admitted_watcher(
-                    crate::lifetime::live_actors::ActorIncarnation::of(actor),
+                    ActorIncarnation::of(actor),
                     destination,
                     watcher,
                     1,
@@ -3369,7 +3368,7 @@ mod tests {
             };
             assert_eq!(
                 state.register_admitted_watcher(
-                    crate::lifetime::live_actors::ActorIncarnation::of(actor),
+                    ActorIncarnation::of(actor),
                     destination,
                     watcher,
                     2,
@@ -3380,7 +3379,7 @@ mod tests {
                 RemoteWatcherSetup::Terminal(expected.clone()),
             );
             notify_monitors_on_end(
-                (*actor).id,
+                ActorIncarnation::of(actor),
                 expected.reason.state,
                 expected.reason.crash_kind,
                 expected.reason.end,
@@ -3388,7 +3387,7 @@ mod tests {
             );
             assert_eq!(
                 state.register_admitted_watcher(
-                    crate::lifetime::live_actors::ActorIncarnation::of(actor),
+                    ActorIncarnation::of(actor),
                     destination,
                     watcher,
                     3,

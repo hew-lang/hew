@@ -103,7 +103,7 @@ impl NativeInvocation {
                 prev_context: previous,
                 ..crate::execution_context::HewExecutionContext::default()
             };
-            let owner = execution.actor_turn.actor_id();
+            let owner = execution.actor_turn;
             let _restore = RestoreExecutionContext(previous);
             let _ = crate::execution_context::set_current_context(&raw mut context);
             crate::fault::with_owning_actor(owner, || {

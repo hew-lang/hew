@@ -581,17 +581,17 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
             // A completed cleanup may leave newly created peers alive. Stop
             // that next wave only after the previous cleanup and its accepted
             // descendant calls settle; never cancel a peer they still await.
-            for id in crate::lifetime::live_actors::snapshot_live_actor_ids() {
-                if requested.contains(&id) {
+            for live in crate::lifetime::live_actors::snapshot_live_incarnations() {
+                if requested.contains(&live) {
                     continue;
                 }
-                let Some(pin) = crate::lifetime::live_actors::pin_actor_by_id(id) else {
+                let Some(pin) = crate::lifetime::live_actors::pin_incarnation(live) else {
                     continue;
                 };
                 let Some(completion) = pin.actor().native_completion().cloned() else {
                     continue;
                 };
-                requested.insert(id);
+                requested.insert(live);
                 if !completion.is_finished() {
                     // SAFETY: the identity pin retains this exact allocation
                     // for the request. Workers own its cleanup continuation.

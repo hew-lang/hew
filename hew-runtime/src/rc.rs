@@ -432,7 +432,7 @@ pub(crate) fn current_allocations() -> Option<Arc<RcAllocations>> {
     }
     // Independently scheduled scoped tasks retain their creator attribution.
     let owner = crate::fault::owning_actor_at_spawn();
-    let pin = crate::lifetime::live_actors::pin_actor_by_id(owner)?;
+    let pin = crate::lifetime::live_actors::pin_incarnation(owner)?;
     pin.actor()
         .native
         .as_ref()

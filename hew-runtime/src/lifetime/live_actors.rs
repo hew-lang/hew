@@ -653,7 +653,7 @@ impl LiveActors {
         slot.id.store(0, Ordering::Release);
         slot.refs.store(0, Ordering::Release);
         self.recycle(id_serial(actor_id), address);
-        crate::monitor::forget_unreferenced_actor_terminal(actor_id);
+        crate::monitor::forget_actor_terminal(actor_id);
         actor_id
     }
 
@@ -942,6 +942,12 @@ pub(crate) fn resolve_token(token: HewLocalPidId) -> Option<ActorIncarnation> {
 /// The incarnation behind a direct token while any handle value names it.
 pub(crate) fn observe_token(token: HewLocalPidId) -> Option<ActorIncarnation> {
     current()?.observe_token(token)
+}
+
+/// Whether `target` still has an identity, live or retired, in the current
+/// runtime.
+pub(crate) fn has_identity(target: ActorIncarnation) -> bool {
+    observe_token(target.token) == Some(target)
 }
 
 /// The incarnation `actor_id` names while it has an identity, live or retired,
@@ -1331,6 +1337,18 @@ fn visit_live<R>(mut visit: impl FnMut(u64, *mut HewActor) -> Option<R>) -> Opti
         })
 }
 
+/// Copy the tracked incarnations. Pin each before accessing its allocation; an
+/// actor may retire after this snapshot.
+pub(crate) fn snapshot_live_incarnations() -> Vec<ActorIncarnation> {
+    let mut incarnations = Vec::new();
+    let _ = visit_live::<()>(|_, actor| {
+        // SAFETY: the visit's lease retains this tracked allocation.
+        incarnations.push(unsafe { ActorIncarnation::of(actor) });
+        None
+    });
+    incarnations
+}
+
 /// Assert that actor cleanup ended every live actor route in the current
 /// runtime. Spawn registers and tracks an identity under one publication
 /// lease, so an untracked registry holds no unretired route.
@@ -1390,17 +1408,6 @@ mod native {
             None
         });
         ptrs
-    }
-
-    /// Copy identities while workers are live. Resolve each through a fresh pin
-    /// before accessing its allocation; an actor may retire after this snapshot.
-    pub(crate) fn snapshot_live_actor_ids() -> Vec<u64> {
-        let mut ids = Vec::new();
-        let _ = visit_live::<()>(|id, _| {
-            ids.push(id);
-            None
-        });
-        ids
     }
 
     /// Take every tracked actor out of the live registry, retiring each live
@@ -1472,12 +1479,12 @@ pub(crate) use native::deferred_teardown_thread_count;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{
     drain_all_for_cleanup, drain_deferred_teardown_threads, has_drain_blocking_suspended_actor,
-    push_deferred_teardown_thread, snapshot_live_actor_ids, snapshot_live_actor_ptrs,
+    push_deferred_teardown_thread, snapshot_live_actor_ptrs,
 };
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_guest {
-    use super::{visit_live, ActorIncarnation, HewActor, Ordering};
+    use super::{visit_live, HewActor, Ordering};
 
     fn is_guest_actor_active(ptr: *mut HewActor) -> bool {
         use crate::internal::types::HewActorState;
@@ -1498,21 +1505,10 @@ mod wasm_guest {
     pub(crate) fn has_active_guest_actor() -> bool {
         visit_live(|_, actor| is_guest_actor_active(actor).then_some(())).is_some()
     }
-
-    /// Copy exact incarnations before cooperative cleanup advances the driver.
-    pub(crate) fn snapshot_live_incarnations() -> Vec<ActorIncarnation> {
-        let mut incarnations = Vec::new();
-        let _ = visit_live::<()>(|_, actor| {
-            // SAFETY: the visit's lease retains this tracked allocation.
-            incarnations.push(unsafe { ActorIncarnation::of(actor) });
-            None
-        });
-        incarnations
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use wasm_guest::{has_active_guest_actor, snapshot_live_incarnations};
+pub(crate) use wasm_guest::has_active_guest_actor;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
@@ -1941,7 +1937,10 @@ mod tests {
                 .actor_state
                 .store(HewActorState::Suspended as i32, Ordering::Relaxed);
         }
-        let mut live = snapshot_live_actor_ids();
+        let mut live: Vec<u64> = snapshot_live_incarnations()
+            .into_iter()
+            .map(ActorIncarnation::actor_id)
+            .collect();
         live.sort_unstable();
         let mut expected: Vec<u64> = stubs
             .iter()
@@ -2034,7 +2033,7 @@ mod tests {
         start.wait();
         for _ in 0..64 {
             let _ = has_drain_blocking_suspended_actor();
-            let _ = snapshot_live_actor_ids();
+            let _ = snapshot_live_incarnations();
         }
         for worker in workers {
             worker.join().expect("live_actors stress worker panicked");
@@ -2046,7 +2045,7 @@ mod tests {
         let drained = drain_all_for_cleanup();
         assert_eq!(drained.len(), expected_remaining);
         assert_eq!(actor_count_for_test(), 0);
-        assert!(snapshot_live_actor_ids().is_empty());
+        assert!(snapshot_live_incarnations().is_empty());
         assert_eq!(identity_counts_for_test(), (0, 0));
         for raw in owned.iter() {
             // SAFETY: every stub is untracked and owned by this test.

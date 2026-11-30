@@ -217,7 +217,7 @@ impl ReadyWork for TaskExecution {
             ..HewExecutionContext::default()
         };
         let _ = set_current_context(&raw mut context);
-        let finished = crate::fault::with_owning_actor(driver.actor_turn.actor_id(), || {
+        let finished = crate::fault::with_owning_actor(driver.actor_turn, || {
             // SAFETY: this worker exclusively drives the retained continuation.
             unsafe { driver.poll(&self) }
         });

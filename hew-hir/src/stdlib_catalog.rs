@@ -4,7 +4,9 @@
 //! exported runtime symbols; compiler/codegen magic uses distinct linkage
 //! variants so the catalog never pretends a HIR shim name is a C ABI symbol.
 
-use hew_types::{MathGenericOp, ResolvedTy};
+use hew_types::{CallTarget, CallableParameter, MathGenericOp, ResolvedTy, RuntimeCallFamily};
+
+use crate::ids::ItemId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinClass {
@@ -12,30 +14,22 @@ pub enum BuiltinClass {
     ClassB,
 }
 
+/// The row a generic math operation selects for its operand type.
 #[must_use]
-pub fn generic_math_intrinsic_callee(
+pub fn generic_math_intrinsic(
     op: MathGenericOp,
     operand_ty: &ResolvedTy,
-) -> Option<(&'static str, ResolvedTy)> {
-    match operand_ty {
-        ResolvedTy::I64 => Some((
-            match op {
-                MathGenericOp::Abs => "abs",
-                MathGenericOp::Min => "min",
-                MathGenericOp::Max => "max",
-            },
-            ResolvedTy::I64,
-        )),
-        ResolvedTy::F64 => Some((
-            match op {
-                MathGenericOp::Abs => "abs_f",
-                MathGenericOp::Min => "min_f",
-                MathGenericOp::Max => "max_f",
-            },
-            ResolvedTy::F64,
-        )),
-        _ => None,
-    }
+) -> Option<&'static BuiltinEntry> {
+    let endpoint = match (operand_ty, op) {
+        (ResolvedTy::I64, MathGenericOp::Abs) => "abs",
+        (ResolvedTy::I64, MathGenericOp::Min) => "min",
+        (ResolvedTy::I64, MathGenericOp::Max) => "max",
+        (ResolvedTy::F64, MathGenericOp::Abs) => "abs_f",
+        (ResolvedTy::F64, MathGenericOp::Min) => "min_f",
+        (ResolvedTy::F64, MathGenericOp::Max) => "max_f",
+        _ => return None,
+    };
+    BuiltinEntry::callable(endpoint)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,8 +212,8 @@ pub enum BuiltinTy {
     VecAny,
     /// Erased `HashMap<K, V>` receiver placeholder used by layout-backed
     /// catalog rows whose linkage is `CalleeNameDispatchOnly`.  These rows
-    /// exist only to register the runtime symbol name with HIR's
-    /// `fn_registry` and MIR's `module_fn_names`; their `params` are not
+    /// exist only to name the runtime symbol in the HIR callable set and
+    /// MIR's `module_fn_names`; their `params` are not
     /// consulted by typecheck (checker authority drives dispatch) and the
     /// concrete `K`/`V` substitution is recovered downstream from
     /// `HashMapLoweringFact`.
@@ -333,6 +327,69 @@ pub struct BuiltinEntry {
     pub params: &'static [BuiltinTy],
     pub return_ty: BuiltinTy,
     pub linkage: BuiltinLinkage,
+}
+
+impl BuiltinEntry {
+    /// The callable row of a compiler endpoint: the catalogue name or runtime
+    /// symbol a checked call carries. Only the catalogue mints these rows, so
+    /// a source declaration of the same spelling is never selected.
+    #[must_use]
+    pub fn callable(endpoint: &str) -> Option<&'static Self> {
+        let callables = || {
+            entries()
+                .iter()
+                .filter(|row| !matches!(row.linkage, BuiltinLinkage::LayoutDescriptorSymbol { .. }))
+        };
+        callables()
+            .find(|row| row.name == endpoint)
+            .or_else(|| callables().find(|row| row.linkage.runtime_symbol() == Some(endpoint)))
+    }
+
+    /// The executable target a call of this row carries.
+    #[must_use]
+    pub fn call_target(&self) -> CallTarget {
+        RuntimeCallFamily::from_catalog_endpoint(self.name)
+            .or_else(|| RuntimeCallFamily::from_c_symbol(self.name))
+            .or_else(|| {
+                self.linkage
+                    .runtime_symbol()
+                    .and_then(RuntimeCallFamily::from_c_symbol)
+            })
+            .map_or_else(
+                || CallTarget::Builtin {
+                    endpoint: self.name.to_string(),
+                },
+                CallTarget::Runtime,
+            )
+    }
+
+    /// The row's item, counted down from the top of the range so it never
+    /// meets a source item.
+    ///
+    /// # Panics
+    /// Panics when `self` is not a catalogue row.
+    #[must_use]
+    pub fn item(&self) -> ItemId {
+        let index = entries()
+            .iter()
+            .position(|row| row.name == self.name)
+            .expect("a catalogue row");
+        ItemId(u32::MAX - u32::try_from(index).expect("the catalogue fits in u32"))
+    }
+
+    /// The row's type as a callee.
+    #[must_use]
+    pub fn callable_ty(&self) -> ResolvedTy {
+        ResolvedTy::Function {
+            capabilities: hew_types::CallableCapabilities::FUNCTION_ITEM,
+            params: self
+                .params
+                .iter()
+                .map(|ty| CallableParameter::borrowed(ty.to_resolved()))
+                .collect(),
+            ret: Box::new(self.return_ty.to_resolved()),
+        }
+    }
 }
 
 const PRINT_RUNTIME: &str = "hew_print_value";

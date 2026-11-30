@@ -167,37 +167,13 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn make_vec_new_expr(&mut self, vec_ty: ResolvedTy, span: Span) -> HirExpr {
-        let callee_ty = ResolvedTy::Function {
-            capabilities: hew_types::CallableCapabilities::FUNCTION_ITEM,
-            params: Vec::new(),
-            ret: Box::new(vec_ty.clone()),
-        };
-        let resolved_ref = self
-            .fn_registry
-            .get("Vec::new")
-            .map_or(ResolvedRef::Unresolved, |entry| ResolvedRef::Item(entry.id));
-        let callee = self.make_expr(
-            HirExprKind::BindingRef {
-                name: "Vec::new".to_string(),
-                resolved: resolved_ref,
-            },
-            callee_ty,
-            IntentKind::Read,
-            span.clone(),
+        let kind = self.collection_call_kind(
+            hew_types::RuntimeCallFamily::Vector(hew_types::VecValueOp::New),
+            Vec::new(),
+            &vec_ty,
+            &span,
         );
-        self.make_expr(
-            HirExprKind::Call {
-                target: CallTarget::Runtime(hew_types::RuntimeCallFamily::Vector(
-                    hew_types::VecValueOp::New,
-                )),
-                callee: Box::new(callee),
-                args: Vec::new(),
-                evaluation_order: Vec::new(),
-            },
-            vec_ty,
-            IntentKind::Read,
-            span,
-        )
+        self.make_expr(kind, vec_ty, IntentKind::Read, span)
     }
 
     pub(super) fn make_hashmap_new_expr(&mut self, hashmap_ty: ResolvedTy, span: Span) -> HirExpr {

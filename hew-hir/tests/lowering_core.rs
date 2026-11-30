@@ -51,8 +51,6 @@ mod record_registry_collision_guard;
 mod regex_match_arm_lower;
 #[path = "lowering_core/stdlib_catalog_layout_descriptor_coverage.rs"]
 mod stdlib_catalog_layout_descriptor_coverage;
-#[path = "lowering_core/stdlib_catalog_layout_descriptor_non_callable.rs"]
-mod stdlib_catalog_layout_descriptor_non_callable;
 #[path = "lowering_core/substitute_ty_composites.rs"]
 mod substitute_ty_composites;
 #[path = "lowering_core/tuple_let_destructure.rs"]

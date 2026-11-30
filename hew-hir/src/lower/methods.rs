@@ -941,6 +941,10 @@ impl LowerCtx<'_> {
                             },
                             ResolvedRef::Item,
                         ),
+                    CallTarget::Builtin { endpoint } => BuiltinEntry::callable(endpoint)
+                        .map_or(ResolvedRef::Unresolved, |entry| {
+                            ResolvedRef::Item(entry.item())
+                        }),
                     _ => self
                         .fn_registry
                         .get(&c_symbol)

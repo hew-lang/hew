@@ -1999,6 +1999,9 @@ impl Checker {
         signature_key: &str,
         declaration: Option<crate::DefId>,
     ) -> CallTarget {
+        if let Some(target) = declaration.and_then(|id| self.builtin_call_target(id)) {
+            return target;
+        }
         if let Some(target) = self.signature_call_target(signature_key, declaration) {
             return target;
         }
@@ -2006,45 +2009,6 @@ impl Checker {
             return CallTarget::ImplMethod(*declaration);
         }
         if let Some(target) = self.user_call_target_for_declared_fn(signature_key) {
-            return target;
-        }
-        // A source declaration always wins over a catalog spelling.  Once that
-        // authority check above has ruled it out, every executable monomorphic
-        // catalog builtin publishes its exact catalog identity.  HIR/MIR use
-        // that identity to select the catalog row and its linkage; they never
-        // reclassify a callee by its leaf spelling.  In particular, this keeps
-        // `assert(true)` on the same path as every other catalog FFI shim.
-        if let Some(endpoint) =
-            crate::stdlib_catalog_identity::monomorphic_callable_identity(signature_key)
-        {
-            if let Some(family) =
-                crate::runtime_call::RuntimeCallFamily::from_catalog_endpoint(endpoint)
-            {
-                return CallTarget::Runtime(family);
-            }
-            return CallTarget::Builtin {
-                endpoint: endpoint.to_string(),
-            };
-        }
-        // Compiler-registered source builtins outside the executable stdlib
-        // catalog have no source declaration span. Publish their typed runtime
-        // families only after the source and catalog identity checks above.
-        match signature_key {
-            "link" => {
-                return CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::ActorLink);
-            }
-            "monitor" => {
-                return CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::ActorMonitor);
-            }
-            "unlink" => {
-                return CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::ActorUnlink);
-            }
-            "supervisor_stop" => {
-                return CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::SupervisorStop);
-            }
-            _ => {}
-        }
-        if let Some(target) = declaration.and_then(|id| self.builtin_call_target(id)) {
             return target;
         }
         // A whole-module import may expose a source declaration through an
@@ -2100,13 +2064,6 @@ impl Checker {
                 },
                 |declaration| self.source_call_target(declaration),
             );
-        }
-        // Compiler-registered builtins have no source declaration span. Their
-        // executable identity comes from the typed registry populated during
-        // builtin registration, never by reconstructing an ABI symbol from a
-        // signature string at this call-site boundary.
-        if let Some(target) = self.builtin_call_targets.get(signature_key) {
-            return target.clone();
         }
         if let Some(family) = crate::runtime_call::RuntimeCallFamily::from_c_symbol(signature_key) {
             return CallTarget::Runtime(family);

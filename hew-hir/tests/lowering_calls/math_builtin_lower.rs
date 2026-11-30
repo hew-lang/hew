@@ -1,6 +1,7 @@
 use hew_hir::{lower_program, verify_hir, HirExprKind, HirItem, ResolutionCtx};
 use hew_types::{
-    module_registry::ModuleRegistry, runtime_call::MathIntrinsic, Checker, RuntimeCallFamily,
+    module_registry::ModuleRegistry, runtime_call::MathIntrinsic, CallTarget, Checker,
+    RuntimeCallFamily,
 };
 use std::collections::BTreeSet;
 
@@ -201,15 +202,15 @@ fn math_intrinsic_source_catalog_and_runtime_inventory_are_total() {
                     _ => unreachable!(),
                 };
                 for operand in [hew_types::ResolvedTy::I64, hew_types::ResolvedTy::F64] {
-                    let (symbol, _) =
-                        hew_hir::stdlib_catalog::generic_math_intrinsic_callee(op, &operand)
-                            .expect("generic math catalog supports i64 and f64");
+                    let entry = hew_hir::stdlib_catalog::generic_math_intrinsic(op, &operand)
+                        .expect("generic math catalog supports i64 and f64");
                     assert!(
                         matches!(
-                            RuntimeCallFamily::from_c_symbol(symbol),
-                            Some(RuntimeCallFamily::MathIntrinsic(_))
+                            entry.call_target(),
+                            CallTarget::Runtime(RuntimeCallFamily::MathIntrinsic(_))
                         ),
-                        "{key} overload `{symbol}` must select a typed math runtime family"
+                        "{key} overload `{}` must select a typed math runtime family",
+                        entry.name
                     );
                 }
             }

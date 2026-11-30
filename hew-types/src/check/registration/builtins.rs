@@ -841,6 +841,7 @@ impl Checker {
         let runtime_symbol = match name {
             "Node::peer" => "hew_node_peer_new".to_string(),
             "Node::register" | "Node::lookup" => name.to_string(),
+            "link" | "monitor" | "unlink" => format!("hew_actor_{name}"),
             _ => format!("hew_{name}"),
         };
         let target = crate::stdlib_catalog_identity::monomorphic_callable_identity(name)

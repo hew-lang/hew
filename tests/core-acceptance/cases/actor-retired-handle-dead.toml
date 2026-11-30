@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-retired-handle-dead"
-intent = "A handle to an ended actor reports Dead after its storage is reclaimed, and stop and stopped on it return at once without touching any successor spawned after it."
+intent = "A handle to an ended actor reports Dead after its storage is reclaimed, stop, terminate and stopped on it return at once without touching a successor, a late monitor reports its own end, and no successor's end carries an identity issued before."
 source = "cases/actor-retired-handle-dead.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "2"
 
 [case.expected]
-stdout = "a retired handle reports Dead\nstop and stopped on a retired handle return at once\n64 successors untouched\n"
+stdout = "1000 successors under their own identities\na retired handle reports Dead\nstop, terminate and stopped on a retired handle return at once\n1 terminated end reported\n64 successors untouched\n"
 exit = 0

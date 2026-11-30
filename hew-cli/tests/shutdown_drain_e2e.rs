@@ -104,6 +104,7 @@ fn spawn_fixture_with_env(binary: &Path, env: &[(&str, &str)]) -> RunningFixture
         .env("HEW_WORKERS", "2")
         .env("HEW_ACTOR_LEAK_CHECK", "1")
         .envs(env.iter().copied())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -244,11 +245,14 @@ fn main() {
                 "{stdout:?}"
             );
         }
-        // The request names the turn it waits for, and nothing else is said.
+        // The request names the turn it waits for and the `main` that waits
+        // for it, and nothing else is said.
         assert!(
-            stderr.starts_with("hew: stopping; finishing 1 actor (no deadline).")
-                && stderr.lines().count() == 2
-                && stderr.contains("hew:   Service#"),
+            stderr.starts_with(
+                "hew: stopping; finishing 1 actor (no deadline). Signal again to end now.\n\
+                 hew:   main: suspended\n\
+                 hew:   Service#"
+            ) && stderr.lines().count() == 3,
             "the request reports the accepted turn: {stderr}"
         );
     }
@@ -405,11 +409,10 @@ fn the_operator_deadline_cuts_unfinished_work_at_its_instant() {
     );
 }
 
-/// The deadline bounds the work left for actors, not `main` itself: at the
-/// deadline the sleeping turn is cut and reported while `main` keeps running
-/// its own code, and the run fails once `main` returns.
+/// The deadline cuts `main` with the actors: a parked `main` is cancelled,
+/// runs its cleanup and is reported first, uncounted.
 #[test]
-fn a_deadline_cuts_actor_work_while_main_finishes_its_own() {
+fn a_deadline_cuts_main_and_its_actors() {
     require_codegen();
     let source = r#"
 actor Worker {
@@ -423,31 +426,271 @@ actor Worker {
 fn main() {
     let worker = spawn Worker;
     let _ = mailbox(worker).work();
-    sleep(3s);
+    defer {
+        println("MAIN_CLEANUP");
+    }
+    sleep(30s);
+    println("MAIN_DONE");
+}
+"#;
+    for opt_level in [0, 2] {
+        let dir = tempfile::tempdir().expect("create program-end fixture directory");
+        let binary = compile_fixture(source, dir.path(), opt_level);
+        let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "500ms")]);
+        wait_for_line(&fixture.lines, "STARTED");
+        signal(&fixture, libc::SIGTERM);
+        let (status, stdout, stderr) = finish_fixture(fixture);
+        assert_eq!(status.code(), Some(1), "O{opt_level}: {status} {stderr}");
+        assert_eq!(stdout, ["STARTED", "MAIN_CLEANUP"], "O{opt_level}");
+        assert!(
+            stderr.starts_with(
+                "hew: stopping; finishing 1 actor (within 500ms). Signal again to end now.\n\
+                 hew:   main: suspended\n\
+                 hew:   Worker#"
+            ) && stderr.contains(
+                "hew: shutdown deadline (500ms) reached; cancelled 1 actor\n\
+                 hew:   main: suspended\n\
+                 hew:   Worker#"
+            ) && stderr.lines().count() == 6,
+            "O{opt_level}: main heads both reports:\n{stderr}"
+        );
+    }
+}
+
+/// A `main` that returns before it reaches a suspension or safepoint simply
+/// returns: with no actor work left, the deadline that passed cut nothing.
+#[test]
+fn a_main_that_returns_past_the_deadline_is_not_cut() {
+    require_codegen();
+    let source = r#"
+extern "C" {
+    fn usleep(micros: u32) -> i32;
+}
+
+actor Idle {
+    receive fn ping() {}
+    #[on(stop)]
+    fn stopped() {
+        println("STOP_HOOK");
+    }
+}
+
+fn main() {
+    let idle = spawn Idle;
+    idle.ping().expect("a running actor answers");
+    println("READY");
+    // The request's own signal interrupts the first.
+    unsafe { usleep(500000) };
+    unsafe { usleep(500000) };
     println("MAIN_DONE");
 }
 "#;
     let dir = tempfile::tempdir().expect("create program-end fixture directory");
     let binary = compile_fixture(source, dir.path(), 0);
-    let mut fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "500ms")]);
+    let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "100ms")]);
+    wait_for_line(&fixture.lines, "READY");
+    signal(&fixture, libc::SIGTERM);
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    assert!(status.success(), "{status} {stderr}");
+    assert_eq!(stdout, ["READY", "MAIN_DONE", "STOP_HOOK"]);
+    assert_eq!(
+        stderr,
+        "hew: stopping; finishing 0 actors (within 100ms). Signal again to end now.\n\
+         hew:   main: running\n"
+    );
+}
+
+/// A `main` blocked in foreign code cannot be cancelled: the deadline still
+/// ends the program once the acknowledgement grace passes.
+#[test]
+fn a_main_stuck_in_foreign_code_is_reported_unresponsive() {
+    require_codegen();
+    let source = r#"
+extern "C" {
+    fn sleep(seconds: u32) -> u32;
+}
+
+actor Idle {
+    receive fn ping() {}
+}
+
+fn main() {
+    let idle = spawn Idle;
+    idle.ping().expect("a running actor answers");
+    println("READY");
+    // The request's own signal interrupts the first.
+    unsafe { sleep(30) };
+    unsafe { sleep(30) };
+    println("MAIN_DONE");
+}
+"#;
+    let dir = tempfile::tempdir().expect("create program-end fixture directory");
+    let binary = compile_fixture(source, dir.path(), 0);
+    let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "0s")]);
+    wait_for_line(&fixture.lines, "READY");
+    signal(&fixture, libc::SIGTERM);
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(status.code(), Some(1), "{status} {stderr}");
+    assert_eq!(stdout, ["READY"]);
+    assert!(
+        stderr.ends_with(
+            "hew: shutdown deadline (0s) reached; cancelled 0 actors\n\
+             hew:   main: running\n\
+             hew: main did not yield after cancellation; exiting without its cleanup\n"
+        ),
+        "{stderr}"
+    );
+}
+
+/// A cancelled turn that reached a suspension has yielded: its cleanup may
+/// take as long as it needs, and the run ends once it is done.
+#[test]
+fn a_cut_waits_for_the_cleanup_of_what_it_cancelled() {
+    require_codegen();
+    let source = r#"
+#[resource]
+type Upload {
+    id: i64;
+}
+
+impl Upload {
+    fn close(consume self) {
+        sleep(2s);
+        println("CLEANED");
+    }
+}
+
+actor Worker {
+    receive fn work() {
+        println("STARTED");
+        let upload = Upload { id: 1 };
+        sleep(30s);
+        println(f"FINISHED:{upload.id}");
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    let _ = mailbox(worker).work();
+}
+"#;
+    let dir = tempfile::tempdir().expect("create program-end fixture directory");
+    let binary = compile_fixture(source, dir.path(), 0);
+    let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "0s")]);
     wait_for_line(&fixture.lines, "STARTED");
     signal(&fixture, libc::SIGTERM);
-    wait_for_line(
-        &fixture.err_lines,
-        "hew: shutdown deadline (500ms) reached; cancelled 1 actor",
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(status.code(), Some(1), "{status} {stderr}");
+    assert_eq!(stdout, ["STARTED", "CLEANED"], "{stderr}");
+    assert!(!stderr.contains("did not yield"), "{stderr}");
+}
+
+/// `main` is work until it returns: a termination request that finds only a
+/// running `main` says so, and how to end the program now.
+#[test]
+fn a_request_that_waits_only_for_main_says_so() {
+    require_codegen();
+    let source = r#"
+actor Idle {
+    receive fn ping() {}
+}
+
+fn main() {
+    let idle = spawn Idle;
+    idle.ping().expect("a running actor answers");
+    println("READY");
+    sleep(30s);
+}
+"#;
+    let dir = tempfile::tempdir().expect("create program-end fixture directory");
+    let binary = compile_fixture(source, dir.path(), 0);
+    let fixture = spawn_fixture(&binary);
+    wait_for_line(&fixture.lines, "READY");
+    signal(&fixture, libc::SIGTERM);
+    wait_for_line(&fixture.err_lines, "hew:   main: suspended");
+    signal(&fixture, libc::SIGTERM);
+    let (status, _stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status} {stderr}");
+    assert_eq!(
+        stderr,
+        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.\n\
+         hew:   main: suspended\n"
     );
+}
+
+/// SIGQUIT asks what holds a program open, and the program carries on. One
+/// that starts no actor runtime answers like any other.
+#[test]
+fn a_program_with_no_actors_answers_a_report_request() {
+    require_codegen();
+    for (body, ended) in [
+        // A `main` with no suspension at all, and one parked on a timer.
+        ("while spinning() { i += 1; }", "spin"),
+        ("sleep(30s);", "sleep"),
+    ] {
+        let source = format!(
+            r#"
+fn spinning() -> bool {{
+    true
+}}
+
+fn main() {{
+    var i = 0;
+    println("READY");
+    {body}
+    println(f"{{i}}");
+}}
+"#
+        );
+        for opt_level in [0, 2] {
+            let dir = tempfile::tempdir().expect("create program-end fixture directory");
+            let binary = compile_fixture(&source, dir.path(), opt_level);
+            let fixture = spawn_fixture(&binary);
+            wait_for_line(&fixture.lines, "READY");
+            for _ in 0..2 {
+                signal(&fixture, libc::SIGQUIT);
+                wait_for_line(
+                    &fixture.err_lines,
+                    "hew: main is running; 0 actors hold work",
+                );
+            }
+            signal(&fixture, libc::SIGTERM);
+            let (status, stdout, stderr) = finish_fixture(fixture);
+            assert_eq!(
+                status.signal(),
+                Some(libc::SIGTERM),
+                "{ended} O{opt_level}: the program carried on until SIGTERM: {status} {stderr}"
+            );
+            assert_eq!(stdout, ["READY"], "{ended} O{opt_level}");
+        }
+    }
+}
+
+/// The held-open report of a program whose `main` returned: a heading that
+/// counts the actors, and exactly that many lines.
+#[test]
+fn a_report_request_counts_the_lines_that_complete_it() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("create program-end fixture directory");
+    let binary = compile_fixture(&sleeping_worker_source("30s"), dir.path(), 0);
+    let fixture = spawn_fixture(&binary);
+    wait_for_line(&fixture.lines, "STARTED");
+    // `main` may not have returned yet; either heading counts the lines.
+    signal(&fixture, libc::SIGQUIT);
+    let heading = wait_for_line(&fixture.err_lines, "hew: main ");
     assert!(
-        fixture
-            .child
-            .0
-            .try_wait()
-            .expect("poll fixture process")
-            .is_none(),
-        "the cut leaves main running"
+        heading.ends_with("held open by 1 actor") || heading.ends_with("1 actor holds work"),
+        "{heading}"
     );
-    let (status, stdout, _stderr) = finish_fixture(fixture);
-    assert_eq!(status.code(), Some(1), "a cut fails the run: {status}");
-    assert_eq!(stdout, ["STARTED", "MAIN_DONE"]);
+    let line = wait_for_line(&fixture.err_lines, "hew:   ");
+    assert!(
+        line.starts_with("hew:   Worker#") && line.ends_with(": suspended"),
+        "{line}"
+    );
+    signal(&fixture, libc::SIGKILL);
+    let (status, _stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
 }
 
 /// A second termination signal after the request ends the process at once,
@@ -511,7 +754,7 @@ fn main() {
     assert_eq!(stdout, ["STARTED"]);
     assert!(
         stderr.contains("hew: shutdown deadline (0s) reached; cancelled 1 actor\n")
-            && stderr.contains(" did not yield after cancellation (handler Indexer.rebuild); exiting without its cleanup\n"),
+            && stderr.contains(" did not yield after cancellation (handler rebuild); exiting without its cleanup\n"),
         "{stderr}"
     );
 }
@@ -990,86 +1233,63 @@ fn a_malformed_operator_deadline_is_a_startup_error() {
         .copied()
         .find(|(intent, ..)| intent.contains("hour-long"))
         .expect("the sleeper oracle");
-    let (output, _) = run_to_end(sleeper, 0, &[("HEW_SHUTDOWN_WITHIN", "soon")]);
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "{}",
-        describe_output(&output)
-    );
-    assert!(output.stdout.is_empty(), "{}", describe_output(&output));
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("HEW_SHUTDOWN_WITHIN: `soon` is not a duration"),
-        "{}",
-        describe_output(&output)
-    );
-}
-
-/// An unsupervised root actor blocked in `accept()` is not a fault when
-/// SIGTERM cancels it: a task cancelled by a requested shutdown is expected
-/// termination, and the process must exit success.
-#[test]
-fn unsupervised_root_actor_blocked_in_accept_exits_zero_on_sigterm() {
-    require_codegen();
-    let port = allocate_loopback_port();
-    let source = format!(
-        r#"
-import std.net;
-
-actor Acceptor {{
-    let addr: string;
-    receive fn start() {{
-        let listener = match net.listen(addr) {{ .Ok(value) => value, .Err(_) => panic("listen failed") }};
-        println("READY");
-        let _conn = listener.accept().expect("accept");
-        println("UNREACHABLE");
-    }}
-}}
-
-fn main() {{
-    let acceptor = spawn Acceptor {{ addr: "127.0.0.1:{port}" }};
-    // The accept loop never returns on its own; this call keeps main blocked
-    // (and the process alive) until shutdown cancels it.
-    let _ = acceptor.start();
-}}
-"#
-    );
-    for opt_level in [0, 2] {
-        let dir = tempfile::tempdir().expect("create accept-cancel fixture directory");
-        let binary = compile_fixture(&source, dir.path(), opt_level);
-        let mut fixture = spawn_fixture(&binary);
-        wait_for_line(&fixture.lines, "READY");
-        let pid = i32::try_from(fixture.child.0.id()).expect("child PID fits pid_t");
-        // SAFETY: this live child belongs to the test; SIGTERM invokes its
-        // runtime shutdown handler while `accept()` is parked with no peer.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
-        let status = wait_for_exit(&mut fixture.child);
-        let stdout = fixture
-            .stdout_thread
-            .join()
-            .expect("join fixture stdout reader");
-        let stderr = fixture
-            .stderr_thread
-            .join()
-            .expect("join fixture stderr reader");
-        assert!(
-            status.success(),
-            "a shutdown-cancelled accept() must exit success: {status}\nstdout={stdout:?}\nstderr={stderr}"
+    let no_actors = r#"fn main() { println("ENTERED"); }"#;
+    for source in [sleeper, no_actors] {
+        let (output, _) = run_to_end(source, 0, &[("HEW_SHUTDOWN_WITHIN", "soon")]);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{}",
+            describe_output(&output)
         );
-        assert!(
-            !stdout.iter().any(|line| line == "UNREACHABLE"),
-            "accept() must not fabricate a connection: {stdout:?}"
-        );
-        assert!(
-            !stderr.contains("actor crash"),
-            "a requested-shutdown cancellation is not a crash: {stderr}"
+        assert!(output.stdout.is_empty(), "{}", describe_output(&output));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "hew: HEW_SHUTDOWN_WITHIN: `soon` is not a duration (write e.g. `25s`)\n",
         );
     }
 }
 
-/// Negative control for the above: an actor panic unrelated to shutdown is
-/// still a real fault and must still fail the process.
+/// A shutdown request ends an actor's parked `accept()` with `Cancelled`: the
+/// turn decides what that means, and one that handles it is no fault.
+#[test]
+fn a_request_ends_an_actors_parked_accept() {
+    require_codegen();
+    let source = r#"
+import std.net;
+
+actor Acceptor {
+    receive fn start() -> string {
+        let listener = net.listen("127.0.0.1:0").expect("listen");
+        println("READY");
+        match listener.accept() {
+            .Ok(_) => "accepted",
+            .Err(.Cancelled(_)) => "cancelled",
+            .Err(_) => "failed",
+        }
+    }
+}
+
+fn main() {
+    let acceptor = spawn Acceptor;
+    match acceptor.start() {
+        .Ok(outcome) => println(f"ACCEPT:{outcome}"),
+        .Err(error) => println(f"CALL:{error}"),
+    }
+}
+"#;
+    for opt_level in [0, 2] {
+        let (status, stdout, stderr) = run_until_signalled(source, opt_level);
+        assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
+        assert_eq!(
+            stdout,
+            ["READY", "ACCEPT:cancelled"],
+            "O{opt_level} {stderr}"
+        );
+    }
+}
+
+/// An actor panic unrelated to shutdown is a real fault and fails the process.
 #[test]
 fn unsupervised_root_actor_panic_is_nonzero_exit() {
     require_codegen();
@@ -1179,138 +1399,704 @@ fn run_until_signalled(source: &str, opt_level: u8) -> (ExitStatus, Vec<String>,
     finish_fixture(fixture)
 }
 
+/// A shutdown request ends `main`'s parked accepts with `Cancelled`. A `main`
+/// that returns on it ends the program quietly; a failing cleanup still fails.
 #[test]
-fn signal_shutdown_cancels_root_tcp_accept() {
+fn a_request_ends_mains_parked_accept() {
     require_codegen();
-    for cleanup_fails in [false, true] {
-        let source = format!(
-            r#"
-import std.net;
+    for (module, listen, accept) in [
+        ("net", "net.listen", "listener.accept()"),
+        ("net.websocket", "websocket.listen", "listener.accept()"),
+    ] {
+        for cleanup_fails in [false, true] {
+            let source = format!(
+                r#"
+import std.{module};
 
 fn main() {{
-    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let listener = {listen}("127.0.0.1:0").expect("listen");
     defer {{
         println("LISTENER_RELEASED");
         if {cleanup_fails} {{ panic("shutdown cleanup failed"); }}
     }}
     println("READY");
-    let connection = listener.accept().expect("accept");
-    panic("accept completed without a peer");
+    match {accept} {{
+        .Ok(_) => println("ACCEPTED"),
+        .Err(.Cancelled(_)) => println("CANCELLED"),
+        .Err(error) => println(f"FAILED:{{error}}"),
+    }}
 }}
 "#
-        );
-        for opt_level in [0, 2] {
-            let (status, stdout, stderr) = run_until_signalled(&source, opt_level);
-            assert_eq!(
-                status.success(),
-                !cleanup_fails,
-                "shutdown exited {status}: {stderr}"
             );
-            assert_eq!(
-                stdout
-                    .iter()
-                    .filter(|line| *line == "LISTENER_RELEASED")
-                    .count(),
-                1,
-                "{stdout:?}"
-            );
-            if cleanup_fails {
-                assert!(stderr.contains("shutdown cleanup failed"), "{stderr}");
-            } else {
-                assert!(stderr.is_empty(), "clean shutdown diagnostics: {stderr}");
+            for opt_level in [0, 2] {
+                let (status, stdout, stderr) = run_until_signalled(&source, opt_level);
+                assert_eq!(
+                    stdout,
+                    ["READY", "CANCELLED", "LISTENER_RELEASED"],
+                    "{module} O{opt_level}: {stderr}"
+                );
+                assert_eq!(
+                    status.success(),
+                    !cleanup_fails,
+                    "{module} O{opt_level} exited {status}: {stderr}"
+                );
+                if cleanup_fails {
+                    assert!(stderr.contains("shutdown cleanup failed"), "{stderr}");
+                } else {
+                    assert!(stderr.is_empty(), "a clean end says nothing: {stderr}");
+                }
             }
         }
     }
 }
 
+/// `main` parked on a connection reads `None` when a request ends its wait,
+/// and its parked standard-input read fails; neither is a fault.
 #[test]
-fn signal_shutdown_drains_cancelled_root_children_without_hiding_cleanup_failure() {
+fn a_request_ends_mains_parked_reads() {
+    require_codegen();
+    let recv = r#"
+import std.net;
+
+actor Idle {
+    receive fn ping() {}
+}
+
+fn main() {
+    let idle = spawn Idle;
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let client = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
+    let conn = listener.accept().expect("accept");
+    println("READY");
+    match conn.recv() {
+        .Some(_) => println("DATA"),
+        .None => println("ENDED"),
+    }
+    client.close();
+    conn.close();
+    listener.close();
+}
+"#;
+    let split = r#"
+import std.net;
+
+actor Session {
+    receive fn serve() -> i64 {
+        let listener = net.listen("127.0.0.1:0").expect("listen");
+        let client = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
+        let conn = listener.accept().expect("accept");
+        let (input, output) = conn.split();
+        println("READY");
+        var chunks = 0;
+        for chunk in input {
+            chunks += 1;
+        }
+        println("ENDED");
+        output.finish();
+        client.close();
+        chunks
+    }
+}
+
+fn main() {
+    let session = spawn Session;
+    let _ = session.serve();
+}
+"#;
+    for opt_level in [0, 2] {
+        for source in [recv, split] {
+            let (status, stdout, stderr) = run_until_signalled(source, opt_level);
+            assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
+            assert_eq!(stdout, ["READY", "ENDED"], "O{opt_level} {stderr}");
+        }
+    }
+}
+
+/// The request the `shutdown` builtin makes, as the runtime's embedders spell
+/// it, made by an actor once whatever runs before it has parked.
+const STOPPER: &str = r#"
+extern "C" {
+    fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
+}
+
+actor Stopper {
+    receive fn stop() {
+        unsafe { hew_shutdown_request(0 - 1, 0, false) };
+    }
+}
+"#;
+
+/// Waits parked when a request takes effect, each on a resource of the
+/// process. The driver runs the stopper once everything before it has parked.
+const PARKED_WAITS: &[(&str, &str, &[&str])] = &[
+    (
+        "a standard-input read reports its cancellation",
+        r#"
+import std.io;
+
+fn main() {
+    let stopper = spawn Stopper;
+    let _ = mailbox(stopper).stop();
+    match io.read_line() {
+        .Ok(_) => println("a line"),
+        .Err(io.IoError.Cancelled) => println("cancelled"),
+        .Err(error) => println(f"{error}"),
+    }
+}
+"#,
+        &["cancelled"],
+    ),
+    (
+        "a connection's send reports its cancellation",
+        r#"
+import std.net;
+
+fn main() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let client = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
+    let server = listener.accept().expect("accept");
+    let stopper = spawn Stopper;
+    var unread = bytes.new();
+    for _ in 0..16000000 {
+        unread.push(7);
+    }
+    let _ = mailbox(stopper).stop();
+    match server.send(unread) {
+        .Ok(_) => println("sent"),
+        .Err(SendError.Cancelled) => println("cancelled"),
+        .Err(error) => println(f"{error}"),
+    }
+    client.close();
+    server.close();
+    listener.close();
+}
+"#,
+        &["cancelled"],
+    ),
+    (
+        "a selection over connections ends with one, and the other is read on",
+        r#"
+import std.net;
+import std.stream;
+
+actor Feeder {
+    let port: i64;
+    let parked: Stream<i64>;
+    let read: Stream<i64>;
+    receive fn go() {
+        let quiet = net.connect(f"127.0.0.1:{port}").expect("connect");
+        let busy = net.connect(f"127.0.0.1:{port}").expect("connect");
+        let _ = parked.recv();
+        unsafe { hew_shutdown_request(0 - 1, 0, false) };
+        busy.send(b"late-request").expect("send");
+        let _ = read.recv();
+        quiet.close();
+        busy.close();
+    }
+}
+
+fn show(data: Option<bytes>) -> string {
+    match data {
+        .Some(chunk) => f"{chunk.len()} bytes",
+        .None => "ended",
+    }
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let (parking, parked): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (reading, read): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let feeder = spawn Feeder { port: listener.local_port(), parked: parked, read: read };
+    let _ = mailbox(feeder).go();
+    let (quiet, quiet_out) = listener.accept().expect("accept").split();
+    let (busy, busy_out) = listener.accept().expect("accept").split();
+    parking.send(1).expect("the feeder waits");
+    let chosen = select {
+        data from quiet.recv() => f"quiet {show(data)}",
+        data from busy.recv() => f"busy {show(data)}",
+    };
+    println(chosen);
+    println(f"busy {show(busy.recv())}");
+    reading.send(1).expect("the feeder waits");
+    quiet_out.close();
+    busy_out.close();
+}
+"#,
+        &["quiet ended", "busy 12 bytes"],
+    ),
+    (
+        "the program's own child stream ends; a capture and `Child.wait` do not",
+        r#"
+import std.process;
+
+actor Capture {
+    receive fn go() {
+        match process.run("sleep 0.3; printf captured") {
+            .Ok(output) => println(output.stdout),
+            .Err(error) => println(f"{error}"),
+        }
+    }
+}
+
+actor Own {
+    receive fn go() {
+        let command = process.Command {
+            program: "sh",
+            args: ["-c", "sleep 0.2; printf mine"],
+            stdin: process.Stdio.Null,
+            stdout: process.Stdio.Piped,
+            stderr: process.Stdio.Null,
+        };
+        let child = process.start(command).expect("start");
+        match child.stdout().expect("piped").recv() {
+            .Some(_) => println("own output"),
+            .None => println("own ended"),
+        }
+        let status = child.wait().expect("wait");
+        println(f"{status}");
+    }
+}
+
+fn main() {
+    let capture = spawn Capture;
+    let _ = mailbox(capture).go();
+    let own = spawn Own;
+    let _ = mailbox(own).go();
+    let stopper = spawn Stopper;
+    let _ = mailbox(stopper).stop();
+}
+"#,
+        &["own ended", "Exited(0)", "captured"],
+    ),
+];
+
+#[test]
+fn a_request_ends_what_is_parked_on_the_process_and_nothing_else() {
+    require_codegen();
+    for (intent, source, stdout) in PARKED_WAITS {
+        for opt_level in [0, 2] {
+            let dir = tempfile::tempdir().expect("create parked-wait directory");
+            let binary = compile_fixture(&format!("{source}{STOPPER}"), dir.path(), opt_level);
+            let fixture = spawn_fixture_with_env(&binary, &[("HEW_DETERMINISTIC", "")]);
+            let (status, lines, stderr) = finish_fixture(fixture);
+            assert_eq!(lines, *stdout, "O{opt_level}: {intent}: {stderr}");
+            assert!(
+                status.success(),
+                "O{opt_level}: {intent}: {status} {stderr}"
+            );
+            assert!(stderr.is_empty(), "O{opt_level}: {intent}: {stderr}");
+        }
+    }
+}
+
+/// A library's accept ends like a TCP one, in `main` and in an actor, and one
+/// that begins after the request is refused the same way.
+#[test]
+fn a_request_ends_a_library_accept() {
+    require_codegen();
+    for (module, listen) in [
+        ("net.http.server", r#"server.listen("127.0.0.1:0")"#),
+        ("net.quic", r#"quic.new_server("127.0.0.1:0")"#),
+    ] {
+        let (_, name) = module.rsplit_once('.').expect("a nested module");
+        let accept = r#"
+    match LISTENER.accept() {
+        .Ok(_) => println("ACCEPTED"),
+        .Err(net.NetError.Cancelled(_)) => println("CANCELLED"),
+        .Err(error) => println(f"FAILED:{error}"),
+    }
+"#;
+        let main = format!(
+            r#"
+import std.net;
+import std.{module};
+
+actor Idle {{
+    receive fn ping() {{}}
+    #[on(stop)]
+    fn stopped() {{ println("STOPPED"); }}
+}}
+
+fn main() {{
+    let idle = spawn Idle;
+    let _ = idle.ping();
+    let listener = {listen}.expect("listen");
+    println("READY");
+{accept}
+}}
+"#
+        )
+        .replace("LISTENER", "listener");
+        let in_actor = format!(
+            r#"
+import std.net;
+import std.{module};
+
+actor Server {{
+    let listener: {name}.{handle};
+    receive fn run() {{
+        println("READY");
+{accept}
+    }}
+    #[on(stop)]
+    fn stopped() {{ println("STOPPED"); }}
+}}
+
+fn main() {{
+    let listener = {listen}.expect("listen");
+    let server = spawn Server {{ listener: listener }};
+    let _ = mailbox(server).run();
+}}
+"#,
+            handle = if name == "server" {
+                "Server"
+            } else {
+                "QUICEndpoint"
+            },
+        )
+        .replace("LISTENER", "listener");
+        for source in [main, in_actor] {
+            let (status, stdout, stderr) = run_until_signalled(&source, 0);
+            assert_eq!(
+                stdout,
+                ["READY", "CANCELLED", "STOPPED"],
+                "{module}: {stderr}"
+            );
+            assert!(status.success(), "{module} exited {status}: {stderr}");
+        }
+    }
+}
+
+/// `main` keeps the library connections it holds: only new ones are refused.
+#[test]
+fn a_held_websocket_works_after_the_request() {
+    require_codegen();
+    let source = format!(
+        r#"
+import std.net.websocket;
+import std.stream;
+
+actor Server {{
+    let listener: websocket.Server;
+    let accepted: Sink<i64>;
+    let requested: Stream<i64>;
+    receive fn run() {{
+        let conn = listener.accept().expect("accept");
+        accepted.send(1).expect("main waits");
+        let _ = requested.recv();
+        match conn.recv() {{
+            .Ok(.Some(websocket.Message.Text(text))) => println(f"server {{text}}"),
+            .Ok(_) => println("server ended"),
+            .Err(error) => println(f"server {{error}}"),
+        }}
+        let sent = conn.send_text("bye").is_ok();
+        println(f"server sent {{sent}}");
+        conn.close();
+    }}
+}}
+
+fn main() {{
+    let listener = websocket.listen("127.0.0.1:0").expect("listen");
+    let port = listener.port();
+    let (accepting, accepted): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (requesting, requested): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let server = spawn Server {{ listener: listener, accepted: accepting, requested: requested }};
+    let _ = mailbox(server).run();
+    let conn = websocket.connect(f"ws://127.0.0.1:{{port}}/", websocket.options()).expect("connect");
+    let _ = accepted.recv();
+    unsafe {{ hew_shutdown_request(0 - 1, 0, false) }};
+    let sent = conn.send_text("late").is_ok();
+    println(f"main sent {{sent}}");
+    let _ = requesting.send(1);
+    match conn.recv() {{
+        .Ok(.Some(websocket.Message.Text(text))) => println(f"main {{text}}"),
+        .Ok(_) => println("main ended"),
+        .Err(error) => println(f"main {{error}}"),
+    }}
+    match websocket.connect(f"ws://127.0.0.1:{{port}}/", websocket.options()) {{
+        .Ok(_) => println("main connected"),
+        .Err(error) => println(f"main {{error}}"),
+    }}
+    conn.close();
+}}
+{STOPPER}"#
+    );
+    for opt_level in [0, 2] {
+        let dir = tempfile::tempdir().expect("create websocket directory");
+        let binary = compile_fixture(&source, dir.path(), opt_level);
+        let (status, mut stdout, stderr) = finish_fixture(spawn_fixture(&binary));
+        // `main` and the server print on their own threads.
+        stdout.sort();
+        let refused = stdout
+            .iter()
+            .position(|line| line.starts_with("main Cancelled("))
+            .map(|index| stdout.remove(index));
+        assert!(refused.is_some(), "{stdout:?} {stderr}");
+        assert_eq!(
+            stdout,
+            [
+                "main bye",
+                "main sent true",
+                "server late",
+                "server sent true"
+            ],
+            "{stderr}"
+        );
+        assert!(status.success(), "O{opt_level} {status} {stderr}");
+    }
+}
+
+/// A reader attached to a connection can still wake the program: waiting for
+/// what it delivers is not a stall.
+#[test]
+fn an_attached_reader_can_wake_the_program() {
+    require_codegen();
+    let server = r#"
+import std.io;
+import std.net.websocket;
+
+fn main() {
+    let listener = websocket.listen("127.0.0.1:0").expect("listen");
+    println(f"PORT {listener.port()}");
+    let conn = listener.accept().expect("accept");
+    let _ = io.read_line();
+    conn.send_text("hello").expect("send");
+    let _ = io.read_line();
+    conn.close();
+}
+"#;
+    let client = r#"
+import std.io;
+import std.net.websocket;
+import std.stream;
+
+actor Receiver {
+    let out: Sink<string>;
+    receive fn on_message(text: string) { let _ = out.send(text); }
+    receive fn on_close() {}
+}
+
+actor Consumer {
+    let input: Stream<string>;
+    receive fn go() {
+        match input.recv() {
+            .Some(text) => println(text),
+            .None => println("ended"),
+        }
+    }
+}
+
+actor Keeper {
+    let conn: websocket.Conn;
+    let receiver: Receiver;
+    receive fn go() { conn.attach(receiver); }
+}
+
+fn main() {
+    let port = io.read_line().expect("a line").expect("the port");
+    let conn = websocket.connect(f"ws://127.0.0.1:{port}/", websocket.options()).expect("connect");
+    let (out, input): (Sink<string>, Stream<string>) = stream.pipe(4).expect("pipe");
+    let receiver = spawn Receiver { out: out };
+    let consumer = spawn Consumer { input: input };
+    let keeper = spawn Keeper { conn: conn, receiver: receiver };
+    let _ = keeper.go();
+    let _ = mailbox(consumer).go();
+    println("MAIN_DONE");
+}
+"#;
+    let dir = tempfile::tempdir().expect("create attached-reader directory");
+    std::fs::create_dir_all(dir.path().join("server")).expect("create server directory");
+    let server = compile_fixture(server, &dir.path().join("server"), 0);
+    let client = compile_fixture(client, dir.path(), 0);
+    let mut server = spawn_fixture(&server);
+    let port = wait_for_line(&server.lines, "PORT ");
+    let port = port.trim_start_matches("PORT ").to_owned();
+    let mut client = spawn_fixture(&client);
+    let tell = |fixture: &mut RunningFixture, line: &str| {
+        let stdin = fixture.child.0.stdin.as_mut().expect("fixture stdin");
+        writeln!(stdin, "{line}").expect("write fixture stdin");
+    };
+    tell(&mut client, &port);
+    wait_for_line(&client.lines, "MAIN_DONE");
+    // Two reports in a row are the program's end loop finding it held open.
+    for _ in 0..2 {
+        signal(&client, libc::SIGQUIT);
+        wait_for_line(&client.err_lines, "hew: main returned ");
+        wait_for_line(&client.err_lines, "hew:   Consumer#");
+    }
+    tell(&mut server, "send");
+    wait_for_line(&client.lines, "hello");
+    let (status, _stdout, stderr) = finish_fixture(client);
+    assert!(status.success(), "{status} {stderr}");
+    assert!(!stderr.contains("cannot finish"), "{stderr}");
+    tell(&mut server, "close");
+    let (status, _stdout, stderr) = finish_fixture(server);
+    assert!(status.success(), "{status} {stderr}");
+}
+
+/// A running node can still wake the program: a peer may deliver to it. Once it
+/// has shut down it wakes nothing.
+#[test]
+fn only_a_running_node_can_wake_the_program() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("create node directory");
+    let key = dir.path().join("node.key");
+    let source = |after: &str| {
+        format!(
+            r#"
+import std.stream;
+
+actor Keep {{
+    let out: Sink<i64>;
+    receive fn hold() {{}}
+}}
+
+actor Consumer {{
+    let input: Stream<i64>;
+    receive fn go() {{
+        match input.recv() {{
+            .Some(item) => println(f"{{item}}"),
+            .None => println("ended"),
+        }}
+    }}
+}}
+
+fn main() {{
+    let config = NodeConfig {{ bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "{key}", cluster: "", seeds: [] }};
+    match Node.start(config) {{
+        .Ok(_) => {{}}
+        .Err(_) => panic("node start failed"),
+    }}
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _keep = spawn Keep {{ out: out }};
+    let consumer = spawn Consumer {{ input: input }};
+    let _ = mailbox(consumer).go();
+    {after}
+    println("MAIN_DONE");
+}}
+"#,
+            key = key.display()
+        )
+    };
+    let running = compile_fixture(&source(""), dir.path(), 0);
+    let fixture = spawn_fixture(&running);
+    wait_for_line(&fixture.lines, "MAIN_DONE");
+    // Two reports in a row are the program's end loop finding it held open.
+    for _ in 0..2 {
+        signal(&fixture, libc::SIGQUIT);
+        wait_for_line(&fixture.err_lines, "hew: main returned ");
+        wait_for_line(&fixture.err_lines, "hew:   Consumer#");
+    }
+    signal(&fixture, libc::SIGTERM);
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    assert!(status.success(), "{status} {stderr}");
+    assert_eq!(stdout, ["MAIN_DONE", "ended"], "{stderr}");
+    assert!(!stderr.contains("cannot finish"), "{stderr}");
+
+    let shut = compile_fixture(&source("Node.shutdown();"), dir.path(), 0);
+    let (status, stdout, stderr) = finish_fixture(spawn_fixture(&shut));
+    assert_eq!(status.code(), Some(1), "{status} {stderr}");
+    assert_eq!(stdout, ["MAIN_DONE"], "{stderr}");
+    assert!(
+        stderr.starts_with("hew: program cannot finish: 1 actor waits"),
+        "{stderr}"
+    );
+}
+
+/// What holds a program open is named even when no actor does: a crashed child
+/// whose restart is armed.
+#[test]
+fn a_report_names_the_restart_that_holds_the_program() {
+    require_codegen();
+    let source = r#"
+import std.restart;
+
+actor Fragile {
+    receive fn crash() { panic("fragile"); }
+}
+
+supervisor Tree {
+    backoff: restart.exponential(initial: 1h, maximum: 2h);
+    child fragile: Fragile;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = tree.fragile.crash();
+    println("MAIN_DONE");
+}
+"#;
+    let dir = tempfile::tempdir().expect("create backoff directory");
+    let binary = compile_fixture(source, dir.path(), 0);
+    let fixture = spawn_fixture(&binary);
+    wait_for_line(&fixture.lines, "MAIN_DONE");
+    // The supervisor arms the restart on a turn of its own.
+    loop {
+        signal(&fixture, libc::SIGQUIT);
+        let heading = wait_for_line(&fixture.err_lines, "hew: main ");
+        if heading.contains("held open by 1 actor") {
+            let line = wait_for_line(&fixture.err_lines, "hew:   ");
+            if line.ends_with("/fragile: restart pending") {
+                break;
+            }
+        }
+    }
+    signal(&fixture, libc::SIGTERM);
+    let (status, _stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(status.code(), Some(1), "{status} {stderr}");
+}
+
+/// A cut cancels `main` while it waits for the children it started: they are
+/// cancelled and joined, its cleanup runs, and a failing cleanup is reported.
+#[test]
+fn a_cut_drains_mains_children_without_hiding_cleanup_failure() {
     require_codegen();
     for cleanup_fails in [false, true] {
         let source = format!(
             r#"
-import std.net;
+actor Idle {{
+    receive fn ping() {{}}
+}}
 
 fn wait() {{ sleep(60s); }}
 
 fn main() {{
+    let idle = spawn Idle;
     let first = fork wait();
     let second = fork wait();
-    let listener = net.listen("127.0.0.1:0").expect("listen");
     defer {{
-        println("LISTENER_RELEASED");
+        println("RELEASED");
         if {cleanup_fails} {{ panic("shutdown cleanup failed"); }}
     }}
     println("READY");
-    let connection = listener.accept().expect("accept");
-    panic("accept completed without a peer");
 }}
 "#
         );
         for opt_level in [0, 2] {
-            let (status, stdout, stderr) = run_until_signalled(&source, opt_level);
+            let dir = tempfile::tempdir().expect("create signal fixture directory");
+            let binary = compile_fixture(&source, dir.path(), opt_level);
+            let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "100ms")]);
+            wait_for_line(&fixture.lines, "READY");
+            signal(&fixture, libc::SIGTERM);
+            let (status, stdout, stderr) = finish_fixture(fixture);
+            assert_eq!(status.code(), Some(1), "O{opt_level}: {status}: {stderr}");
             assert_eq!(
-                status.success(),
-                !cleanup_fails,
-                "O{opt_level}: {status}: {stderr}"
-            );
-            assert_eq!(
-                stdout
-                    .iter()
-                    .filter(|line| *line == "LISTENER_RELEASED")
-                    .count(),
+                stdout.iter().filter(|line| *line == "RELEASED").count(),
                 1,
                 "{stdout:?}"
             );
-            if cleanup_fails {
-                assert!(stderr.contains("shutdown cleanup failed"), "{stderr}");
-            } else {
-                assert!(stderr.is_empty(), "clean child drain diagnostics: {stderr}");
-            }
-        }
-    }
-}
-
-#[test]
-fn signal_shutdown_cancels_root_websocket_accept() {
-    require_codegen();
-    for cleanup_fails in [false, true] {
-        let source = format!(
-            r#"
-import std.net.websocket;
-
-fn main() {{
-    let server = websocket.listen("127.0.0.1:0").expect("listen");
-    defer {{
-        println("LISTENER_RELEASED");
-        if {cleanup_fails} {{ panic("shutdown cleanup failed"); }}
-    }}
-    println("READY");
-    let connection = server.accept();
-    panic("accept completed without a peer");
-}}
-"#
-        );
-        for opt_level in [0, 2] {
-            let (status, stdout, stderr) = run_until_signalled(&source, opt_level);
-            assert_eq!(
-                status.success(),
-                !cleanup_fails,
-                "shutdown exited {status}: {stderr}"
+            assert!(
+                stderr.contains(
+                    "hew: shutdown deadline (100ms) reached; cancelled 0 actors\n\
+                     hew:   main: suspended\n"
+                ),
+                "O{opt_level}: {stderr}"
             );
             assert_eq!(
-                stdout
-                    .iter()
-                    .filter(|line| *line == "LISTENER_RELEASED")
-                    .count(),
-                1,
-                "{stdout:?}"
+                stderr.contains("shutdown cleanup failed"),
+                cleanup_fails,
+                "O{opt_level}: {stderr}"
             );
-            if cleanup_fails {
-                assert!(stderr.contains("shutdown cleanup failed"), "{stderr}");
-            } else {
-                assert!(stderr.is_empty(), "clean shutdown diagnostics: {stderr}");
-            }
         }
     }
 }

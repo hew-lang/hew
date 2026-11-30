@@ -191,7 +191,9 @@ pub fn request(method: string, url: string, body: string, headers: Vec<(string, 
         hew_http_request_hew(method, url, body, headers)
     };
     if response.status() < 0 {
-        match net.net_error_from_errno(unsafe { hew_http_last_listen_errno() }) {
+        match net.net_error_from_errno(unsafe {
+            hew_http_last_listen_errno()
+        }) {
             .Cancelled(_) => return error HttpError.Cancelled,
             _ => {}
         }

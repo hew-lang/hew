@@ -96,14 +96,18 @@ fn smtp_err(fallback: string) -> string {
 }
 
 fn connect_error() -> SmtpError {
-    if unsafe { hew_smtp_was_cancelled() } {
+    if unsafe {
+        hew_smtp_was_cancelled()
+    } {
         return SmtpError.Cancelled;
     }
     SmtpError.Connect(smtp_err("smtp connect failed"))
 }
 
 fn send_error() -> SmtpError {
-    if unsafe { hew_smtp_was_cancelled() } {
+    if unsafe {
+        hew_smtp_was_cancelled()
+    } {
         return SmtpError.Cancelled;
     }
     SmtpError.Send(smtp_err("smtp send failed"))

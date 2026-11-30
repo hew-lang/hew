@@ -1784,10 +1784,13 @@ mod tests {
 
     #[test]
     fn repository_manifests_match_runner_contract() {
-        let root = workspace_root().expect("workspace root");
-        let mut manifest = load_manifest(&root, &[]).expect("checked-in case schema");
-        resolve_stdout_files(&mut manifest, &root).expect("authored output files");
-        validate_manifest(&manifest, &root).expect("checked-in case contracts");
+        // Cargo runs this test in the package directory, not the repository root.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask sits in the repository root");
+        let mut manifest = load_manifest(root, &[]).expect("checked-in case schema");
+        resolve_stdout_files(&mut manifest, root).expect("authored output files");
+        validate_manifest(&manifest, root).expect("checked-in case contracts");
     }
 
     #[test]

@@ -357,7 +357,7 @@ impl Checker {
         let mut slots = Vec::with_capacity(args.len());
         let mut bound = true;
         for (index, arg) in args.iter().enumerate() {
-            let slot = match arg.name() {
+            let slot = match arg.label() {
                 None if index < param_names.len() => Some(index),
                 None => {
                     self.report_error(
@@ -371,38 +371,34 @@ impl Checker {
                     );
                     None
                 }
-                Some(name) => match Self::named_parameter_slot(param_names, name.name.as_str()) {
-                    Some(slot) if supplied[slot] => {
-                        let how = if slot < index && args[slot].name().is_none() {
-                            "positionally"
-                        } else {
-                            "by name"
-                        };
-                        self.report_error(
-                            TypeErrorKind::NamedArgDuplicate,
-                            &arg.expr().1,
-                            format!("argument `{name}` is already supplied {how}"),
-                        );
-                        None
+                Some(written @ (name, label)) => {
+                    match Self::named_parameter_slot(param_names, name.name.as_str()) {
+                        Some(slot) if supplied[slot] => {
+                            let how = if slot < index && args[slot].name().is_none() {
+                                "positionally"
+                            } else {
+                                "by name"
+                            };
+                            self.report_error(
+                                TypeErrorKind::NamedArgDuplicate,
+                                label,
+                                format!("argument `{name}` is already supplied {how}"),
+                            );
+                            None
+                        }
+                        Some(slot) => Some(slot),
+                        None => {
+                            self.report_unknown_label(
+                                TypeErrorKind::NamedArgUnknown,
+                                written,
+                                param_names,
+                                args,
+                                format!("unknown named argument `{name}`"),
+                            );
+                            None
+                        }
                     }
-                    Some(slot) => Some(slot),
-                    None => {
-                        let similar = crate::error::find_similar(
-                            name.name.as_str(),
-                            param_names.iter().map(String::as_str),
-                        );
-                        self.report_error_with_suggestions(
-                            TypeErrorKind::NamedArgUnknown,
-                            &arg.expr().1,
-                            format!("unknown named argument `{name}`"),
-                            similar
-                                .into_iter()
-                                .map(|candidate| format!("did you mean `{candidate}`?"))
-                                .collect(),
-                        );
-                        None
-                    }
-                },
+                }
             };
             match slot {
                 Some(slot) => supplied[slot] = true,
@@ -438,6 +434,32 @@ impl Checker {
         slots
     }
 
+    /// Refuse a label that names no parameter, offering each parameter the
+    /// call leaves open as a replacement for the written label.
+    fn report_unknown_label(
+        &mut self,
+        kind: TypeErrorKind,
+        (name, label): &Spanned<Ident>,
+        param_names: &[String],
+        args: &[CallArg],
+        message: String,
+    ) {
+        let positional = args.iter().filter(|arg| arg.name().is_none()).count();
+        let labelled: Vec<_> = args
+            .iter()
+            .filter_map(CallArg::name)
+            .filter_map(|name| Self::named_parameter_slot(param_names, name.name.as_str()))
+            .collect();
+        let open = param_names
+            .iter()
+            .enumerate()
+            .skip(positional)
+            .filter(|(slot, _)| !labelled.contains(slot))
+            .map(|(_, param)| param.as_str());
+        let similar = crate::error::find_similar(name.name.as_str(), open);
+        self.report_error_with_suggestions_at(kind, label, Some(label), message, similar);
+    }
+
     /// The parameter a call label names. An unused parameter `_depth` is
     /// labelled `depth`, which keeps an impl's call sites aligned with its
     /// trait.
@@ -462,14 +484,14 @@ impl Checker {
         callee: &str,
         span: &Span,
     ) -> bool {
-        let Some(named) = args.iter().find(|arg| arg.name().is_some()) else {
+        let Some((_, label)) = args.iter().find_map(CallArg::label) else {
             return false;
         };
         self.named_argument_calls
             .insert(SpanKey::in_module(span, self.current_module_idx));
         self.report_error(
             TypeErrorKind::NamedArgUnnamedCallee,
-            &named.expr().1,
+            label,
             format!("{callee} takes positional arguments only"),
         );
         true
@@ -507,11 +529,11 @@ impl Checker {
         if self.named_argument_calls.contains(&key) || matches!(result, Ty::Error) {
             return;
         }
-        if let Some(named) = args.iter().find(|arg| arg.name().is_some()) {
+        if let Some((_, label)) = args.iter().find_map(CallArg::label) {
             self.named_argument_calls.insert(key);
             self.report_error(
                 TypeErrorKind::NamedArgUnnamedCallee,
-                &named.expr().1,
+                label,
                 format!("{} takes positional arguments only", callee()),
             );
         }

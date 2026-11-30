@@ -889,6 +889,60 @@ fn shutdown_refuses_positional_unknown_and_repeated_arguments() {
 }
 
 #[test]
+fn named_argument_refusals_point_at_their_label() {
+    for (call, at, kind, replacement) in [
+        (
+            "connect(«hosts»: \"db\")",
+            "hosts",
+            TypeErrorKind::NamedArgUnknown,
+            Some("host"),
+        ),
+        (
+            "connect(\"db\", «host»: \"db\")",
+            "host",
+            TypeErrorKind::NamedArgDuplicate,
+            None,
+        ),
+        (
+            "call(«value»: 3)",
+            "value",
+            TypeErrorKind::NamedArgUnnamedCallee,
+            None,
+        ),
+        (
+            "println(«value»: 3)",
+            "value",
+            TypeErrorKind::NamedArgUnnamedCallee,
+            None,
+        ),
+    ] {
+        let marked = format!(
+            "fn connect(host: string, port: i64 = 1) {{ println(host); println(port); }}
+             fn main() {{ let call = |x: i64| x; {call}; println(call(1)); }}"
+        );
+        let start = marked.find('«').expect("a marked refusal");
+        let output = check_source(&marked.replace(['«', '»'], ""));
+        let refusal = output
+            .errors
+            .iter()
+            .find(|error| error.kind == kind)
+            .unwrap_or_else(|| panic!("{call}: {:?}", output.errors));
+        assert_eq!(refusal.span, start..start + at.len(), "{call}");
+        let edits: Vec<_> = refusal
+            .fixes
+            .iter()
+            .flat_map(|fix| &fix.edits)
+            .map(|edit| (edit.span, edit.new_text.as_str()))
+            .collect();
+        let expected: Vec<_> = replacement
+            .map(|text| (refusal.span.clone().into(), text))
+            .into_iter()
+            .collect();
+        assert_eq!(edits, expected, "{call}");
+    }
+}
+
+#[test]
 fn shutdown_argument_types_are_ordinary_mismatches() {
     for call in ["shutdown(within: 5)", "shutdown(code: \"two\")"] {
         let output = check_source(&format!("fn main() {{ {call}; }}"));

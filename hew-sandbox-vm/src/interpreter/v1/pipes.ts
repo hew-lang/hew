@@ -13,6 +13,7 @@ interface PendingSend {
 }
 
 interface PendingRead {
+  half: Half;
   complete(
     value: VmValue | null,
     fault: string | null,
@@ -51,6 +52,10 @@ interface Half {
   kind: "sink" | "stream";
   open: boolean;
   retiring?: Array<() => void>;
+  /// A forwarder owns this sink: a shutdown request leaves its sends alone.
+  forwarding?: boolean;
+  /// A shutdown request ended this stream's last receive.
+  ended?: boolean;
 }
 
 /// The VM's one bounded pipe substrate. Selection observes readiness; only
@@ -115,6 +120,18 @@ export class Pipes {
 
   isClosed(value: VmValue): boolean {
     return !this.get(value).open;
+  }
+
+  startForwarding(value: VmValue): void {
+    this.get(value).forwarding = true;
+  }
+
+  isForwarding(value: VmValue): boolean {
+    return this.get(value).forwarding === true;
+  }
+
+  ended(value: VmValue): boolean {
+    return this.get(value).ended === true;
   }
 
   close(value: VmValue, fault: string | null = null): VmValue[] {
@@ -248,9 +265,11 @@ export class Pipes {
     park: boolean,
     complete: PendingRead["complete"],
   ): () => void {
-    const pipe = this.get(value).pipe;
+    const half = this.get(value);
+    const pipe = half.pipe;
     const ended = pipe.endNextReceive;
     pipe.endNextReceive = false;
+    half.ended = false;
     if (pipe.queue.length > 0) {
       const envelope = pipe.queue.shift()!;
       complete(envelope.value, null, envelope.release);
@@ -272,9 +291,11 @@ export class Pipes {
       ended ||
       !park
     ) {
+      half.ended =
+        ended && pipe.fault === null && pipe.sinks > 0 && pipe.readerOpen;
       complete(null, pipe.fault);
     } else {
-      const pending = { complete };
+      const pending = { half, complete };
       pipe.reading.push(pending);
       return () => {
         const index = pipe.reading.indexOf(pending);
@@ -294,7 +315,10 @@ export class Pipes {
   endParked(): void {
     const pipes = new Set([...this.halves.values()].map((half) => half.pipe));
     for (const pipe of pipes) {
-      for (const reader of pipe.reading.splice(0)) reader.complete(null, null);
+      for (const reader of pipe.reading.splice(0)) {
+        reader.half.ended = true;
+        reader.complete(null, null);
+      }
       const ended = pipe.sending.filter((sender) => sender.cancellable);
       pipe.sending = pipe.sending.filter((sender) => !sender.cancellable);
       for (const sender of ended) sender.complete(SEND_CANCELLED);

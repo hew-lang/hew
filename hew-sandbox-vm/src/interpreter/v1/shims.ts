@@ -90,6 +90,8 @@ export interface ShimHost {
   generatorStream?(generator: VmValue): VmValue;
   encoderSink?(sink: VmValue, encoder: VmValue): VmValue;
   cloneSink?(sink: VmValue): VmValue;
+  forwardSink?(sink: VmValue): void;
+  streamEnded?(stream: VmValue): boolean;
   releaseValue?(value: VmValue): void;
   /// Write to the program's standard output.
   writeStdout(text: string): void;
@@ -583,9 +585,11 @@ const UNIT_FAMILIES = {
   SinkFromEncoder: (host, args) =>
     host.encoderSink!(arg(args, 0), arg(args, 1)),
   SinkClone: (host, args) => host.cloneSink!(arg(args, 0)),
-  // No shutdown request ends a wait here.
-  SinkForward: () => UNIT,
-  StreamEnded: () => bool(false),
+  SinkForward: (host, args) => {
+    host.forwardSink!(arg(args, 0));
+    return UNIT;
+  },
+  StreamEnded: (host, args) => bool(host.streamEnded!(arg(args, 0))),
   SinkClose: resumable({ handler: "close" }),
   StreamClose: resumable({ handler: "close" }),
   StringConcat: (_host, args) => str(`${text(args, 0)}${text(args, 1)}`),

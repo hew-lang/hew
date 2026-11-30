@@ -197,6 +197,8 @@ interface GeneratorStream {
   pending: VmValue | null;
   fault: Fault | null;
   receiving: boolean;
+  /// It ended under a receive that a shutdown request found waiting.
+  ended: boolean;
   observers: Set<() => void>;
   waiting?: (value: VmValue | null, fault: Fault | null) => void;
 }
@@ -213,6 +215,8 @@ interface SenderOwner {
 interface SenderEndpoint {
   owner: SenderOwner;
   open: boolean;
+  /// A forwarder owns it: a shutdown request leaves its sends alone.
+  forwarding?: boolean;
 }
 
 interface ActorTimer {
@@ -653,9 +657,23 @@ class ExecutorV1 {
           pending: null,
           fault: null,
           receiving: false,
+          ended: false,
           observers: new Set(),
         });
         return { kind: "stream", channelId: id };
+      },
+      streamEnded: (value) =>
+        value.kind === "stream"
+          ? (this.generatorStreams.get(value.channelId)?.ended ??
+            this.pipes.ended(value))
+          : false,
+      forwardSink: (value) => {
+        const endpoint =
+          value.kind === "sink"
+            ? this.senderEndpoints.get(value.channelId)
+            : undefined;
+        if (endpoint) endpoint.forwarding = true;
+        else this.pipes.startForwarding(value);
       },
       encoderSink: (sink, encoder) =>
         this.senderEndpoint(
@@ -4649,6 +4667,8 @@ class ExecutorV1 {
       sink.kind === "sink"
         ? this.senderEndpoints.get(sink.channelId)
         : undefined;
+    if (endpoint ? endpoint.forwarding : this.pipes.isForwarding(sink))
+      cancellable = false;
     let owned = true;
     let finished = false;
     let closing = false;
@@ -4785,7 +4805,10 @@ class ExecutorV1 {
     adapter: GeneratorStream,
   ): void {
     const wake = this.park(act, term);
+    const running = this.phase === "running";
+    adapter.ended = false;
     const receive = (value: VmValue | null, fault: Fault | null) => {
+      adapter.ended = value === null && running && this.phase !== "running";
       if (fault) wake(UNIT, fault);
       else
         wake(

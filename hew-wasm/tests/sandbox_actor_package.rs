@@ -3496,6 +3496,12 @@ actor Slow {
     }
 }
 
+actor Requester {
+    receive fn go() {
+        shutdown(within: 1s);
+    }
+}
+
 fn nap(n: i64) {
     defer println(f"child {n} deferred");
     sleep(1h);
@@ -3536,7 +3542,7 @@ fn a_cut_cancels_main_wherever_it_waits() {
         ),
         // An actor it is starting is abandoned.
         (
-            "shutdown(within: 1s); let _ = spawn Slow;",
+            "let r = spawn Requester; let _ = mailbox(r).go(); let _ = spawn Slow;",
             format!("slow begin\n{unwound}"),
         ),
     ] {
@@ -3729,6 +3735,61 @@ fn a_shutdown_request_ends_the_stream_waits_already_parked() {
         "ended\nthen 5\n",
     );
     assert_eq!(virtual_ms(&later), 2_000);
+}
+
+#[test]
+fn only_a_parking_send_that_reports_its_outcome_can_be_ended() {
+    let compiled = hew_wasm::sandbox::compile_to_sandbox_bytecode_with_inputs(
+        r#"
+import std.stream;
+
+actor Counter {
+    receive gen fn items() -> i64 {
+        yield 1;
+    }
+}
+
+fn wait_to_send(o: stream.Sink<i64>) {
+    let _ = o.send(1);
+}
+
+fn offer(o: stream.Sink<i64>) {
+    let _ = o.try_send(1);
+}
+
+fn main() {
+    let (o, _i): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(4).expect("pipe");
+    wait_to_send(o);
+    offer(o);
+    let c = spawn Counter;
+    for n in c.items() {
+        println(f"{n}");
+    }
+}
+"#,
+        Some("sandbox-vm-export"),
+        hew_compile::SourceSet::in_memory(),
+    )
+    .expect("compile through the public browser entry point");
+    let package = serde_json::to_value(compiled.bytecode.expect("a package")).unwrap();
+    let resumes = |function: &str| {
+        let function = package["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|each| each["name"].as_str().unwrap().contains(function));
+        let mut sends = function
+            .flat_map(|each| each["blocks"].as_array().unwrap())
+            .map(|block| &block["term"])
+            .filter(|term| term["kind"] == "StreamSend");
+        let send = sends.next().expect("one send");
+        assert!(sends.next().is_none(), "one send");
+        send["resumes"].as_array().unwrap().len()
+    };
+    assert_eq!(
+        (resumes("wait_to_send"), resumes("offer"), resumes("items")),
+        (4, 3, 3)
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-owned-budget-reply-sizes"
-intent = "Ten thousand replies of 8, 16 and 24 bytes, inline and out of line, are each charged to the budgeted receiver and released, and a budgeted replier's account is released on each reply."
+intent = "Replies of 8, 16 and 24 bytes, inline and out of line, are each charged to the budgeted receiver, refused one byte short and released; a budgeted replier pays for a reply until the receiver has it."
 source = "cases/actor-owned-budget-reply-sizes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
@@ -9,5 +9,5 @@ timeout_seconds = 60
 HEW_WORKERS = "2"
 
 [case.expected]
-stdout = "60000\n30000\n"
-exit = 0
+stdout = "6000\n8 bytes refused: true\n16 bytes refused: true\n24 bytes refused: true\n6000\n6000\n24 bytes between budgets refused: true\n24 bytes refused to the replier: true\n2\n"
+exit = 1

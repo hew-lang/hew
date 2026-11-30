@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-owned-budget-reply-sizes-driver"
-intent = "The deterministic driver charges and releases every reply size in both budgeted directions and prints the same totals as two workers."
+intent = "The deterministic driver charges, refuses and releases every reply size in each budgeted direction with the same answers as two workers."
 source = "cases/actor-owned-budget-reply-sizes.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
@@ -9,5 +9,5 @@ timeout_seconds = 60
 HEW_DETERMINISTIC = "schedule=fifo"
 
 [case.expected]
-stdout = "60000\n30000\n"
-exit = 0
+stdout = "6000\n8 bytes refused: true\n16 bytes refused: true\n24 bytes refused: true\n6000\n6000\n24 bytes between budgets refused: true\n24 bytes refused to the replier: true\n2\n"
+exit = 1

@@ -2,45 +2,57 @@
 //! independent ledger.
 //!
 //! Each history moves value slots between budget accounts through the
-//! production transfer protocol, in the orders its clients use: `begin`, any
-//! destination binds (a retained binding or a live actor) and a waker before
-//! the first poll, then a commit, or an abort before polling, after the freeze
+//! production transfer protocol: `begin`, any destination binds (a retained
+//! binding or a live actor) and a waker before the first poll, then a commit,
+//! or an abort before polling, while a provider is pending, after the freeze
 //! or after acquisition, or the one-call `prepare`. Source and destination may
-//! be the same account, and either may be unbounded.
+//! be the same account, and either may be unbounded. Two transfers that reach
+//! one provider at once are checked apart.
 //!
-//! The oracle knows only which account owns each slot and which backings each
-//! slot reaches. At rest an account holds exactly the backings of the slots it
-//! owns, one reference per occurrence and each backing's bytes charged once,
-//! with nothing reserved. In flight, a destination holds the value before
-//! ownership moves while the source still holds it. A destination refuses
-//! exactly the values that cannot fit, including at its limit: a value that
-//! fills it exactly is accepted and one a byte over is refused. Within one
-//! account only the charge is fixed: the account may hold the value a second
-//! time in flight or not. A provider the value reaches is rebound exactly once
-//! by a commit that changes its account or supplies a binding, to that account
-//! and binding, and never otherwise. Every abort leaves both accounts as they
-//! were, and every account is empty once its owners release their slots.
+//! The test provider follows the contract production providers do. In every
+//! phase it first reports its identity and stops where the walk has been
+//! already. It keeps a gate that only its own transfer opens, and while a
+//! publication is running it keeps the transfer's waker and wakes it when the
+//! publication ends.
+//!
+//! The oracle knows only which account owns each slot and which backings and
+//! providers each slot reaches. At rest an account holds exactly the backings
+//! of the slots it owns, one reference per occurrence and each backing's bytes
+//! charged once, with nothing reserved. In flight, a destination holds the
+//! value before ownership moves while the source still holds it. A destination
+//! refuses exactly the values that cannot fit, including at its limit: a value
+//! that fills it exactly is accepted and one a byte over is refused. Within
+//! one account only the charge is fixed: the account may hold the value a
+//! second time in flight or not. A provider the value reaches, through however
+//! many fields, is rebound exactly once by a commit that changes its account
+//! or supplies a binding, to that account and binding, and never otherwise. A
+//! provider a transfer waits on is handed the waker the client supplied, or
+//! none, and nothing keeps that waker once the transfer ends. Every abort
+//! leaves both accounts as they were and every gate open, and every account is
+//! empty once its owners release their slots.
 
-use super::transfer::{destination_binding, destination_owner, DestinationBinding, ValueTransfer};
+use super::transfer::{
+    destination_binding, destination_owner, transfer_identity, transfer_waker, DestinationBinding,
+    ValueTransfer,
+};
 use super::ValueOwner;
+use crate::wake::{HewWaker, OwnedWaker};
 use core::ffi::c_void;
 use hew_cabi::managed::{
-    HewManagedStorageVisitor, HewManagedValueDescriptor, HewManagedWalkKind, HEAP_EXCEEDED,
-    SKIP_DESCENDANTS, TRANSFER_PENDING,
+    visit_value, HewManagedStorageVisitor, HewManagedValueDescriptor, HewManagedWalkKind, DESCEND,
+    HEAP_EXCEEDED, SKIP_DESCENDANTS, TRANSFER_PENDING,
 };
 use hew_cabi::string::{string_from_str, string_release, string_retain, HewString};
 use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
 
 /// Account limits. Each holds its starting values; the third, holding a
 /// 20-byte field, takes the 6-byte provider exactly to its limit and refuses
 /// the 7-byte string by one byte, and a wide value is refused by the second.
 const LIMITS: [u64; 3] = [96, 80, 26];
-
-/// Payload bytes a provider value reports for its one backing.
-const PROVIDER_BYTES: u64 = 6;
 
 /// The account and execution identity a provider was rebound to.
 #[derive(Debug)]
@@ -49,16 +61,110 @@ struct Rebind {
     bound: bool,
 }
 
-/// A managed value that freezes for a transfer and may report itself pending
-/// for a number of prepare passes before it is quiescent.
+/// The client of one transfer: the notification target its waker names. Every
+/// waker of it holds one of its references.
+#[derive(Debug, Default)]
+struct Client {
+    wakes: Cell<u32>,
+}
+
+unsafe extern "C" fn wake_client(context: *mut c_void) {
+    // SAFETY: the waker holds a reference to its client.
+    let client = unsafe { &*context.cast::<Client>() };
+    client.wakes.set(client.wakes.get() + 1);
+}
+
+unsafe extern "C" fn retain_client(context: *mut c_void) {
+    // SAFETY: the caller holds a reference to the client.
+    unsafe { Rc::increment_strong_count(context.cast::<Client>()) };
+}
+
+unsafe extern "C" fn release_client(context: *mut c_void) {
+    // SAFETY: consumes one reference a waker of this client holds.
+    unsafe { Rc::decrement_strong_count(context.cast::<Client>()) };
+}
+
+impl Client {
+    fn waker(self: &Rc<Self>) -> OwnedWaker {
+        let descriptor = HewWaker {
+            context: Rc::as_ptr(self).cast_mut().cast(),
+            wake: wake_client,
+            retain: retain_client,
+            release: release_client,
+        };
+        // SAFETY: this reference keeps the client live, and every waker of it
+        // stays on this thread.
+        unsafe { OwnedWaker::retain(&descriptor) }
+    }
+
+    /// Wakers of this client the transfer or a provider still holds.
+    fn held(self: &Rc<Self>) -> usize {
+        Rc::strong_count(self) - 1
+    }
+}
+
+/// A managed value that freezes for a transfer and is pending while
+/// publications into it are running.
 #[derive(Debug, Default)]
 struct Provider {
-    pending: Cell<u8>,
-    frozen: Cell<bool>,
-    /// Commits seen while not frozen; a callback cannot unwind, so it counts.
+    /// Payload bytes it reports for its one backing.
+    bytes: u64,
+    /// Publications still running.
+    publishing: Cell<u8>,
+    /// The transfer holding the gate.
+    gate: Cell<Option<usize>>,
+    /// Wakers of the transfers waiting on it.
+    waiting: RefCell<Vec<OwnedWaker>>,
+    /// Commits seen from a transfer that does not hold the gate; a callback
+    /// cannot unwind, so it counts.
     unfrozen_commits: Cell<u32>,
     /// Every rebind since the last check.
     rebinds: RefCell<Vec<Rebind>>,
+}
+
+impl Provider {
+    fn frozen(&self) -> bool {
+        self.gate.get().is_some()
+    }
+
+    fn prepare(&self, key: usize, waker: Option<OwnedWaker>) -> i32 {
+        let held_elsewhere = self.gate.get().is_some_and(|holder| holder != key);
+        if !held_elsewhere {
+            self.gate.set(Some(key));
+        }
+        if held_elsewhere || self.publishing.get() > 0 {
+            self.waiting.borrow_mut().extend(waker);
+            return TRANSFER_PENDING;
+        }
+        0
+    }
+
+    fn commit(&self, key: usize, rebind: Rebind) {
+        if self.gate.get() != Some(key) {
+            self.unfrozen_commits.set(self.unfrozen_commits.get() + 1);
+        }
+        self.rebinds.borrow_mut().push(rebind);
+    }
+
+    /// Open the gate if `key` holds it, and notify the transfers waiting.
+    fn open(&self, key: usize) {
+        if self.gate.get() == Some(key) {
+            self.gate.set(None);
+            self.notify();
+        }
+    }
+
+    /// One publication ends and notifies the transfers waiting on it.
+    fn publish(&self) {
+        self.publishing.set(self.publishing.get() - 1);
+        self.notify();
+    }
+
+    fn notify(&self) {
+        for waker in self.waiting.take() {
+            waker.wake();
+        }
+    }
 }
 
 unsafe extern "C" fn visit_provider(
@@ -69,50 +175,34 @@ unsafe extern "C" fn visit_provider(
     let provider = unsafe { &*slot.cast::<*const Provider>().read() };
     // SAFETY: the walk lends its visitor for this synchronous callback.
     let walk = unsafe { &*visitor };
+    let identity = core::ptr::from_ref(provider).cast();
+    // SAFETY: the live provider and the walk share this visitor.
+    match unsafe { (walk.storage)(walk.context, identity, provider.bytes) } {
+        DESCEND => {}
+        SKIP_DESCENDANTS => return 0,
+        failure => return failure,
+    }
+    if !walk.kind.is_transfer() {
+        return 0;
+    }
+    // SAFETY: a transfer phase lends its own visitor.
+    let key = unsafe { transfer_identity(visitor) } as usize;
     match walk.kind {
         HewManagedWalkKind::PrepareTransfer => {
-            provider.frozen.set(true);
-            let pending = provider.pending.get();
-            if pending == 0 {
-                0
-            } else {
-                provider.pending.set(pending - 1);
-                TRANSFER_PENDING
-            }
+            // SAFETY: as above.
+            provider.prepare(key, unsafe { transfer_waker(visitor) })
         }
         HewManagedWalkKind::CommitTransfer => {
-            if !provider.frozen.get() {
-                provider
-                    .unfrozen_commits
-                    .set(provider.unfrozen_commits.get() + 1);
-            }
-            // SAFETY: the transfer's commit walk lends its own visitor.
+            // SAFETY: as above.
             let (account, binding) =
                 unsafe { (destination_owner(visitor), destination_binding(visitor)) };
-            provider.rebinds.borrow_mut().push(Rebind {
-                account,
-                bound: binding.is_some(),
-            });
-            0
-        }
-        HewManagedWalkKind::ResumeTransfer | HewManagedWalkKind::AbortTransfer => {
-            provider.frozen.set(false);
+            let bound = binding.is_some();
+            provider.commit(key, Rebind { account, bound });
             0
         }
         _ => {
-            // SAFETY: the live provider and the walk share this visitor.
-            let status = unsafe {
-                (walk.storage)(
-                    walk.context,
-                    core::ptr::from_ref(provider).cast(),
-                    PROVIDER_BYTES,
-                )
-            };
-            if status == SKIP_DESCENDANTS {
-                0
-            } else {
-                status
-            }
+            provider.open(key);
+            0
         }
     }
 }
@@ -163,11 +253,45 @@ static PAIR: HewValueLayout = HewValueLayout {
     },
 };
 
+/// A record whose four fields reach two providers, each through two fields.
+unsafe extern "C" fn visit_group(
+    slot: *const c_void,
+    visitor: *const HewManagedStorageVisitor,
+) -> i32 {
+    let fields = slot.cast::<*const Provider>();
+    for index in 0..GROUP_FIELDS.len() {
+        // SAFETY: the group layout's slot holds that many provider fields.
+        let status = unsafe { visit_value(&PROVIDER, fields.add(index).cast(), visitor) };
+        if status != 0 {
+            return status;
+        }
+    }
+    0
+}
+
+/// Which of a group's providers each of its fields reaches.
+const GROUP_FIELDS: [usize; 4] = [0, 1, 1, 0];
+
+static GROUP: HewValueLayout = HewValueLayout {
+    size: size_of::<[*const Provider; GROUP_FIELDS.len()]>(),
+    align: align_of::<[*const Provider; GROUP_FIELDS.len()]>(),
+    ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    clone_fn: None,
+    drop_fn: None,
+    release_start: None,
+    code_owner: core::ptr::null(),
+    managed: &HewManagedValueDescriptor {
+        slot_bytes: 32,
+        visit: Some(visit_group),
+    },
+};
+
 #[derive(Debug)]
 enum Value {
     Text(Box<*mut HewString>),
     Pair(Box<[*mut HewString; 2]>),
-    Provider(Box<*const Provider>, Box<Provider>),
+    Provider(Box<*const Provider>),
+    Group(Box<[*const Provider; GROUP_FIELDS.len()]>),
 }
 
 #[derive(Debug)]
@@ -176,6 +300,8 @@ struct Slot {
     /// Backings this slot reaches and their payload bytes, one entry per
     /// occurrence, as the slot was built.
     backings: Vec<(usize, u64)>,
+    /// The distinct providers this slot reaches, in the order a walk does.
+    providers: Vec<Rc<Provider>>,
     owner: Option<usize>,
 }
 
@@ -184,6 +310,7 @@ impl Slot {
         Self {
             backings: backing_of(handle, text).into_iter().collect(),
             value: Value::Text(Box::new(handle)),
+            providers: Vec::new(),
             owner,
         }
     }
@@ -195,16 +322,29 @@ impl Slot {
                 .filter_map(|&(handle, text)| backing_of(handle, text))
                 .collect(),
             value: Value::Pair(Box::new(fields.map(|(handle, _)| handle))),
+            providers: Vec::new(),
             owner,
         }
     }
 
-    fn provider(owner: Option<usize>) -> Self {
-        let provider = Box::<Provider>::default();
-        let handle = Box::new(core::ptr::from_ref(&*provider));
+    fn provider(provider: Rc<Provider>, owner: Option<usize>) -> Self {
         Self {
-            backings: vec![(*handle as usize, PROVIDER_BYTES)],
-            value: Value::Provider(handle, provider),
+            backings: vec![(Rc::as_ptr(&provider) as usize, provider.bytes)],
+            value: Value::Provider(Box::new(Rc::as_ptr(&provider))),
+            providers: vec![provider],
+            owner,
+        }
+    }
+
+    fn group(providers: [Rc<Provider>; 2], owner: Option<usize>) -> Self {
+        let fields = GROUP_FIELDS.map(|index| Rc::as_ptr(&providers[index]));
+        Self {
+            backings: GROUP_FIELDS
+                .iter()
+                .map(|&index| (fields[index] as usize, providers[index].bytes))
+                .collect(),
+            value: Value::Group(Box::new(fields)),
+            providers: providers.into(),
             owner,
         }
     }
@@ -213,7 +353,8 @@ impl Slot {
         match self.value {
             Value::Text(_) => &crate::layout_intrinsics::hew_layout_val_string,
             Value::Pair(_) => &PAIR,
-            Value::Provider(..) => &PROVIDER,
+            Value::Provider(_) => &PROVIDER,
+            Value::Group(_) => &GROUP,
         }
     }
 
@@ -221,15 +362,17 @@ impl Slot {
         match &self.value {
             Value::Text(handle) => (&raw const **handle).cast(),
             Value::Pair(fields) => (&raw const **fields).cast(),
-            Value::Provider(handle, _) => (&raw const **handle).cast(),
+            Value::Provider(handle) => (&raw const **handle).cast(),
+            Value::Group(fields) => (&raw const **fields).cast(),
         }
     }
 
-    fn provider_state(&self) -> Option<&Provider> {
-        match &self.value {
-            Value::Provider(_, provider) => Some(provider),
-            _ => None,
-        }
+    /// The first provider a walk reaches whose publications are running.
+    fn publishing(&self) -> Option<&Provider> {
+        self.providers
+            .iter()
+            .map(Rc::as_ref)
+            .find(|provider| provider.publishing.get() > 0)
     }
 }
 
@@ -269,6 +412,11 @@ impl Prelude {
         !matches!(self, Self::Nothing | Self::Waker)
     }
 
+    /// Whether the client supplies a waker.
+    fn wakes(self) -> bool {
+        !matches!(self, Self::Nothing | Self::Unbound | Self::Twice)
+    }
+
     /// Whether the last destination supplied names an execution identity; an
     /// account's own identity is unset here.
     fn bound(self) -> bool {
@@ -280,6 +428,10 @@ impl Prelude {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
     AbortUnpolled,
+    /// Abort at the first pending poll, before a later provider is reached.
+    AbortFirstPending,
+    /// Abort at the last pending poll, with every earlier provider frozen.
+    AbortLastPending,
     AbortFrozen,
     AbortAcquired,
     Commit,
@@ -288,13 +440,19 @@ enum End {
 }
 
 impl End {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::AbortUnpolled,
+        Self::AbortFirstPending,
+        Self::AbortLastPending,
         Self::AbortFrozen,
         Self::AbortAcquired,
         Self::Commit,
         Self::Prepare,
     ];
+
+    fn while_pending(self) -> bool {
+        matches!(self, Self::AbortFirstPending | Self::AbortLastPending)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -303,7 +461,7 @@ struct Step {
     to: Option<usize>,
     prelude: Prelude,
     end: End,
-    /// Prepare passes a provider value reports pending in this step.
+    /// Publications running in each of the value's providers as it starts.
     pending: u8,
 }
 
@@ -320,19 +478,19 @@ struct Plan {
     /// the value moves into a different bounded account.
     admission: Option<(u64, u64)>,
     fits: bool,
-    /// Polls the transfer waits for a provider it rebinds.
+    /// Polls the transfer waits for the providers it rebinds.
     pending: u32,
 }
 
 /// Supply what the client gives a transfer before its first poll.
-fn apply_prelude(transfer: &mut ValueTransfer, prelude: Prelude) {
+fn apply_prelude(transfer: &mut ValueTransfer, prelude: Prelude, client: &Rc<Client>) {
     let binding = || {
         Some(DestinationBinding {
             actor_turn: crate::lifetime::live_actors::ActorIncarnation::NONE,
             rc_owner: None,
         })
     };
-    let waker = || crate::wake::blocking::Readiness::new().1;
+    let waker = || client.waker();
     match prelude {
         Prelude::Nothing => {}
         Prelude::Waker => transfer.set_waker(waker()),
@@ -367,15 +525,18 @@ struct Reach {
     refusals: u32,
     exact_fits: u32,
     one_byte_over: u32,
+    aborts_while_pending: u32,
     aborts_after_freeze: u32,
     aborts_after_acquire: u32,
     pending_polls: u32,
+    wakes: u32,
     bound_rebinds: u32,
     unbound_rebinds: u32,
     into_holder: u32,
     to_unbounded: u32,
     from_unbounded: u32,
     empty_values: u32,
+    repeated_providers: u32,
 }
 
 impl Reach {
@@ -396,9 +557,11 @@ impl Reach {
                 "value one byte over its destination's limit",
                 self.one_byte_over,
             ),
+            ("abort while pending", self.aborts_while_pending),
             ("abort after freeze", self.aborts_after_freeze),
             ("abort after acquisition", self.aborts_after_acquire),
             ("pending poll", self.pending_polls),
+            ("wake of a pending transfer", self.wakes),
             ("provider rebind to an identity", self.bound_rebinds),
             ("provider rebind to no identity", self.unbound_rebinds),
             (
@@ -408,6 +571,10 @@ impl Reach {
             ("transfer to an unbounded owner", self.to_unbounded),
             ("transfer from an unbounded owner", self.from_unbounded),
             ("empty value", self.empty_values),
+            (
+                "commit of a value reaching a provider twice",
+                self.repeated_providers,
+            ),
         ];
         for (path, count) in reached {
             assert!(count > 0, "no history reached: {path}");
@@ -424,8 +591,9 @@ struct World {
 
 impl World {
     /// One string with an alias in each of the first two accounts, a provider
-    /// in the first and a wide string in the second, the empty string
-    /// unbounded, and a record whose two fields share one backing in the third.
+    /// and a group of two providers in the first, a wide string in the second,
+    /// the empty string unbounded, and a record whose two fields share one
+    /// backing in the third.
     fn new() -> Self {
         const SEVEN: &str = "seven77";
         const FIELD: &str = "a twenty-byte field.";
@@ -435,6 +603,12 @@ impl World {
         let field = string_from_str(FIELD);
         // SAFETY: each retain adds an owner of a live string.
         let (seven_alias, field_alias) = unsafe { (string_retain(seven), string_retain(field)) };
+        let provider = |bytes| {
+            Rc::new(Provider {
+                bytes,
+                ..Provider::default()
+            })
+        };
         let world = Self {
             slots: vec![
                 Slot::text(seven, SEVEN, Some(0)),
@@ -442,20 +616,26 @@ impl World {
                 Slot::text(string_from_str(&wide), &wide, Some(1)),
                 Slot::text(string_from_str(""), "", None),
                 Slot::pair([(field, FIELD), (field_alias, FIELD)], Some(2)),
-                Slot::provider(Some(0)),
+                Slot::provider(provider(6), Some(0)),
+                Slot::group([provider(1), provider(2)], Some(0)),
             ],
             accounts,
         };
         for slot in &world.slots {
-            if let Some(owner) = slot.owner {
-                // SAFETY: the slot is live and unchanged for this walk.
-                unsafe { world.accounts[owner].acquire_value(slot.layout(), slot.slot()) }
-                    .expect("starting values fit their accounts")
-                    .commit();
-            }
+            world.acquire(slot);
         }
         world.check_ledgers("start", None);
         world
+    }
+
+    /// Charge `slot` to the account that owns it.
+    fn acquire(&self, slot: &Slot) {
+        if let Some(owner) = slot.owner {
+            // SAFETY: the slot is live and unchanged for this walk.
+            unsafe { self.accounts[owner].acquire_value(slot.layout(), slot.slot()) }
+                .expect("starting values fit their accounts")
+                .commit();
+        }
     }
 
     fn owner(&self, account: Option<usize>) -> Option<ValueOwner> {
@@ -531,30 +711,68 @@ impl World {
         }
     }
 
-    /// While a provider is pending the sender still owns everything and the
-    /// provider keeps its gate.
-    fn check_pending(&self, plan: &Plan) {
+    /// While a provider is pending the sender still owns everything, each
+    /// provider the walk reached keeps its gate, and the pending one holds the
+    /// waker the client supplied. Returns the pending provider.
+    fn check_pending<'a>(&'a self, plan: &Plan, client: &Rc<Client>) -> &'a Provider {
         let context = &plan.context;
         self.check_ledgers(context, None);
-        if let Some(provider) = self.slots[plan.step.slot].provider_state() {
+        let slot = &self.slots[plan.step.slot];
+        let pending = slot
+            .publishing()
+            .unwrap_or_else(|| panic!("{context}: pending with no publication running"));
+        for provider in &slot.providers {
             assert!(
-                provider.frozen.get(),
+                provider.frozen(),
                 "{context}: provider gate released while pending"
             );
+            if core::ptr::eq(&raw const **provider, pending) {
+                break;
+            }
         }
+        let wakers: Vec<_> = pending
+            .waiting
+            .borrow()
+            .iter()
+            .map(|waker| waker.descriptor().context.cast_const().cast::<Client>())
+            .collect();
+        let supplied: &[_] = if plan.step.prelude.wakes() {
+            &[Rc::as_ptr(client)]
+        } else {
+            &[]
+        };
+        assert_eq!(wakers, supplied, "{context}: waker of a pending transfer");
+        pending
+    }
+
+    /// The pending provider's publication ends, which wakes the client.
+    fn settle(&self, plan: &Plan, client: &Rc<Client>, reach: &mut Reach) {
+        let wakes = client.wakes.get();
+        self.check_pending(plan, client).publish();
+        let woken = client.wakes.get() - wakes;
+        assert_eq!(
+            woken,
+            u32::from(plan.step.prelude.wakes()),
+            "{}: wakes of a transfer whose provider settled",
+            plan.context
+        );
+        reach.pending_polls += 1;
+        reach.wakes += woken;
     }
 
     fn check_at_rest(&self, context: &str) {
         self.check_ledgers(context, None);
-        for slot in &self.slots {
-            if let Some(provider) = slot.provider_state() {
-                assert!(!provider.frozen.get(), "{context}: provider left frozen");
-                assert_eq!(
-                    provider.unfrozen_commits.get(),
-                    0,
-                    "{context}: provider committed without being frozen"
-                );
-            }
+        for provider in self.slots.iter().flat_map(|slot| &slot.providers) {
+            assert!(!provider.frozen(), "{context}: provider left frozen");
+            assert!(
+                provider.waiting.borrow().is_empty(),
+                "{context}: provider keeps the waker of an ended transfer"
+            );
+            assert_eq!(
+                provider.unfrozen_commits.get(),
+                0,
+                "{context}: provider committed without being frozen"
+            );
         }
     }
 
@@ -564,7 +782,6 @@ impl World {
         let same = from == step.to;
         // Within one account, only a supplied destination changes a provider.
         let rebinds = !same || (step.end != End::Prepare && step.prelude.binds());
-        let provider = self.slots[step.slot].provider_state().is_some();
         let admission = step
             .to
             .filter(|_| !same)
@@ -577,8 +794,9 @@ impl World {
             rebinds,
             admission,
             fits: admission.is_none_or(|(charge, limit)| charge <= limit),
-            pending: if rebinds && provider {
-                u32::from(step.pending)
+            pending: if rebinds {
+                let providers = self.slots[step.slot].providers.len();
+                u32::from(step.pending) * u32::try_from(providers).expect("few providers")
             } else {
                 0
             },
@@ -587,9 +805,10 @@ impl World {
 
     fn run(&mut self, step: Step, reach: &mut Reach) {
         let plan = self.plan(step);
-        if let Some(provider) = self.slots[step.slot].provider_state() {
-            provider.pending.set(step.pending);
+        for provider in &self.slots[step.slot].providers {
+            provider.publishing.set(step.pending);
         }
+        let client = Rc::new(Client::default());
         let (source, destination) = (self.owner(plan.from), self.owner(step.to));
         let (layout, slot) = (self.slots[step.slot].layout(), self.slots[step.slot].slot());
         let committed = if step.end == End::Prepare {
@@ -599,9 +818,15 @@ impl World {
         } else {
             // SAFETY: the slot stays live and unchanged until commit or drop.
             let mut transfer = unsafe { ValueTransfer::begin(source, destination, layout, slot) };
-            apply_prelude(&mut transfer, step.prelude);
-            self.finish(&plan, transfer, reach)
+            apply_prelude(&mut transfer, step.prelude, &client);
+            self.finish(&plan, transfer, &client, reach)
         };
+        assert_eq!(
+            client.held(),
+            0,
+            "{}: waker kept past its transfer",
+            plan.context
+        );
         self.check_rebinds(&plan, committed, reach);
         if committed {
             self.record_commit(&plan, reach);
@@ -609,40 +834,49 @@ impl World {
         self.check_at_rest(&plan.context);
     }
 
-    /// The moved provider was rebound once, to its new account and identity,
-    /// if the transfer committed and rebinds it; no other provider was.
+    /// Each provider of the moved value was rebound once, to its new account
+    /// and identity, if the transfer committed and rebinds it; no other
+    /// provider was.
     fn check_rebinds(&self, plan: &Plan, committed: bool, reach: &mut Reach) {
         let context = &plan.context;
         for (index, slot) in self.slots.iter().enumerate() {
-            let Some(provider) = slot.provider_state() else {
-                continue;
-            };
-            let rebinds = provider.rebinds.take();
-            if !(committed && plan.rebinds && index == plan.step.slot) {
-                assert!(rebinds.is_empty(), "{context}: rebound {rebinds:?}");
-                continue;
-            }
-            let [rebind] = &rebinds[..] else {
-                panic!("{context}: rebound {rebinds:?}, not once");
-            };
-            assert!(
-                match (&rebind.account, plan.step.to) {
-                    (Some(account), Some(to)) => account.same_account(&self.accounts[to]),
-                    (account, to) => account.is_none() && to.is_none(),
-                },
-                "{context}: rebound to another account"
-            );
-            assert_eq!(
-                rebind.bound,
-                plan.step.prelude.bound(),
-                "{context}: rebound to another identity"
-            );
-            if rebind.bound {
-                reach.bound_rebinds += 1;
-            } else {
-                reach.unbound_rebinds += 1;
+            let expected = committed && plan.rebinds && index == plan.step.slot;
+            for provider in &slot.providers {
+                let rebinds = provider.rebinds.take();
+                if !expected {
+                    assert!(rebinds.is_empty(), "{context}: rebound {rebinds:?}");
+                    continue;
+                }
+                let [rebind] = &rebinds[..] else {
+                    panic!("{context}: rebound {rebinds:?}, not once");
+                };
+                assert_eq!(
+                    self.account_of(rebind),
+                    plan.step.to,
+                    "{context}: rebound to another account"
+                );
+                assert_eq!(
+                    rebind.bound,
+                    plan.step.prelude.bound(),
+                    "{context}: rebound to another identity"
+                );
+                if rebind.bound {
+                    reach.bound_rebinds += 1;
+                } else {
+                    reach.unbound_rebinds += 1;
+                }
             }
         }
+    }
+
+    /// Which of the accounts a provider was rebound to.
+    fn account_of(&self, rebind: &Rebind) -> Option<usize> {
+        rebind.account.as_ref().map(|account| {
+            self.accounts
+                .iter()
+                .position(|known| account.same_account(known))
+                .expect("a provider is rebound to a known account")
+        })
     }
 
     /// The one-call `prepare`: commit what it accepts.
@@ -679,26 +913,47 @@ impl World {
     }
 
     /// End a begun transfer as the step says; true when it committed.
-    fn finish(&self, plan: &Plan, mut transfer: ValueTransfer, reach: &mut Reach) -> bool {
+    fn finish(
+        &self,
+        plan: &Plan,
+        mut transfer: ValueTransfer,
+        client: &Rc<Client>,
+        reach: &mut Reach,
+    ) -> bool {
         let context = &plan.context;
         match plan.step.end {
             End::AbortUnpolled => false,
-            End::AbortFrozen => {
-                let mut polls = 0;
-                // SAFETY: the slot stays live and unchanged until drop.
-                while !unsafe { transfer.poll_freeze() }.expect("freeze") {
-                    polls += 1;
-                    assert!(polls <= plan.pending, "{context}: freeze never settles");
-                    self.check_pending(plan);
+            End::AbortFirstPending | End::AbortLastPending => {
+                let last = match plan.step.end {
+                    End::AbortFirstPending => plan.pending.min(1),
+                    _ => plan.pending,
+                };
+                for poll in 1..=last {
+                    // SAFETY: the slot stays live and unchanged until drop.
+                    let frozen = unsafe { transfer.poll_freeze() };
+                    assert_eq!(frozen, Ok(false), "{context}: freeze while publishing");
+                    if poll < last {
+                        self.settle(plan, client, reach);
+                    } else {
+                        self.check_pending(plan, client);
+                        reach.aborts_while_pending += 1;
+                    }
                 }
-                assert_eq!(polls, plan.pending, "{context}: pending freezes");
-                reach.pending_polls += polls;
+                false
+            }
+            End::AbortFrozen => {
+                // SAFETY: the slot stays live and unchanged until drop.
+                let frozen =
+                    self.poll_ready(plan, client, reach, || unsafe { transfer.poll_freeze() });
+                assert!(frozen, "{context}: a freeze refused the value");
                 self.check_ledgers(context, None);
                 reach.aborts_after_freeze += 1;
                 false
             }
             End::AbortAcquired | End::Commit => {
-                let accepted = self.poll_ready(plan, &mut transfer, reach);
+                // SAFETY: the slot stays live and unchanged until commit or drop.
+                let accepted =
+                    self.poll_ready(plan, client, reach, || unsafe { transfer.poll_prepare() });
                 admitted(plan, accepted, reach);
                 if !accepted {
                     return false;
@@ -716,25 +971,30 @@ impl World {
         }
     }
 
-    /// Poll until the transfer is ready (true) or refused (false).
-    fn poll_ready(&self, plan: &Plan, transfer: &mut ValueTransfer, reach: &mut Reach) -> bool {
+    /// Poll until the transfer is ready (true) or refused (false), ending one
+    /// publication after each pending poll.
+    fn poll_ready(
+        &self,
+        plan: &Plan,
+        client: &Rc<Client>,
+        reach: &mut Reach,
+        mut poll: impl FnMut() -> Result<bool, i32>,
+    ) -> bool {
         let context = &plan.context;
         let mut polls = 0;
         let ready = loop {
-            // SAFETY: the slot stays live and unchanged until commit or drop.
-            match unsafe { transfer.poll_prepare() } {
+            match poll() {
                 Ok(true) => break true,
                 Ok(false) => {
                     polls += 1;
-                    assert!(polls <= plan.pending, "{context}: prepare never settles");
-                    self.check_pending(plan);
+                    assert!(polls <= plan.pending, "{context}: never settles");
+                    self.settle(plan, client, reach);
                 }
                 Err(HEAP_EXCEEDED) => break false,
-                Err(status) => panic!("{context}: prepare failed with {status}"),
+                Err(status) => panic!("{context}: poll failed with {status}"),
             }
         };
-        assert_eq!(polls, plan.pending, "{context}: pending prepares");
-        reach.pending_polls += polls;
+        assert_eq!(polls, plan.pending, "{context}: pending polls");
         ready
     }
 
@@ -748,9 +1008,9 @@ impl World {
             .to
             .filter(|&to| !plan.same || self.holdings(to) == self.expected(to, Some(slot)));
         self.check_ledgers(&plan.context, held.map(|to| (to, slot)));
-        if let Some(provider) = self.slots[slot].provider_state() {
+        for provider in &self.slots[slot].providers {
             assert_eq!(
-                provider.frozen.get(),
+                provider.frozen(),
                 plan.rebinds,
                 "{}: provider gate in flight",
                 plan.context
@@ -787,6 +1047,9 @@ impl World {
         if self.slots[slot].backings.is_empty() {
             reach.empty_values += 1;
         }
+        if plan.rebinds && matches!(self.slots[slot].value, Value::Group(_)) {
+            reach.repeated_providers += 1;
+        }
         self.slots[slot].owner = to;
     }
 
@@ -818,7 +1081,7 @@ impl World {
                         unsafe { string_release(handle) };
                     }
                 }
-                Value::Provider(..) => {}
+                Value::Provider(_) | Value::Group(_) => {}
             }
         }
     }
@@ -864,9 +1127,10 @@ fn history(steps: &[Step], reach: &mut Reach) {
 }
 
 const PROVIDER_SLOT: usize = 5;
+const GROUP_SLOT: usize = 6;
 
 fn pendings(slot: usize) -> &'static [u8] {
-    if slot == PROVIDER_SLOT {
+    if slot == PROVIDER_SLOT || slot == GROUP_SLOT {
         &[0, 1, 2]
     } else {
         &[0]
@@ -884,6 +1148,9 @@ fn every_step(slots: &[usize], preludes: &[Prelude], ends: &[End]) -> Vec<Step> 
                         continue;
                     }
                     for &pending in pendings(slot) {
+                        if end.while_pending() && pending == 0 {
+                            continue;
+                        }
                         steps.push(Step {
                             slot,
                             to,
@@ -902,7 +1169,7 @@ fn every_step(slots: &[usize], preludes: &[Prelude], ends: &[End]) -> Vec<Step> 
 #[test]
 fn every_single_transfer_keeps_each_account_exact() {
     let mut reach = Reach::default();
-    for step in every_step(&[0, 1, 2, 3, 4, 5], &Prelude::ALL, &End::ALL) {
+    for step in every_step(&[0, 1, 2, 3, 4, 5, 6], &Prelude::ALL, &End::ALL) {
         history(&[step], &mut reach);
     }
     reach.assert_all_reached();
@@ -911,9 +1178,14 @@ fn every_single_transfer_keeps_each_account_exact() {
 #[test]
 fn every_pair_of_transfers_keeps_each_account_exact() {
     let steps = every_step(
-        &[0, 1, 3, 4, 5],
+        &[0, 1, 3, 4, 5, 6],
         &[Prelude::Nothing, Prelude::WakerThenBinding],
-        &[End::AbortFrozen, End::AbortAcquired, End::Commit],
+        &[
+            End::AbortLastPending,
+            End::AbortFrozen,
+            End::AbortAcquired,
+            End::Commit,
+        ],
     );
     let mut reach = Reach::default();
     for &first in &steps {
@@ -947,7 +1219,7 @@ impl SplitMix {
 
 #[test]
 fn generated_transfer_histories_keep_each_account_exact() {
-    let alphabet = every_step(&[0, 1, 2, 3, 4, 5], &Prelude::ALL, &End::ALL);
+    let alphabet = every_step(&[0, 1, 2, 3, 4, 5, 6], &Prelude::ALL, &End::ALL);
     let mut random = SplitMix(0x4D45_4D2D_3038);
     let mut reach = Reach::default();
     for _ in 0..256 {
@@ -957,6 +1229,74 @@ fn generated_transfer_histories_keep_each_account_exact() {
         history(&steps, &mut reach);
     }
     reach.assert_all_reached();
+}
+
+#[test]
+fn a_transfer_waits_for_a_provider_another_transfer_holds() {
+    const ALIAS: usize = GROUP_SLOT + 1;
+    for (holder_commits, waiter_stays) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let context = format!("holder commits {holder_commits}, waiter stays {waiter_stays}");
+        let mut world = World::new();
+        let provider = Rc::clone(&world.slots[PROVIDER_SLOT].providers[0]);
+        let alias = Slot::provider(Rc::clone(&provider), Some(0));
+        world.acquire(&alias);
+        world.slots.push(alias);
+        let (holder_client, waiter_client) = (Rc::<Client>::default(), Rc::<Client>::default());
+        let begin = |slot: usize, to, client: &Rc<Client>| {
+            let (source, destination) = (world.owner(Some(0)), world.owner(Some(to)));
+            let slot = &world.slots[slot];
+            // SAFETY: the slot stays live and unchanged until commit or drop.
+            let mut transfer =
+                unsafe { ValueTransfer::begin(source, destination, slot.layout(), slot.slot()) };
+            transfer.set_waker(client.waker());
+            transfer
+        };
+        let mut holder = begin(PROVIDER_SLOT, 1, &holder_client);
+        // SAFETY: the slot stays live and unchanged until commit or drop.
+        assert_eq!(unsafe { holder.poll_prepare() }, Ok(true), "{context}");
+        let gate = provider.gate.get();
+        let mut waiter = begin(ALIAS, 2, &waiter_client);
+        for _ in 0..2 {
+            // SAFETY: as above.
+            assert_eq!(unsafe { waiter.poll_prepare() }, Ok(false), "{context}");
+            assert_eq!(provider.gate.get(), gate, "{context}: another's gate");
+            world.check_ledgers(&context, Some((1, PROVIDER_SLOT)));
+        }
+        let waiter = waiter_stays.then_some(waiter);
+        assert_eq!(provider.gate.get(), gate, "{context}: another's gate");
+        assert_eq!(waiter_client.wakes.get(), 0, "{context}: woken early");
+        if holder_commits {
+            // SAFETY: the prepared transfer still holds its slot.
+            unsafe { holder.commit() }.expect("commit");
+            world.slots[PROVIDER_SLOT].owner = Some(1);
+        } else {
+            drop(holder);
+        }
+        assert!(waiter_client.wakes.get() > 0, "{context}: never woken");
+        if let Some(mut waiter) = waiter {
+            // SAFETY: the slot stays live and unchanged until commit or drop.
+            assert_eq!(unsafe { waiter.poll_prepare() }, Ok(true), "{context}");
+            // SAFETY: the prepared transfer still holds its slot.
+            unsafe { waiter.commit() }.expect("commit");
+            world.slots[ALIAS].owner = Some(2);
+        }
+        let rebinds: Vec<_> = provider
+            .rebinds
+            .take()
+            .iter()
+            .map(|rebind| world.account_of(rebind))
+            .collect();
+        let mut expected = Vec::new();
+        expected.extend(holder_commits.then_some(Some(1)));
+        expected.extend(waiter_stays.then_some(Some(2)));
+        assert_eq!(rebinds, expected, "{context}: rebinds");
+        assert_eq!(holder_client.held(), 0, "{context}: holder's waker kept");
+        assert_eq!(waiter_client.held(), 0, "{context}: waiter's waker kept");
+        world.check_at_rest(&context);
+        world.release();
+    }
 }
 
 #[test]

@@ -964,72 +964,76 @@ mod tests {
     /// Run 3× to satisfy the flake gate.
     #[test]
     fn smtp_error_visible_across_worker_threads_regression_2659() {
-        use crate::net_error_slot_test_support::{
-            spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
-        };
-
-        // hew_actor_spawn requires an installed runtime authority; shared
-        // across tls/smtp/quic so their regression tests serialize on the
-        // single process-global scheduler slot instead of racing.
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-
-        for run in 0..3_u32 {
-            let test_actor = spawn_error_slot_test_actor();
-            assert!(!test_actor.is_null(), "test actor should spawn");
-            let actor_addr = test_actor as usize;
-
-            let conn = make_test_conn();
-            let from = ManagedString::new("not-an-email");
-            let to = ManagedString::new("recipient@example.com");
-            let subject = ManagedString::new("Hello");
-            let body = ManagedString::new("Body");
-
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-            let barrier2 = barrier.clone();
-
-            let handle = std::thread::spawn(move || {
-                // Simulate: the actor resumes on thread B, a different OS
-                // thread than the one that recorded the error.
-                barrier2.wait();
-                let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
-                with_actor_context(actor_ptr, last_error_text)
-            });
-
-            // Thread A: install the SAME actor as the dispatch context and
-            // drive the real hew_smtp_send failure path — the actual
-            // producer, not a direct slot poke.
-            with_actor_context(test_actor, || {
-                // SAFETY: `conn` is a valid test connection and the strings
-                // are live managed strings; the malformed `from` address is
-                // the documented failure path.
-                let rc = unsafe {
-                    hew_smtp_send(
-                        conn,
-                        from.as_ptr(),
-                        to.as_ptr(),
-                        subject.as_ptr(),
-                        body.as_ptr(),
-                    )
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "smtp::tests::smtp_error_visible_across_worker_threads_regression_2659",
+            &[],
+            || {
+                use crate::net_error_slot_test_support::{
+                    spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
                 };
-                assert_eq!(rc, -1);
-            });
-            barrier.wait();
 
-            let result = handle.join().expect("thread B panicked");
-            assert!(
+                // hew_actor_spawn requires an installed runtime authority.
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+
+                for run in 0..3_u32 {
+                    let test_actor = spawn_error_slot_test_actor();
+                    assert!(!test_actor.is_null(), "test actor should spawn");
+                    let actor_addr = test_actor as usize;
+
+                    let conn = make_test_conn();
+                    let from = ManagedString::new("not-an-email");
+                    let to = ManagedString::new("recipient@example.com");
+                    let subject = ManagedString::new("Hello");
+                    let body = ManagedString::new("Body");
+
+                    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+                    let barrier2 = barrier.clone();
+
+                    let handle = std::thread::spawn(move || {
+                        // Simulate: the actor resumes on thread B, a different OS
+                        // thread than the one that recorded the error.
+                        barrier2.wait();
+                        let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
+                        with_actor_context(actor_ptr, last_error_text)
+                    });
+
+                    // Thread A: install the SAME actor as the dispatch context and
+                    // drive the real hew_smtp_send failure path — the actual
+                    // producer, not a direct slot poke.
+                    with_actor_context(test_actor, || {
+                        // SAFETY: `conn` is a valid test connection and the strings
+                        // are live managed strings; the malformed `from` address is
+                        // the documented failure path.
+                        let rc = unsafe {
+                            hew_smtp_send(
+                                conn,
+                                from.as_ptr(),
+                                to.as_ptr(),
+                                subject.as_ptr(),
+                                body.as_ptr(),
+                            )
+                        };
+                        assert_eq!(rc, -1);
+                    });
+                    barrier.wait();
+
+                    let result = handle.join().expect("thread B panicked");
+                    assert!(
                 result.contains("parse") || result.contains("address"),
                 "run {run}: SMTP error recorded on thread A must be visible on thread B for the same actor, got {result:?}"
             );
 
-            // SAFETY: `conn` came from `make_test_conn` and has not been freed yet.
-            unsafe { hew_smtp_close(conn) };
-            // SAFETY: test_actor was spawned above and not yet stopped/freed.
-            unsafe { hew_runtime::actor::hew_actor_stop(test_actor) };
-            // hew_actor_free reaps every actor-owned parse_errors slot via
-            // prepare_quiescent_actor_for_cleanup — no manual clear needed.
-            // SAFETY: test_actor is stopped immediately above; free reclaims
-            // it exactly once.
-            assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(test_actor) }, 0);
-        }
+                    // SAFETY: `conn` came from `make_test_conn` and has not been freed yet.
+                    unsafe { hew_smtp_close(conn) };
+                    // SAFETY: test_actor was spawned above and not yet stopped/freed.
+                    unsafe { hew_runtime::actor::hew_actor_stop(test_actor) };
+                    // hew_actor_free reaps every actor-owned parse_errors slot via
+                    // prepare_quiescent_actor_for_cleanup — no manual clear needed.
+                    // SAFETY: test_actor is stopped immediately above; free reclaims
+                    // it exactly once.
+                    assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(test_actor) }, 0);
+                }
+            },
+        );
     }
 }

@@ -1813,7 +1813,9 @@ mod tests {
     )]
 
     use super::*;
-    use crate::net_error_slot_test_support::NetErrorSlotRuntimeGuard;
+    use crate::net_error_slot_test_support::{
+        run_in_isolated_test_process, NetErrorSlotRuntimeGuard,
+    };
     use crate::test_string::ManagedString;
     use hew_runtime::actor;
     use hew_runtime::async_io::AsyncIoStatus;
@@ -1863,57 +1865,65 @@ mod tests {
 
     #[test]
     fn websocket_error_and_errno_follow_actor_across_worker_threads() {
-        use crate::net_error_slot_test_support::{spawn_error_slot_test_actor, with_actor_context};
-
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        for _ in 0..3 {
-            let actor = spawn_error_slot_test_actor();
-            assert!(!actor.is_null());
-            let actor_addr = actor as usize;
-            let barrier = Arc::new(Barrier::new(2));
-            let worker_barrier = Arc::clone(&barrier);
-            let worker = std::thread::spawn(move || {
-                worker_barrier.wait();
-                let actor = actor_addr as *mut hew_runtime::actor::HewActor;
-                with_actor_context(actor, || (hew_ws_last_errno(), ws_last_error_text()))
-            });
-
-            with_actor_context(actor, || {
-                // SAFETY: null is the documented invalid-URL path.
-                let conn = unsafe {
-                    hew_ws_connect(
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        0,
-                        std::ptr::null(),
-                        0,
-                        0,
-                    )
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "websocket::tests::websocket_error_and_errno_follow_actor_across_worker_threads",
+            &[],
+            || {
+                use crate::net_error_slot_test_support::{
+                    spawn_error_slot_test_actor, with_actor_context,
                 };
-                assert!(conn.is_null());
-            });
-            barrier.wait();
-            assert_eq!(
-                worker.join().expect("worker should read actor error"),
-                (
-                    -1,
-                    "websocket.connect: HTTP format error: empty string".to_owned()
-                )
-            );
 
-            with_actor_context(actor, || {
-                assert_eq!(hew_ws_last_errno(), -1);
-                assert_eq!(
-                    ws_last_error_text(),
-                    "websocket.connect: HTTP format error: empty string"
-                );
-            });
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                for _ in 0..3 {
+                    let actor = spawn_error_slot_test_actor();
+                    assert!(!actor.is_null());
+                    let actor_addr = actor as usize;
+                    let barrier = Arc::new(Barrier::new(2));
+                    let worker_barrier = Arc::clone(&barrier);
+                    let worker = std::thread::spawn(move || {
+                        worker_barrier.wait();
+                        let actor = actor_addr as *mut hew_runtime::actor::HewActor;
+                        with_actor_context(actor, || (hew_ws_last_errno(), ws_last_error_text()))
+                    });
 
-            // SAFETY: actor is live and owned by this test.
-            unsafe { actor::hew_actor_stop(actor) };
-            // SAFETY: actor was stopped immediately above and is freed once.
-            assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
-        }
+                    with_actor_context(actor, || {
+                        // SAFETY: null is the documented invalid-URL path.
+                        let conn = unsafe {
+                            hew_ws_connect(
+                                std::ptr::null(),
+                                std::ptr::null(),
+                                0,
+                                std::ptr::null(),
+                                0,
+                                0,
+                            )
+                        };
+                        assert!(conn.is_null());
+                    });
+                    barrier.wait();
+                    assert_eq!(
+                        worker.join().expect("worker should read actor error"),
+                        (
+                            -1,
+                            "websocket.connect: HTTP format error: empty string".to_owned()
+                        )
+                    );
+
+                    with_actor_context(actor, || {
+                        assert_eq!(hew_ws_last_errno(), -1);
+                        assert_eq!(
+                            ws_last_error_text(),
+                            "websocket.connect: HTTP format error: empty string"
+                        );
+                    });
+
+                    // SAFETY: actor is live and owned by this test.
+                    unsafe { actor::hew_actor_stop(actor) };
+                    // SAFETY: actor was stopped immediately above and is freed once.
+                    assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
+                }
+            },
+        );
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2068,44 +2078,6 @@ mod tests {
         actor::hew_actor_self_stop();
 
         std::ptr::null_mut()
-    }
-
-    fn run_in_isolated_test_process_with_env(
-        test_name: &str,
-        env_key: &str,
-        extra_env: &[(&str, &str)],
-        body: impl FnOnce(),
-    ) {
-        if std::env::var_os(env_key).is_some() {
-            body();
-            return;
-        }
-
-        let mut command = std::process::Command::new(
-            std::env::current_exe().expect("resolve current test binary"),
-        );
-        command
-            .arg(format!("websocket::tests::{test_name}"))
-            .arg("--exact")
-            .arg("--nocapture")
-            .arg("--test-threads=1")
-            .env(env_key, "1");
-        for (key, value) in extra_env {
-            command.env(key, value);
-        }
-        let output = command.output().expect("spawn isolated test process");
-
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "isolated test process failed for {test_name} (status: {:?})\nstdout:\n{}\nstderr:\n{}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-    }
-
-    fn run_in_isolated_test_process(test_name: &str, env_key: &str, body: impl FnOnce()) {
-        run_in_isolated_test_process_with_env(test_name, env_key, &[], body);
     }
 
     /// Poll `condition` until it holds; the test runner's timeout is the hang
@@ -2289,8 +2261,8 @@ mod tests {
     #[test]
     fn second_attach_is_refused_without_replacing_the_live_reader() {
         run_in_isolated_test_process(
-            "second_attach_is_refused_without_replacing_the_live_reader",
-            "HEW_WS_DOUBLE_ATTACH_ISOLATED",
+            "websocket::tests::second_attach_is_refused_without_replacing_the_live_reader",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -2665,9 +2637,8 @@ mod tests {
         const TEST_FRAME_CAP_BYTES: usize = 64 * 1024;
         const OVERSIZED_FRAME_BYTES: usize = 1024 * 1024;
 
-        run_in_isolated_test_process_with_env(
-            "accept_with_small_frame_cap_rejects_oversized_frame",
-            "HEW_WS_FRAME_CAP_REJECT_OVERSIZED_ISOLATED",
+        run_in_isolated_test_process(
+            "websocket::tests::accept_with_small_frame_cap_rejects_oversized_frame",
             &[
                 (WEBSOCKET_MAX_MESSAGE_SIZE_ENV, "65536"),
                 (WEBSOCKET_MAX_FRAME_SIZE_ENV, "65536"),
@@ -2748,9 +2719,8 @@ mod tests {
     #[test]
     fn accept_with_small_frame_cap_allows_exactly_at_cap_frame() {
         const TEST_FRAME_CAP_BYTES: usize = 64 * 1024;
-        run_in_isolated_test_process_with_env(
-            "accept_with_small_frame_cap_allows_exactly_at_cap_frame",
-            "HEW_WS_FRAME_CAP_ALLOW_EXACT_ISOLATED",
+        run_in_isolated_test_process(
+            "websocket::tests::accept_with_small_frame_cap_allows_exactly_at_cap_frame",
             &[
                 (WEBSOCKET_MAX_MESSAGE_SIZE_ENV, "65536"),
                 (WEBSOCKET_MAX_FRAME_SIZE_ENV, "65536"),
@@ -2811,9 +2781,8 @@ mod tests {
         const TEST_FRAME_CAP_BYTES: usize = 64 * 1024;
         const OVERSIZED_FRAME_BYTES: usize = TEST_FRAME_CAP_BYTES + 1;
 
-        run_in_isolated_test_process_with_env(
-            "accept_with_small_frame_cap_rejects_cap_plus_one_frame",
-            "HEW_WS_FRAME_CAP_REJECT_PLUS_ONE_ISOLATED",
+        run_in_isolated_test_process(
+            "websocket::tests::accept_with_small_frame_cap_rejects_cap_plus_one_frame",
             &[
                 (WEBSOCKET_MAX_MESSAGE_SIZE_ENV, "65536"),
                 (WEBSOCKET_MAX_FRAME_SIZE_ENV, "65536"),
@@ -2892,8 +2861,8 @@ mod tests {
     #[test]
     fn async_server_accept_cancellation_preserves_listener() {
         run_in_isolated_test_process(
-            "async_server_accept_cancellation_preserves_listener",
-            "HEW_WS_ASYNC_ACCEPT_CANCEL_ISOLATED",
+            "websocket::tests::async_server_accept_cancellation_preserves_listener",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 // SAFETY: each handle and request remains owned until its worker drains.
@@ -2939,8 +2908,8 @@ mod tests {
     #[cfg(unix)]
     fn async_send_cancellation_closes_partial_frame_and_preserves_other_connections() {
         run_in_isolated_test_process(
-            "async_send_cancellation_closes_partial_frame_and_preserves_other_connections",
-            "HEW_WS_ASYNC_SEND_CANCEL_ISOLATED",
+            "websocket::tests::async_send_cancellation_closes_partial_frame_and_preserves_other_connections",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut peer) = attach_test_conn();
@@ -3035,8 +3004,8 @@ mod tests {
     #[test]
     fn async_server_accept_transfers_connection() {
         run_in_isolated_test_process(
-            "async_server_accept_transfers_connection",
-            "HEW_WS_ASYNC_ACCEPT_SUCCESS_ISOLATED",
+            "websocket::tests::async_server_accept_transfers_connection",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 // SAFETY: this test owns the server, request and transferred connection.
@@ -3077,8 +3046,8 @@ mod tests {
     #[cfg(unix)]
     fn async_tls_send_cancellation_closes_partial_frame() {
         run_in_isolated_test_process(
-            "async_tls_send_cancellation_closes_partial_frame",
-            "HEW_WS_ASYNC_TLS_SEND_CANCEL_ISOLATED",
+            "websocket::tests::async_tls_send_cancellation_closes_partial_frame",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (pem, config) = crate::tls::tests::ca_and_server();
@@ -3412,8 +3381,8 @@ mod tests {
             fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
         }
         run_in_isolated_test_process(
-            "a_shutdown_request_ends_the_parked_receive_alone",
-            "HEW_WS_SHUTDOWN_RECV_ISOLATED",
+            "websocket::tests::a_shutdown_request_ends_the_parked_receive_alone",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut client) = attach_test_conn();
@@ -3450,8 +3419,8 @@ mod tests {
     #[test]
     fn server_accept_unblocks_when_owner_actor_stops() {
         run_in_isolated_test_process(
-            "server_accept_unblocks_when_owner_actor_stops",
-            "HEW_WS_ACCEPT_STOP_ISOLATED",
+            "websocket::tests::server_accept_unblocks_when_owner_actor_stops",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let server =
@@ -3501,8 +3470,8 @@ mod tests {
     #[test]
     fn attached_plain_ping_pong_echoes_payload() {
         run_in_isolated_test_process(
-            "attached_plain_ping_pong_echoes_payload",
-            "HEW_WS_ATTACH_PING_PONG_ISOLATED",
+            "websocket::tests::attached_plain_ping_pong_echoes_payload",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut client) = attach_test_conn();
@@ -3531,8 +3500,8 @@ mod tests {
     #[test]
     fn attached_plain_large_send_and_ping_are_serialized() {
         run_in_isolated_test_process(
-            "attached_plain_large_send_and_ping_are_serialized",
-            "HEW_WS_ATTACH_LARGE_SEND_PING_ISOLATED",
+            "websocket::tests::attached_plain_large_send_and_ping_are_serialized",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut client) = attach_test_conn();
@@ -3593,8 +3562,8 @@ mod tests {
     #[test]
     fn attached_reader_cancel_after_ping_exits_cleanly() {
         run_in_isolated_test_process(
-            "attached_reader_cancel_after_ping_exits_cleanly",
-            "HEW_WS_ATTACH_PING_CANCEL_ISOLATED",
+            "websocket::tests::attached_reader_cancel_after_ping_exits_cleanly",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 OUTER_CONN_DROPS.store(0, Ordering::Relaxed);
@@ -3634,8 +3603,8 @@ mod tests {
     #[test]
     fn attach_reader_exits_when_actor_stops() {
         run_in_isolated_test_process(
-            "attach_reader_exits_when_actor_stops",
-            "HEW_WS_ATTACH_STOP_ISOLATED",
+            "websocket::tests::attach_reader_exits_when_actor_stops",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -3660,8 +3629,8 @@ mod tests {
     #[test]
     fn attach_reader_exits_when_actor_crashes() {
         run_in_isolated_test_process(
-            "attach_reader_exits_when_actor_crashes",
-            "HEW_WS_ATTACH_CRASH_ISOLATED",
+            "websocket::tests::attach_reader_exits_when_actor_crashes",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -3686,8 +3655,8 @@ mod tests {
     #[test]
     fn attach_reader_revokes_delivery_when_actor_is_forced_to_stop() {
         run_in_isolated_test_process(
-            "attach_reader_revokes_delivery_when_actor_is_forced_to_stop",
-            "HEW_WS_ATTACH_FORCED_STOP_ISOLATED",
+            "websocket::tests::attach_reader_revokes_delivery_when_actor_is_forced_to_stop",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -3717,8 +3686,8 @@ mod tests {
     #[test]
     fn attached_close_race_revokes_delivery_before_return() {
         run_in_isolated_test_process(
-            "attached_close_race_revokes_delivery_before_return",
-            "HEW_WS_ATTACH_CLOSE_RACE_ISOLATED",
+            "websocket::tests::attached_close_race_revokes_delivery_before_return",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 OUTER_CONN_DROPS.store(0, Ordering::Relaxed);
@@ -3768,8 +3737,8 @@ mod tests {
     #[test]
     fn repeated_attach_close_reclaims_every_connection_authority() {
         run_in_isolated_test_process(
-            "repeated_attach_close_reclaims_every_connection_authority",
-            "HEW_WS_ATTACH_RECLAIM_STRESS_ISOLATED",
+            "websocket::tests::repeated_attach_close_reclaims_every_connection_authority",
+            &[],
             || {
                 const ITERATIONS: usize = 64;
 
@@ -3808,8 +3777,8 @@ mod tests {
     #[test]
     fn attach_reader_exits_when_conn_closes_before_actor_stop() {
         run_in_isolated_test_process(
-            "attach_reader_exits_when_conn_closes_before_actor_stop",
-            "HEW_WS_ATTACH_CONN_DROP_ISOLATED",
+            "websocket::tests::attach_reader_exits_when_conn_closes_before_actor_stop",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -3847,8 +3816,8 @@ mod tests {
     #[test]
     fn attach_reader_exits_when_remote_closes() {
         run_in_isolated_test_process(
-            "attach_reader_exits_when_remote_closes",
-            "HEW_WS_ATTACH_REMOTE_CLOSE_ISOLATED",
+            "websocket::tests::attach_reader_exits_when_remote_closes",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut client) = attach_test_conn();
@@ -3877,8 +3846,8 @@ mod tests {
     #[test]
     fn attach_reader_cancel_is_per_connection() {
         run_in_isolated_test_process(
-            "attach_reader_cancel_is_per_connection",
-            "HEW_WS_ATTACH_PARALLEL_ISOLATED",
+            "websocket::tests::attach_reader_cancel_is_per_connection",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server1, conn1, client1) = attach_test_conn();
@@ -4032,93 +4001,111 @@ mod tests {
 
     #[test]
     fn wss_with_pem_trust_negotiates_a_subprotocol_and_echoes_binary() {
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        let (ca_pem, config) = crate::tls::tests::ca_and_server();
-        let (port, server) = serve_wss_once(config, Some("mqtt"));
-        let conn = connect_options(
-            &format!("wss://localhost:{port}/mqtt"),
-            "mqttv5,mqtt",
-            ca_pem.as_bytes(),
-            5_000,
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "websocket::tests::wss_with_pem_trust_negotiates_a_subprotocol_and_echoes_binary",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let (ca_pem, config) = crate::tls::tests::ca_and_server();
+                let (port, server) = serve_wss_once(config, Some("mqtt"));
+                let conn = connect_options(
+                    &format!("wss://localhost:{port}/mqtt"),
+                    "mqttv5,mqtt",
+                    ca_pem.as_bytes(),
+                    5_000,
+                );
+                assert!(!conn.is_null(), "connect failed: {}", ws_last_error_text());
+                // SAFETY: conn is live until closed below.
+                let selected = unsafe { hew_ws_subprotocol(conn) };
+                // SAFETY: selected is a fresh managed string released below.
+                assert_eq!(unsafe { string_as_str(selected) }, "mqtt");
+                unsafe { hew_cabi::string::string_release(selected) };
+                let payload = [0xC0u8, 0x00];
+                let data = BytesTriple {
+                    ptr: payload.as_ptr().cast_mut(),
+                    offset: 0,
+                    len: 2,
+                };
+                // SAFETY: conn and data are live.
+                assert_eq!(unsafe { hew_ws_send_binary(conn, &raw const data) }, 0);
+                // SAFETY: conn is live.
+                assert_eq!(unsafe { hew_ws_recv_next(conn, 5_000) }, RECV_BINARY);
+                // SAFETY: conn holds the binary payload.
+                let echoed = unsafe { hew_ws_take_binary(conn) };
+                assert_eq!(echoed.len, 2);
+                unsafe { hew_runtime::bytes::hew_bytes_drop(echoed.ptr) };
+                // SAFETY: conn is live.
+                assert_eq!(unsafe { hew_ws_recv_next(conn, 5_000) }, RECV_CLOSED);
+                unsafe { hew_ws_close(conn) };
+                server.join().expect("server thread");
+            },
         );
-        assert!(!conn.is_null(), "connect failed: {}", ws_last_error_text());
-        // SAFETY: conn is live until closed below.
-        let selected = unsafe { hew_ws_subprotocol(conn) };
-        // SAFETY: selected is a fresh managed string released below.
-        assert_eq!(unsafe { string_as_str(selected) }, "mqtt");
-        unsafe { hew_cabi::string::string_release(selected) };
-        let payload = [0xC0u8, 0x00];
-        let data = BytesTriple {
-            ptr: payload.as_ptr().cast_mut(),
-            offset: 0,
-            len: 2,
-        };
-        // SAFETY: conn and data are live.
-        assert_eq!(unsafe { hew_ws_send_binary(conn, &raw const data) }, 0);
-        // SAFETY: conn is live.
-        assert_eq!(unsafe { hew_ws_recv_next(conn, 5_000) }, RECV_BINARY);
-        // SAFETY: conn holds the binary payload.
-        let echoed = unsafe { hew_ws_take_binary(conn) };
-        assert_eq!(echoed.len, 2);
-        unsafe { hew_runtime::bytes::hew_bytes_drop(echoed.ptr) };
-        // SAFETY: conn is live.
-        assert_eq!(unsafe { hew_ws_recv_next(conn, 5_000) }, RECV_CLOSED);
-        unsafe { hew_ws_close(conn) };
-        server.join().expect("server thread");
     }
 
     #[test]
     fn unselected_subprotocol_and_untrusted_server_fail_the_connect() {
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        let (ca_pem, config) = crate::tls::tests::ca_and_server();
-        let (port, server) = serve_wss_once(Arc::clone(&config), None);
-        let conn = connect_options(
-            &format!("wss://localhost:{port}/"),
-            "mqtt",
-            ca_pem.as_bytes(),
-            5_000,
-        );
-        assert!(conn.is_null());
-        assert!(
-            ws_last_error_text().contains("SubProtocol error"),
-            "{}",
-            ws_last_error_text()
-        );
-        server.join().expect("server thread");
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "websocket::tests::unselected_subprotocol_and_untrusted_server_fail_the_connect",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let (ca_pem, config) = crate::tls::tests::ca_and_server();
+                let (port, server) = serve_wss_once(Arc::clone(&config), None);
+                let conn = connect_options(
+                    &format!("wss://localhost:{port}/"),
+                    "mqtt",
+                    ca_pem.as_bytes(),
+                    5_000,
+                );
+                assert!(conn.is_null());
+                assert!(
+                    ws_last_error_text().contains("SubProtocol error"),
+                    "{}",
+                    ws_last_error_text()
+                );
+                server.join().expect("server thread");
 
-        let (port, server) = serve_wss_once(config, None);
-        let url = ManagedString::new(format!("wss://localhost:{port}/"));
-        // SAFETY: url is live; bundled trust does not know the test CA.
-        let conn = unsafe {
-            hew_ws_connect(
-                url.as_ptr(),
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                5_000,
-                0,
-            )
-        };
-        assert!(conn.is_null());
-        assert!(
-            ws_last_error_text().contains("invalid peer certificate"),
-            "{}",
-            ws_last_error_text()
+                let (port, server) = serve_wss_once(config, None);
+                let url = ManagedString::new(format!("wss://localhost:{port}/"));
+                // SAFETY: url is live; bundled trust does not know the test CA.
+                let conn = unsafe {
+                    hew_ws_connect(
+                        url.as_ptr(),
+                        std::ptr::null(),
+                        0,
+                        std::ptr::null(),
+                        5_000,
+                        0,
+                    )
+                };
+                assert!(conn.is_null());
+                assert!(
+                    ws_last_error_text().contains("invalid peer certificate"),
+                    "{}",
+                    ws_last_error_text()
+                );
+                server.join().expect("server thread");
+            },
         );
-        server.join().expect("server thread");
     }
 
     #[test]
     fn handshake_deadline_bounds_a_silent_server() {
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        let started = Instant::now();
-        let conn = connect_options(&format!("ws://127.0.0.1:{port}/"), "", &[], 300);
-        assert!(conn.is_null());
-        assert_eq!(hew_ws_last_errno(), WS_TIMED_OUT);
-        assert!(started.elapsed() >= Duration::from_millis(250));
-        drop(listener);
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "websocket::tests::handshake_deadline_bounds_a_silent_server",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+                let port = listener.local_addr().expect("addr").port();
+                let started = Instant::now();
+                let conn = connect_options(&format!("ws://127.0.0.1:{port}/"), "", &[], 300);
+                assert!(conn.is_null());
+                assert_eq!(hew_ws_last_errno(), WS_TIMED_OUT);
+                assert!(started.elapsed() >= Duration::from_millis(250));
+                drop(listener);
+            },
+        );
     }
 
     #[cfg(unix)]

@@ -1,39 +1,43 @@
-//! Shared `#[cfg(test)]` scaffolding for the TLS/SMTP/QUIC actor-scoped
-//! last-error regression tests (#2659).
-//!
-//! `hew_sched_init`/`hew_sched_shutdown`/`hew_runtime_cleanup` operate on a
-//! single process-global scheduler slot, and `hew_runtime_cleanup` reclaims
-//! *every* tracked actor, not just the caller's. A guard with its own
-//! private lock only serializes tests within the module that declared it —
-//! it does nothing to stop a TLS regression test's teardown from racing a
-//! concurrently running SMTP or QUIC regression test's still-live actor.
-//! Every protocol's actor-drift regression test shares this ONE lock/guard
-//! so they mutually exclude each other on the single scheduler slot, not
-//! just their own siblings within the same file.
+//! Shared `#[cfg(test)]` scaffolding for tests that install a runtime, the
+//! TLS/SMTP/QUIC actor-scoped last-error regression tests (#2659) among them.
 
 use std::ffi::c_void;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hew_runtime::actor::{self, HewActor};
 use hew_runtime::{scheduler, set_current_context, HewExecutionContext};
 
-static NET_ERROR_SLOT_RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-/// RAII scheduler install/teardown guard shared by every TLS/SMTP/QUIC
-/// actor-drift regression test. Holding the single process-wide lock for
-/// the guard's full lifetime means one test's `hew_runtime_cleanup` can
-/// never reclaim an actor a concurrently running sibling test still owns.
-pub(crate) struct NetErrorSlotRuntimeGuard {
-    _lock: MutexGuard<'static, ()>,
+/// Run `body`, the body of the test whose full path is `test`, in a process of
+/// its own with `env` added. A runtime is process-wide: while one stops, and
+/// after its cleanup, every other test's listener would be refused.
+pub(crate) fn run_in_isolated_test_process(test: &str, env: &[(&str, &str)], body: impl FnOnce()) {
+    const ISOLATED: &str = "HEW_STD_ISOLATED_TEST";
+    if std::env::var_os(ISOLATED).is_some_and(|isolated| isolated == test) {
+        body();
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(ISOLATED, test)
+        .envs(env.iter().copied())
+        .output()
+        .expect("spawn isolated test process");
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "isolated test process failed for {test} (status: {:?})\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 }
+
+/// Installs a scheduler for as long as it lives. Its test runs in a process of
+/// its own (see [`run_in_isolated_test_process`]).
+pub(crate) struct NetErrorSlotRuntimeGuard(());
 
 impl NetErrorSlotRuntimeGuard {
     pub(crate) fn new() -> Self {
-        let lock = NET_ERROR_SLOT_RUNTIME_TEST_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         assert_eq!(scheduler::hew_sched_init(), 0);
-        Self { _lock: lock }
+        Self(())
     }
 }
 

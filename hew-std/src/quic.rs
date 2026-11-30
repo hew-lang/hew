@@ -1852,52 +1852,45 @@ mod tests {
     /// effect, and an endpoint then admits no connection.
     #[test]
     fn a_shutdown_request_ends_the_parked_wait_alone() {
-        const ISOLATED: &str = "HEW_QUIC_SHUTDOWN_WAIT_ISOLATED";
-        extern "C" {
-            fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
-        }
-        if std::env::var_os(ISOLATED).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
-                .args([
-                    "quic::tests::a_shutdown_request_ends_the_parked_wait_alone",
-                    "--exact",
-                ])
-                .env(ISOLATED, "1")
-                .status()
-                .expect("run the test alone");
-            assert!(status.success(), "{status}");
-            return;
-        }
-        let rt = Runtime::new().expect("test runtime");
-        let (polled, first_poll) = std::sync::mpsc::channel();
-        let parked = std::thread::scope(|scope| {
-            let waiter = scope.spawn(|| {
-                wait_for(&rt, async move {
-                    polled.send(()).expect("the test waits");
-                    std::future::pending::<()>().await;
-                })
-            });
-            first_poll.recv().expect("the wait begins");
-            // SAFETY: the request has no preconditions.
-            unsafe { hew_shutdown_request(-1, 0, false) };
-            waiter.join().expect("the wait ends")
-        });
-        assert_eq!(parked, None);
-        let later = wait_for(&rt, async {
-            tokio::task::yield_now().await;
-            7
-        });
-        assert_eq!(later, Some(7), "one that begins later runs as before");
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "quic::tests::a_shutdown_request_ends_the_parked_wait_alone",
+            &[],
+            || {
+                extern "C" {
+                    fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
+                }
+                let rt = Runtime::new().expect("test runtime");
+                let (polled, first_poll) = std::sync::mpsc::channel();
+                let parked = std::thread::scope(|scope| {
+                    let waiter = scope.spawn(|| {
+                        wait_for(&rt, async move {
+                            polled.send(()).expect("the test waits");
+                            std::future::pending::<()>().await;
+                        })
+                    });
+                    first_poll.recv().expect("the wait begins");
+                    // SAFETY: the request has no preconditions.
+                    unsafe { hew_shutdown_request(-1, 0, false) };
+                    waiter.join().expect("the wait ends")
+                });
+                assert_eq!(parked, None);
+                let later = wait_for(&rt, async {
+                    tokio::task::yield_now().await;
+                    7
+                });
+                assert_eq!(later, Some(7), "one that begins later runs as before");
 
-        let address = crate::test_string::ManagedString::new("127.0.0.1:0");
-        // SAFETY: the endpoint is closed exactly once.
-        unsafe {
-            let endpoint = hew_quic_new_server(address.as_ptr());
-            assert!(!endpoint.is_null());
-            assert!(hew_quic_endpoint_accept(endpoint).is_null());
-            assert_eq!(hew_quic_stream_last_recv_status(), HEW_QUIC_ERR_CANCELLED);
-            hew_quic_endpoint_close(endpoint);
-        }
+                let address = crate::test_string::ManagedString::new("127.0.0.1:0");
+                // SAFETY: the endpoint is closed exactly once.
+                unsafe {
+                    let endpoint = hew_quic_new_server(address.as_ptr());
+                    assert!(!endpoint.is_null());
+                    assert!(hew_quic_endpoint_accept(endpoint).is_null());
+                    assert_eq!(hew_quic_stream_last_recv_status(), HEW_QUIC_ERR_CANCELLED);
+                    hew_quic_endpoint_close(endpoint);
+                }
+            },
+        );
     }
 
     #[test]
@@ -2520,56 +2513,62 @@ mod tests {
     /// Run 3× to satisfy the flake gate.
     #[test]
     fn quic_constructor_error_visible_across_worker_threads_regression_2659() {
-        use crate::net_error_slot_test_support::{
-            spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
-        };
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "quic::tests::quic_constructor_error_visible_across_worker_threads_regression_2659",
+            &[],
+            || {
+                use crate::net_error_slot_test_support::{
+                    spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
+                };
 
-        // hew_actor_spawn requires an installed runtime authority; shared
-        // across tls/smtp/quic so their regression tests serialize on the
-        // single process-global scheduler slot instead of racing.
-        let _runtime = NetErrorSlotRuntimeGuard::new();
+                // hew_actor_spawn requires an installed runtime authority.
+                let _runtime = NetErrorSlotRuntimeGuard::new();
 
-        for run in 0..3_u32 {
-            let test_actor = spawn_error_slot_test_actor();
-            assert!(!test_actor.is_null(), "test actor should spawn");
-            let actor_addr = test_actor as usize;
+                for run in 0..3_u32 {
+                    let test_actor = spawn_error_slot_test_actor();
+                    assert!(!test_actor.is_null(), "test actor should spawn");
+                    let actor_addr = test_actor as usize;
 
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-            let barrier2 = barrier.clone();
+                    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+                    let barrier2 = barrier.clone();
 
-            let handle = thread::spawn(move || {
-                // Simulate: the actor resumes on thread B, a different OS
-                // thread than the one that recorded the error.
-                barrier2.wait();
-                let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
-                // SAFETY: the getter returns an owned malloc string.
-                with_actor_context(actor_ptr, || unsafe { take_string(hew_quic_last_error()) })
-            });
+                    let handle = thread::spawn(move || {
+                        // Simulate: the actor resumes on thread B, a different OS
+                        // thread than the one that recorded the error.
+                        barrier2.wait();
+                        let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
+                        // SAFETY: the getter returns an owned malloc string.
+                        with_actor_context(actor_ptr, || unsafe {
+                            take_string(hew_quic_last_error())
+                        })
+                    });
 
-            // Thread A: install the SAME actor as the dispatch context and
-            // drive the real hew_quic_new_server failure path — the actual
-            // producer, not a direct slot poke.
-            with_actor_context(test_actor, || {
-                // SAFETY: null is explicitly handled.
-                let ep = unsafe { hew_quic_new_server(std::ptr::null()) };
-                assert!(ep.is_null());
-            });
-            barrier.wait();
+                    // Thread A: install the SAME actor as the dispatch context and
+                    // drive the real hew_quic_new_server failure path — the actual
+                    // producer, not a direct slot poke.
+                    with_actor_context(test_actor, || {
+                        // SAFETY: null is explicitly handled.
+                        let ep = unsafe { hew_quic_new_server(std::ptr::null()) };
+                        assert!(ep.is_null());
+                    });
+                    barrier.wait();
 
-            let result = handle.join().expect("thread B panicked");
-            assert_eq!(
+                    let result = handle.join().expect("thread B panicked");
+                    assert_eq!(
                 result, EMPTY_BIND_ADDRESS_ERROR,
                 "run {run}: QUIC constructor error recorded on thread A must be visible on thread B for the same actor"
             );
 
-            // SAFETY: test_actor was spawned above and not yet stopped/freed.
-            unsafe { hew_runtime::actor::hew_actor_stop(test_actor) };
-            // hew_actor_free reaps every actor-owned parse_errors slot via
-            // prepare_quiescent_actor_for_cleanup — no manual clear needed.
-            // SAFETY: test_actor is stopped immediately above; free reclaims
-            // it exactly once.
-            assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(test_actor) }, 0);
-        }
+                    // SAFETY: test_actor was spawned above and not yet stopped/freed.
+                    unsafe { hew_runtime::actor::hew_actor_stop(test_actor) };
+                    // hew_actor_free reaps every actor-owned parse_errors slot via
+                    // prepare_quiescent_actor_for_cleanup — no manual clear needed.
+                    // SAFETY: test_actor is stopped immediately above; free reclaims
+                    // it exactly once.
+                    assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(test_actor) }, 0);
+                }
+            },
+        );
     }
 
     #[test]

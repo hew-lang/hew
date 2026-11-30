@@ -1190,48 +1190,54 @@ mod tests {
 
     #[test]
     fn http_error_and_errno_follow_actor_across_worker_threads() {
-        use crate::net_error_slot_test_support::{
-            spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
-        };
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "http::server::tests::http_error_and_errno_follow_actor_across_worker_threads",
+            &[],
+            || {
+                use crate::net_error_slot_test_support::{
+                    spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
+                };
 
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        for _ in 0..3 {
-            let actor = spawn_error_slot_test_actor();
-            assert!(!actor.is_null());
-            let actor_addr = actor as usize;
-            let barrier = Arc::new(std::sync::Barrier::new(2));
-            let worker_barrier = Arc::clone(&barrier);
-            let worker = std::thread::spawn(move || {
-                worker_barrier.wait();
-                let actor = actor_addr as *mut hew_runtime::actor::HewActor;
-                with_actor_context(actor, || {
-                    (hew_http_last_listen_errno(), http_last_error_text())
-                })
-            });
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                for _ in 0..3 {
+                    let actor = spawn_error_slot_test_actor();
+                    assert!(!actor.is_null());
+                    let actor_addr = actor as usize;
+                    let barrier = Arc::new(std::sync::Barrier::new(2));
+                    let worker_barrier = Arc::clone(&barrier);
+                    let worker = std::thread::spawn(move || {
+                        worker_barrier.wait();
+                        let actor = actor_addr as *mut hew_runtime::actor::HewActor;
+                        with_actor_context(actor, || {
+                            (hew_http_last_listen_errno(), http_last_error_text())
+                        })
+                    });
 
-            with_actor_context(actor, || {
-                // SAFETY: null is the documented invalid-address path.
-                let server = unsafe { hew_http_server_new(std::ptr::null()) };
-                assert!(server.is_null());
-            });
-            barrier.wait();
-            assert_eq!(
-                worker.join().expect("worker should read actor error"),
-                (-1, "http.listen: address is null".to_owned())
-            );
+                    with_actor_context(actor, || {
+                        // SAFETY: null is the documented invalid-address path.
+                        let server = unsafe { hew_http_server_new(std::ptr::null()) };
+                        assert!(server.is_null());
+                    });
+                    barrier.wait();
+                    assert_eq!(
+                        worker.join().expect("worker should read actor error"),
+                        (-1, "http.listen: address is null".to_owned())
+                    );
 
-            // Reading the classification while building NetError must not
-            // consume the detail observed by a later last_error call.
-            with_actor_context(actor, || {
-                assert_eq!(hew_http_last_listen_errno(), -1);
-                assert_eq!(http_last_error_text(), "http.listen: address is null");
-            });
+                    // Reading the classification while building NetError must not
+                    // consume the detail observed by a later last_error call.
+                    with_actor_context(actor, || {
+                        assert_eq!(hew_http_last_listen_errno(), -1);
+                        assert_eq!(http_last_error_text(), "http.listen: address is null");
+                    });
 
-            // SAFETY: actor is live and owned by this test.
-            unsafe { hew_runtime::actor::hew_actor_stop(actor) };
-            // SAFETY: actor was stopped immediately above and is freed once.
-            assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(actor) }, 0);
-        }
+                    // SAFETY: actor is live and owned by this test.
+                    unsafe { hew_runtime::actor::hew_actor_stop(actor) };
+                    // SAFETY: actor was stopped immediately above and is freed once.
+                    assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(actor) }, 0);
+                }
+            },
+        );
     }
 
     #[test]

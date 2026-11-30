@@ -8,6 +8,10 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+#[cfg(feature="channel_loom")]
+#[path = "channel_paths.rs"]
+mod paths;
+
 struct Audit { released: [AtomicUsize; 4], delivered: [AtomicUsize;4] }
 impl Audit {
     fn new() -> Self { Self { released: std::array::from_fn(|_| AtomicUsize::new(0)), delivered: std::array::from_fn(|_| AtomicUsize::new(0)) } }
@@ -28,12 +32,17 @@ unsafe fn release(token: Token, delivered: bool) {
     if delivered { audit.delivered[token.id].fetch_add(1,Ordering::Relaxed); }
 }
 unsafe extern "C-unwind" fn discard(slot: *mut c_void) { release(slot.cast::<Token>().read_unaligned(), false); }
-fn consume(bytes: Vec<u8>) -> usize {
+fn token(bytes: Vec<u8>) -> Token {
     assert_eq!(bytes.len(),size_of::<Token>(),"channel: envelope width changed");
-    let token = unsafe { bytes.as_ptr().cast::<Token>().read_unaligned() };
+    unsafe { bytes.as_ptr().cast::<Token>().read_unaligned() }
+}
+fn consume(bytes: Vec<u8>) -> usize {
+    let token=token(bytes);
     let id=token.id;
     unsafe { release(token,true) }; id
 }
+/// Release a message its channel returned to the sender.
+fn refused(bytes: Vec<u8>) { unsafe { release(token(bytes),false) } }
 fn new_core(capacity:usize)->ChannelCore {
     let core=ChannelCore::new(capacity);
     core.stamp_elem_layout(&HewValueLayout {
@@ -59,7 +68,7 @@ fn wake()->Arc<Wake>{Arc::new(Wake{count:AtomicUsize::new(0),reenter:Mutex::new(
 pub fn verify(selection:Option<&str>) {
     use loom::thread;
     let names=["handoff","backpressure","close_send","fault_drain","detach_promotion","observation","last_sink","reentrant"];
-    let models=names.map(|name| crate::models::model(name,move|| {
+    let mut models=Vec::from(names.map(|name| crate::models::model(name,move|| {
         let mut builder=loom::model::Builder::new();
         builder.preemption_bound=None;
         builder.max_permutations=None;
@@ -174,6 +183,7 @@ pub fn verify(selection:Option<&str>) {
             assert_eq!(Arc::strong_count(&reader),1,"channel: reader registration leaked");
             assert_eq!(Arc::strong_count(&writer),1,"channel: writer registration leaked");
         });
-    }));
-    crate::models::run("channel",selection,models.into());
+    })));
+    models.extend(paths::models());
+    crate::models::run("channel",selection,models);
 }

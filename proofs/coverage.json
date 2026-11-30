@@ -68,13 +68,13 @@
       "Semaphores conserve permits and hand them to live waiters.",
       "Read-slot teardown preserves in-flight ownership.",
       "Closed supervisors admit no pins; final pin release authorizes drain notification.",
-      "A channel delivers each accepted message once, in order, applies backpressure and wakes both ends on close.",
+      "A content channel delivers each accepted message once, in the order accepted, promotes senders parked on a read slot in arrival order, holds no more than its capacity, and closing either end wakes whoever waits at the other.",
       "A crash keeps the process failing until it is recovered or handled; an existing fault record is never overwritten, and a full table or exhausted ids fail the process rather than pass silently.",
       "Restart windows recover once their budget expires, across clock wrap."
     ],
     "basis": "Full-width gate arithmetic and bounded production compositions under Loom",
     "confidence": "Bounded lifecycle evidence; some unbounded scalar rules",
-    "missing": "Every shutdown/destructor path, OS wait loops, arbitrary populations and unbounded progress.",
+    "missing": "Typed Pipe transfer, every shutdown/destructor path, OS wait loops, arbitrary populations and unbounded progress.",
     "summary": "Completion, resource handoff and teardown have one authority."
   },
   {

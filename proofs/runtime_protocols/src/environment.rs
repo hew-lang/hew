@@ -47,8 +47,9 @@ pub mod platform {
     }
     #[cfg(feature = "channel")]
     pub mod executor {
+        // No model shuts the runtime down.
         pub fn send_abandoned_by_shutdown() -> bool {
-            panic!("channel: blocking shutdown path outside model")
+            false
         }
     }
 }

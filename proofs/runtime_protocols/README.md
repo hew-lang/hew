@@ -130,6 +130,29 @@ Run them with `python3 proofs/runtime_protocols/run.py worker_wake`. The
 mutation runner removes each of the three fences in turn and requires a
 named `worker wake:` counterexample for each.
 
+## Content channels
+
+Loom runs the production `channel_core.rs` over byte envelopes that own a
+resource. Typed Pipe transfer is a protocol of its own, which the host refuses
+to enter; so are a producer's actor-stream cancellation, a send abandoned at
+shutdown and a suspending release. No model bounds preemption.
+
+| Model                                                                       | Checked outcome                                                                                                                 | Quantification and bounds                                                                                                   |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `order`                                                                     | A channel of two accepts two messages, refuses a third and delivers the two in order                                            | Each of four ways to send (poll, try, read-slot wait, blocking) with each of three ways to receive (poll, pop, blocking)    |
+| `order_race`                                                                | A receiver beside a sender of two messages receives them in order                                                               | The same pairs; one sender, one receiver                                                                                    |
+| `two_senders`                                                               | Two senders at a channel with room for one message: it accepts one                                                              | Each way to send but the blocking one                                                                                       |
+| `blocked_sender`                                                            | A blocking sender at a full channel waits until a receiver makes room                                                           | Each way to receive                                                                                                         |
+| `promotion`, `promotion_race`                                               | Two senders parked on read slots at a full channel are promoted in arrival order, one for each message received, and woken once | Each way to receive; one thread, then a receiver beside both senders                                                        |
+| `delivery`                                                                  | A message sent as a receiver begins to wait reaches it                                                                          | Each way to send with each of five ways to wait (poll, readiness observer, read slot, blocking receive, blocking readiness) |
+| `closed_reader`, `closed_writer`                                            | The last sink's close, and the stream's, notify whoever waits at the other end, and nothing is delivered after the stream's     | Each way to wait for a message; each way to wait for room (poll, observer, read slot, blocking)                             |
+| The eight models of one message at a time, [`channels.rs`](src/channels.rs) | Handoff, backpressure, close, fault, detach, observation, the last sink and a reentrant wake keep one owner for each message    | Capacity one, two threads                                                                                                   |
+
+The mutation runner requires a counterexample for each site that queues, takes
+or promotes a message, with its order reversed, for each send's capacity check,
+and for a send or a close that leaves one kind of waiter waiting. Run the
+models with `python3 proofs/runtime_protocols/run.py channel`.
+
 ## Actor wait slot
 
 The host runs two sets of Loom models against the production slot: the slot's

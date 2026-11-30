@@ -481,6 +481,182 @@ MUTATIONS = [
         "observation",
     ),
     (
+        "channel_order_poll_send",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.push_back(envelope.into());",
+        "inner.queue.push_front(envelope.into());",
+        "order",
+    ),
+    (
+        "channel_order_try_send",
+        "channel_loom",
+        "channel_core.rs",
+        "return (TrySendResult::Full, Some(item));\n            }\n            inner.queue.push_back(",
+        "return (TrySendResult::Full, Some(item));\n            }\n            inner.queue.push_front(",
+        "order",
+    ),
+    (
+        "channel_order_await_send",
+        "channel_loom",
+        "channel_core.rs",
+        "{\n                inner.queue.push_back(item.into());",
+        "{\n                inner.queue.push_front(item.into());",
+        "order",
+    ),
+    (
+        "channel_order_blocking_send",
+        "channel_loom",
+        "channel_core.rs",
+        "{\n                    inner.queue.push_back(item.into());",
+        "{\n                    inner.queue.push_front(item.into());",
+        "order",
+    ),
+    (
+        "channel_order_poll_receive",
+        "channel_loom",
+        "channel_core.rs",
+        "match inner.queue.pop_front()",
+        "match inner.queue.pop_back()",
+        "order",
+    ),
+    (
+        "channel_order_pop",
+        "channel_loom",
+        "channel_core.rs",
+        "item = inner.queue.pop_front()",
+        "item = inner.queue.pop_back()",
+        "order",
+    ),
+    (
+        "channel_order_blocking_receive",
+        "channel_loom",
+        "channel_core.rs",
+        "if let Some(v) = inner.queue.pop_front()",
+        "if let Some(v) = inner.queue.pop_back()",
+        "order",
+    ),
+    (
+        "channel_order_promoted_message",
+        "channel_loom",
+        "channel_core.rs",
+        "w.item.take() {\n            inner.queue.push_back(",
+        "w.item.take() {\n            inner.queue.push_front(",
+        "promotion",
+    ),
+    (
+        "channel_order_promoted_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.producers.pop_front()?",
+        "inner.producers.pop_back()?",
+        "promotion",
+    ),
+    (
+        "channel_order_parked_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.producers.push_back(",
+        "inner.producers.push_front(",
+        "promotion",
+    ),
+    (
+        "channel_capacity_try_send",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.len() >= inner.capacity {\n                return (TrySendResult::Full",
+        "inner.queue.len() > inner.capacity {\n                return (TrySendResult::Full",
+        "order",
+    ),
+    (
+        "channel_capacity_await_send",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.len() < inner.capacity {\n                inner",
+        "inner.queue.len() <= inner.capacity {\n                inner",
+        "order",
+    ),
+    (
+        "channel_capacity_blocking_send",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.len() < inner.capacity {\n                    inner",
+        "inner.queue.len() <= inner.capacity {\n                    inner",
+        "blocked_sender",
+    ),
+    (
+        "channel_capacity_race",
+        "channel_loom",
+        "channel_core.rs",
+        "return (TrySendResult::Full, Some(item));\n            }\n",
+        "return (TrySendResult::Full, Some(item));\n            }\n            drop(inner);\n            let mut inner = self.locked();\n",
+        "two_senders",
+    ),
+    (
+        "channel_room_for_one",
+        "channel_loom",
+        "channel_core.rs",
+        "capacity: capacity.max(1),",
+        "capacity: 1,",
+        "order",
+    ),
+    (
+        "channel_delivery_parked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.push_back(envelope.into());\n            consumer_wake = inner.consumer.take();",
+        "inner.queue.push_back(envelope.into());\n            consumer_wake = None;",
+        "delivery",
+    ),
+    (
+        "channel_delivery_blocked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "item = None;\n                    break;\n                }\n                inner.foreign_waiters += 1;",
+        "item = None;\n                    break;\n                }\n                inner.foreign_waiters += 0;",
+        "delivery",
+    ),
+    (
+        "channel_close_parked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();",
+        "inner.sink_closed = true;\n            consumer_wake = None;",
+        "closed_reader",
+    ),
+    (
+        "channel_close_polling_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()",
+        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .filter(|_| false)",
+        "closed_reader",
+    ),
+    (
+        "channel_close_blocked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            notify_foreign = inner.foreign_waiters != 0;",
+        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            notify_foreign = false;",
+        "closed_reader",
+    ),
+    (
+        "channel_close_parked_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "wakes.push(w);",
+        "let _ = w;",
+        "closed_writer",
+    ),
+    (
+        "channel_close_blocked_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "wakes.push(w);\n            }\n            notify_foreign = inner.foreign_waiters != 0;",
+        "wakes.push(w);\n            }\n            notify_foreign = false;",
+        "closed_writer",
+    ),
+    (
         "fault_id_wrap",
         "fault_records",
         "exit_status/state.rs",
@@ -1107,7 +1283,14 @@ BINARIES = {
     "worker_wake_loom": ("worker-wake", "worker wake:"),
     "channel_loom": ("channels", "channel:"),
     "fault_loom": ("faults", "fault:"),
-    "executor_loom": ("executor", "Causality violation:"),
+    "executor_loom": ("executor", "executor:"),
+}
+# Defects that leave a thread waiting for good, which Loom reports itself.
+STRANDED = {
+    "channel_callback_lock",
+    "channel_delivery_blocked_receiver",
+    "channel_close_blocked_receiver",
+    "channel_close_blocked_sender",
 }
 # Features whose proofs need up to ten gigabytes each.
 HEAVY = {"vector", "fault_records"}
@@ -1152,10 +1335,8 @@ def check(proof, name, feature, harness):
                     and prefix in result.stderr
                     and "UnsafeCell" in result.stderr
                 )
-            return failure and (
-                prefix in result.stderr
-                or (name == "channel_callback_lock" and "deadlock" in result.stderr)
-            )
+            stranded = name in STRANDED and "deadlock" in result.stderr
+            return failure and (prefix in result.stderr or stranded)
 
         return args, detected
     if feature in ("failure_properties", "wait_slot_loom"):

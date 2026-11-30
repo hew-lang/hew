@@ -79,14 +79,17 @@ fn socket_finish(mode: i64) {
 }
 
 fn cancelled_writer(consume connection: net.Connection, during_finish: bool) -> string {
+    let (input, output) = connection.split();
+    input.close();
+    output.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial item accepted");
+    // The partial item is pending before the deadline starts, and the scope the
+    // deadline cancels owns the writer.
     scope within 50ms {
-        let (input, output) = connection.split();
-        input.close();
-        output.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial item accepted");
+        let writer = output;
         if !during_finish {
             sleep(1s);
         }
-        output.finish();
+        writer.finish();
         "finished"
     } handle failure {
         match failure {
@@ -122,11 +125,12 @@ fn pipe_cancellation(program: string) {
     let child = process.start(command).expect("silent child starts");
     let output = child.stdout().expect("piped stdout").lines();
     assert(output.recv().expect("ready") == "ready");
+    let input = child.stdin().expect("piped stdin");
+    input.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial pipe item accepted");
     let started = instant.now();
     let outcome = scope within 50ms {
-        let input = child.stdin().expect("piped stdin");
-        input.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial pipe item accepted");
-        input.finish();
+        let writer = input;
+        writer.finish();
         "unexpected completion"
     } handle failure {
         match failure {

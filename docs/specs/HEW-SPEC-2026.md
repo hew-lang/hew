@@ -2577,10 +2577,11 @@ own state with no receiver. Its body is checked against the actor's fields by
 bare name like a handler's, and it is callable by bare name from that actor's
 handlers, lifecycle hooks, `init`, and sibling methods. It takes no mailbox
 slot: from outside the actor it is unreachable, and naming it there is
-`E_ACTOR_METHOD_OUTSIDE` — send a message instead. A closure, forked call or
-body, generator, lambda actor, `race` branch or `select` source written inside
-the actor runs apart from its turn with captured values alone, so it cannot call
-one either.
+`E_ACTOR_METHOD_OUTSIDE` — send a message instead. A closure passed to a call may call the enclosing actor's
+methods when the compiler proves that it runs entirely on the current turn.
+Every method reached by the callback must preserve actor state and complete
+without suspension. A fork, generator, lambda actor, `race` branch or `select`
+source has its own execution boundary and cannot call an enclosing actor method.
 
 ```hew
 actor Counter {
@@ -3602,7 +3603,9 @@ Hew employs **bidirectional type inference** to minimize explicit type annotatio
 
 Write `-> _` to infer a function’s result from its body. A generic result can
 refer to the function’s own type parameters. Each call substitutes its own
-argument types, including calls written before the declaration.
+argument types, including calls written before the declaration. If the body
+returns an open numeric literal, callers can constrain its type. A non-generic
+function has one result type shared by every caller.
 
 ```hew
 fn first<T>(left: T, right: T) -> _ { left }
@@ -3661,8 +3664,19 @@ fn main() {
 ```
 
 Captured values are independent snapshots. Inside an actor a capture of a state
-field, spelled bare or through `self`, is a snapshot of that field. Assignments
-and mutating calls in the body infer mutable private capture state:
+field, spelled bare or through `self`, is a snapshot of that field.
+
+A synchronous callback such as `items.map(|x| price(x))` can call a read-only
+actor method. Fields read through a method follow the same capture and
+ownership rules as fields named directly in the closure. A generic field
+can use its `Clone` bound, and every concrete instance must support an
+independent snapshot. A lazy iterator
+adapter retains its callback until the iterator is driven. Such a callback can call the method only when its consumption is
+provably bounded by the turn, without intervening suspension or state changes
+that could invalidate its snapshots. Storing, returning or sending a closure
+that calls an actor method is refused.
+
+Assignments and mutating calls in the body infer mutable private capture state:
 
 ```hew
 fn main() {
@@ -8517,20 +8531,35 @@ not make them recommended alternatives.
 
 > **No active aliases.** There is no `byte` alias — using `byte` as a type name is a compile-time error. Use `u8` directly.
 
-**Literal types (normative).** A literal checked against a numeric type takes
-it. Any other literal has an open type that its first constraining use selects,
-through every binding, aggregate, call, closure, generator and task that carries
-it; the width fixed there is the width of every other use. An open integer
-literal may become any integer or float type, an open float literal any float
-type. A literal no use constrains is an `i64` or an `f64`. A value that does
-not fit the type its literal ends with is refused at the literal.
+**Literal types (normative).** A numeric literal takes its type from all the contexts
+that constrain it, including uses through a binding, aggregate, function result
+or closure. Source order does not affect the type. Method lookup, conversion to
+a `dyn` trait and inference of a `-> _` result use the settled type. An open
+integer literal can take an integer or float type. An open float literal can
+take a float type. With no constraint they default to `i64` and `f64`,
+respectively. A value outside the selected type's range is refused at the
+literal.
 
-Integer arithmetic and bitwise operators on open literals are integer arithmetic
-whatever their context: the result takes an integer width, and where a float is
-expected the integer result is converted, so `let half: f64 = 7 / 2;` is `3.0`.
-Selecting a method or a `dyn` conversion by the receiver's width, and inferring
-a `-> _` result, fix an open literal at its default. A constant declared `i64`
-or `f64` from a literal converts to a contextual type its value fits.
+An immutable `let` bound to an integer literal whose type is still open can
+supply several integer widths. Omitting the annotation and writing `: _`
+both leave the type open. Its type is the narrowest required type whose entire range
+fits each required type. For platform-sized integers the conversion must be
+lossless on both 32-bit and 64-bit targets. Each wider use receives that
+conversion.
+For example, passing the same binding to parameters of type `i32` and `i64`
+gives it type `i32` in either call order. Requirements such as `i32` and
+`u32`, or an integer and a float, require an explicit cast. A `var` binding
+has one type throughout. An `i64` or `f64` constant declared from a literal
+retains its per-use conversion to a contextual type when the value fits.
+
+In a float context, arithmetic on open literals uses float operands. Both
+`let half: f64 = 7 / 2;` and `let n = 7; let half: f64 = n / 2;` produce
+`3.5` when no integer use constrains `n`. A typed integer operand needs an
+explicit cast for float arithmetic. In integer arithmetic a typed operand
+supplies the operation's width. For example, if `n` has settled at `i32`
+from an immutable literal and `x` is `i64`, `n + x` widens `n` and adds at
+`i64`, while `n + 1` adds at `i32`. Checked arithmetic reports overflow at
+the width of the operation.
 
 ```hew
 type Cell<T> {
@@ -8549,8 +8578,11 @@ fn main() {
 }
 ```
 
-**Mixed-width arithmetic requires an explicit cast.** The type checker rejects expressions
-that mix distinct integer widths without a cast. Example:
+**Arithmetic on typed integers.** Two fixed-width operands with the same
+signedness use the wider width. Distinct signedness or a mix of platform and
+fixed-width types requires a cast for ordinary typed operands. Assigning an
+arithmetic result to another integer type also requires a cast. To perform the
+operation at a wider width, cast an operand before the operation.
 
 ```hew
 fn main() {

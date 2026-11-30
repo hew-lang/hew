@@ -275,7 +275,7 @@ The available methods are `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.tr
 
 `char as u32` and `char as i64` extract the Unicode scalar value without loss. Casts to 8-bit or 16-bit integers are refused: use `(c as u32).try_to_u8()` for an exact optional conversion. Every integer type supports `n.try_to_char()`, which returns `None` for negative values, surrogates and values above U+10FFFF. Integer `as char` casts remain refused. Render a character with `f"{c}"`.
 
-### Mixed-width arithmetic requires a cast
+### Numeric widths in arithmetic
 
 ```hew
 fn main() {
@@ -285,7 +285,29 @@ fn main() {
 }
 ```
 
-Never mix widths in one expression. Cast the narrower operand with `as` before combining; a literal takes the surrounding type, or the type of its first use that has one when it goes through a binding or an aggregate (`let cell = Cell { value: 42 };` returned as `Cell<i32>`).
+When two typed integers have fixed widths and the same signedness, arithmetic
+uses the wider width. To do the arithmetic at a different width, cast an
+operand with `as`. If you leave a literal untyped, Hew considers all its uses.
+For example, `let cell = Cell { value: 42 };` returned as `Cell<i32>` gives
+the field type `i32`. An unconstrained integer defaults to `i64`, and an
+unconstrained float defaults to `f64`.
+
+```hew
+fn main() {
+    let k = 5;
+    let wide: i64 = k;
+    let narrow: i32 = k;      // k is i32 in either declaration order
+    let m = 7;
+    let half: f64 = m / 2;    // float division gives 3.5
+    println(f"{wide} {narrow} {half}");
+}
+```
+
+An immutable integer literal binding widens at a use if its entire type
+fits there. Use an explicit cast for conflicting types such as `i32` and
+`u32`, for mixed integer and float uses, or to widen a mutable binding.
+A method call on `k` uses its inferred width even if the call appears
+before either declaration.
 
 ### Explicit-intent arithmetic — `.wrapping_*` / `.checked_*` / `.saturating_*`
 
@@ -2391,7 +2413,16 @@ actor Counter {
 }
 ```
 
-An actor method has no mailbox slot, so it is unreachable from outside the actor — `Counter.next()` from `main` is `E_ACTOR_METHOD_OUTSIDE`. Call the actor through one of its `receive fn` handlers instead; those handlers are reachable through a handle of the actor's own type. A closure, fork, generator or lambda actor written in a handler runs apart from the actor's turn and cannot call one either: call it in the handler and capture its result. State fields, by contrast, are captured by name, each as an independent snapshot.
+From outside the actor, call a `receive fn` through its handle. A private
+actor method has no mailbox slot. Inside a handler, an eager callback such
+as `items.map(|x| price(x))` can call `price` if it and the methods it calls
+only read state and complete without suspension. A lazy iterator must also be
+consumed before the callback could leave the turn or observe changed state.
+
+Actor fields captured directly by a closure are independent snapshots. If you
+need a stored or returned closure, a fork, a generator, a lambda actor, a
+`race` branch or a `select` source to use an actor method's result, call the
+method on the turn and capture the result.
 
 ### Actor-to-actor messaging
 

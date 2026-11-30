@@ -19,14 +19,14 @@
 - `observe.scrape()` adds `mailbox_dropped_on_stop_by_type_total`, the queued
   messages each actor type's incarnations lost at stop, termination or fault.
   It keeps counting after those actors are freed, unlike the per-actor series.
-- A literal without a contextual type takes the type its first constraining use
-  selects through every value built from it, such as a generic record, a
-  collection, arithmetic, a call result or a closure, instead of failing in
-  lowering when that use is narrower than `i64`. A literal that does not fit is
-  refused where it is written.
-- A closure, task, generator or lambda actor inside an actor can capture state
-  fields, each as an independent snapshot. Calling one of the actor's own
-  methods from such code is `E_ACTOR_METHOD_OUTSIDE`.
+- Numeric literals take their type from all their uses, in any order. An
+  immutable integer literal binding used as both `i32` and `i64` takes type
+  `i32` and widens at the `i64` use. A method call on the binding sees the
+  same inferred type. Untyped arithmetic in a float context uses float
+  operands, so `let half: f64 = 7 / 2;` gives `3.5`.
+- A closure that runs entirely on the current actor turn can call the actor's
+  read-only, non-suspending methods. Captured fields remain independent
+  snapshots. A closure that escapes the turn cannot call those methods.
 - A wait cycle between local actors is judged by everything a turn waits on:
   its handler, the tasks it forked and the actors it constructs. A call back
   into an actor whose forked call or construction was already answered no

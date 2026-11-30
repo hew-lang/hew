@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::lifetime::PoisonSafe;
 use crate::runtime_id::RuntimeId;
-use crate::util::MutexExt;
+use crate::util::{CondvarExt, MutexExt};
 
 /// One-word semantic identity carried by an in-language actor handle.
 ///
@@ -618,14 +618,12 @@ pub(crate) struct LocalHandles {
     supervisor_teardown_drain_hook: Mutex<AdmissionHook>,
 }
 
+/// Admits publications until shutdown closes it. Every spawn passes through,
+/// so admission is one atomic and only a closing drain takes the lock.
 struct PublicationGate {
-    state: Mutex<PublicationGateState>,
+    admitted: PinState,
+    drain: Mutex<()>,
     idle: Condvar,
-}
-
-struct PublicationGateState {
-    accepting: bool,
-    in_flight: usize,
 }
 
 struct SupervisorTeardownGate {
@@ -693,18 +691,10 @@ pub(crate) struct LocalHandlePublication<'a> {
 
 impl Drop for LocalHandlePublication<'_> {
     fn drop(&mut self) {
-        let mut state = self
-            .handles
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        state.in_flight = state
-            .in_flight
-            .checked_sub(1)
-            .expect("local handle publication count underflow");
-        if state.in_flight == 0 {
-            self.handles.publication_gate.idle.notify_all();
+        let gate = &self.handles.publication_gate;
+        if gate.admitted.release_pin() {
+            let _drain = gate.drain.lock_or_recover();
+            gate.idle.notify_all();
         }
     }
 }
@@ -716,10 +706,8 @@ impl LocalHandles {
             #[cfg(not(target_arch = "wasm32"))]
             import_count: AtomicUsize::new(0),
             publication_gate: PublicationGate {
-                state: Mutex::new(PublicationGateState {
-                    accepting: true,
-                    in_flight: 0,
-                }),
+                admitted: PinState::new(),
+                drain: Mutex::new(()),
                 idle: Condvar::new(),
             },
             supervisor_teardown_gate: SupervisorTeardownGate {
@@ -739,18 +727,9 @@ impl LocalHandles {
     pub(crate) fn begin_publication(&self) -> Result<LocalHandlePublication<'_>, LocalHandleError> {
         #[cfg(test)]
         self.run_admission_hook();
-        let mut state = self
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if !state.accepting {
+        if !self.publication_gate.admitted.try_pin() {
             return Err(LocalHandleError::ShuttingDown);
         }
-        state.in_flight = state
-            .in_flight
-            .checked_add(1)
-            .ok_or(LocalHandleError::Exhausted)?;
         Ok(LocalHandlePublication {
             handles: self,
             registered: Cell::new(false),
@@ -758,18 +737,11 @@ impl LocalHandles {
     }
 
     pub(crate) fn begin_shutdown(&self) {
-        let mut state = self
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        state.accepting = false;
-        while state.in_flight != 0 {
-            state = self
-                .publication_gate
-                .idle
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+        let gate = &self.publication_gate;
+        gate.admitted.begin_close();
+        let mut drain = gate.drain.lock_or_recover();
+        while gate.admitted.has_pins() {
+            drain = gate.idle.wait_or_recover(drain);
         }
     }
 
@@ -847,13 +819,7 @@ impl LocalHandles {
 
     #[cfg(test)]
     fn reopen_after_shutdown(&self) {
-        let mut state = self
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        assert_eq!(state.in_flight, 0);
-        state.accepting = true;
+        self.publication_gate.admitted.reopen();
     }
 
     #[cfg(test)]
@@ -1230,14 +1196,7 @@ pub(crate) fn begin_supervisor_publication_in(
 /// closes it before waiting for in-flight spawns.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn current_publication_open_for_test() -> bool {
-    current_handles().is_some_and(|handles| {
-        handles
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .accepting
-    })
+    current_handles().is_some_and(|handles| handles.publication_gate.admitted.accepts_pins())
 }
 
 /// Close publication and wait for every in-flight spawn before bulk drain.

@@ -182,7 +182,8 @@ fn loom_ended_wait_is_read_whole_or_not_at_all() {
     });
 }
 
-/// Each arming confirms at most one pending period, and a wake ends it.
+/// Each arming confirms at most one pending period, and a wake or a cycle
+/// claim ends it.
 #[test]
 fn loom_wait_pends_once_per_arming() {
     model(|| {
@@ -191,6 +192,12 @@ fn loom_wait_pends_once_per_arming() {
         assert!(!slot.try_mark_pending(seq), "one arming confirmed twice");
         assert!(slot.disarm(), "a pending wait was not withdrawn");
         assert!(!slot.try_mark_pending(seq), "a woken wait pended unarmed");
+        slot.prepare(seq);
+        assert!(slot.try_mark_pending(seq), "an armed wait did not pend");
+        let node = slot.snapshot_if_pending().expect("pending");
+        assert!(slot.claim_pending(&node), "a pending wait was not claimed");
+        assert!(!slot.is_pending(), "a claimed wait is pending");
+        assert!(!slot.try_mark_pending(seq), "a claimed wait pended unarmed");
         slot.prepare(seq);
         assert!(slot.try_mark_pending(seq), "an armed wait did not pend");
     });

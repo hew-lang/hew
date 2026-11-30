@@ -151,13 +151,13 @@ walks and wakes run on other threads.
 | `loom_unconfirmed_registration_is_never_read_as_pending`                                          | A registration that replaces a pending one is not pending until it is confirmed                             |
 | `loom_wait_without_a_target_cannot_block`                                                         | A wait on no actor never blocks                                                                             |
 | `loom_ended_wait_is_read_whole_or_not_at_all`                                                     | A walk during the end of a wait sees all of it or none; afterwards it is neither pending nor armable        |
-| `loom_wait_pends_once_per_arming`                                                                 | One arming confirms one pending period; a woken wait must be armed again                                    |
+| `loom_wait_pends_once_per_arming`                                                                 | One arming confirms one pending period; a woken or claimed wait is armed anew                               |
 | `loom_replaced_registration_cannot_touch_its_successor`                                           | Arming, confirming or ending a replaced registration leaves the newer one's arming and waiting as they were |
 
 The slot's own models run with three preemptions, the others without a bound.
 An escaping wait is one an outside source can also complete. Run them with
 `python3 proofs/runtime_protocols/run.py wait_slot`. The mutation runner
-requires a counterexample for 18 slot defects, at least one for each model:
+requires a counterexample for 19 slot defects, at least one for each model:
 among them an unbumped epoch, a missing sequence recheck, flags stored before
 the old wait is withdrawn, lost or stale alternatives, a pending state that
 outlives its registration, and operations that ignore which registration they

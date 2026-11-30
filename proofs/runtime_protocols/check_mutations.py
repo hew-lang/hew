@@ -366,6 +366,14 @@ MUTATIONS = [
         "loom_wait_pends_once_per_arming",
     ),
     (
+        "wait_slot_claim_stays_armed",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "node.state & !MODE_MASK,",
+        "(node.state & !MODE_MASK) | ARMED,",
+        "loom_wait_pends_once_per_arming",
+    ),
+    (
         "cancellation_later_phase",
         "cancellation",
         "cancel_state.rs",

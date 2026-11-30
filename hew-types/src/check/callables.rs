@@ -109,6 +109,7 @@ impl Checker {
         // as invoking it. An unsafe block may wrap that checked operation in
         // an ordinary callable, as an authored closure can.
         self.require_unsafe(Some(declaration), &signature_key, span);
+        self.report_wasm_callable_limit(declaration, span);
         let lifecycle = match &target {
             super::CallTarget::Builtin { endpoint } => {
                 crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(endpoint)

@@ -4312,6 +4312,37 @@ fn sleep_loop_blocks_mailbox_flags_and_routes() {
 }
 
 #[test]
+fn sleep_loop_blocks_mailbox_follows_the_resolved_call() {
+    for (wait, flagged) in [
+        ("nap(1ms)", 1),
+        ("builtins.sleep(1ms)", 1),
+        ("sleep(1)", 0),
+        ("sleep_until(2)", 0),
+    ] {
+        let source = format!(
+            "import std.builtins;
+import std.builtins.{{sleep as nap}};
+fn sleep(x: i64) -> i64 {{ x }}
+actor Worker {{
+    fn sleep_until(x: i64) -> i64 {{ x }}
+    receive fn run() {{ loop {{ let _ = {wait}; }} }}
+}}
+"
+        );
+        let parsed = hew_parser::parse(&source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let output = Checker::new(super::test_registry()).check_program(&parsed.program);
+        assert!(output.errors.is_empty(), "{wait}: {:?}", output.errors);
+        assert_eq!(
+            count_sleep_loop_blocks_mailbox(&output.warnings),
+            flagged,
+            "{wait}: {:?}",
+            output.warnings
+        );
+    }
+}
+
+#[test]
 fn sleep_loop_blocks_mailbox_ignores_bounded_and_exiting_loops() {
     for (label, source) in [
         (

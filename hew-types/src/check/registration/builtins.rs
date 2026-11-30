@@ -855,7 +855,7 @@ impl Checker {
             );
         // Effects belong to these compiler declarations, so a source shadow
         // retains its separately checked declaration identity and body effect.
-        if matches!(name, "sleep" | "sleep_until") {
+        if crate::stdlib_catalog_identity::is_timer_wait(name) {
             self.effect_graph.builtin_suspensions.insert(target.clone());
         }
         self.builtin_call_targets.insert(name.to_string(), target);

@@ -1303,38 +1303,24 @@ impl Checker {
         }
     }
 
-    pub(super) fn reject_if_wasm_incompatible_call(&mut self, func_name: &str, span: &Span) {
+    /// Report a callable whose operation wasm32 cannot run, or runs with
+    /// degraded semantics. The declaration decides, so every spelling of a
+    /// builtin reports alike and a source function that shares its name does
+    /// not.
+    pub(super) fn report_wasm_callable_limit(&mut self, callable: crate::DefId, span: &Span) {
         if !self.wasm_target {
             return;
         }
-        // These diagnostics exist to fail closed on the *stdlib primitives*
-        // (`sleep`, `link`, `Node::*`, ...) that have no
-        // wasm32 implementation. They must not fire for an ordinary user
-        // function that merely happens to share one of these bare names —
-        // `fn_sigs` cannot distinguish the two (a user declaration silently
-        // overwrites the builtin's `register_builtin_fn` entry at the same
-        // key), but `fn_def_spans` is populated only from real source-level
-        // `Item::Function` declarations (see `collect_function_item`) and
-        // never from builtin registration, so its presence for this exact
-        // resolved name is a reliable "the user defined this symbol" signal.
-        // Mirror the module-qualified-first resolution `check_call` itself
-        // uses below so a module-scoped shadow (`mod.sleep`) is caught too.
-        // rc1-F1 stage A: probe under the CANONICAL owner (root included) —
-        // `fn_def_spans` keys root declarations canonically.
-        let resolved_name = scoped_module_item_name(self.canonical_fn_owner(), func_name)
-            .filter(|qualified| self.fn_def_spans.contains_key(qualified))
-            .unwrap_or_else(|| func_name.to_string());
-        if self.fn_def_spans.contains_key(&resolved_name) {
-            return;
-        }
-        match func_name {
+        match self.call_target_for_callable(callable) {
             // sleep / sleep_until: the wasm32 scheduler parks the calling actor
             // at the message boundary and re-enqueues it once the deadline passes
             // (see hew-runtime/src/scheduler_wasm.rs :: park_actor_sleep).
             // Semantics are cooperative: code after sleep in the same handler
             // runs before the park takes effect.  Warn rather than reject so
             // WASM programs can use timers with the degraded-semantics caveat.
-            "sleep" | "sleep_until" => {
+            CallTarget::Builtin { endpoint }
+                if crate::stdlib_catalog_identity::is_timer_wait(&endpoint) =>
+            {
                 self.warn_wasm_limitation(span, WasmUnsupportedFeature::Timers);
             }
             // The `Node::*` distributed cluster API (`Node::start`,
@@ -1344,8 +1330,9 @@ impl Checker {
             // check time so the call fails closed with a structured diagnostic
             // instead of compiling to a wasm module that imports an undefined
             // `env::hew_node_api_*` symbol and traps at instantiation.
-            name if matches!(self.call_target_for_signature(name), CallTarget::Runtime(family)
-                if family.runtime_capability() == Some(crate::runtime_call::RuntimeCapability::Node)) =>
+            CallTarget::Runtime(family)
+                if family.runtime_capability()
+                    == Some(crate::runtime_call::RuntimeCapability::Node) =>
             {
                 self.reject_wasm_feature(span, WasmUnsupportedFeature::Distributed);
             }
@@ -2376,12 +2363,12 @@ impl Checker {
             let ident = callee_ident.unwrap_or_else(|| Ident::new(func_name.as_str()));
             self.visible_fn_declaration(ident)
         };
-        let unsafe_declaration = resolved_declaration
+        let callee_declaration = resolved_declaration
             .or(visible_declaration)
             .or_else(|| self.scoped_fn_declaration(&func_name, shadows_module_items));
-        self.require_unsafe(unsafe_declaration, &func_name, span);
-        if !shadows_module_items {
-            self.reject_if_wasm_incompatible_call(&func_name, span);
+        self.require_unsafe(callee_declaration, &func_name, span);
+        if let Some(callable) = callee_declaration {
+            self.report_wasm_callable_limit(callable, span);
         }
         if names_module_item {
             if let Some(source_identity) = self

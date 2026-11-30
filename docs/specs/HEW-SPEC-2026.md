@@ -7171,7 +7171,10 @@ conn.split()                  -> (Stream<bytes>, Sink<bytes>)   // std.net
 The element type of `pipe` comes from use or from the binding's
 annotation. `open` reads a file as chunks of bytes. `forward` drains
 `from` into `to` and finishes `to` at EOF; it stops early once `to` takes
-no more. `split` consumes a `Connection` and gives its two directions
+no more. It has no outcome to report an ended send through, so a shutdown
+request (§5.9) leaves its sends alone; one that ends its wait on `from`
+ends it once it has delivered what it read, and leaves `to` unfinished.
+`split` consumes a `Connection` and gives its two directions
 separate owners.
 
 #### 6.4.2 Operations
@@ -7352,9 +7355,9 @@ length-prefixed stream cannot resynchronize), and `Slip { max }` (RFC
 1055), which skips an empty, malformed or oversized record to the next
 END and never errors. Because `encode` returns `bytes`, an item past a
 codec's bound panics and names the codec. The `lines()` convenience
-normalizes line endings and flushes an unterminated last line at EOF,
-without a character it ends inside; `frames(Lines {})` delivers typed codec
-errors.
+retains its existing line-normalization and EOF behaviour; `frames(Lines {})`
+delivers typed codec errors. A shutdown request can end the source inside a
+character, which the last line then goes without.
 
 `input.frames(codec)` consumes a `Stream<bytes>` and a `Codec<T> + Send`
 value, returning `Stream<Result<T, CodecError>>` for `T: Send`. The adapter

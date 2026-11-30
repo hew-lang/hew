@@ -178,8 +178,9 @@ Kani and the vector histories run the production `vec.rs` over a host that
 supplies element callbacks and fails closed on quota accounting, strings,
 closures, executable leases and suspending releases. A vector whose elements
 own something is freed by the host's walker, which runs the vector's own steps
-last in, first out. Searching and comparing vectors, operations that trap or
-end the process, backings shared between threads, and the element accesses
+last in, first out, at once even where the free would join a walk in progress.
+Joining a walk, searching and comparing vectors, operations that trap or end
+the process, backings shared between threads, and the element accesses
 generated code performs itself are outside both.
 
 | Check                                                    | Checked property                                                                                                                                                                                                                | Quantification and bounds                                                                                                                                                                                       |

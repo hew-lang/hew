@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Require a counterexample for one implementation defect per new guarantee."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import SimpleQueue
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -1162,11 +1165,55 @@ def check(proof, name, feature, harness):
     return args, detected
 
 
+class Tree:
+    """A copy of the runtime source and its proofs, with its own build output."""
+
+    def __init__(self, folder):
+        # The whole runtime source tree, so every file a host includes is present.
+        self.runtime = folder / "hew-runtime/src"
+        shutil.copytree(ROOT / "hew-runtime/src", self.runtime)
+        self.proof = folder / "proofs/runtime_protocols"
+        shutil.copytree(
+            PROOFS, self.proof, ignore=shutil.ignore_patterns("target", "__pycache__")
+        )
+        manifest = self.proof / "Cargo.toml"
+        manifest.write_text(
+            manifest.read_text().replace(
+                'path = "../../hew-cabi"', f'path = "{ROOT / "hew-cabi"}"'
+            )
+        )
+        self.env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target")}
+
+    def survives(self, logs, name, feature, filename, before, after, harness):
+        """Why the checks accept this defect, or None where they reject it."""
+        source = (ROOT / "hew-runtime/src" / filename).read_text()
+        if source.count(before) != 1:
+            return f"{name}: mutation site is not unique in {filename}"
+        args, detected = check(self.proof, name, feature, harness)
+        try:
+            (self.runtime / filename).write_text(source.replace(before, after, 1))
+            result = subprocess.run(args, text=True, capture_output=True, env=self.env)
+        finally:
+            (self.runtime / filename).write_text(source)
+        log = logs / f"mutant-{name}.log"
+        log.write_text(result.stdout + result.stderr)
+        if detected(result):
+            print(f"Rejected {name} with a counterexample", flush=True)
+            return None
+        timed_out = "CBMC timed out" in result.stdout
+        reason = "the proof timed out" if timed_out else "no counterexample"
+        return f"{name}: {reason}; see {log}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mutation", choices=[mutation[0] for mutation in MUTATIONS])
     parser.add_argument(
         "--feature", choices=sorted({mutation[1] for mutation in MUTATIONS})
+    )
+    # Most checks keep one core busy; a vector proof needs a few gigabytes.
+    parser.add_argument(
+        "--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 1) // 2))
     )
     selected = parser.parse_args()
     mutations = [
@@ -1179,48 +1226,24 @@ def main():
         raise SystemExit("No implementation defects selected")
     logs = PROOFS / "target/proof-logs"
     logs.mkdir(parents=True, exist_ok=True)
-    survivors = []
-
-    def survived(defect):
-        survivors.append(defect)
-        print(f"SURVIVED {defect}", flush=True)
-
+    jobs = min(selected.jobs, len(mutations))
     with tempfile.TemporaryDirectory(prefix="hew-protocol-mutants-") as directory:
-        folder = Path(directory)
-        # The whole runtime source tree, so every file a host includes is present.
-        runtime = folder / "hew-runtime/src"
-        shutil.copytree(ROOT / "hew-runtime/src", runtime)
-        proof = folder / "proofs/runtime_protocols"
-        shutil.copytree(
-            PROOFS, proof, ignore=shutil.ignore_patterns("target", "__pycache__")
-        )
-        manifest = proof / "Cargo.toml"
-        manifest.write_text(
-            manifest.read_text().replace(
-                'path = "../../hew-cabi"', f'path = "{ROOT / "hew-cabi"}"'
-            )
-        )
-        for name, feature, filename, before, after, harness in mutations:
-            source = (ROOT / "hew-runtime/src" / filename).read_text()
-            if source.count(before) != 1:
-                survived(f"{name}: mutation site is not unique in {filename}")
-                continue
-            args, detected = check(proof, name, feature, harness)
+        trees = SimpleQueue()
+        for number in range(jobs):
+            trees.put(Tree(Path(directory) / str(number)))
+
+        def survivor(mutation):
+            tree = trees.get()
             try:
-                (runtime / filename).write_text(source.replace(before, after, 1))
-                result = subprocess.run(args, text=True, capture_output=True)
+                defect = tree.survives(logs, *mutation)
             finally:
-                (runtime / filename).write_text(source)
-            (logs / f"mutant-{name}.log").write_text(result.stdout + result.stderr)
-            if detected(result):
-                print(f"Rejected {name} with a counterexample", flush=True)
-            else:
-                reason = (
-                    "the proof timed out"
-                    if "CBMC timed out" in result.stdout
-                    else "no counterexample"
-                )
-                survived(f"{name}: {reason}; see {logs}/mutant-{name}.log")
+                trees.put(tree)
+            if defect:
+                print(f"SURVIVED {defect}", flush=True)
+            return defect
+
+        with ThreadPoolExecutor(jobs) as pool:
+            survivors = [defect for defect in pool.map(survivor, mutations) if defect]
     if survivors:
         raise SystemExit(
             "\n".join(

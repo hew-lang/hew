@@ -1747,9 +1747,22 @@ impl TypeEnv {
     /// Look up a variable by name, returning the scope depth where it was found. Marks as used.
     #[must_use]
     pub fn lookup_with_depth(&mut self, name: hew_parser::ast::Ident) -> Option<(usize, &Binding)> {
+        self.lookup_binding_with_depth(name, None)
+    }
+
+    /// Look up an exact outer binding when a caller supplies its identity.
+    /// Actor method inputs retain their field identity across lexical shadows.
+    pub(crate) fn lookup_binding_with_depth(
+        &mut self,
+        name: hew_parser::ast::Ident,
+        identity: Option<TypeBindingId>,
+    ) -> Option<(usize, &Binding)> {
         let root = self.mutation_root;
         for (i, scope) in self.scopes.iter_mut().enumerate().rev() {
-            if let Some(binding) = scope.get_mut(&name) {
+            if let Some(binding) = scope
+                .get_mut(&name)
+                .filter(|b| identity.is_none_or(|id| id == b.id))
+            {
                 binding.read_count += 1;
                 Self::record_observing_read(binding, root);
                 return Some((i, binding));

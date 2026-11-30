@@ -844,11 +844,9 @@ pub enum TypeErrorKind {
     },
     /// Execution-context reader used outside an actor handler context
     ContextReaderOutsideHandler,
-    /// An actor-body plain `fn` was named from outside its own actor.
-    ///
-    /// Such a method runs on the actor's own state and is entered from the
-    /// actor's own handlers, hooks, `init`, and sibling methods. From anywhere
-    /// else the only reachable surface is the mailbox.
+    /// An actor method was called outside its turn or from a callback that
+    /// cannot safely read its state. The diagnostic identifies the escape,
+    /// state change or suspension responsible.
     ///
     /// Envelope code: `E_ACTOR_METHOD_OUTSIDE`.
     ActorMethodOutsideActor,

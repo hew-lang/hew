@@ -21,6 +21,7 @@ use hew_parser::ast::{Ident, Symbol};
 use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
+mod actor_callbacks;
 mod actor_codec;
 mod actor_delivery;
 mod actor_intercept;
@@ -29,6 +30,7 @@ pub(crate) mod assertion;
 mod bounds;
 mod branch_join;
 mod callables;
+mod callback_lifetimes;
 mod calls;
 pub use self::calls::retired_builtin_call;
 pub mod cleanup_effects;
@@ -2895,9 +2897,15 @@ impl Checker {
         loop {
             let normalized = self.check_program_bodies(program);
             self.settle_literal_constraints();
-            let Some(choices) = self.revised_lookup_widths() else {
+            let widths = self.revised_lookup_widths();
+            let inputs = self.revised_actor_callback_inputs();
+            if widths.is_none() && inputs.is_none() {
                 return self.finish_program(program, normalized);
-            };
+            }
+            let choices = (
+                widths.unwrap_or_else(|| self.literal_inference.lookup_widths.clone()),
+                inputs.unwrap_or_else(|| self.actor_callbacks.inferred_inputs.clone()),
+            );
             if previous.contains(&choices) {
                 self.report_error(TypeErrorKind::InvalidOperation, &(0..0),
                     "literal widths depend cyclically on method selection; add a numeric type annotation".into());
@@ -2905,7 +2913,10 @@ impl Checker {
             }
             previous.push(choices.clone());
             *self = initial.fork_input_state();
-            self.literal_inference.lookup_widths = choices;
+            (
+                self.literal_inference.lookup_widths,
+                self.actor_callbacks.inferred_inputs,
+            ) = choices;
         }
     }
 
@@ -3305,6 +3316,8 @@ impl Checker {
             current_self_type: self.current_self_type.clone(),
             current_actor_type: self.current_actor_type.clone(),
             actor_field_binding_ids: self.actor_field_binding_ids.clone(),
+            actor_callbacks: self.actor_callbacks.clone(),
+            callback_lifetimes: self.callback_lifetimes.clone(),
             current_actor_fields: self.current_actor_fields.clone(),
             actor_consumed_state: self.actor_consumed_state.clone(),
             crash_hook_consumed_fields: self.crash_hook_consumed_fields.clone(),
@@ -3682,12 +3695,6 @@ impl Checker {
         let program = normalized_program
             .as_ref()
             .map_or(program, |normalized| &normalized.program);
-        // Closure escape classification — runs after all bodies have
-        // been type-checked. Walks each fn body (root + modules) looking
-        // for closure literal sites and computes per-closure
-        // `ClosureEscapeFact`. Conservative default: `Escapes` unless
-        // positively proven `Local` or `Forked`.
-        self.classify_closure_escapes(program);
 
         self.prepare_associated_schema_parameters();
 
@@ -3810,7 +3817,10 @@ impl Checker {
         let checked_impl_body_callees = self.checked_impl_body_callees();
         self.call_type_args = resolved_call_type_args;
         let callable_argument_flows = self.finish_callable_argument_flows();
-        let suspension_effects = self.finish_suspension_effects(&callable_argument_flows);
+        self.solve_callback_arguments(&callable_argument_flows);
+        self.classify_closure_escapes(program);
+        let mut suspension_effects = self.finish_suspension_effects(&callable_argument_flows);
+        self.finish_actor_callbacks(&mut suspension_effects);
         let mut resolved_call_type_args = std::mem::take(&mut self.call_type_args);
         self.finish_task_lifetimes(&callable_argument_flows);
         self.pending_callable_arguments.clear();
@@ -4863,13 +4873,13 @@ impl Checker {
                 }
             }
         }
-        // Recurse into every statement for nested blocks / nested
-        // closures (anonymous lambdas, lambdas inside expressions).
-        for (stmt, _) in &block.stmts {
-            self.classify_escapes_in_stmt(stmt, in_fork);
-        }
+        // Visit consumers before their bindings, so a lazy adapter's sole
+        // terminal use can bound the callback retained in its initializer.
         if let Some(tail) = &block.trailing_expr {
             self.classify_escapes_in_expr(&tail.0, &tail.1, in_fork, AnonContext::Tail);
+        }
+        for (stmt, span) in block.stmts.iter().rev() {
+            self.classify_escapes_in_stmt(stmt, span, in_fork);
         }
     }
 
@@ -4878,13 +4888,26 @@ impl Checker {
         reason = "Statement visitor traverses all stmt shapes; splitting \
                   by category would scatter related logic"
     )]
-    fn classify_escapes_in_stmt(&mut self, stmt: &Stmt, in_fork: bool) {
+    fn classify_escapes_in_stmt(&mut self, stmt: &Stmt, span: &Span, in_fork: bool) {
+        if matches!(
+            stmt,
+            Stmt::Loop { .. } | Stmt::While { .. } | Stmt::WhileLet { .. } | Stmt::For { .. }
+        ) && self.has_pending_actor_callbacks()
+        {
+            self.actor_callbacks
+                .loops
+                .push(SpanKey::in_module(span, self.current_module_idx));
+        }
         match stmt {
             Stmt::Let {
-                value, else_block, ..
+                pattern,
+                value,
+                else_block,
+                ..
             } => {
                 if let Some((e, span)) = value {
-                    self.classify_escapes_in_expr(e, span, in_fork, AnonContext::StoredInBinding);
+                    let ctx = self.stored_iterator_context(pattern);
+                    self.classify_escapes_in_expr(e, span, in_fork, ctx);
                 }
                 if let Some(block) = else_block {
                     self.classify_escapes_in_block(block, in_fork);
@@ -4927,7 +4950,7 @@ impl Checker {
                         self.classify_escapes_in_block(b, in_fork);
                     }
                     if let Some(if_stmt) = &eb.if_stmt {
-                        self.classify_escapes_in_stmt(&if_stmt.0, in_fork);
+                        self.classify_escapes_in_stmt(&if_stmt.0, &if_stmt.1, in_fork);
                     }
                 }
             }
@@ -4974,7 +4997,7 @@ impl Checker {
                     &iterable.0,
                     &iterable.1,
                     in_fork,
-                    AnonContext::Other,
+                    AnonContext::ConsumedIterator(span.start, span.end),
                 );
                 self.classify_escapes_in_block(body, in_fork);
             }
@@ -5004,6 +5027,11 @@ impl Checker {
                 }
             }
             Stmt::Defer { body: boxed, .. } => {
+                if self.has_pending_actor_callbacks() {
+                    self.actor_callbacks
+                        .deferred
+                        .push(SpanKey::in_module(&boxed.1, self.current_module_idx));
+                }
                 self.classify_escapes_in_expr(&boxed.0, &boxed.1, in_fork, AnonContext::Other);
             }
             Stmt::Expression((e, s)) => {
@@ -5036,6 +5064,10 @@ impl Checker {
         in_fork: bool,
         ctx: AnonContext,
     ) {
+        if matches!(expr, Expr::Ident(_)) {
+            self.record_iterator_use(expr_span, ctx, in_fork);
+        }
+        self.record_callback_detached_regions(expr, expr_span);
         match expr {
             Expr::Lambda { body, .. } | Expr::SpawnLambdaActor { body, .. } => {
                 // Anonymous closure literal — classify by parent ctx.
@@ -5050,6 +5082,10 @@ impl Checker {
                     }
                 } else {
                     match ctx {
+                        AnonContext::BoundedByCall(start, end) => ClosureEscapeFact {
+                            kind: ClosureEscapeKind::Local,
+                            rule: ClosureEscapeRule::BoundedByCall { start, end },
+                        },
                         AnonContext::InForkBody => ClosureEscapeFact {
                             kind: ClosureEscapeKind::Forked,
                             rule: ClosureEscapeRule::InsideForkBlock,
@@ -5062,9 +5098,15 @@ impl Checker {
                             kind: ClosureEscapeKind::Escapes,
                             rule: ClosureEscapeRule::EscapesViaBlockValue,
                         },
-                        AnonContext::PassedToHigherOrder => ClosureEscapeFact {
+                        AnonContext::ConsumedIterator(..) | AnonContext::PassedToHigherOrder => {
+                            ClosureEscapeFact {
+                                kind: ClosureEscapeKind::Escapes,
+                                rule: ClosureEscapeRule::PassedToHigherOrder,
+                            }
+                        }
+                        AnonContext::Sent => ClosureEscapeFact {
                             kind: ClosureEscapeKind::Escapes,
-                            rule: ClosureEscapeRule::PassedToHigherOrder,
+                            rule: ClosureEscapeRule::Sent,
                         },
                         AnonContext::StoredInBinding => ClosureEscapeFact {
                             kind: ClosureEscapeKind::Escapes,
@@ -5162,29 +5204,13 @@ impl Checker {
                     self.classify_escapes_in_expr(&arm.body.0, &arm.body.1, in_fork, ctx);
                 }
             }
-            Expr::Call { function, args, .. } => {
-                self.classify_escapes_in_expr(
-                    &function.0,
-                    &function.1,
-                    in_fork,
-                    AnonContext::Other,
-                );
-                for arg in args {
-                    let (e, s) = arg.expr();
-                    self.classify_escapes_in_expr(e, s, in_fork, AnonContext::PassedToHigherOrder);
-                }
-            }
-            Expr::MethodCall { receiver, args, .. } => {
-                self.classify_escapes_in_expr(
-                    &receiver.0,
-                    &receiver.1,
-                    in_fork,
-                    AnonContext::Other,
-                );
-                for arg in args {
-                    let (e, s) = arg.expr();
-                    self.classify_escapes_in_expr(e, s, in_fork, AnonContext::PassedToHigherOrder);
-                }
+            Expr::Call { function, args, .. }
+            | Expr::MethodCall {
+                receiver: function,
+                args,
+                ..
+            } => {
+                self.classify_call_argument_escapes(expr, expr_span, function, args, in_fork, ctx);
             }
             Expr::Spawn { target, args, .. } => {
                 self.classify_escapes_in_expr(&target.0, &target.1, in_fork, AnonContext::Other);
@@ -5403,6 +5429,9 @@ impl Checker {
 /// gives them a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnonContext {
+    Sent,
+    BoundedByCall(usize, usize),
+    ConsumedIterator(usize, usize),
     /// Inside a `fork { ... }` body or `fork name = ...` child binding.
     InForkBody,
     /// In a `return expr` position.

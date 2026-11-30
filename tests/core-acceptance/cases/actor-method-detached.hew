@@ -1,6 +1,6 @@
-// An actor method runs on the actor's own state. A closure, task, generator,
-// lambda actor, race branch or select source runs apart from the turn, so none
-// of them can call one.
+// Detached code cannot call back into the enclosing actor's turn.
+// A synchronous callback also needs a read-only, non-suspending method.
+// Keep the direct scope and defer calls as controls.
 actor Counter {
     var count: i64 = 1;
 
@@ -59,6 +59,70 @@ actor Counter {
             value from helper() => value,
             after 1s => 0,
         }
+    }
+
+    fn increment() -> i64 {
+        count += 1;
+        count
+    }
+
+    fn change() -> i64 {
+        increment()
+    }
+
+    fn wait_for_value() -> i64 {
+        sleep(1ms);
+        count
+    }
+
+    receive fn effectful() {
+        let _ = [1].map(|x| x + change());
+        let _ = [1].map(|x| x + wait_for_value());
+    }
+
+    fn retained() -> fn() -> i64 {
+        || helper()
+    }
+
+    receive fn deferred_iterator() {
+        let later = [1, 2].into_iter().map(|x: i64| x + helper());
+        sleep(1ms);
+        let values: Vec<i64> = later.collect();
+        println(values.len());
+    }
+
+    receive fn send_to(sink: Sink) {
+        let _ = sink.accept(|| helper());
+    }
+
+    receive fn stale_snapshot() {
+        let later = [1, 2].into_iter().map(|x: i64| x + helper());
+        increment();
+        let values: Vec<i64> = later.collect();
+        println(values.len());
+    }
+
+    receive fn escaping_parent() {
+        let stored = || [1].map(|x| x + helper());
+        println(stored()[0]);
+    }
+
+    receive fn private_write() {
+        let value = run_once(|| {
+            count += 1;
+            helper()
+        });
+        println(value);
+    }
+}
+
+fn run_once(consume var f: fn[var, clone]() -> i64) -> i64 {
+    f()
+}
+
+actor Sink {
+    receive fn accept(f: fn() -> i64) {
+        println(f());
     }
 }
 

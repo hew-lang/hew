@@ -1373,6 +1373,152 @@ impl Checker {
         Ty::Unit
     }
 
+    pub(in crate::check) fn read_lexical_binding(
+        &mut self,
+        ident: Ident,
+        identity: Option<crate::env::TypeBindingId>,
+        span: &Span,
+    ) -> Option<Ty> {
+        let name = ident.name.as_str();
+        let shadowed = identity.is_some_and(|id| {
+            self.env
+                .lookup_ref(ident)
+                .is_some_and(|binding| binding.id != id)
+        });
+        let (depth, binding) = self.env.lookup_binding_with_depth(ident, identity)?;
+        let moved_projection = shadowed
+            .then(|| binding.moved_places.first().cloned())
+            .flatten();
+        let binding_id = binding.id;
+        let is_moved = binding.is_moved;
+        let deferred_init = binding.deferred_init();
+        let uninitialized = binding.init_state == crate::env::InitState::Unassigned;
+        let initialization_suggestions =
+            uninitialized.then(|| Self::deferred_local_suggestions(name, binding));
+        let initialization_fixes = uninitialized.then(|| Self::deferred_local_fixes(binding));
+        let moved_at = binding.moved_at.clone();
+        let ty = binding.ty.clone();
+        let def_span = binding
+            .def_span
+            .clone()
+            .or_else(|| binding.shadow_span.clone());
+        // The outermost place of an assignment target is written, not read:
+        // `sock = Socket { .. }` after `sock.detach()` is the re-initialisation
+        // that plugs the hole, not a use of the value that left.
+        let is_write_target = self.place_write_depth > 0 && self.place_base_depth == 0;
+        if !is_write_target {
+            self.reject_crash_hook_consumed_state_read(binding_id, span);
+        }
+        if uninitialized && !is_write_target {
+            self.report_error(
+                if deferred_init {
+                    TypeErrorKind::InvalidOperation
+                } else {
+                    TypeErrorKind::LocalUninitialized
+                },
+                span,
+                format!(
+                    "{}: {} `{name}` is read before initialization; assign it first",
+                    if deferred_init {
+                        "E_ACTOR_FIELD_UNINITIALIZED"
+                    } else {
+                        "E_LOCAL_UNINITIALIZED"
+                    },
+                    if deferred_init {
+                        "state field"
+                    } else {
+                        "local"
+                    }
+                ),
+            );
+            if !deferred_init {
+                if let (Some(error), Some(suggestions)) =
+                    (self.errors.last_mut(), initialization_suggestions)
+                {
+                    error.suggestions = suggestions;
+                    error.fixes = initialization_fixes.unwrap_or_default();
+                    if let Some(declaration) = def_span.clone() {
+                        error.notes.push((
+                            declaration,
+                            "binding declared without a value here".to_string(),
+                            self.current_module.clone(),
+                        ));
+                    }
+                }
+            }
+        } else if is_moved && !is_write_target {
+            let mut err = self.use_after_move_error(name, &ty, span);
+            if let Some(moved_span) = moved_at {
+                err = err.with_note(moved_span, "value was consumed here");
+            }
+            self.errors.push(err);
+        }
+        // A whole-value use of a partially-moved aggregate would hand a
+        // second owner the storage that already moved out. Projection bases
+        // are exempt (handled inside the reporter, which is the one
+        // authority on that rule) and so are assignment targets, which
+        // write rather than read.
+        if !is_moved && !is_write_target {
+            if !shadowed {
+                self.report_place_use_after_move(ident, &[], span);
+            } else if let Some(moved) = moved_projection {
+                self.report_error(
+                    TypeErrorKind::UseAfterMove,
+                    span,
+                    format!(
+                        "cannot capture actor field `{name}` after its field `{}` was consumed",
+                        moved.path.join(".")
+                    ),
+                );
+            }
+        }
+        // A read inside a generator body captures into the generator frame.
+        // `in_generator` covers `gen fn`, `receive gen fn` and `gen { }`,
+        // and is cleared inside a nested lambda body, whose own capture
+        // rule (`finish_closure_captures`) owns that boundary instead.
+        if self.in_generator && !is_write_target {
+            self.reject_borrowed_generator_capture(ident, span);
+        }
+        if self
+            .lambda_capture_depth
+            .is_some_and(|boundary| depth < boundary)
+        {
+            self.record_lexical_capture(binding_id, name, &ty, def_span, span);
+        }
+        Some(self.literal_binding_read(binding_id, &ty, span))
+    }
+
+    fn record_lexical_capture(
+        &mut self,
+        binding_id: crate::env::TypeBindingId,
+        name: &str,
+        ty: &Ty,
+        def_span: Option<Span>,
+        span: &Span,
+    ) {
+        if ty.contains_interceptor_token() {
+            self.report_error(
+                TypeErrorKind::InterceptEscape,
+                span,
+                "Call and Outcome cannot be captured by a closure".to_string(),
+            );
+        }
+        self.lambda_captures.push(ty.clone());
+        self.lambda_capture_facts.push(ClosureCaptureFact {
+            binding_id,
+            value_candidates: IndirectCallCandidates::unknown(),
+            name: name.to_string(),
+            ty: ty.clone(),
+            acquisition: crate::ClosureCaptureAcquisition::Snapshot,
+            access: crate::ClosureCaptureAccess::Read,
+            consumption: crate::ClosureCaptureConsumption::Retained,
+            is_send: false,
+            is_sync: false,
+            use_span: span.clone(),
+            def_span,
+        });
+    }
+
     pub(in crate::check) fn synthesize_identifier(
         &mut self,
         name: hew_parser::ast::Ident,
@@ -1479,113 +1625,8 @@ impl Checker {
                 }
             }
         }
-        if let Some((depth, binding)) = self.env.lookup_with_depth(ident) {
-            let binding_id = binding.id;
-            let is_moved = binding.is_moved;
-            let deferred_init = binding.deferred_init();
-            let uninitialized = binding.init_state == crate::env::InitState::Unassigned;
-            let initialization_suggestions =
-                uninitialized.then(|| Self::deferred_local_suggestions(name, binding));
-            let initialization_fixes = uninitialized.then(|| Self::deferred_local_fixes(binding));
-            let moved_at = binding.moved_at.clone();
-            let ty = binding.ty.clone();
-            let def_span = binding
-                .def_span
-                .clone()
-                .or_else(|| binding.shadow_span.clone());
-            // The outermost place of an assignment target is written, not read:
-            // `sock = Socket { .. }` after `sock.detach()` is the re-initialisation
-            // that plugs the hole, not a use of the value that left.
-            let is_write_target = self.place_write_depth > 0 && self.place_base_depth == 0;
-            if !is_write_target {
-                self.reject_crash_hook_consumed_state_read(binding_id, span);
-            }
-            if uninitialized && !is_write_target {
-                self.report_error(
-                    if deferred_init {
-                        TypeErrorKind::InvalidOperation
-                    } else {
-                        TypeErrorKind::LocalUninitialized
-                    },
-                    span,
-                    format!(
-                        "{}: {} `{name}` is read before initialization; assign it first",
-                        if deferred_init {
-                            "E_ACTOR_FIELD_UNINITIALIZED"
-                        } else {
-                            "E_LOCAL_UNINITIALIZED"
-                        },
-                        if deferred_init {
-                            "state field"
-                        } else {
-                            "local"
-                        }
-                    ),
-                );
-                if !deferred_init {
-                    if let (Some(error), Some(suggestions)) =
-                        (self.errors.last_mut(), initialization_suggestions)
-                    {
-                        error.suggestions = suggestions;
-                        error.fixes = initialization_fixes.unwrap_or_default();
-                        if let Some(declaration) = def_span.clone() {
-                            error.notes.push((
-                                declaration,
-                                "binding declared without a value here".to_string(),
-                                self.current_module.clone(),
-                            ));
-                        }
-                    }
-                }
-            } else if is_moved && !is_write_target {
-                let mut err = self.use_after_move_error(name, &ty, span);
-                if let Some(moved_span) = moved_at {
-                    err = err.with_note(moved_span, "value was consumed here");
-                }
-                self.errors.push(err);
-            }
-            // A whole-value use of a partially-moved aggregate would hand a
-            // second owner the storage that already moved out. Projection bases
-            // are exempt (handled inside the reporter, which is the one
-            // authority on that rule) and so are assignment targets, which
-            // write rather than read.
-            if !is_moved && !is_write_target {
-                self.report_place_use_after_move(ident, &[], span);
-            }
-            // A read inside a generator body captures into the generator frame.
-            // `in_generator` covers `gen fn`, `receive gen fn` and `gen { }`,
-            // and is cleared inside a nested lambda body, whose own capture
-            // rule (`finish_closure_captures`) owns that boundary instead.
-            if self.in_generator && !is_write_target {
-                self.reject_borrowed_generator_capture(ident, span);
-            }
-            // Track captures: variable from scope below the lambda boundary
-            if let Some(capture_depth) = self.lambda_capture_depth {
-                if depth < capture_depth {
-                    if ty.contains_interceptor_token() {
-                        self.report_error(
-                            TypeErrorKind::InterceptEscape,
-                            span,
-                            "Call and Outcome cannot be captured by a closure".to_string(),
-                        );
-                    }
-                    self.lambda_captures.push(ty.clone());
-                    self.lambda_capture_facts.push(ClosureCaptureFact {
-                        binding_id,
-                        value_candidates: IndirectCallCandidates::unknown(),
-                        name: name.to_string(),
-                        ty: ty.clone(),
-                        acquisition: crate::ClosureCaptureAcquisition::Snapshot,
-                        access: crate::ClosureCaptureAccess::Read,
-                        consumption: crate::ClosureCaptureConsumption::Retained,
-                        is_send: false,
-                        is_sync: false,
-                        use_span: span.clone(),
-                        def_span,
-                    });
-                }
-            }
-            self.literal_binding_read(binding_id, &ty, span)
+        if let Some(ty) = self.read_lexical_binding(ident, None, span) {
+            ty
         } else if let Some(declaration) = self.visible_fn_declaration(ident) {
             // Function name used as a value (e.g., variant constructor)
             if let Some(source_identity) = self

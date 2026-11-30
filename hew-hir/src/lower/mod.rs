@@ -1050,6 +1050,8 @@ struct LowerCtx<'checked> {
     /// Actor declarations synthesized from lambda actors during body
     /// lowering, appended to the module's items once lowering finishes.
     pending_lambda_actors: Vec<HirActorDecl>,
+    actor_method_inputs: &'checked HashMap<hew_types::DefId, Vec<u32>>,
+    snapshot_methods: Vec<HirFn>,
     /// Per-call-site recorded concrete type arguments. Populated by
     /// `record_call_site_type_args` whenever a `HirExprKind::Call` is
     /// produced for a generic top-level user-fn callee. Drained into

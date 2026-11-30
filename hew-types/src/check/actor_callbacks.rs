@@ -1,0 +1,469 @@
+//! Actor methods called through synchronous callbacks use the fields the method
+//! reads as ordinary captured values. No state pointer leaves the actor body.
+
+use super::effects::{EffectBody, SuspensionEffect, SuspensionEffects};
+use super::{
+    scope, walk_block, ActorDecl, BTreeMap, CallTarget, Checker, ClosureEscapeRule, Expr, HashMap,
+    HashSet, Ident, NodeVisitor, Span, SpanKey,
+};
+use crate::DefId;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, Default)]
+struct MethodState {
+    fields: BTreeSet<u32>,
+    calls: BTreeSet<DefId>,
+    writes: bool,
+}
+
+#[derive(Clone, Debug)]
+struct CallbackCall {
+    method: DefId,
+    body: EffectBody,
+    inputs: Vec<u32>,
+    module: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct ActorCallbacks {
+    methods: HashMap<DefId, MethodState>,
+    pub(super) inferred_inputs: BTreeMap<SpanKey, Vec<u32>>,
+    pending: BTreeMap<SpanKey, CallbackCall>,
+    /// Deferred execution regions, including the source of prepared calls.
+    detached: Vec<(SpanKey, &'static str)>,
+    writes: HashSet<SpanKey>,
+    pub(super) suspensions: HashSet<SpanKey>,
+    pub(super) loops: Vec<SpanKey>,
+    /// Bodies that run at scope exit, after the statements that follow them.
+    pub(super) deferred: Vec<SpanKey>,
+}
+
+struct MethodInputs<'a> {
+    checker: &'a Checker,
+    actor: DefId,
+    state: MethodState,
+}
+
+impl NodeVisitor for MethodInputs<'_> {
+    fn visit_expr(&mut self, _: &Expr, span: &Span) {
+        let key = SpanKey::in_module(span, self.checker.current_module_idx);
+        if let Some(scope::Resolution::Field(owner, index)) =
+            self.checker.scopes.resolutions().get(&key)
+        {
+            if owner.declaration() == self.actor {
+                self.state.fields.insert(*index);
+            }
+        }
+        if let Some(CallTarget::User(method)) = self.checker.call_target(&key) {
+            if self.checker.actor_method_owner(*method) == Some(self.actor) {
+                self.state.calls.insert(*method);
+            }
+        }
+    }
+}
+
+fn contains(outer: &Span, inner: &Span) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+impl Checker {
+    pub(super) fn has_pending_actor_callbacks(&self) -> bool {
+        !self.actor_callbacks.pending.is_empty()
+    }
+
+    pub(super) fn check_private_actor_methods(&mut self, actor: &ActorDecl, identity: &str) {
+        for method in &actor.methods {
+            if method.attributes.iter().any(|a| a.name == "on") {
+                continue;
+            }
+            self.env.push_scope();
+            self.bind_actor_fields(&actor.fields);
+            let qualified = format!("{identity}::{}", method.name);
+            self.check_function_as(method, &qualified);
+            self.reject_unplugged_actor_state_fields(
+                &actor.fields,
+                Some(method.name.name.as_str()),
+            );
+            if let Some(declaration) = self.enclosing_actor_method(method.name.name.as_str()) {
+                let owner = self
+                    .defs
+                    .owner(declaration)
+                    .expect("actor method has an owner");
+                let mut inputs = MethodInputs {
+                    checker: self,
+                    actor: owner,
+                    state: MethodState::default(),
+                };
+                walk_block(&method.body, &mut inputs);
+                let mut state = inputs.state;
+                state.writes = self.env.visible_bindings().any(|binding| {
+                    self.actor_field_binding_ids.contains_key(&binding.id)
+                        && (binding.mutation != crate::env::MutationState::Unwritten
+                            || binding.consumed_at.is_some())
+                });
+                self.actor_callbacks.methods.insert(declaration, state);
+            }
+            self.env.pop_scope();
+        }
+        // Close the field inputs and writes over sibling calls, including
+        // cycles. Both sets grow monotonically and are bounded by this actor.
+        loop {
+            let mut changed = false;
+            for method in &actor.methods {
+                let Some(id) = self.enclosing_actor_method(method.name.name.as_str()) else {
+                    continue;
+                };
+                let Some(state) = self.actor_callbacks.methods.get(&id) else {
+                    continue;
+                };
+                let mut fields = state.fields.clone();
+                let mut writes = state.writes;
+                for child in &state.calls {
+                    if let Some(callee) = self.actor_callbacks.methods.get(child) {
+                        fields.extend(callee.fields.iter().copied());
+                        writes |= callee.writes;
+                    }
+                }
+                if fields != state.fields || writes != state.writes {
+                    let state = self.actor_callbacks.methods.get_mut(&id).unwrap();
+                    state.fields = fields;
+                    state.writes = writes;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn check_callback_method_call(&mut self, method: DefId, span: &Span) {
+        let Some(body) = self.effect_graph.current_body.clone() else {
+            return;
+        };
+        let site = SpanKey::in_module(span, self.current_module_idx);
+        let inputs = self
+            .actor_callbacks
+            .inferred_inputs
+            .get(&site)
+            .cloned()
+            .unwrap_or_else(|| {
+                self.actor_callbacks
+                    .methods
+                    .get(&method)
+                    .filter(|m| !m.writes)
+                    .map_or_else(Vec::new, |m| m.fields.iter().copied().collect())
+            });
+        self.actor_callbacks.pending.insert(
+            site,
+            CallbackCall {
+                method,
+                body,
+                inputs: inputs.clone(),
+                module: self.current_module.clone(),
+            },
+        );
+        // Explicit and implicit field reads share acquisition, move and
+        // closure-capability checks.
+        let owner = self.defs.owner(method);
+        for index in inputs {
+            let field = self.env.visible_bindings().find_map(|binding| {
+                let (actor, slot) = self.actor_field_binding_ids.get(&binding.id)?;
+                if Some(actor.declaration()) == owner && *slot == index {
+                    self.env
+                        .binding_name_by_id(binding.id)
+                        .map(|(name, _)| (*name, binding.id))
+                } else {
+                    None
+                }
+            });
+            if let Some((name, id)) = field {
+                self.read_lexical_binding(name, Some(id), span);
+            }
+        }
+    }
+
+    /// A callback inside a private method can refer to methods checked later
+    /// (including recursive siblings). Once their exact field inputs are
+    /// known, repeat capture checking only when the provisional choice differs.
+    pub(super) fn revised_actor_callback_inputs(&self) -> Option<BTreeMap<SpanKey, Vec<u32>>> {
+        let mut revised = self.actor_callbacks.inferred_inputs.clone();
+        let mut changed = false;
+        for (site, call) in &self.actor_callbacks.pending {
+            let fields: Vec<_> = self
+                .actor_callbacks
+                .methods
+                .get(&call.method)
+                .filter(|m| !m.writes)
+                .into_iter()
+                .flat_map(|m| m.fields.iter().copied())
+                .collect();
+            if fields != call.inputs {
+                changed = true;
+                revised.insert(site.clone(), fields);
+            }
+        }
+        changed.then_some(revised)
+    }
+
+    fn actor_callback_refusal(
+        &self,
+        site: &SpanKey,
+        call: &CallbackCall,
+        effects: &SuspensionEffects,
+    ) -> Option<&'static str> {
+        let detached = self
+            .actor_callbacks
+            .detached
+            .iter()
+            .filter(|(region, _)| {
+                region.module_idx == site.module_idx
+                    && region.start <= site.start
+                    && site.end <= region.end
+            })
+            .min_by_key(|(region, _)| region.end - region.start);
+        if let Some((_, reason)) = detached {
+            return Some(reason);
+        }
+        let EffectBody::Closure(closure) = &call.body else {
+            return Some("a generator runs after its construction");
+        };
+        let Some(fact) = self.closure_escape_facts.get(closure) else {
+            return Some("the closure lifetime is unknown");
+        };
+        let ClosureEscapeRule::BoundedByCall { start, end } = fact.rule else {
+            return Some(match fact.rule {
+                ClosureEscapeRule::Returned | ClosureEscapeRule::EscapesViaBlockValue => {
+                    "the closure is returned from its enclosing body"
+                }
+                ClosureEscapeRule::InsideForkBlock => "the closure runs in a forked task",
+                ClosureEscapeRule::DirectCallOnly | ClosureEscapeRule::NoUsesInScope => {
+                    "the closure is stored in a binding"
+                }
+                ClosureEscapeRule::Sent => "the closure is sent to another execution context",
+                ClosureEscapeRule::StoredOrSent => "the closure is stored",
+                _ => "the callback may escape the call or its lazy iterator",
+            });
+        };
+        if self
+            .actor_callbacks
+            .methods
+            .get(&call.method)
+            .is_none_or(|m| m.writes)
+        {
+            return Some("the method changes actor state");
+        }
+        if effects.bodies.get(&EffectBody::Declaration(call.method))
+            != Some(&SuspensionEffect::Never)
+        {
+            return Some("the method may suspend");
+        }
+        if let Some(refusal) = self.callback_interval_refusal(closure, start..end, effects) {
+            return Some(refusal);
+        }
+        for (enclosing, fact) in &self.closure_escape_facts {
+            if enclosing == closure
+                || enclosing.module_idx != closure.module_idx
+                || !contains(
+                    &(enclosing.start..enclosing.end),
+                    &(closure.start..closure.end),
+                )
+            {
+                continue;
+            }
+            let ClosureEscapeRule::BoundedByCall { start, end } = fact.rule else {
+                return Some("the enclosing closure is stored or may escape");
+            };
+            if let Some(refusal) = self.callback_interval_refusal(enclosing, start..end, effects) {
+                return Some(refusal);
+            }
+        }
+        None
+    }
+
+    fn callback_interval_refusal(
+        &self,
+        closure: &SpanKey,
+        boundary: Span,
+        effects: &SuspensionEffects,
+    ) -> Option<&'static str> {
+        let endpoint = SpanKey::in_module(&boundary, closure.module_idx);
+        if self.actor_callbacks.detached.iter().any(|(region, _)| {
+            region.module_idx == closure.module_idx
+                && contains(&(region.start..region.end), &boundary)
+        }) {
+            return Some("the iterator is consumed in a detached body");
+        }
+        if boundary.start >= closure.end
+            && self.closure_escape_facts.keys().any(|body| {
+                body.module_idx == closure.module_idx
+                    && contains(&(body.start..body.end), &boundary)
+                    && !contains(&(body.start..body.end), &(closure.start..closure.end))
+            })
+        {
+            return Some("the iterator escapes into another closure");
+        }
+        if self.actor_callbacks.deferred.iter().any(|body| {
+            body.module_idx == closure.module_idx
+                && body.start >= closure.end
+                && contains(&(body.start..body.end), &boundary)
+        }) {
+            return Some("the iterator is consumed when the scope exits");
+        }
+        // Check the call itself and the arguments or statements evaluated
+        // between capturing the fields and completing the callback.
+        // With an iterator created outside a loop, a later statement can
+        // run on an earlier iteration before this consumption site.
+        let end = self
+            .actor_callbacks
+            .loops
+            .iter()
+            .filter(|region| {
+                region.module_idx == closure.module_idx
+                    && region.start >= closure.end
+                    && contains(&(region.start..region.end), &boundary)
+            })
+            .fold(boundary.end, |end, region| end.max(region.end));
+        let intervenes = |key: &SpanKey| {
+            key.module_idx == closure.module_idx
+                && key.end <= end
+                && (key.end > closure.end
+                    || key == &endpoint
+                    || (key.end == closure.end && key.start < closure.start))
+        };
+        let changed_by_call = effects
+            .call_owners
+            .keys()
+            .filter(|key| intervenes(key))
+            .any(|key| {
+                matches!(self.call_target(key), Some(CallTarget::User(id))
+                if self.actor_callbacks.methods.get(id).is_some_and(|state| state.writes))
+            });
+        if changed_by_call || self.actor_callbacks.writes.iter().any(intervenes) {
+            return Some("actor state may change before the callback finishes");
+        }
+        if self.actor_callbacks.suspensions.iter().any(intervenes)
+            || effects
+                .calls
+                .iter()
+                .any(|(key, effect)| intervenes(key) && *effect == SuspensionEffect::MaySuspend)
+        {
+            return Some("the call may suspend before the callback finishes");
+        }
+        if effects.bodies.get(&EffectBody::Closure(closure.clone()))
+            != Some(&SuspensionEffect::Never)
+        {
+            return Some("the callback may suspend before it finishes");
+        }
+        if self
+            .closure_capture_facts
+            .get(closure)
+            .is_none_or(|captures| {
+                captures.iter().any(|f| {
+                    self.actor_field_binding_ids.contains_key(&f.binding_id)
+                        && f.access == crate::ClosureCaptureAccess::Var
+                })
+            })
+        {
+            return Some("the callback changes a captured actor field");
+        }
+        None
+    }
+
+    pub(super) fn finish_actor_callbacks(&mut self, effects: &mut SuspensionEffects) {
+        let mut needed = Vec::new();
+        for (site, call) in std::mem::take(&mut self.actor_callbacks.pending) {
+            let Some(owner) = self.actor_method_owner(call.method) else {
+                continue;
+            };
+            let span = site.start..site.end;
+            let reason = self.actor_callback_refusal(&site, &call, effects);
+            if let Some(reason) = reason {
+                let previous = std::mem::replace(&mut self.current_module, call.module);
+                self.report_actor_method_outside(call.method, owner, &span, reason);
+                self.current_module = previous;
+            } else {
+                needed.push(call.method);
+            }
+        }
+        while let Some(method) = needed.pop() {
+            if effects.actor_method_inputs.contains_key(&method) {
+                continue;
+            }
+            if let Some(state) = self.actor_callbacks.methods.get(&method) {
+                effects
+                    .actor_method_inputs
+                    .insert(method, state.fields.iter().copied().collect());
+                needed.extend(state.calls.iter().copied());
+            }
+        }
+    }
+}
+
+impl Checker {
+    pub(super) fn mark_binding_written(&mut self, root: Ident, span: &Span) {
+        self.env.mark_written(root);
+        if self
+            .env
+            .lookup_ref(root)
+            .is_some_and(|binding| self.actor_field_binding_ids.contains_key(&binding.id))
+        {
+            self.actor_callbacks
+                .writes
+                .insert(SpanKey::in_module(span, self.current_module_idx));
+        }
+    }
+
+    pub(super) fn record_generator_callback(&mut self, span: &Span) {
+        self.actor_callbacks.detached.push((
+            SpanKey::in_module(span, self.current_module_idx),
+            "a generator can retain the callback across a yield",
+        ));
+    }
+
+    pub(super) fn record_callback_detached_regions(&mut self, expr: &Expr, span: &Span) {
+        if self.actor_callbacks.pending.is_empty() {
+            return;
+        }
+        if matches!(
+            expr,
+            Expr::Await(_)
+                | Expr::Race(_)
+                | Expr::Select { .. }
+                | Expr::ForkBlock { .. }
+                | Expr::ForkChild { .. }
+                | Expr::ScopeDeadline { .. }
+                | Expr::Yield(_)
+        ) {
+            self.actor_callbacks
+                .suspensions
+                .insert(SpanKey::in_module(span, self.current_module_idx));
+        }
+        let mut record = |span: &Span, reason| {
+            self.actor_callbacks
+                .detached
+                .push((SpanKey::in_module(span, self.current_module_idx), reason));
+        };
+        match expr {
+            Expr::GenBlock { .. } => record(span, "a generator runs separately from the actor"),
+            Expr::SpawnLambdaActor { .. } => record(span, "a lambda actor runs on its own turn"),
+            Expr::ForkBlock { .. } | Expr::ForkChild { .. } => {
+                record(span, "a forked task runs separately from the actor");
+            }
+            Expr::Race(branches) => {
+                for (_, s) in branches {
+                    record(s, "a race source runs separately from the actor");
+                }
+            }
+            Expr::Select { arms, .. } => {
+                for arm in arms {
+                    record(
+                        &arm.source.1,
+                        "a select source runs separately from the actor",
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}

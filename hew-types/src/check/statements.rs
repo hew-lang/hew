@@ -1759,7 +1759,7 @@ impl Checker {
                         self.env.unmark_used(name);
                     }
                     if !first_store {
-                        self.env.mark_written(name);
+                        self.mark_binding_written(name, span);
                     }
                 }
                 if let Some(op) = op {
@@ -1812,7 +1812,7 @@ impl Checker {
                                 }
                                 self.errors.push(error);
                             } else {
-                                self.env.mark_written(*name);
+                                self.mark_binding_written(*name, span);
                             }
                         }
                     }
@@ -1841,7 +1841,7 @@ impl Checker {
                 {
                     if method.0.name.as_str() == "set" {
                         if let Some(name) = self.assignment_root_binding_name(&receiver.0) {
-                            self.env.mark_written(name);
+                            self.mark_binding_written(name, span);
                             // `x.set(v)` replaces the binding's value: the
                             // receiver and argument reads belong to the write.
                             outer_mutation = Some(self.env.begin_mutation(name));

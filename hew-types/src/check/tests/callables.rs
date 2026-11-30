@@ -161,6 +161,39 @@ fn zero_argument_function_item_remains_a_callable_value() {
 }
 
 #[test]
+fn generic_snapshots_check_the_bound_and_the_concrete_capture_class() {
+    let store = "fn apply<T>(f: fn() -> T) -> T { f() }\n\
+                 actor Store<T: Clone> { let value: T; fn get() -> T { value }\n\
+                     receive fn snapshot() -> T { apply(|| get()) }\n\
+                     receive fn nested() -> T { apply(|| apply(|| value)) } }\n\
+                 fn main() { let store = spawn Store { value: \"owned\" }; }";
+    let checked = check_source(store);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    let unbounded = check_source(&store.replace("Store<T: Clone>", "Store<T>"));
+    assert!(
+        unbounded.errors.iter().any(|error| matches!(
+            error.kind,
+            TypeErrorKind::ClosureExplicitMoveRequired { .. }
+        )),
+        "{:?}",
+        unbounded.errors
+    );
+    // Rc supplies an explicit retain operation, but it stays affine.
+    let affine = check_source(
+        "fn capture<T: Clone>(consume value: T) { let f = || value; }\n\
+         fn main() { capture(Rc.new(3)); }",
+    );
+    assert!(
+        affine.errors.iter().any(|error| matches!(
+            &error.kind,
+            TypeErrorKind::ClosureExplicitMoveRequired { ty, .. } if ty == "Rc<i64>"
+        )),
+        "{:?}",
+        affine.errors
+    );
+}
+
+#[test]
 fn resource_capture_requires_move_and_body_consumption_requires_once() {
     let declarations = "#[resource]\ntype Socket {\n    fd: i64;\n}\n\nimpl Socket {\n    fn close(consume self) {}\n    fn take(consume self) -> i64 {\n        self.fd\n    }\n}\n";
     let output = check_source(&format!(

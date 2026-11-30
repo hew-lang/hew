@@ -111,7 +111,7 @@ impl Checker {
             }
         } else if let Some((root, path)) = place {
             self.env.discount_mutation_receiver_read(root);
-            self.env.mark_written(root);
+            self.mark_binding_written(root, span);
             self.replace_place_value_candidates(
                 receiver,
                 IndirectCallCandidates::single(CallableCandidate::CallWriteback(
@@ -1978,7 +1978,7 @@ impl Checker {
                                     // not flag `var lc = ...; lc.step(...)` as a
                                     // never-reassigned mutable binding.
                                     self.env.discount_mutation_receiver_read(*n);
-                                    self.env.mark_written(*n);
+                                    self.mark_binding_written(*n, span);
                                     self.replace_place_value_candidates(
                                         receiver,
                                         IndirectCallCandidates::unknown(),

@@ -109,6 +109,8 @@ impl SuspensionEffect {
 /// Complete body summaries and invocation verdicts.
 #[derive(Debug, Clone, Default)]
 pub struct SuspensionEffects {
+    /// Actor methods lowered as ordinary calls on these ordered state-field snapshots.
+    pub actor_method_inputs: HashMap<crate::DefId, Vec<u32>>,
     /// Type-level Send uses whose inferred generator capabilities require
     /// instantiated retained-frame verification before execution.
     pub send_obligations: HashMap<SpanKey, Vec<Ty>>,
@@ -371,8 +373,8 @@ impl Checker {
 
     /// Record owning task inputs after invocation checking has resolved their
     /// types and consumption. Rechecking expressions here would repeat moves.
-    pub(super) fn record_fork_call_inputs(&mut self, branch: &Spanned<Expr>) {
-        self.refuse_concurrent_actor_method(&branch.1);
+    pub(super) fn record_fork_call_inputs(&mut self, branch: &Spanned<Expr>, reason: &str) {
+        self.refuse_concurrent_actor_method(&branch.1, reason);
         match &branch.0 {
             Expr::Call { function, args, .. } => {
                 if let Some(ty) = self.callee_value_type(function) {
@@ -1037,7 +1039,7 @@ impl Checker {
         self.mark_body_suspends(witness);
     }
 
-    fn call_target(&self, key: &SpanKey) -> Option<&CallTarget> {
+    pub(super) fn call_target(&self, key: &SpanKey) -> Option<&CallTarget> {
         self.direct_call_targets
             .get(key)
             .or_else(|| self.resolved_calls.get(key).map(|call| &call.target))
@@ -1439,6 +1441,9 @@ impl Checker {
                 output
                     .calls
                     .insert(key.clone(), SuspensionEffect::from_bool(suspends));
+            }
+            if suspends && site.authored_span().is_none() {
+                self.actor_callbacks.suspensions.insert(key.clone());
             }
             if suspends && invocation.deferred {
                 let mut error = crate::error::TypeError::new(

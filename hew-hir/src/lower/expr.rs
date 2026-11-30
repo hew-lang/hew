@@ -1836,7 +1836,7 @@ impl LowerCtx<'_> {
         span: Span,
     ) -> HirExpr {
         let kind = self.normalize_collection_call(kind, &ty, &span);
-        let inner = HirExpr {
+        let mut inner = HirExpr {
             node: self.ids.node(),
             site,
             ty,
@@ -1844,6 +1844,7 @@ impl LowerCtx<'_> {
             kind,
             span: span.clone(),
         };
+        self.supply_actor_method_fields(&mut inner);
         // Checker-authority: if the checker recorded a static-pool accessor for
         // this expression span (`sup.pool[i]` / `.get(i)` / `.len()`), propagate
         // it into the SiteId-keyed accumulator. MIR reads

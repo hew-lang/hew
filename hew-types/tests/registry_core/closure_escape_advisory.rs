@@ -29,7 +29,7 @@ fn returned_closure_factories_keep_escape_and_capture_facts_without_warnings() {
 }
 
 #[test]
-fn unused_and_anonymous_closures_keep_distinct_checked_facts_without_advice() {
+fn unused_and_immediately_invoked_closures_have_distinct_lifetimes() {
     let output = typecheck(
         r"
         fn main() {
@@ -46,8 +46,8 @@ fn unused_and_anonymous_closures_keep_distinct_checked_facts_without_advice() {
             && escape.rule == ClosureEscapeRule::NoUsesInScope
     }));
     assert!(output.closure_escape_facts.values().any(|escape| {
-        escape.kind == ClosureEscapeKind::Escapes
-            && escape.rule == ClosureEscapeRule::NoStaticBinding
+        escape.kind == ClosureEscapeKind::Local
+            && matches!(escape.rule, ClosureEscapeRule::BoundedByCall { .. })
     }));
 }
 

@@ -249,10 +249,18 @@ impl Checker {
     }
 
     fn generic_obligation_owners(&self, types: &[&Ty]) -> Vec<crate::DefId> {
+        // Nested closures can capture an actor parameter bound by its nominal
+        // declaration. The spawn supplies its substitution for every handler.
+        let actor = self
+            .current_actor_type
+            .as_ref()
+            .and_then(|ty| self.ty_type_def(ty));
+        let actor_parameters = actor.iter().flat_map(|definition| &definition.type_params);
         let mut owners = self
             .fn_sigs
             .values()
             .flat_map(|signature| &signature.type_params)
+            .chain(actor_parameters)
             .filter(|parameter| {
                 types
                     .iter()
@@ -305,7 +313,9 @@ impl Checker {
                 }
             }
             if let [declaration] = mentioned_owners.as_slice() {
-                if self.fn_sigs.contains_key(declaration) {
+                if self.fn_sigs.contains_key(declaration)
+                    || self.defs.kind(*declaration) == crate::DeclarationKind::Actor
+                {
                     owner = Some(*declaration);
                 }
             }
@@ -445,7 +455,12 @@ impl Checker {
                     .generic_obligation_owners(&substitution.values().collect::<Vec<_>>())
                     .as_slice()
                 {
-                    [owner] if self.fn_sigs.contains_key(owner) => Some(*owner),
+                    [owner]
+                        if self.fn_sigs.contains_key(owner)
+                            || self.defs.kind(*owner) == crate::DeclarationKind::Actor =>
+                    {
+                        Some(*owner)
+                    }
                     _ => enclosing,
                 }
             } else {

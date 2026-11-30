@@ -2178,3 +2178,99 @@ fn main() {
         "the unshadowed case still asks for `var`; got: {error:#?}"
     );
 }
+
+#[test]
+fn bounded_callback_captures_the_transitive_method_inputs() {
+    let output = check_source(
+        r"
+        fn relay(f: fn(i64) -> i64, n: i64) -> i64 { if n == 0 { apply(f) } else { relay(f, n - 1) } }
+        fn apply(f: fn(i64) -> i64) -> i64 { f(4) }
+        actor Shop {
+            var _price: i64 = 2;
+            var unrelated: bool = false;
+            fn quote(n: i64) -> i64 { cost(n) }
+            fn cost(n: i64) -> i64 { self._price * n }
+            receive fn total() -> i64 { relay(|_price| quote(_price), 2) }
+        }
+    ",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let captures: Vec<_> = output
+        .closure_capture_facts
+        .values()
+        .flatten()
+        .map(|fact| fact.name.as_str())
+        .collect();
+    assert_eq!(captures, ["_price"]);
+    assert_eq!(output.suspension_effects.actor_method_inputs.len(), 2);
+}
+
+#[test]
+fn actor_callbacks_report_the_failed_lifetime_or_effect_proof() {
+    let output = check_source(
+        r"
+        fn apply(f: fn(i64) -> i64, n: i64) -> i64 { f(n) }
+        actor Shop {
+            var value: i64 = 1;
+            fn get() -> i64 { value }
+            fn change() -> i64 { value += 1; value }
+            fn mutates() -> i64 { change() }
+            fn slow() -> i64 { sleep(1ms); value }
+            receive fn check() {
+                let _ = apply(|x| x + mutates(), 1);
+                let _ = apply(|x| x + slow(), 2);
+                let _ = apply(|x| x + get(), change());
+                let _ = apply(|x| { value += x; get() }, 0);
+                let f = || apply(|x| x + get(), 3);
+                let _ = f();
+            }
+        }
+    ",
+    );
+    let messages: Vec<_> = output
+        .errors
+        .iter()
+        .filter(|e| e.kind == TypeErrorKind::ActorMethodOutsideActor)
+        .map(|e| e.message.as_str())
+        .collect();
+    assert_eq!(messages.len(), 5, "{:#?}", output.errors);
+    for reason in [
+        "method changes actor state",
+        "method may suspend",
+        "actor state may change",
+        "changes a captured actor field",
+        "enclosing closure is stored",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(reason)),
+            "{reason}: {messages:?}"
+        );
+    }
+}
+
+#[test]
+fn forwarding_a_callback_to_storage_does_not_bound_its_lifetime() {
+    let output = check_source(
+        r"
+        fn keep(f: fn() -> i64) -> fn() -> i64 { f }
+        fn relay(f: fn() -> i64) -> fn() -> i64 { keep(f) }
+        actor Counter {
+            var n: i64 = 7;
+            fn read() -> i64 { n }
+            receive fn get() -> i64 {
+                let saved = relay(|| read());
+                saved()
+            }
+        }
+    ",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ActorMethodOutsideActor
+                && e.message.contains("escape")),
+        "{:#?}",
+        output.errors
+    );
+}

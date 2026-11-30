@@ -1611,7 +1611,7 @@ impl Checker {
     }
 
     /// A sibling actor method may be called through its bare source name.
-    fn enclosing_actor_method(&self, name: &str) -> Option<crate::DefId> {
+    pub(super) fn enclosing_actor_method(&self, name: &str) -> Option<crate::DefId> {
         let actor = self.current_actor_type.as_ref()?.head()?;
         let member = self.actor_member(actor, name, crate::DeclarationKind::ActorMethod)?;
         self.fn_def_spans
@@ -1621,43 +1621,35 @@ impl Checker {
 
     /// A forked call or a `select` source runs apart from the actor's turn, so
     /// it cannot be a call to one of the actor's own methods.
-    pub(super) fn refuse_concurrent_actor_method(&mut self, call: &Span) {
+    pub(super) fn refuse_concurrent_actor_method(&mut self, call: &Span, reason: &str) {
         let key = SpanKey::in_module(call, self.current_module_idx);
-        let Some(CallTarget::User(declaration)) = self.direct_call_targets.get(&key) else {
+        let Some(CallTarget::User(declaration)) = self.call_target(&key) else {
             return;
         };
         let declaration = *declaration;
         if let Some(owner) = self.actor_method_owner(declaration) {
-            self.report_actor_method_outside(declaration, owner, call);
+            self.report_actor_method_outside(declaration, owner, call, reason);
         }
     }
 
-    fn report_actor_method_outside(
+    pub(super) fn report_actor_method_outside(
         &mut self,
         method: crate::DefId,
         owner: crate::DefId,
         span: &Span,
+        reason: &str,
     ) {
-        let leaf = self.defs.name(method).to_string();
-        let actor = self.defs.path(owner).to_string();
-        let (remedy, suggestions) = if self.current_actor_declaration() == Some(owner) {
-            (
-                "this code runs apart from the actor's turn",
-                vec![format!(
-                    "call `{leaf}` in the handler and capture its result"
-                )],
-            )
-        } else {
-            ("send a message instead", Vec::new())
-        };
+        let leaf = self.defs.name(method);
+        let actor = self.defs.path(owner);
         self.report_error_with_suggestions(
             TypeErrorKind::ActorMethodOutsideActor,
             span,
             format!(
-                "E_ACTOR_METHOD_OUTSIDE: actor methods are reachable only from inside the actor; \
-                 {remedy} (`{leaf}` is declared in actor `{actor}`)"
+                "E_ACTOR_METHOD_OUTSIDE: cannot call actor method `{actor}::{leaf}` here: {reason}"
             ),
-            suggestions,
+            vec![format!(
+                "call `{leaf}` on the actor's turn and capture its result"
+            )],
         );
     }
 
@@ -1670,7 +1662,7 @@ impl Checker {
     }
 
     /// The owning actor of a callable method, excluding runtime lifecycle hooks.
-    fn actor_method_owner(&self, declaration: crate::DefId) -> Option<crate::DefId> {
+    pub(super) fn actor_method_owner(&self, declaration: crate::DefId) -> Option<crate::DefId> {
         if self.defs.kind(declaration) != crate::DeclarationKind::ActorMethod
             || !self.fn_def_spans.contains_key(self.defs.path(declaration))
         {
@@ -2617,23 +2609,15 @@ impl Checker {
             || func_name.clone(),
             |id| self.callable_spelling(id).to_string(),
         );
-        // An actor method reads and writes the actor's own state, so it is
-        // entered with the caller's execution context and state pointer. Only
-        // the actor's own handlers, hooks, `init`, and sibling methods hold
-        // those. A closure, task, generator or lambda actor written inside one
-        // runs apart from the turn with captured values alone, so it stands
-        // outside the actor too. Refuse the call here rather than letting it
-        // type-check and reach HIR with a target no call site can supply.
-        if let Some(owner) = declaration.and_then(|id| self.actor_method_owner(id)) {
-            if self.current_actor_declaration() != Some(owner)
-                || self.lambda_capture_depth.is_some()
-            {
-                self.report_actor_method_outside(
-                    declaration.expect("selected method has a declaration"),
-                    owner,
-                    span,
-                );
+        if let Some((method, owner)) =
+            declaration.and_then(|id| Some((id, self.actor_method_owner(id)?)))
+        {
+            if self.current_actor_declaration() != Some(owner) {
+                self.report_actor_method_outside(method, owner, span, "send a message instead");
                 return Ty::Error;
+            }
+            if self.lambda_capture_depth.is_some() {
+                self.check_callback_method_call(method, span);
             }
             // A method reads the whole state, so `init` may call one only once
             // every deferred field holds a value (D447).
@@ -3402,7 +3386,10 @@ impl Checker {
         // Synthesize the operand without executing the ordinary await's
         // ownership transition. Select prepares every handle before choosing.
         let ty = self.synthesize(operand, operand_span);
-        self.refuse_concurrent_actor_method(operand_span);
+        self.refuse_concurrent_actor_method(
+            operand_span,
+            "a select source runs separately from the actor",
+        );
         let ty = self.subst.resolve(&ty);
         if let Ty::Task(result) = &ty {
             return (

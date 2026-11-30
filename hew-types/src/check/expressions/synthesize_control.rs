@@ -204,7 +204,10 @@ impl Checker {
                 }
                 let ret_ty = self.synthesize(&child.0, &child.1);
                 for branch in &children {
-                    self.record_fork_call_inputs(branch);
+                    self.record_fork_call_inputs(
+                        branch,
+                        "a forked call runs separately from the actor",
+                    );
                 }
                 Ty::Task(Box::new(ret_ty))
             }

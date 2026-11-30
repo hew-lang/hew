@@ -812,11 +812,15 @@ impl Checker {
         is_fork_body: bool,
     ) -> Ty {
         let key = SpanKey::in_module(span, self.current_module_idx);
+        if self.in_generator && self.current_actor_type.is_some() {
+            self.record_generator_callback(span);
+        }
         let owner = super::effects::EffectBody::Closure(key.clone());
         if is_fork_body || is_actor_body {
             self.record_constructed_effect_body(&owner);
         }
         self.effect_graph.bodies.entry(owner.clone()).or_default();
+        let capture_owner = self.current_callable_declaration();
         let previous = self.effect_graph.current_body.replace(owner);
         let result = self.check_lambda_body(
             is_move,
@@ -828,6 +832,7 @@ impl Checker {
             span,
             is_actor_body,
             is_fork_body,
+            capture_owner,
         );
         self.record_task_return(body);
         self.effect_graph.current_body = previous;
@@ -850,6 +855,7 @@ impl Checker {
         span: &Span,
         is_actor_body: bool,
         is_fork_body: bool,
+        capture_owner: Option<crate::DefId>,
     ) -> Ty {
         let body_environment = self.env.closure_environment();
         let outer_environment = std::mem::replace(&mut self.env, body_environment);
@@ -1112,6 +1118,7 @@ impl Checker {
             is_move,
             span,
             is_fork_body,
+            capture_owner,
         );
         let capabilities = self.closure_capabilities(&capture_facts);
         self.record_once_capture_cleanup(
@@ -1136,7 +1143,10 @@ impl Checker {
                     .binding_name_by_id(fact.binding_id)
                     .map(|(name, _)| *name);
                 if name
-                    .and_then(|name| self.env.lookup_with_depth(name))
+                    .and_then(|name| {
+                        self.env
+                            .lookup_binding_with_depth(name, Some(fact.binding_id))
+                    })
                     .is_some_and(|(binding_depth, _)| binding_depth < depth)
                 {
                     self.lambda_capture_facts.push(fact.clone());

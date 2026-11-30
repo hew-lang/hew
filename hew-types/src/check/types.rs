@@ -1047,6 +1047,8 @@ pub enum ClosureEscapeRule {
     NoUsesInScope,
     /// Every use of the closure-bound name is a direct call `f(args)`.
     DirectCallOnly,
+    /// The callee invokes this callback within the enclosing call.
+    BoundedByCall { start: usize, end: usize },
     /// Closure literal sits directly inside a `fork { ... }` body, OR
     /// the closure-bound name is invoked inside such a body.
     InsideForkBlock,
@@ -1064,6 +1066,8 @@ pub enum ClosureEscapeRule {
     /// to a field, sent through a channel, used by a sibling closure
     /// classified `Escapes`).
     StoredOrSent,
+    /// The callback value is delivered as a message.
+    Sent,
     /// Closure has no statically resolvable introducing `let f = ...`
     /// binding (anonymous literal in a non-fork position).
     NoStaticBinding,
@@ -4293,6 +4297,8 @@ pub struct Checker {
     pub(super) current_self_type: Option<(String, Ty)>,
     /// The actor type currently being checked (for `this` keyword resolution).
     pub(super) current_actor_type: Option<Ty>,
+    pub(super) callback_lifetimes: super::callback_lifetimes::CallbackLifetimes,
+    pub(super) actor_callbacks: super::actor_callbacks::ActorCallbacks,
     /// Handler-local checker bindings that name one authored actor field.
     pub(super) actor_field_binding_ids: HashMap<TypeBindingId, (crate::NominalId, u32)>,
     /// State fields of the current actor: name, declared mutability, and
@@ -4860,6 +4866,8 @@ impl Checker {
             current_self_type: None,
             current_actor_type: None,
             actor_field_binding_ids: HashMap::new(),
+            actor_callbacks: super::actor_callbacks::ActorCallbacks::default(),
+            callback_lifetimes: super::callback_lifetimes::CallbackLifetimes::default(),
             current_actor_fields: Vec::new(),
             actor_consumed_state: HashMap::new(),
             crash_hook_consumed_fields: HashMap::new(),

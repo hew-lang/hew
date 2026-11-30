@@ -49,6 +49,10 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-field-capture-move.hew",
     },
     ParityCase {
+        test_name: "actor_method_callback",
+        source_rel: "tests/core-acceptance/cases/actor-method-callback.hew",
+    },
+    ParityCase {
         test_name: "literal_inference",
         source_rel: "tests/core-acceptance/cases/literal-inference.hew",
     },
@@ -2197,6 +2201,9 @@ hew: actor crash in Worker.run (actor 2.1): UserPanic\nuser stderr\n";
 #[cfg(unix)]
 fn assert_exact_stdout(case: &ParityCase, native: &Output) {
     let manifest = match case.test_name {
+        "actor_method_callback" => Some(include_str!(
+            "../../tests/core-acceptance/cases/actor-method-callback.toml"
+        )),
         "literal_inference" => Some(include_str!(
             "../../tests/core-acceptance/cases/literal-inference.toml"
         )),

@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-method-callback"
+intent = "Synchronous callbacks, including a fully consumed lazy adapter, can read actor state through transitive methods during each turn."
+source = "cases/actor-method-callback.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "28\n40\nOWNED\n"
+exit = 0

@@ -1,0 +1,59 @@
+fn apply(f: fn(i64) -> i64, n: i64) -> i64 {
+    f(n)
+}
+
+fn relay(f: fn(i64) -> i64, n: i64) -> i64 {
+    apply(f, n)
+}
+
+actor Shop {
+    var rate: i64 = 2;
+    let fees: Vec<i64> = [1];
+
+    fn price(quantity: i64) -> i64 {
+        rate * quantity
+    }
+
+    fn quote(quantity: i64) -> i64 {
+        price(quantity) + self.fees[0]
+    }
+
+    receive fn total(items: Vec<i64>) -> i64 {
+        let prices = items.map(|x| quote(x));
+        let eager = prices.fold(0, |a, b| a + b);
+        let lazy = items.into_iter().map(|x: i64| quote(x)).fold(0, |a: i64, b: i64| a + b);
+        let pending = items.into_iter().map(|x: i64| price(x));
+        let extra = pending.fold(0, |a: i64, b: i64| a + b);
+        let single = relay(|x| price(x), 3);
+        rate += 1;
+        eager + lazy + extra + single
+    }
+}
+
+fn snapshot<T>(read: fn() -> T) -> T {
+    read()
+}
+
+actor Store<T: Clone> {
+    let value: T;
+
+    fn get() -> T {
+        value
+    }
+
+    receive fn read() -> T {
+        snapshot(|| get())
+    }
+}
+
+fn main() {
+    let shop = spawn Shop;
+    println(shop.total([1, 2]).expect("first total"));
+    println(shop.total([1, 2]).expect("second total"));
+    stop(shop);
+    stopped(shop);
+    let store = spawn Store { value: "owned".to_upper() };
+    println(store.read().expect("snapshot"));
+    stop(store);
+    stopped(store);
+}

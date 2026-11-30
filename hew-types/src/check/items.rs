@@ -1033,6 +1033,7 @@ impl Checker {
                 self.record_task_return(tail);
             }
             self.record_declared_callable_formals(declaration, &fd.params);
+            self.record_direct_callback_parameters(declaration, fd);
         }
         self.effect_graph.current_body = previous;
     }
@@ -1411,6 +1412,8 @@ impl Checker {
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = previous_function;
 
+        self.check_private_actor_methods(ad, &identity);
+
         // Type-check init body if present
         if let Some(init) = &ad.init {
             self.check_actor_init(&identity, init, &ad.fields);
@@ -1470,15 +1473,6 @@ impl Checker {
                 .collect();
 
             if hook_attrs.is_empty() {
-                self.env.push_scope();
-                self.bind_actor_fields(&ad.fields);
-                let qualified = format!("{identity}::{}", method.name);
-                self.check_function_as(method, &qualified);
-                self.reject_unplugged_actor_state_fields(
-                    &ad.fields,
-                    Some(method.name.name.as_str()),
-                );
-                self.env.pop_scope();
                 continue;
             }
 

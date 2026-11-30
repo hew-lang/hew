@@ -11,6 +11,13 @@ use crate::{
 };
 use hew_parser::ast::Ident;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotSupport {
+    Proven,
+    CheckInstance,
+    Unavailable,
+}
+
 impl Checker {
     /// Check structural actor operands after destination and later-call
     /// inference have settled a function value's concrete signature.
@@ -493,6 +500,7 @@ impl Checker {
         is_move: bool,
         span: &Span,
         is_fork_body: bool,
+        capture_owner: Option<crate::DefId>,
     ) -> Vec<ClosureCaptureFact> {
         let mut seen = HashSet::new();
         let mut captures = Vec::new();
@@ -533,6 +541,7 @@ impl Checker {
             fact.is_send = self.registry.implements_marker(&fact.ty, MarkerTrait::Send);
             fact.is_sync = self.registry.is_sync(&fact.ty);
             let is_copy = self.registry.implements_marker(&fact.ty, MarkerTrait::Copy);
+            let snapshot = self.capture_snapshot_support(&fact.ty);
             if is_move && !fork_snapshot {
                 if !is_copy
                     && !self.reject_borrowed_consumption(&Expr::Ident(Ident::new(&fact.name)), span)
@@ -544,15 +553,16 @@ impl Checker {
                         .note_loop_use(Ident::new(&fact.name), &[], span, false);
                     self.env.mark_moved(Ident::new(&fact.name), span.clone());
                 }
-            } else if fact.ty.has_inference_var() {
-                self.record_generic_requirement(
+            } else if fact.ty.has_inference_var() || snapshot == SnapshotSupport::CheckInstance {
+                self.record_owned_generic_requirement(
+                    capture_owner,
                     super::types::GenericRequirementKind::CaptureSnapshot {
                         root: fact.name.clone(),
                     },
                     &fact.ty,
                     &fact.use_span,
                 );
-            } else if !self.capture_is_cloneable(&fact.ty) && !matches!(fact.ty, Ty::Error) {
+            } else if snapshot == SnapshotSupport::Unavailable && !matches!(fact.ty, Ty::Error) {
                 // `move` transfers an owner into the closure, so a borrowed
                 // parameter needs one first. Name both steps rather than
                 // sending the programmer back for a second diagnostic.
@@ -603,7 +613,15 @@ impl Checker {
             call,
             clone: captures
                 .iter()
-                .all(|fact| self.capture_is_cloneable(&fact.ty)),
+                .all(|fact| match self.capture_snapshot_support(&fact.ty) {
+                    SnapshotSupport::Proven => true,
+                    // A checked snapshot owes this proof at each instantiation.
+                    // A move still admits an affine instance without copying it.
+                    SnapshotSupport::CheckInstance => {
+                        fact.acquisition == ClosureCaptureAcquisition::Snapshot
+                    }
+                    SnapshotSupport::Unavailable => false,
+                }),
             suspends: false,
         }
     }
@@ -752,29 +770,46 @@ impl Checker {
     }
 
     pub(super) fn capture_is_cloneable(&self, ty: &Ty) -> bool {
-        // An actor handle's copy proof does not depend on its state arguments.
-        if matches!(
-            ty,
-            Ty::Named {
-                head: crate::TypeHead::Actor(_),
-                ..
-            }
-        ) {
-            return self.registry.implements_marker(ty, MarkerTrait::Copy);
+        self.capture_snapshot_support(ty) == SnapshotSupport::Proven
+    }
+
+    fn capture_snapshot_support(&self, ty: &Ty) -> SnapshotSupport {
+        use crate::value_class::{ClassContext, ClassError, ValueClass};
+        // Copying an actor handle copies its identity, even when an associated
+        // type in the actor's state parameters is still abstract.
+        if ty.head().is_some_and(crate::TypeHead::is_actor) {
+            return if self.registry.implements_marker(ty, MarkerTrait::Copy) {
+                SnapshotSupport::Proven
+            } else {
+                SnapshotSupport::Unavailable
+            };
         }
         let Ok(resolved) = ResolvedTy::from_ty(&ty.materialize_literal_defaults()) else {
-            return false;
+            return SnapshotSupport::Unavailable;
         };
         let declarations = self.class_declarations();
-        let context = crate::value_class::ClassContext::new(&declarations);
-        matches!(
-            crate::value_class::ValueClass::of_ty(&resolved, &context),
-            Ok(crate::value_class::ValueClass::BitCopy
-                | crate::value_class::ValueClass::CowValue
-                | crate::value_class::ValueClass::PersistentShare
-                | crate::value_class::ValueClass::View)
-        ) && (self.registry.implements_marker(ty, MarkerTrait::Copy)
-            || self.registry.implements_marker(ty, MarkerTrait::Clone))
+        match ValueClass::of_ty(&resolved, &ClassContext::new(&declarations)) {
+            Ok(
+                ValueClass::BitCopy
+                | ValueClass::CowValue
+                | ValueClass::PersistentShare
+                | ValueClass::View,
+            ) if self.registry.implements_marker(ty, MarkerTrait::Copy)
+                || self.registry.implements_marker(ty, MarkerTrait::Clone) =>
+            {
+                SnapshotSupport::Proven
+            }
+            // A Clone bound promises a clone operation. An affine handle may
+            // implement Clone via retain, which is insufficient for an
+            // independent snapshot. Check the concrete class at each use.
+            Err(ClassError::TypeParam { .. })
+                if self.type_has_marker(ty, MarkerTrait::Clone)
+                    || self.type_has_marker(ty, MarkerTrait::Copy) =>
+            {
+                SnapshotSupport::CheckInstance
+            }
+            _ => SnapshotSupport::Unavailable,
+        }
     }
 
     pub(super) fn check_callable_receiver(&mut self, ty: &Ty, callee: &Spanned<Expr>) {
@@ -822,7 +857,7 @@ impl Checker {
                     }
                     if let Some((root, _)) = place {
                         self.env.discount_mutation_receiver_read(root);
-                        self.env.mark_written(root);
+                        self.mark_binding_written(root, &callee.1);
                     }
                 } else {
                     let error = TypeError::new(

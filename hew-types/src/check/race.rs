@@ -27,7 +27,10 @@ impl Checker {
                 self.mark_expr_moved(&branch.0, &branch.1);
                 (RaceOperandKind::Task, *result)
             } else if invocation {
-                self.record_fork_call_inputs(branch);
+                self.record_fork_call_inputs(
+                    branch,
+                    "a race source runs separately from the actor",
+                );
                 (RaceOperandKind::Invocation, result)
             } else {
                 self.report_error(

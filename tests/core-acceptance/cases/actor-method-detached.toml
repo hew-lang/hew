@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-method-detached"
-intent = "Closures, tasks, generators, lambda actors, race branches and select sources cannot call the enclosing actor's methods, while a scope body and a defer can."
+intent = "Stored, returned and detached callbacks cannot call actor methods. Bounded callbacks cannot invoke state-changing or suspending methods."
 source = "cases/actor-method-detached.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -40,3 +40,43 @@ column = 13
 code = "E_ACTOR_METHOD_OUTSIDE"
 line = 59
 column = 24
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 79
+column = 33
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 80
+column = 33
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 84
+column = 12
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 88
+column = 57
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 95
+column = 32
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 99
+column = 57
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 106
+column = 41
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+line = 113
+column = 13

@@ -1,6 +1,9 @@
 // Eight pairs of relays pass a message back and forth for ever, keeping
 // every worker busy. A bystander asked from main must still be served, and
-// every relay must keep advancing while it is.
+// every relay must get a share of the turns: while it is served, no relay
+// falls below a sixteenth of the fastest. A pair alone on one worker takes as
+// many turns as the seven pairs sharing the other, so shares differ by seven;
+// sixteen leaves room for the bystander and the reads.
 actor Relay {
     var peer: Option<Relay> = .None;
     var passes: i64 = 0;
@@ -30,6 +33,14 @@ actor Health {
     }
 }
 
+fn passes(relays: Vec<Relay>) -> Vec<i64> {
+    var counts: Vec<i64> = [];
+    for relay in relays {
+        counts.push(relay.passed().expect("relay answers"));
+    }
+    counts
+}
+
 fn main() -> i64 {
     var relays: Vec<Relay> = [];
     for _ in 0..8 {
@@ -42,19 +53,29 @@ fn main() -> i64 {
         relays.push(b);
     }
     let health = spawn Health;
-    var before: Vec<i64> = [];
-    for relay in relays {
-        before.push(relay.passed().expect("relay answers"));
-    }
-    for _ in 0..500 {
-        health.check().expect("health answers while the pairs run");
-    }
-    var stalled = 0;
-    for i in 0..relays.len() {
-        let after = relays[i].passed().expect("relay answers");
-        if after <= before[i] {
-            stalled += 1;
+    let before = passes(relays);
+    var slowest = 0;
+    var fastest = 0;
+    var fair = false;
+    // A stall outside the scheduler evens out as passes add up; a relay the
+    // scheduler keeps short never catches up.
+    while !fair && fastest < 100000 {
+        for _ in 0..500 {
+            health.check().expect("health answers while the pairs run");
         }
+        let after = passes(relays);
+        slowest = after[0] - before[0];
+        fastest = slowest;
+        for i in 1..relays.len() {
+            let advanced = after[i] - before[i];
+            if advanced < slowest {
+                slowest = advanced;
+            }
+            if advanced > fastest {
+                fastest = advanced;
+            }
+        }
+        fair = slowest >= 100 && slowest * 16 >= fastest;
     }
     for relay in relays {
         stop(relay);
@@ -62,10 +83,10 @@ fn main() -> i64 {
     }
     stop(health);
     stopped(health);
-    if stalled > 0 {
-        println(f"{stalled} relays made no progress during 500 health checks");
+    if !fair {
+        println(f"the slowest relay made {slowest} passes while the fastest made {fastest}");
         return 1;
     }
-    println("bystander served; every relay advanced");
+    println("bystander served; every relay kept its share");
     0
 }

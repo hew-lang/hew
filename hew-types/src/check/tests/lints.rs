@@ -1273,6 +1273,15 @@ fn needless_range_loop_flags_index_access() {
 }
 
 #[test]
+fn needless_range_loop_flags_an_actor_init_body() {
+    let (errors, warnings) = parse_and_check(
+        "actor Sum {\n    var total: i64 = 0;\n    init(xs: Vec<i64>) {\n        for i in 0..xs.len() {\n            total += xs[i];\n        }\n    }\n    receive fn read() -> i64 {\n        total\n    }\n}\nfn main() {\n    let sum = spawn Sum { xs: [1, 2] };\n    let _ = sum.read();\n}\n",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(count_needless_range_loop(&warnings), 1, "{warnings:?}");
+}
+
+#[test]
 fn needless_range_loop_flagged_when_vec_element_lacks_semantic_clone() {
     let (errors, warnings) = parse_and_check(
         r"#[resource]

@@ -4684,6 +4684,9 @@ impl Checker {
                 }
             }
             Item::Actor(actor) => {
+                if let Some(init) = &actor.init {
+                    lints::lint_block(&ctx, levels, &init.body, out);
+                }
                 for method in &actor.methods {
                     lints::lint_block(&ctx, levels, &method.body, out);
                 }

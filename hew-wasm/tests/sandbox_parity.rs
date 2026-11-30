@@ -1061,6 +1061,30 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         },
     ),
     (
+        "program-end-deadline-cuts-running-main",
+        "tests/core-acceptance/cases/program-end-deadline-cuts-running-main.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (0s) reached; cancelled 1 actor",
+            listed: &[("hew:   main: running", ""), ("hew:   Sleeper#", "")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-deadline-cuts-restart",
+        "tests/core-acceptance/cases/program-end-deadline-cuts-restart.hew",
+        ProgramEndReport::Unchecked,
+    ),
+    (
+        "program-end-request-cancels-new-timers",
+        "tests/core-acceptance/cases/program-end-request-cancels-new-timers.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stop-hook-timer-refused",
+        "tests/core-acceptance/cases/program-end-stop-hook-timer-refused.hew",
+        ProgramEndReport::Unchecked,
+    ),
+    (
         "program-end-deadline-spares-work",
         "tests/core-acceptance/cases/program-end-deadline-spares-work.hew",
         ProgramEndReport::Quiet,
@@ -1162,6 +1186,36 @@ fn assert_program_end_report(test_name: &str, report: &ProgramEndReport, stderr:
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn crash_context_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    ensure_parity_runner_built();
+    let case = ParityCase {
+        test_name: "actor-crash-names-running-handler",
+        source_rel: "tests/core-acceptance/cases/actor-crash-names-running-handler.hew",
+    };
+    let (native, sandbox) =
+        case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
+    assert_exit_code_parity(&case, &native, &sandbox);
+    assert_stdout_parity(&case, &native, &sandbox);
+    assert_stderr_parity(&case, &native, &sandbox);
+    let stderr = String::from_utf8_lossy(&native.stderr);
+    let contexts: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("hew:   in actor "))
+        .collect();
+    assert_eq!(
+        contexts,
+        [
+            "hew:   in actor Reader#1 handler Reader.read",
+            "hew:   in actor Closer#2"
+        ],
+        "{stderr}"
+    );
 }
 
 #[cfg(unix)]
@@ -2296,6 +2350,10 @@ fn comparable_stderr(stderr: &str) -> Vec<String> {
                 return None;
             }
             if let Some(context) = line.strip_prefix("hew:   in actor ") {
+                // The sandbox names the actor of a handler's fault only.
+                if !context.contains(" handler ") {
+                    return None;
+                }
                 if let Some((actor, handler)) = context.split_once(" handler ") {
                     // The deterministic driver runs every turn on one thread,
                     // which it does not name.

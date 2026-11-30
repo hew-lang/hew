@@ -294,6 +294,8 @@ interface ActorInstance {
 
 interface SupervisorInstance {
   id: string;
+  /// Its own actor's number in reports; 0 until its children have started.
+  identity: bigint;
   layout: SupervisorShape;
   config: VmValue[];
   children: Array<VmValue | null>;
@@ -305,7 +307,9 @@ interface SupervisorInstance {
   /// Effective restart delay per slot; `null` or a zero initial restarts at once.
   backoffs: Array<{ initial: bigint; maximum: bigint } | null>;
   restartDelays: Map<number, { delay: bigint; publishedAt: number | null }>;
-  restartTimers: Map<number, () => void>;
+  /// The children whose restart waits on its backoff, with the faults it
+  /// would recover.
+  restartTimers: Map<number, { cancel: () => void; debts: number[] }>;
   specs: SupervisorShape["children"];
   offsets: number[];
   recovering: Set<number>;
@@ -548,7 +552,8 @@ class ExecutorV1 {
   private completedTasks = 0;
   private actorIdentity = 0n;
   private arenaIdentity = 0n;
-  private readonly faultDebts = new Set<number>();
+  /// The unrecovered faults, each with the supervised role that raised it.
+  private readonly faultDebts = new Map<number, string | null>();
   private nextFaultDebt = 0;
   private readonly closingResources = new WeakSet<object>();
   private readonly consumedResources = new WeakSet<object>();
@@ -5919,7 +5924,7 @@ class ExecutorV1 {
           (handler) => handler.message_id === operation.message,
         );
         if (!handler) throw new Error("timer schedule lost its handler");
-        if (this.phase !== "running" || actor.closing) {
+        if (actor.closing) {
           this.running = false;
           const refused: Fault = {
             kind: "panic",
@@ -6024,6 +6029,9 @@ class ExecutorV1 {
             this.dispatchActor(actor);
           }
         });
+        // A request cancels everything future-dated, including what an
+        // accepted turn schedules from then on.
+        if (this.phase !== "running") timer.cancel();
         this.completeShim(act, term, {
           kind: "timer",
           resource: operation.resource,
@@ -6425,6 +6433,7 @@ class ExecutorV1 {
         const members = count?.kind === "i64" ? Number(count.value) : 1;
         const owner: SupervisorInstance = {
           id: this.ids.supervisor(),
+          identity: 0n,
           layout,
           config,
           children: layout.children.flatMap(() =>
@@ -6487,7 +6496,7 @@ class ExecutorV1 {
             owner.restartBusy = false;
             // The supervisor's own actor takes the identity after its
             // children's, as natively.
-            this.actorIdentity += 1n;
+            owner.identity = ++this.actorIdentity;
             this.completeShim(act, term, { kind: "supervisor", id: owner.id });
             this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
             const pending = owner.pendingRestarts.shift();
@@ -7292,8 +7301,7 @@ class ExecutorV1 {
         null,
       );
     }
-    const debt = ++this.nextFaultDebt;
-    this.faultDebts.add(debt);
+    const debt = this.openFaultDebt(actor.supervisor);
     if (actor.supervisor)
       actor.supervisor.owner.recovering.add(actor.supervisor.child);
     actor.crashing ??= fault;
@@ -7637,21 +7645,19 @@ class ExecutorV1 {
             : backoff.maximum;
       owner.restartDelays.set(child, { delay, publishedAt: null });
       owner.recovering.add(child);
-      owner.restartTimers.set(
-        child,
-        this.scheduler.after(delay, () => {
-          owner.restartTimers.delete(child);
-          // A group restart that already replaced this role recovered its
-          // fault; restarting again would tear down a healthy group and
-          // charge the budget twice.
-          if (owner.restartDelays.get(child)?.publishedAt != null) {
-            for (const debt of debts) this.faultDebts.delete(debt);
-            this.wakeRoles();
-            return;
-          }
-          this.restartChild(owner, child, debts, true);
-        }),
-      );
+      const cancel = this.scheduler.after(delay, () => {
+        owner.restartTimers.delete(child);
+        // A group restart that already replaced this role recovered its
+        // fault; restarting again would tear down a healthy group and
+        // charge the budget twice.
+        if (owner.restartDelays.get(child)?.publishedAt != null) {
+          for (const debt of debts) this.faultDebts.delete(debt);
+          this.wakeRoles();
+          return;
+        }
+        this.restartChild(owner, child, debts, true);
+      });
+      owner.restartTimers.set(child, { cancel, debts });
       return;
     }
     owner.restartTimes = owner.restartTimes.filter(
@@ -7839,7 +7845,7 @@ class ExecutorV1 {
     }
     if (!owner.alive) return;
     owner.alive = false;
-    for (const cancel of owner.restartTimers.values()) cancel();
+    for (const { cancel } of owner.restartTimers.values()) cancel();
     owner.restartTimers.clear();
     if (owner.constructor) this.cancelConstruction(owner.constructor);
     else this.finishSupervisorStop(owner);
@@ -7868,8 +7874,7 @@ class ExecutorV1 {
         { kind: "record", typeId: "", fields: owner.config },
         null,
         (fault) => {
-          const debt = fault ? ++this.nextFaultDebt : undefined;
-          if (debt !== undefined) this.faultDebts.add(debt);
+          const debt = fault ? this.openFaultDebt(owner.supervisor) : undefined;
           owner.completed = true;
           this.settleSupervisedEnd(
             owner,
@@ -7998,8 +8003,7 @@ class ExecutorV1 {
               actor.crashing = null;
               if (actor.closingFault) {
                 this.reportFault(actor.closingFault);
-                actor.closeFaultDebt = ++this.nextFaultDebt;
-                this.faultDebts.add(actor.closeFaultDebt);
+                actor.closeFaultDebt = this.openFaultDebt(actor.supervisor);
               }
               actor.completed = true;
               actor.alive = false;
@@ -8132,7 +8136,7 @@ class ExecutorV1 {
   /// A cancelled backoff leaves its fault unrecovered (HEW-SPEC-2026 §5.8).
   private cancelBackoffs(owner: SupervisorInstance): void {
     if (owner.restartTimers.size === 0) return;
-    for (const [child, cancel] of owner.restartTimers) {
+    for (const [child, { cancel }] of owner.restartTimers) {
       cancel();
       owner.spent.add(child);
       owner.recovering.delete(child);
@@ -8152,10 +8156,12 @@ class ExecutorV1 {
     this.ended = true;
     this.workLost = true;
     const cut = this.actorsWithWork();
+    const restarts = this.pendingRestartRoles();
     this.writeReport(
-      `shutdown deadline (${literalDuration(within)}) reached; cancelled ${actorCount(cut.length)}`,
+      `shutdown deadline (${literalDuration(within)}) reached; cancelled ${actorCount(cut.length + restarts.length)}`,
       !this.rootComplete,
       cut,
+      restarts,
     );
     this.cancelMain();
     for (const actor of cut) this.requestActorTerminate(actor);
@@ -8194,6 +8200,7 @@ class ExecutorV1 {
       `program cannot finish: ${actorCount(stuck.length, "waits", "wait")} on work that cannot arrive`,
       !this.rootComplete,
       stuck,
+      [],
     );
   }
 
@@ -8245,29 +8252,69 @@ class ExecutorV1 {
   /// What holds the program open, for an exhausted step budget.
   private reportHeldOpen(): void {
     const holding = this.actorsWithWork();
+    const restarts = this.pendingRestartRoles();
+    const held = holding.length + restarts.length;
     this.writeReport(
       this.rootComplete
-        ? `main returned ${elapsedDuration(this.trace.virtualTimeMs - this.rootReturnedAt)} ago; held open by ${actorCount(holding.length)}`
-        : `main is running; ${actorCount(holding.length, "holds", "hold")} work`,
+        ? `main returned ${elapsedDuration(this.trace.virtualTimeMs - this.rootReturnedAt)} ago; held open by ${actorCount(held)}`
+        : `main is running; ${actorCount(held, "holds", "hold")} work`,
       false,
       holding,
+      restarts,
     );
   }
 
   /// One report, in the native runtime's form: its heading, a `main` that the
-  /// end of the program cancels, then the actors the heading counts. A cut and
-  /// a stall both take effect between frames, so that `main` is suspended.
+  /// end of the program cancels, then the actors and the armed restarts the
+  /// heading counts. A cut and a stall take effect between frames, so that
+  /// `main` is suspended unless it waits for its turn to run.
   private writeReport(
     heading: string,
     main: boolean,
     actors: ActorInstance[],
+    restarts: string[],
   ): void {
+    const activity = this.scheduler.isReady(this.root.id)
+      ? "running"
+      : "suspended";
     this.trace.writeStderr(
       `hew: ${heading}\n` +
-        (main ? "hew:   main: suspended\n" : "") +
-        actors.map((actor) => `hew:   ${this.workLine(actor)}\n`).join(""),
+        (main ? `hew:   main: ${activity}\n` : "") +
+        actors.map((actor) => `hew:   ${this.workLine(actor)}\n`).join("") +
+        restarts.map((role) => `hew:   ${role}: restart pending\n`).join(""),
       null,
     );
+  }
+
+  /// Open the record of a fault until a supervisor recovers it.
+  private openFaultDebt(role: ActorInstance["supervisor"]): number {
+    const debt = ++this.nextFaultDebt;
+    this.faultDebts.set(
+      debt,
+      role ? this.rolePath(role.owner, role.child) : null,
+    );
+    return debt;
+  }
+
+  /// The role path of each crash whose restart waits on its backoff.
+  private pendingRestartRoles(): string[] {
+    return [...this.supervisors.values()]
+      .flatMap((owner) => [...owner.restartTimers.values()])
+      .flatMap(({ debts }) => debts)
+      .map((debt) => this.faultDebts.get(debt) ?? "")
+      .sort();
+  }
+
+  /// `supervisor#4/supervisor#3/worker`, the outermost supervisor first.
+  private rolePath(owner: SupervisorInstance, child: number): string {
+    let path = owner.specs[child]!.name;
+    for (
+      let current: SupervisorInstance | undefined = owner;
+      current;
+      current = current.supervisor?.owner
+    )
+      path = `supervisor#${current.identity}/${path}`;
+    return path;
   }
 
   /// `Type#id[ handler name]: activity[, N queued][, timer pending]`. Only a

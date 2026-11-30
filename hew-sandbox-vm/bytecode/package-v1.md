@@ -315,7 +315,8 @@ records. The first request closes admission:
 - root calls are refused with `LocalShutdown` or `NodeNotRunning`, and a root
   stream call, which has no outcome, faults; a `spawn` is not refused;
 - periodic handlers, pending one-shot timers and armed restart backoffs are
-  cancelled, and a cancelled backoff leaves its fault unrecovered;
+  cancelled, and a cancelled backoff leaves its fault unrecovered; a timer that
+  an accepted turn arms later is cancelled as it is armed;
 - every pipe wait already parked ends. A `StreamNext` takes `None`. A
   `StreamSend` takes its fourth resume edge, which only a parking send that
   reports its outcome has, so a producer turn's yield is unaffected. A `Select`
@@ -341,7 +342,9 @@ non-zero code has a low byte of zero.
 Reports carry the native runtime's text. An actor's activity is `runnable`
 when its turn is ready, `suspended` when it waits, and `running on the main
 thread` for the turn an exhausted step budget interrupts, which writes the
-held-open report.
+held-open report. The entry is `running` when it is ready and `suspended` when
+it waits. A child whose restart backoff is armed counts as an actor and prints
+its role path.
 
 ### Checked arithmetic
 

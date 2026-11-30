@@ -218,17 +218,20 @@ impl NativeActorCompletion {
     }
 
     /// Wake `waker` when this incarnation's terminal cleanup finishes. The
-    /// registration is weak, and one made after the finish never fires, so the
+    /// registration is weak, and one made after the finish is not kept, so the
     /// caller keeps the waker and checks [`Self::is_finished`] afterwards.
     pub(crate) fn wake_on_finish(&self, waker: &Arc<OwnedWaker>) {
         self.ready.register(waker);
+        if self.is_finished() {
+            self.ready.unregister(waker);
+        }
     }
 
     /// Publish after the unique terminal owner has released all target state.
     pub(crate) fn finish(&self, code: i32) {
         self.code.store(code, Ordering::Relaxed);
         self.phase.store(2, Ordering::Release);
-        self.ready.notify();
+        self.ready.finish();
     }
 }
 
@@ -442,7 +445,7 @@ pub(crate) unsafe fn wait_from_target(
         .map_or(live_actors::ActorIncarnation::NONE, |target| target.actor);
     let completion = target.map(|target| target.completion);
     if let Some(completion) = &completion {
-        completion.ready.register(&waker);
+        completion.wake_on_finish(&waker);
     }
     Box::into_raw(Box::new(HewNativeActorWait {
         completion,
@@ -468,7 +471,7 @@ pub unsafe extern "C" fn hew_actor_wait_new(
     if let Some((completion, imported)) = imported_wait {
         // SAFETY: this borrow remains live while retaining the descriptor.
         let owned = Arc::new(unsafe { OwnedWaker::retain(&*waker) });
-        completion.ready.register(&owned);
+        completion.wake_on_finish(&owned);
         return Box::into_raw(Box::new(HewNativeActorWait {
             completion: Some(completion),
             imported,
@@ -621,7 +624,7 @@ mod tests {
             let completion = native.completion.clone();
             actor.native = Some(native);
             let waker = Arc::new(waker);
-            completion.ready.register(&waker);
+            completion.wake_on_finish(&waker);
             let wait = Box::into_raw(Box::new(HewNativeActorWait {
                 completion: Some(completion),
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
@@ -653,6 +656,25 @@ mod tests {
             }
         }
     }
+    /// The result outlives the actor, so a finished completion keeps no
+    /// waiter, whether it registered before the finish or after it.
+    #[test]
+    fn a_finished_completion_keeps_no_waiter() {
+        let completion = NativeActorCompletion::default();
+        let (early_ready, early) = crate::wake::blocking::Readiness::new();
+        let (late_ready, late) = crate::wake::blocking::Readiness::new();
+        let (early, late) = (Arc::new(early), Arc::new(late));
+        completion.wake_on_finish(&early);
+        assert_eq!(Arc::weak_count(&early), 1);
+        completion.finish(0);
+        assert!(early_ready.take_ready());
+        assert_eq!(Arc::weak_count(&early), 0);
+        completion.wake_on_finish(&late);
+        assert!(completion.is_finished());
+        assert!(!late_ready.take_ready());
+        assert_eq!(Arc::weak_count(&late), 0);
+    }
+
     #[test]
     fn close_fault_requires_transfer_to_a_close_observer() {
         let _runtime = crate::runtime_test_guard();

@@ -54,9 +54,9 @@
       "Abandoned allocation/growth guards refund reservations.",
       "Vector reads, writes and copy-on-write keep element sequences and owners on 32- and 64-bit words."
     ],
-    "basis": "Bounded reference sequences, concurrent production ledger operations and bounded production Vec states",
+    "basis": "Bounded reference sequences and concurrent production ledger operations; Kani on bounded 64-bit production Vec states; production Vec histories executed on 32- and 64-bit words",
     "confidence": "Bounded ownership/accounting evidence",
-    "missing": "Complete descriptor walks, provider transfers and all generated clone/drop paths.",
+    "missing": "Complete descriptor walks, provider transfers, vector sorting, searching, quota, strings and suspending releases, and all generated clone/drop paths.",
     "summary": "References and quota balance across aliasing and abandoned work."
   },
   {

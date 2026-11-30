@@ -6,12 +6,12 @@ own files, and Loom models that run them concurrently. Run
 one that failed, with logs and concrete counterexamples. They supplement the
 readiness-gate and request-deadline proofs.
 
-The target uses Kani 0.68.0, Rust, Python 3, and Loom 0.7.2. The nightly
-workflow runs `make prove-runtime`. Every PR compiles each host feature in
-`make lint-rust`, with its Kani harnesses type-checked against a stub of Kani's
-interface, so a hosted item that moves, is renamed or changes signature fails
-before merge. That check runs no proof and needs no proof tools. No
-verification code runs in Hew.
+The target uses Kani 0.68.0, Rust with the `wasm32-wasip1` target, Python 3,
+Node.js, and Loom 0.7.2. The nightly workflow runs `make prove-runtime`. Every
+PR compiles each host feature in `make lint-rust`, with its Kani harnesses
+type-checked against a stub of Kani's interface, so a hosted item that moves, is
+renamed or changes signature fails before merge. That check runs no proof and
+needs no proof tools. No verification code runs in Hew.
 
 ## Core contracts
 
@@ -171,6 +171,29 @@ seqlock fences in `install` and `snapshot_if_pending`, and the release order of
 the published sequence, are not covered: a torn read also needs the slot to
 stay pending in the same epoch, which the `SeqCst` state word already excludes
 in every execution Loom explores.
+
+## Vectors
+
+Kani and the vector histories run the production `vec.rs` over a host that
+supplies element callbacks and fails closed on quota accounting, strings,
+executable leases and suspending releases. Sorting, searching and comparing
+vectors are outside both.
+
+| Check                                                    | Checked property                                                                                                                                                                                                                | Quantification and bounds                                                                                                                                                                                                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kani harnesses, [`vector.rs`](src/vector.rs)             | Reads, writes, growth, truncation and copy-on-write keep element sequences and owners; buffer extents and growth never wrap                                                                                                     | Up to six elements of arbitrary value on 64-bit words; arbitrary capacity, element width and alignment for the extents                                                                                                                             |
+| Index bounds, [`vector_bounds.rs`](src/vector_bounds.rs) | A signed 64-bit index or range is accepted exactly when it lies in the vector, and unchanged                                                                                                                                    | Every index, range and length, with the length as a 32- and a 64-bit word                                                                                                                                                                          |
+| Histories, [`vector_width`](examples/vector_width.rs)    | Both vectors hold exactly their model's elements in order; each resource has one reference per element that holds it; every block is freed once with the layout it was allocated with; an index outside the vector does nothing | Executed, not proved, on 64-bit and on 32-bit (WASI) words: every three operations on two vectors that begin as copies, from lengths 0, 1, 3 and 4, over 8-, 32- and 64-bit plain elements and elements that own a resource; seven outside indices |
+
+A history writes to a backing the other vector shares, grows a backing and
+reclaims a consumed prefix, or the run fails. The allocator overwrites a block
+before it frees it and moves one on every growth. The run stops at the first
+history that breaks a rule, because a broken vector may no longer be safe to
+use. Run both with `python3 proofs/runtime_protocols/run.py vector`. The
+mutation runner requires a 32-bit counterexample for a write that skips the
+copy, a copy that takes no reference to the backing, an overwrite that releases
+the wrong element, and an index narrowed to the target word, which 64-bit words
+cannot show.
 
 ## Trusted boundaries
 

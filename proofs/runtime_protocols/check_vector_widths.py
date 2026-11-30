@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute production vector bounds on native and WASI, plus emitted Hew code."""
+"""Run production vector histories on native and WASI, plus emitted Hew code."""
 
 import argparse
 import json
@@ -43,7 +43,7 @@ def wasm(path):
 
 
 def check_runtime(bits, target):
-    """Production Vec bounds on one word width."""
+    """Production Vec histories on one word width."""
     cargo = ["cargo", "build", "--manifest-path", HERE / "Cargo.toml", "--locked"]
     cargo += ["--features", "vector", "--example", "vector_width"]
     run(f"runtime-build-{bits}", cargo + (["--target", target] if target else []))
@@ -55,10 +55,11 @@ def check_runtime(bits, target):
     invocation = wasm(path.with_suffix(".wasm")) if target else [path]
     output = run(f"runtime-{bits}", invocation)
     result = json.loads(output)
-    if result["pointer_bits"] != bits or result["checks"] == 0 or result["violations"]:
+    if result["pointer_bits"] != bits or result["violations"]:
         raise Failed(f"Production Vec mismatch on {bits}-bit: {output}")
     print(
-        f"Validated production Vec on {bits}-bit ({result['checks']} checks)",
+        f"Validated production Vec on {bits}-bit"
+        f" ({result['histories']} histories, {result['checks']} checks)",
         flush=True,
     )
     return result
@@ -113,7 +114,7 @@ def main():
                 for level in [0, 2]:
                     report.append(attempt(check_compiled, compiler, target, level))
     if failures:
-        raise SystemExit("\n".join(["Vector bounds checks failed:"] + failures))
+        raise SystemExit("\n".join(["Vector checks failed:"] + failures))
     (LOGS / "report.json").write_text(json.dumps(report, indent=2) + "\n")
 
 

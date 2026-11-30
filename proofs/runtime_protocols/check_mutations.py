@@ -5,6 +5,7 @@ from pathlib import Path
 import argparse
 import shutil
 import subprocess
+import sys
 import tempfile
 from run import command
 
@@ -862,6 +863,38 @@ MUTATIONS = [
         "vector_shared_set",
     ),
     (
+        "vector_width_cow",
+        "vector_width",
+        "vec.rs",
+        "if !(*v).data.is_null() && (*buffer_owner(v)).load(Ordering::Acquire) != 1 {",
+        "if false && !(*v).data.is_null() && (*buffer_owner(v)).load(Ordering::Acquire) != 1 {",
+        None,
+    ),
+    (
+        "vector_width_backing_owner",
+        "vector_width",
+        "vec.rs",
+        "if (*buffer_owner(v)).fetch_add(1, Ordering::Relaxed) >= isize::MAX as usize {",
+        "if (*buffer_owner(v)).fetch_add(0, Ordering::Relaxed) >= isize::MAX as usize {",
+        None,
+    ),
+    (
+        "vector_width_element_owner",
+        "vector_width",
+        "vec.rs",
+        "let displaced = HewReleaseCursor::detached(slot.cast(), layout);",
+        "let displaced = HewReleaseCursor::detached(scratch.cast(), layout);",
+        None,
+    ),
+    (
+        "vector_width_narrowing",
+        "vector_width",
+        "vec/bounds.rs",
+        "W::try_from(index)",
+        "W::try_from(index as usize as i64)",
+        None,
+    ),
+    (
         "vector_spurious_abort",
         "vector",
         "vec.rs",
@@ -1054,6 +1087,16 @@ def check(proof, name, feature, harness):
                 result.returncode != 0
                 and "panicked at" in result.stdout
                 and f"{selection} ... FAILED" in result.stdout
+            )
+
+        return args, detected
+    if feature == "vector_width":
+        args = [sys.executable, proof / "check_vector_widths.py", "--runtime-only"]
+
+        def detected(result):
+            return (
+                result.returncode != 0
+                and "Production Vec mismatch on 32-bit" in result.stdout
             )
 
         return args, detected

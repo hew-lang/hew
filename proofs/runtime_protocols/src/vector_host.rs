@@ -164,9 +164,13 @@ pub mod release_walker {
         resource: *mut c_void,
         scalar: u64,
     }
+    // Kani's loop bound; executed histories hold more elements at once.
+    const BOUND: usize = if cfg!(kani) { 4 } else { 64 };
     pub struct HewReleaseCursor {
-        slots: [Held; 4],
+        slots: [Held; BOUND],
         len: usize,
+        #[cfg(not(kani))]
+        drop_fn: Option<hew_cabi::value::HewValueDropThunk>,
     }
     impl HewReleaseCursor {
         fn empty() -> Self {
@@ -174,8 +178,10 @@ pub mod release_walker {
                 slots: [Held {
                     resource: ptr::null_mut(),
                     scalar: 0,
-                }; 4],
+                }; BOUND],
                 len: 0,
+                #[cfg(not(kani))]
+                drop_fn: None,
             }
         }
         pub fn new(pending: Vec<ReleaseItem>) -> *mut Self {
@@ -209,6 +215,10 @@ pub mod release_walker {
             let mut cursor = Self::empty();
             cursor.slots[0] = slot.cast::<Held>().read();
             cursor.len = 1;
+            #[cfg(not(kani))]
+            {
+                cursor.drop_fn = layout.drop_fn;
+            }
             Box::into_raw(Box::new(cursor))
         }
         pub unsafe fn join(cursors: Vec<*mut Self>) -> *mut Self {
@@ -217,9 +227,13 @@ pub mod release_walker {
                 if !cursor.is_null() {
                     let cursor = Box::from_raw(cursor);
                     for i in 0..cursor.len {
-                        assert!(result.len < 4, "vector: release scenario exceeds bound");
+                        assert!(result.len < BOUND, "vector: release scenario exceeds bound");
                         result.slots[result.len] = cursor.slots[i];
                         result.len += 1;
+                    }
+                    #[cfg(not(kani))]
+                    {
+                        result.drop_fn = cursor.drop_fn;
                     }
                 }
             }
@@ -257,16 +271,14 @@ pub mod release_walker {
         panic!("vector: generic release walker outside proof")
     }
     pub unsafe extern "C-unwind" fn hew_release_sync(cursor: *mut HewReleaseCursor) {
-        #[cfg(not(kani))]
-        assert!(
-            cursor.is_null(),
-            "vector: owned release requires Kani's callback monitor"
-        );
-        #[cfg(kani)]
         if !cursor.is_null() {
             let mut cursor = Box::from_raw(cursor);
             for i in 0..cursor.len {
-                crate::vec::formal_vectors::drop_element((&raw mut cursor.slots[i]).cast());
+                #[cfg(kani)]
+                let release = crate::vec::formal_vectors::drop_element;
+                #[cfg(not(kani))]
+                let release = cursor.drop_fn.expect("vector: owned release recipe");
+                release((&raw mut cursor.slots[i]).cast());
             }
         }
     }

@@ -9,6 +9,7 @@ from pathlib import Path
 import argparse
 import re
 import subprocess
+import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
@@ -63,6 +64,7 @@ def library_tests(features, *selection):
 
 # A further check run when its feature is selected, after its Kani harnesses.
 MODELS = {
+    "vector": [sys.executable, str(ROOT / "check_vector_widths.py"), "--runtime-only"],
     "executor": binary("executor_loom", "executor"),
     "fault_records": binary("fault_loom", "faults"),
     "restart": library_tests("failure_properties", "failure_properties"),

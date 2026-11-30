@@ -53,11 +53,23 @@ pub type Request {
 trait ServerMethods {
     /// Return the TCP port selected for this listener.
     fn port(self) -> i64;
-    /// Block until a client connects and return the next `Request`.
+    /// Wait until a client connects and return the next `Request`. A shutdown
+    /// request ends the wait, and refuses later ones, with `Cancelled`.
     fn accept(self) -> Request fails net.NetError;
 
     /// Set a positive per-request body read deadline.
     fn set_request_timeout(self, timeout: duration) fails net.NetError;
+}
+
+/// Why this actor's last accept returned no request.
+fn last_accept_error() -> net.NetError {
+    unsafe {
+        let errno = hew_http_last_listen_errno();
+        if errno != 0 {
+            return net.net_error_from_errno(errno);
+        }
+        net.NetError.Protocol(hew_http_last_error())
+    }
 }
 
 impl ServerMethods for Server {
@@ -76,9 +88,7 @@ impl ServerMethods for Server {
         } {
             request
         } else {
-            return error net.NetError.Protocol(unsafe {
-                hew_http_last_error()
-            });
+            return error last_accept_error();
         }
     }
     /// Set a positive per-request body read deadline.

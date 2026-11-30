@@ -8,7 +8,7 @@
 use crate::bind_addr::normalize_bind_addr;
 use crate::tls::{self, ConnectFailure, Trust};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-use hew_runtime::async_io::library::SocketCancellation;
+use hew_runtime::async_io::library::{self, LibraryWait, SocketCancellation};
 use hew_runtime::bytes::BytesTriple;
 use hew_runtime::transport::{AttachCallback, NativeActorToken, NativeAttachment};
 #[cfg(test)]
@@ -239,6 +239,8 @@ enum Received {
     /// The peer closed the connection, or this side did.
     Closed,
     TimedOut,
+    /// A shutdown request took effect while the receive waited.
+    Cancelled,
     Failed(tungstenite::Error),
 }
 
@@ -561,6 +563,9 @@ fn lock_for_send<'a, T>(
         if let Some(guard) = mutex.try_lock_for(READER_WAIT_POLL) {
             return Ok(guard);
         }
+        if cancellation.is_some_and(SocketCancellation::wait_ended) {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+        }
     }
 }
 
@@ -713,6 +718,7 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
     let reader_cancel = Arc::clone(&cancel);
     let reader_exited = Arc::clone(&exited);
     let reader_delivery = Arc::clone(&delivery);
+    let source = hew_runtime::shutdown::HostSource::register();
     let join = std::thread::spawn(move || {
         let mut notify_close = false;
         loop {
@@ -770,6 +776,7 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
         reader_delivery.revoke();
         reader_cancel.store(true, Ordering::Release);
         reader_exited.store(true, Ordering::Release);
+        drop(source);
     });
 
     *reader = Some(ReaderControl {
@@ -781,15 +788,19 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
     Ok(())
 }
 
-/// Read the next data message, answering control frames, until `deadline`.
+/// Read the next data message, answering control frames, until `deadline` or
+/// until a shutdown request ends `wait`.
 ///
 /// The lock and each socket read are bounded by the reader pacing interval
 /// so a concurrent close or an attached reader holding the framer cannot
 /// stall the caller past its deadline.
-fn receive(inner: &Arc<HewWsConnInner>, deadline: Option<Instant>) -> Received {
+fn receive(inner: &Arc<HewWsConnInner>, deadline: Option<Instant>, wait: &LibraryWait) -> Received {
     loop {
         if inner.closed.load(Ordering::Acquire) {
             return Received::Closed;
+        }
+        if wait.ended() {
+            return Received::Cancelled;
         }
         let slice = match deadline {
             None => READER_READ_TIMEOUT,
@@ -891,6 +902,13 @@ pub unsafe extern "C" fn hew_ws_connect(
         handshake: tls::io_timeout(handshake_ms),
         io: tls::io_timeout(io_ms),
     };
+    if library::refuses_new_work() {
+        set_ws_last_error(
+            i64::from(library::CANCELLED_ERRNO),
+            library::refusal_message("websocket.connect"),
+        );
+        return std::ptr::null_mut();
+    }
     let attempt = websocket_config_from_env()
         .map_err(|err| (WS_INVALID_ARGUMENT, format!("invalid config: {err}")))
         .and_then(|config| connect_client(url_str, config, 3, &options));
@@ -1116,7 +1134,7 @@ fn send_ws_message(
             .shutdown_stream
             .as_ref()
             .ok_or_else(|| io::Error::other("websocket send has no cancellation socket"))?;
-        cancellation.bind(socket)?;
+        cancellation.bind_send(socket)?;
     }
     if let Some(write_ws_mutex) = inner.write_ws.as_ref() {
         let mut guard = lock_for_send(inner, write_ws_mutex, cancellation)?;
@@ -1227,15 +1245,24 @@ pub unsafe extern "C" fn hew_ws_recv_next(ws: *mut HewWsConn, deadline_ms: i64) 
         return RECV_FAILED;
     };
     let inner = Arc::clone(&conn.inner);
+    // The receive looks between its bounded reads, so nothing has to wake it.
+    let wait = LibraryWait::begin(|| {});
     let _recv_guard = ActiveCallGuard::new(&inner.active_recvs);
     let deadline = u64::try_from(deadline_ms)
         .ok()
         .map(|ms| Instant::now() + Duration::from_millis(ms));
-    let (status, payload) = match receive(&inner, deadline) {
+    let (status, payload) = match receive(&inner, deadline, &wait) {
         Received::Text(text) => (RECV_TEXT, text.into_bytes()),
         Received::Binary(data) => (RECV_BINARY, data),
         Received::Closed => (RECV_CLOSED, Vec::new()),
         Received::TimedOut => (RECV_TIMED_OUT, Vec::new()),
+        Received::Cancelled => {
+            set_ws_last_error(
+                i64::from(library::CANCELLED_ERRNO),
+                "websocket.recv: ended because the runtime is shutting down".to_owned(),
+            );
+            (RECV_FAILED, Vec::new())
+        }
         Received::Failed(err) => {
             set_ws_last_error(ws_errno_of(&err), format!("websocket.recv: {err}"));
             (RECV_FAILED, Vec::new())
@@ -1680,6 +1707,13 @@ pub unsafe extern "C" fn hew_ws_server_new(addr: *const HewString) -> *mut HewWs
     let addr_str = unsafe { string_as_str(addr) };
     if addr_str.contains('\0') {
         set_ws_last_error(-1, "websocket.listen: address contains NUL".to_owned());
+        return std::ptr::null_mut();
+    }
+    if library::refuses_new_work() {
+        set_ws_last_error(
+            i64::from(library::CANCELLED_ERRNO),
+            library::refusal_message("websocket.listen"),
+        );
         return std::ptr::null_mut();
     }
     let bind_addr = normalize_bind_addr(addr_str);
@@ -3345,7 +3379,10 @@ mod tests {
         let inner = unsafe { &*conn }.inner.clone();
         let recv_thread = std::thread::spawn(move || {
             let _recv_guard = ActiveCallGuard::new(&inner.active_recvs);
-            matches!(receive(&inner, None), Received::Closed)
+            matches!(
+                receive(&inner, None, &LibraryWait::default()),
+                Received::Closed
+            )
         });
 
         // Recv loop should become active before cancellation.
@@ -3365,6 +3402,49 @@ mod tests {
 
         drop(client);
         unsafe { hew_ws_server_close(server) };
+    }
+
+    /// A shutdown request ends the receive parked when it takes effect. The
+    /// connection stays open: a later receive takes what the peer sends.
+    #[test]
+    fn a_shutdown_request_ends_the_parked_receive_alone() {
+        extern "C" {
+            fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
+        }
+        run_in_isolated_test_process(
+            "a_shutdown_request_ends_the_parked_receive_alone",
+            "HEW_WS_SHUTDOWN_RECV_ISOLATED",
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let (server, conn, mut client) = attach_test_conn();
+                let address = conn as usize;
+                let parked = std::thread::spawn(move || {
+                    // SAFETY: the connection outlives this thread, which joins.
+                    let status = unsafe { hew_ws_recv_next(address as *mut HewWsConn, -1) };
+                    (status, hew_ws_last_errno())
+                });
+                // The wait is registered before the receive counts itself.
+                wait_until(|| {
+                    // SAFETY: `conn` stays live until it is closed below.
+                    unsafe { &*conn }.inner.active_recvs.load(Ordering::Acquire) == 1
+                });
+                // SAFETY: the request has no preconditions.
+                unsafe { hew_shutdown_request(-1, 0, false) };
+                assert_eq!(
+                    parked.join().expect("the receive ends"),
+                    (RECV_FAILED, i64::from(library::CANCELLED_ERRNO))
+                );
+                client
+                    .send(Message::text("late"))
+                    .expect("the connection is open");
+                // SAFETY: both handles are closed exactly once.
+                unsafe {
+                    assert_eq!(hew_ws_recv_next(conn, -1), RECV_TEXT);
+                    hew_ws_close(conn);
+                    hew_ws_server_close(server);
+                }
+            },
+        );
     }
 
     #[test]

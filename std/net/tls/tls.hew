@@ -73,9 +73,13 @@ const TLS_STATUS_TLS_ERROR: i32 = 2;
 
 const TLS_STATUS_IO_ERROR: i32 = 3;
 
+const TLS_STATUS_CANCELLED: i32 = 4;
+
 fn tls_error_from_status(status: i32) -> net.NetError { // INTERNAL-ABI: TLS FFI bridge reports a small status enum; capture detail before the next operation
     if status == TLS_STATUS_RETRYABLE {
         net.NetError.TimedOut(0)
+    } else if status == TLS_STATUS_CANCELLED {
+        net.net_error_cancelled()
     } else {
         net.NetError.Protocol(unsafe {
             hew_tls_last_error()

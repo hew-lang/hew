@@ -28,6 +28,8 @@ const TLS_STATUS_SUCCESS: c_int = 0;
 const TLS_STATUS_RETRYABLE: c_int = 1;
 const TLS_STATUS_TLS_ERROR: c_int = 2;
 const TLS_STATUS_IO_ERROR: c_int = 3;
+/// A shutdown request refused the operation, or ended it while it waited.
+const TLS_STATUS_CANCELLED: c_int = 4;
 
 // ── Opaque handle ─────────────────────────────────────────────────────────────
 
@@ -1016,10 +1018,13 @@ pub unsafe extern "C" fn hew_tls_attach_native(
         return -1;
     }
     let inner = Arc::clone(&stream.inner);
+    let source = hew_runtime::shutdown::HostSource::register();
     match std::thread::Builder::new()
         .name("hew-tls-attach-reader".to_owned())
-        .spawn(move || run_tls_attach_reader(&inner, &target))
-    {
+        .spawn(move || {
+            run_tls_attach_reader(&inner, &target);
+            drop(source);
+        }) {
         Ok(join) => {
             *reader = Some(join);
             clear_tls_last_error();

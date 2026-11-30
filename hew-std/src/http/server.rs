@@ -16,6 +16,7 @@ use hew_cabi::string::{
     string_to_cstring, HewString,
 };
 use hew_cabi::vec::HewVec;
+use hew_runtime::async_io::library::{self, LibraryWait};
 use std::ffi::{c_char, c_void, CStr};
 use std::io::{self, Read, Write};
 use std::sync::{
@@ -81,7 +82,7 @@ const RESPONSE_THREAD_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Opaque HTTP server handle.
 pub struct HewHttpServer {
-    inner: tiny_http::Server,
+    inner: Arc<tiny_http::Server>,
     max_body_size: usize,
     request_body_timeout: Duration,
     response_threads: ResponseThreadTracker,
@@ -392,12 +393,19 @@ pub unsafe extern "C" fn hew_http_server_new(addr: *const HewString) -> *mut Hew
         return std::ptr::null_mut();
     }
 
+    if library::refuses_new_work() {
+        set_listen_error(
+            i64::from(library::CANCELLED_ERRNO),
+            library::refusal_message("http.listen"),
+        );
+        return std::ptr::null_mut();
+    }
     let bind_addr = normalize_bind_addr(addr_str);
     match tiny_http::Server::http(bind_addr.as_ref()) {
         Ok(server) => {
             clear_listen_error();
             Box::into_raw(Box::new(HewHttpServer {
-                inner: server,
+                inner: Arc::new(server),
                 max_body_size: MAX_BODY_SIZE,
                 request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
                 response_threads: ResponseThreadTracker::new(),
@@ -439,7 +447,8 @@ fn io_errno_of(err: &(dyn std::error::Error + 'static)) -> i64 {
     0
 }
 
-/// Block until the next request arrives.
+/// Block until the next request arrives. A shutdown request stops the server
+/// admitting any more and ends the wait.
 ///
 /// Returns a heap-allocated [`HewHttpRequest`], or null on error.
 ///
@@ -458,6 +467,13 @@ pub unsafe extern "C" fn hew_http_server_recv(srv: *mut HewHttpServer) -> *mut H
     let server = unsafe { &*srv };
     server.response_threads.reap_completed();
 
+    let acceptor = Arc::clone(&server.inner);
+    // One waiting accept takes each unblock; none begins once listeners close.
+    let wait = LibraryWait::begin(move || acceptor.unblock());
+    if wait.began_after_close() || library::listeners_closed() {
+        set_accept_cancelled();
+        return std::ptr::null_mut();
+    }
     match server.inner.recv() {
         Ok(req) => Box::into_raw(Box::new(HewHttpRequest {
             inner: Some(req),
@@ -465,11 +481,22 @@ pub unsafe extern "C" fn hew_http_server_recv(srv: *mut HewHttpServer) -> *mut H
             request_body_timeout: server.request_body_timeout,
             response_threads: Some(server.response_threads.clone()),
         })),
+        Err(_) if wait.ended() => {
+            set_accept_cancelled();
+            std::ptr::null_mut()
+        }
         Err(error) => {
             crate::http::client::set_http_last_error(format!("http.accept: {error}"));
             std::ptr::null_mut()
         }
     }
+}
+
+fn set_accept_cancelled() {
+    crate::http::client::set_http_last_error_with_errno(
+        i64::from(library::CANCELLED_ERRNO),
+        "http.accept: the runtime is shutting down",
+    );
 }
 
 /// Whether a request handle is live.

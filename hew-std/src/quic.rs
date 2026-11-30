@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
+use hew_runtime::async_io::library::{self, LibraryWait};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig};
 
 type BytesTriple = hew_runtime::bytes::BytesTriple;
@@ -67,7 +68,19 @@ impl EventQueue {
         true
     }
 
-    fn pop_blocking(&self) -> Option<i32> {
+    /// The next event, or none when a shutdown request ended the wait for it.
+    fn pop_blocking(self: &Arc<Self>) -> Option<i32> {
+        let events = Arc::clone(self);
+        let wait = LibraryWait::begin(move || {
+            // Taking the lock orders this wake after a waiter's last look.
+            drop(
+                events
+                    .queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            events.ready.notify_all();
+        });
         let mut queue = self
             .queue
             .lock()
@@ -75,6 +88,9 @@ impl EventQueue {
         loop {
             if let Some(kind) = queue.pop_front() {
                 return Some(kind);
+            }
+            if wait.ended() {
+                return None;
             }
             queue = self
                 .ready
@@ -293,6 +309,25 @@ fn resolve_connect_addr(addr: &str) -> Result<SocketAddr, String> {
 /// attempt and has no transport error to report. Kept distinct from `-1`,
 /// which is a real failure with a reason in the handle's `last_error`.
 pub const HEW_QUIC_ERR_ABSENT_HANDLE: c_int = -3;
+/// A shutdown request refused the wait, or ended it.
+pub const HEW_QUIC_ERR_CANCELLED: c_int = -4;
+
+const CANCELLED: &str = "the runtime is shutting down";
+
+/// Drive `operation`, which waits for the peer. Returns none when a shutdown
+/// request took effect meanwhile.
+fn wait_for<T>(rt: &Runtime, operation: impl std::future::Future<Output = T>) -> Option<T> {
+    let ended = Arc::new(tokio::sync::Notify::new());
+    let end = Arc::clone(&ended);
+    let _wait = LibraryWait::begin(move || end.notify_one());
+    rt.block_on(async {
+        tokio::select! {
+            biased;
+            output = operation => Some(output),
+            () = ended.notified() => None,
+        }
+    })
+}
 
 fn build_runtime() -> Result<Arc<Runtime>, String> {
     tokio::runtime::Builder::new_multi_thread()
@@ -759,12 +794,24 @@ pub unsafe extern "C" fn hew_quic_endpoint_accept(ep: *mut HewQuicEndpoint) -> *
     // contract.
     let endpoint = unsafe { &*ep };
 
-    let conn_result = endpoint.rt.block_on(async {
-        let Some(incoming) = endpoint.endpoint.accept().await else {
-            return Err("endpoint closed".to_owned());
-        };
-        incoming.await.map_err(|err| err.to_string())
-    });
+    set_last_wait_status(0);
+    let conn_result = if library::listeners_closed() {
+        None
+    } else {
+        wait_for(&endpoint.rt, async {
+            let Some(incoming) = endpoint.endpoint.accept().await else {
+                return Err("endpoint closed".to_owned());
+            };
+            incoming.await.map_err(|err| err.to_string())
+        })
+    };
+    let Some(conn_result) = conn_result else {
+        set_last_wait_status(HEW_QUIC_ERR_CANCELLED);
+        update_endpoint(endpoint, |state| {
+            CANCELLED.clone_into(&mut state.last_error);
+        });
+        return std::ptr::null_mut();
+    };
     let conn = match conn_result {
         Ok(conn) => conn,
         Err(err) => {
@@ -938,9 +985,14 @@ pub unsafe extern "C" fn hew_quic_conn_accept_stream(conn: *mut HewQuicConn) -> 
     // contract.
     let conn = unsafe { &*conn };
 
-    let result = conn
-        .rt
-        .block_on(async { conn.conn.accept_bi().await.map_err(|err| err.to_string()) });
+    set_last_wait_status(0);
+    let Some(result) = wait_for(&conn.rt, async {
+        conn.conn.accept_bi().await.map_err(|err| err.to_string())
+    }) else {
+        set_last_wait_status(HEW_QUIC_ERR_CANCELLED);
+        update_connection(conn, |state| CANCELLED.clone_into(&mut state.last_error));
+        return std::ptr::null_mut();
+    };
     let (send, recv) = match result {
         Ok(parts) => parts,
         Err(err) => {
@@ -1186,7 +1238,11 @@ pub unsafe extern "C" fn hew_quic_stream_send(
         let _ = stream.events.push(EVENT_ERROR);
         return -1;
     };
-    match stream.rt.block_on(async { send.write_all(&bytes).await }) {
+    let Some(outcome) = wait_for(&stream.rt, send.write_all(&bytes)) else {
+        update_stream(stream, |state| CANCELLED.clone_into(&mut state.last_error));
+        return HEW_QUIC_ERR_CANCELLED;
+    };
+    match outcome {
         Ok(()) => {
             update_stream(stream, |state| {
                 state.bytes_sent = state.bytes_sent.saturating_add(to_i64_count(bytes.len()));
@@ -1228,7 +1284,11 @@ pub unsafe extern "C" fn hew_quic_stream_recv(stream: *mut HewQuicStream) -> Byt
         let _ = stream.events.push(EVENT_ERROR);
         return empty_bytes_triple();
     };
-    match stream.rt.block_on(async { recv.read(&mut buf).await }) {
+    let Some(received) = wait_for(&stream.rt, recv.read(&mut buf)) else {
+        update_stream(stream, |state| CANCELLED.clone_into(&mut state.last_error));
+        return empty_bytes_triple();
+    };
+    match received {
         Ok(Some(n)) => {
             update_stream(stream, |state| {
                 state.bytes_received = state.bytes_received.saturating_add(to_i64_count(n));
@@ -1294,10 +1354,8 @@ pub unsafe extern "C" fn hew_quic_stream_send_timeout(
     };
 
     let send_outcome = if deadline_ms <= 0 {
-        stream
-            .rt
-            .block_on(async { send.write_all(&bytes).await })
-            .map_err(|e| (false, e.to_string()))
+        wait_for(&stream.rt, send.write_all(&bytes))
+            .map(|sent| sent.map_err(|e| (false, e.to_string())))
     } else {
         #[expect(clippy::cast_sign_loss, reason = "deadline_ms > 0 checked above")]
         let dur = std::time::Duration::from_millis(deadline_ms as u64);
@@ -1305,17 +1363,21 @@ pub unsafe extern "C" fn hew_quic_stream_send_timeout(
         // when the deadline elapses. quinn's SendStream::write_all holds no
         // std::sync mutex across awaits — drop is clean. Cleanup-all-exits:
         // the SendStream guard returns to the lock when this scope ends.
-        match stream
-            .rt
-            .block_on(async { tokio::time::timeout(dur, send.write_all(&bytes)).await })
-        {
+        wait_for(&stream.rt, async {
+            tokio::time::timeout(dur, send.write_all(&bytes)).await
+        })
+        .map(|sent| match sent {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err((false, e.to_string())),
             Err(_elapsed) => Err((
                 true,
                 format!("send deadline expired after {deadline_ms} ms"),
             )),
-        }
+        })
+    };
+    let Some(send_outcome) = send_outcome else {
+        update_stream(stream, |state| CANCELLED.clone_into(&mut state.last_error));
+        return HEW_QUIC_ERR_CANCELLED;
     };
 
     match send_outcome {
@@ -1385,10 +1447,8 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout(
     };
 
     let recv_outcome = if deadline_ms <= 0 {
-        match stream.rt.block_on(async { recv.read(&mut buf).await }) {
-            Ok(opt) => Ok(opt),
-            Err(err) => Err((false, err.to_string())),
-        }
+        wait_for(&stream.rt, recv.read(&mut buf))
+            .map(|received| received.map_err(|err| (false, err.to_string())))
     } else {
         #[expect(clippy::cast_sign_loss, reason = "deadline_ms > 0 checked above")]
         let dur = std::time::Duration::from_millis(deadline_ms as u64);
@@ -1396,17 +1456,21 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout(
         // when the deadline elapses. quinn's RecvStream::read holds no
         // std::sync mutex across awaits — drop is clean. Cleanup-all-exits:
         // the RecvStream guard returns to the lock when this scope ends.
-        match stream
-            .rt
-            .block_on(async { tokio::time::timeout(dur, recv.read(&mut buf)).await })
-        {
+        wait_for(&stream.rt, async {
+            tokio::time::timeout(dur, recv.read(&mut buf)).await
+        })
+        .map(|received| match received {
             Ok(Ok(opt)) => Ok(opt),
             Ok(Err(err)) => Err((false, err.to_string())),
             Err(_elapsed) => Err((
                 true,
                 format!("recv deadline expired after {deadline_ms} ms"),
             )),
-        }
+        })
+    };
+    let Some(recv_outcome) = recv_outcome else {
+        update_stream(stream, |state| CANCELLED.clone_into(&mut state.last_error));
+        return HEW_QUIC_ERR_CANCELLED;
     };
 
     match recv_outcome {
@@ -1445,17 +1509,17 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout(
     }
 }
 
-// Status sentinel for the Hew-friendly recv_timeout binding.
+// Status sentinel for the Hew-friendly waits.
 //
 // Communicated via a thread-local because Hew's FFI binds one return value
 // per function. Cleared at the start of every `_hew` call so stale state
 // from another stream cannot leak across calls.
 std::thread_local! {
-    static LAST_RECV_STATUS: std::cell::Cell<c_int> = const { std::cell::Cell::new(0) };
+    static LAST_WAIT_STATUS: std::cell::Cell<c_int> = const { std::cell::Cell::new(0) };
 }
 
-fn set_last_recv_status(status: c_int) {
-    LAST_RECV_STATUS.with(|cell| cell.set(status));
+fn set_last_wait_status(status: c_int) {
+    LAST_WAIT_STATUS.with(|cell| cell.set(status));
 }
 
 #[no_mangle]
@@ -1471,11 +1535,11 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout_hew(
     stream: *mut HewQuicStream,
     deadline_ms: i32,
 ) -> BytesTriple {
-    set_last_recv_status(0);
+    set_last_wait_status(0);
     let mut out = empty_bytes_triple();
     // SAFETY: forwarded contract. `&raw mut out` is a valid writable slot.
     let status = unsafe { hew_quic_stream_recv_timeout(stream, deadline_ms, &raw mut out) };
-    set_last_recv_status(status);
+    set_last_wait_status(status);
     out
 }
 
@@ -1484,16 +1548,18 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout_hew(
 /// `hew_quic_stream_send_timeout_hew` call on this thread observed a
 /// deadline expiry. The value is reset at the start of every `_hew` call.
 pub extern "C" fn hew_quic_stream_last_recv_timed_out() -> i32 {
-    i32::from(LAST_RECV_STATUS.with(std::cell::Cell::get) == -2)
+    i32::from(LAST_WAIT_STATUS.with(std::cell::Cell::get) == -2)
 }
 
-/// Return the status from the last Hew-friendly timed receive on this thread.
+/// Return the status of the last accept or Hew-friendly timed receive on this
+/// thread.
 ///
 /// `0` means data or EOF, `-1` means transport failure, `-2` means timeout,
-/// and `-3` means the stream was never opened.
+/// `-3` means the stream was never opened, and `-4` means a shutdown request
+/// refused or ended the wait.
 #[no_mangle]
 pub extern "C" fn hew_quic_stream_last_recv_status() -> c_int {
-    LAST_RECV_STATUS.with(std::cell::Cell::get)
+    LAST_WAIT_STATUS.with(std::cell::Cell::get)
 }
 
 #[no_mangle]
@@ -1781,6 +1847,58 @@ mod tests {
         "could not resolve bind address ``: parse failure: missing port separator";
 
     use hew_runtime::bytes::hew_bytes_drop;
+
+    /// A shutdown request ends a wait for the peer that is parked when it takes
+    /// effect, and an endpoint then admits no connection.
+    #[test]
+    fn a_shutdown_request_ends_the_parked_wait_alone() {
+        const ISOLATED: &str = "HEW_QUIC_SHUTDOWN_WAIT_ISOLATED";
+        extern "C" {
+            fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
+        }
+        if std::env::var_os(ISOLATED).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "quic::tests::a_shutdown_request_ends_the_parked_wait_alone",
+                    "--exact",
+                ])
+                .env(ISOLATED, "1")
+                .status()
+                .expect("run the test alone");
+            assert!(status.success(), "{status}");
+            return;
+        }
+        let rt = Runtime::new().expect("test runtime");
+        let (polled, first_poll) = std::sync::mpsc::channel();
+        let parked = std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                wait_for(&rt, async move {
+                    polled.send(()).expect("the test waits");
+                    std::future::pending::<()>().await;
+                })
+            });
+            first_poll.recv().expect("the wait begins");
+            // SAFETY: the request has no preconditions.
+            unsafe { hew_shutdown_request(-1, 0, false) };
+            waiter.join().expect("the wait ends")
+        });
+        assert_eq!(parked, None);
+        let later = wait_for(&rt, async {
+            tokio::task::yield_now().await;
+            7
+        });
+        assert_eq!(later, Some(7), "one that begins later runs as before");
+
+        let address = crate::test_string::ManagedString::new("127.0.0.1:0");
+        // SAFETY: the endpoint is closed exactly once.
+        unsafe {
+            let endpoint = hew_quic_new_server(address.as_ptr());
+            assert!(!endpoint.is_null());
+            assert!(hew_quic_endpoint_accept(endpoint).is_null());
+            assert_eq!(hew_quic_stream_last_recv_status(), HEW_QUIC_ERR_CANCELLED);
+            hew_quic_endpoint_close(endpoint);
+        }
+    }
 
     #[test]
     fn timed_receive_absent_stream_is_distinct_from_timeout() {

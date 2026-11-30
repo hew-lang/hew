@@ -1,5 +1,5 @@
-//! A block a runtime pool reuses is counted as the allocation and free it
-//! stands for, so allocator accounting reads the same with or without pools.
+//! Allocator accounting counts what reaches the allocator: a block a runtime
+//! pool retains stays live, and reusing it is no heap event.
 #![cfg(feature = "profiler")]
 
 use hew_runtime::cont::{hew_cont_frame_alloc, hew_cont_frame_free};
@@ -8,7 +8,7 @@ use hew_runtime::profiler::allocator::{
 };
 
 #[test]
-fn reused_frame_blocks_count_as_allocations_and_frees() {
+fn a_reused_frame_block_stays_live_without_heap_events() {
     const ROUNDS: u64 = 64;
     std::thread::spawn(|| {
         // SAFETY: every frame below is released exactly once.
@@ -28,8 +28,10 @@ fn reused_frame_blocks_count_as_allocations_and_frees() {
                 hew_cont_frame_free(frame);
             }
         }
-        assert_eq!(hew_memory_alloc_count() - allocations, ROUNDS);
-        assert_eq!(hew_memory_dealloc_count() - frees, ROUNDS);
+        // Sanitizer builds pool nothing, so each round reaches the allocator.
+        let events = if cfg!(hew_sanitized) { ROUNDS } else { 0 };
+        assert_eq!(hew_memory_alloc_count() - allocations, events);
+        assert_eq!(hew_memory_dealloc_count() - frees, events);
         assert_eq!(hew_memory_bytes_live(), live);
     })
     .join()

@@ -250,10 +250,9 @@ pub(crate) const TLS_POOL_CAP: u32 = 128;
 /// through [`alloc_block`] and [`free_block`] (or [`TlsBoxPoolKey`] for a
 /// typed pool). Those use the global allocator instead once the thread's
 /// storage is torn down, and on every call in a sanitizer build, so a use
-/// after free or double free still reaches the sanitizer. A reused block is
-/// reported to allocator accounting as the free deferred when the pool kept
-/// it and the allocation that takes it again, so the totals match a run
-/// without pools.
+/// after free or double free still reaches the sanitizer. Allocator accounting
+/// sees the blocks a pool takes from the allocator and returns to it, so a
+/// retained block stays live and its reuse is no heap event.
 pub(crate) struct TlsPool {
     head: Cell<*mut u8>,
     count: Cell<u32>,
@@ -353,7 +352,6 @@ pub(crate) fn alloc_block<K>(
 ) -> *mut u8 {
     if !cfg!(hew_sanitized) {
         if let Some(block) = key.try_with(|pools| select(pools).pop()).ok().flatten() {
-            crate::profiler::allocator::record_reuse(layout.size());
             return block;
         }
     }

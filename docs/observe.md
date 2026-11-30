@@ -200,6 +200,9 @@ owns goes through it: collection storage, `bytes` and `string` buffers, the
 per-object headers, mailbox payloads, reply values, actor state wrappers and
 serialization buffers. The coverage is structural rather than instrumented -
 there is no separate accounting call a new allocation could forget to make.
+A worker keeps a few released coroutine frames, message envelopes and call
+records for reuse: a kept block stays in `heap.live_bytes`, and reusing it adds
+to no total.
 
 Two things are outside the counters:
 

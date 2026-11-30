@@ -36,7 +36,7 @@
 //! aside rather than wrapped, so no serial is issued twice in a process.
 //!
 //! Lookups take two loads and no lock. Scans visit only tracked slots,
-//! through a sharded index that tracking and untracking maintain. The slot
+//! through an index that tracking and untracking maintain. The slot
 //! table is bounded by the most identities alive at once, never by the number
 //! of spawns.
 
@@ -309,22 +309,9 @@ struct IdentitySlot {
     /// Terminal completion retained for observers (`Arc::into_raw`), so a
     /// `stopped` issued after reclamation still reads the incarnation's result.
     completion: AtomicPtr<NativeActorCompletion>,
-    /// Where this slot sits in its live-index shard while tracked; written
-    /// under that shard's lock.
+    /// Where this slot sits in the live index while tracked; written under
+    /// that index's lock.
     live_index: AtomicUsize,
-}
-
-/// Shards of the live-slot index. A slot's shard is fixed by its dense index.
-const LIVE_SHARDS: usize = 16;
-
-fn live_shard(index: u64) -> usize {
-    // Only the low bits select the shard.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the modulus drops the truncated bits"
-    )]
-    let low = index as usize;
-    low % LIVE_SHARDS
 }
 
 struct SlotLeaseGuard<'a>(&'a IdentitySlot);
@@ -438,9 +425,7 @@ pub(crate) struct LiveActors {
     /// Recycled serials, oldest first.
     free: PoisonSafe<VecDeque<u64>>,
     /// Dense indices of the tracked slots.
-    live: [PoisonSafe<Vec<u64>>; LIVE_SHARDS],
-    /// Tracked (live) actors.
-    len: AtomicUsize,
+    live: PoisonSafe<Vec<u64>>,
     /// Background teardown threads that hold raw actor/supervisor pointers.
     #[cfg(not(target_arch = "wasm32"))]
     deferred_teardown_threads: PoisonSafe<Vec<std::thread::JoinHandle<()>>>,
@@ -452,8 +437,7 @@ impl LiveActors {
         Self {
             segments: [const { AtomicPtr::new(ptr::null_mut()) }; CLASS_COUNT],
             free: PoisonSafe::new(VecDeque::new()),
-            live: [const { PoisonSafe::new(Vec::new()) }; LIVE_SHARDS],
-            len: AtomicUsize::new(0),
+            live: PoisonSafe::new(Vec::new()),
             #[cfg(not(target_arch = "wasm32"))]
             deferred_teardown_threads: PoisonSafe::new(Vec::new()),
         }
@@ -579,19 +563,18 @@ impl LiveActors {
         }
         slot.actor.store(actor, Ordering::Relaxed);
         let index = layout::index_of(position);
-        self.live[live_shard(index)].access(|live| {
+        self.live.access(|live| {
             slot.live_index.store(live.len(), Ordering::Relaxed);
             live.push(index);
         });
         slot.lease.store(SLOT_LIVE, Ordering::Release);
-        self.len.fetch_add(1, Ordering::AcqRel);
         true
     }
 
     /// Drop an untracked slot from the live index.
     fn unindex_live(&self, position: Position, slot: &IdentitySlot) {
         let index = layout::index_of(position);
-        self.live[live_shard(index)].access(|live| {
+        self.live.access(|live| {
             let at = slot.live_index.load(Ordering::Relaxed);
             debug_assert_eq!(live.get(at), Some(&index));
             live.swap_remove(at);
@@ -604,13 +587,14 @@ impl LiveActors {
         });
     }
 
-    /// The dense indices of every tracked slot, copied shard by shard.
+    /// Tracked (live) actors.
+    fn live_count(&self) -> usize {
+        self.live.access(|live| live.len())
+    }
+
+    /// The dense indices of every tracked slot.
     fn live_indices(&self) -> Vec<u64> {
-        let mut indices = Vec::with_capacity(self.len.load(Ordering::Acquire));
-        for shard in &self.live {
-            shard.access(|live| indices.extend_from_slice(live));
-        }
-        indices
+        self.live.access(|live| live.clone())
     }
 
     /// End liveness for `actor_id` if it is tracked as `expected`, then drop
@@ -634,7 +618,6 @@ impl LiveActors {
         }
         slot.clear_writer_and_untrack();
         self.unindex_live(position, slot);
-        self.len.fetch_sub(1, Ordering::AcqRel);
         let _ = self.retire_identity(slot, serial, generation);
         true
     }
@@ -819,7 +802,7 @@ impl LiveActors {
             identities += usize::from(slot.refs.load(Ordering::Acquire) & REFS_COUNT != 0);
             None
         });
-        (identities, self.len.load(Ordering::Acquire))
+        (identities, self.live_count())
     }
 
     /// Serials waiting for reuse.
@@ -909,7 +892,7 @@ pub(crate) fn successor_id_for_test(actor_id: u64) -> u64 {
 
 #[cfg(test)]
 pub(crate) fn actor_count_for_test() -> usize {
-    current().map_or(0, |actors| actors.len.load(Ordering::Acquire))
+    current().map_or(0, LiveActors::live_count)
 }
 
 #[cfg(test)]
@@ -1320,7 +1303,7 @@ fn visit_live<R>(mut visit: impl FnMut(u64, *mut HewActor) -> Option<R>) -> Opti
 /// runtime. Spawn registers and tracks an identity under one publication
 /// lease, so an untracked registry holds no unretired route.
 pub(crate) fn assert_current_actor_routes_retired() {
-    let live = current().map_or(0, |actors| actors.len.load(Ordering::Acquire));
+    let live = current().map_or(0, LiveActors::live_count);
     assert_eq!(live, 0, "live actor routes survived actor cleanup");
 }
 
@@ -1911,7 +1894,7 @@ mod tests {
             // SAFETY: each boxed stub is live and untracked.
             assert!(unsafe { track_test_actor(raw) });
         }
-        // Untracking from the front moves later entries within their shards.
+        // Untracking from the front moves later entries in the index.
         // Each untracked stub is then suspended, so a scan that still reached
         // one would report a drain-blocking actor.
         for &raw in stubs.iter().step_by(2) {

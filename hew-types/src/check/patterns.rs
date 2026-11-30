@@ -451,7 +451,7 @@ impl Checker {
     }
 
     pub(super) fn or_pattern_bindings_match(
-        &self,
+        &mut self,
         left_env: &crate::env::TypeEnv,
         right_env: &crate::env::TypeEnv,
         left_names: &HashSet<String>,
@@ -466,8 +466,8 @@ impl Checker {
             matches!(
                 (left, right),
                 (Some(left_binding), Some(right_binding))
-                    if self.subst.resolve(&left_binding.ty) == self.subst.resolve(&right_binding.ty)
-                        && left_binding.is_mutable == right_binding.is_mutable
+                    if left_binding.is_mutable == right_binding.is_mutable
+                        && self.same_type_joining_literals(&left_binding.ty, &right_binding.ty)
             )
         })
     }
@@ -935,12 +935,6 @@ impl Checker {
         span: &Span,
     ) {
         let resolved_ty = self.normalize_for_use(ty);
-        // A literal-defaulting variable (a range-literal element) stays a
-        // variable in the binding so a later use can still narrow it.
-        let literal_var = match ty {
-            Ty::Var(_) if resolved_ty.is_numeric_literal() => Some(ty.clone()),
-            _ => None,
-        };
         let ty = &resolved_ty;
         // The place this pattern node destructures, if any. Taking it here is
         // what stops it leaking into a shape that is not a field of it: only
@@ -1110,7 +1104,7 @@ impl Checker {
             Pattern::Wildcard => {}
             Pattern::Literal(literal) => {
                 if matches!(literal, Literal::Float(_))
-                    && !matches!(ty, Ty::F32 | Ty::F64 | Ty::FloatLiteral)
+                    && !matches!(ty, Ty::F32 | Ty::F64 | Ty::FloatLiteral(_))
                 {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,
@@ -1207,12 +1201,8 @@ impl Checker {
                     self.record_pattern_place_transfer(root, path, ty, span);
                 }
                 self.check_shadowing(*name, span);
-                self.env.define_with_span(
-                    *name,
-                    literal_var.unwrap_or_else(|| ty.clone()),
-                    is_mutable,
-                    span.clone(),
-                );
+                self.env
+                    .define_with_span(*name, ty.clone(), is_mutable, span.clone());
                 self.env.set_binding_declaration(
                     *name,
                     crate::env::BindingDeclaration {
@@ -1614,10 +1604,11 @@ impl Checker {
                     self.env = env_before.clone();
                     self.bind_pattern(&alternative.0, ty, is_mutable, &alternative.1);
                     let names = or_branch_bound_names(&env_before, &self.env);
+                    let alternative_env = self.env.clone();
                     if unresolved
                         || self.or_pattern_bindings_match(
                             &first_env,
-                            &self.env,
+                            &alternative_env,
                             &first_names,
                             &names,
                         )
@@ -1628,7 +1619,7 @@ impl Checker {
                     let error = self.or_pattern_mismatch(
                         span,
                         (first, &first_env, &first_names),
-                        (alternative, &self.env, &names),
+                        (alternative, &alternative_env, &names),
                     );
                     self.errors.push(error);
                 }

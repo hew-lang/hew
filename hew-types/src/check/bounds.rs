@@ -606,8 +606,8 @@ impl Checker {
                 Vec::new(),
             ),
             Ty::Named { head, .. } => Ty::named_head(*head, Vec::new()),
-            Ty::IntLiteral => Ty::I64,
-            Ty::FloatLiteral => Ty::F64,
+            Ty::IntLiteral { .. } => Ty::I64,
+            Ty::FloatLiteral(_) => Ty::F64,
             other => other.clone(),
         };
         ResolvedTy::from_ty(&erased).ok()

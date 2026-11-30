@@ -443,6 +443,19 @@ impl Checker {
             // the call's resolved type args become fully concrete and the
             // monomorphisation registry can mint a key for it.
             self.pin_projection_only_assoc_bindings(&param_bounds, &resolved_arg);
+            // A literal's type can still settle on a narrower width, so its
+            // bounds are decided with it.
+            if resolved_arg.contains_open_literal() {
+                self.deferred_bound_checks.push(DeferredBoundCheck {
+                    type_param: param,
+                    bounds: param_bounds,
+                    type_arg,
+                    span: span.clone(),
+                    scope_bounds: self.active_param_bounds(),
+                    required_by: required_by.map(str::to_owned),
+                });
+                continue;
+            }
             self.report_unsatisfied_type_param_bounds(
                 param,
                 &param_bounds,
@@ -697,7 +710,7 @@ impl Checker {
                     trait_name: self.defs.path(bound.trait_id).into(),
                     assoc_name: assoc_name.as_str().into(),
                 });
-                let actual = self.subst.resolve(&actual).materialize_literal_defaults();
+                let actual = self.subst.resolve(&actual);
                 if actual.has_inference_var() {
                     continue;
                 }

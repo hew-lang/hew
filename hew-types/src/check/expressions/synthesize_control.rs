@@ -633,6 +633,16 @@ impl Checker {
             self.call_result_expectations.pop();
         }
         self.field_shorthand_values.truncate(shorthand_mark);
+        // A converted integer result has the float type it was checked against.
+        let result = if matches!(
+            self.subst.resolve(&result),
+            Ty::IntLiteral { widens: false, .. }
+        ) && self.subst.resolve(expected).is_float()
+        {
+            expected.clone()
+        } else {
+            result
+        };
         self.publish_checked_expression(expr, span, result)
     }
 
@@ -991,71 +1001,35 @@ impl Checker {
                     );
                     return Ty::Error;
                 }
-                self.record_integer_literal_type(expr, span, expected);
+                self.record_literal_type(expr, span, expected);
                 expected.clone()
             }
 
             // Integer literal can coerce to any integer type (with range check)
             (expr, ty) if is_integer_literal(expr) && ty.is_integer() => {
-                if !expected.is_numeric_literal() {
-                    if let Some(value) = extract_integer_literal_value(expr) {
-                        let ptr_width = self.pointer_width();
-                        if value < 0
-                            && !integer_type_info(expected, ptr_width).is_some_and(|i| i.signed)
-                        {
-                            self.report_error(
-                                TypeErrorKind::InvalidOperation,
-                                span,
-                                format!(
-                                    "negative literal `{value}` cannot be assigned to unsigned type `{}`",
-                                    expected.user_facing()
-                                ),
-                            );
-                            return Ty::Error;
-                        }
-                        if !integer_fits_type(value, expected, ptr_width) {
-                            let (lo, hi) =
-                                integer_type_range(expected, ptr_width).unwrap_or((0, 0));
-                            self.report_error(
-                                TypeErrorKind::InvalidOperation,
-                                span,
-                                format!(
-                                    "integer literal `{value}` does not fit in `{}` (range {lo}..={hi})",
-                                    expected.user_facing()
-                                ),
-                            );
-                            return Ty::Error;
-                        }
-                    }
+                if expected.is_numeric_literal() {
+                    self.note_open_literal(expr, span);
+                } else if !self.require_literal_fit(expr, expected, span) {
+                    return Ty::Error;
                 }
-                self.record_integer_literal_type(expr, span, expected);
+                self.record_literal_type(expr, span, expected);
                 expected.clone()
             }
 
             // Integer literal can coerce to float types (with range check)
             (expr, ty) if is_integer_literal(expr) && ty.is_float() => {
-                self.record_type(span, expected);
+                self.record_literal_type(expr, span, expected);
                 expected.clone()
             }
 
             // Float literal can coerce to any float type (with range check)
             (expr, ty) if is_float_literal(expr) && ty.is_float() => {
-                if !expected.is_numeric_literal() {
-                    if let Some(value) = extract_float_literal_value(expr) {
-                        if !float_fits_type(value, expected) {
-                            self.report_error(
-                                TypeErrorKind::InvalidOperation,
-                                span,
-                                format!(
-                                    "float literal `{value}` does not fit in `{}`",
-                                    expected.user_facing()
-                                ),
-                            );
-                            return Ty::Error;
-                        }
-                    }
+                if expected.is_numeric_literal() {
+                    self.note_open_literal(expr, span);
+                } else if !self.require_literal_fit(expr, expected, span) {
+                    return Ty::Error;
                 }
-                self.record_type(span, expected);
+                self.record_literal_type(expr, span, expected);
                 expected.clone()
             }
 
@@ -1244,104 +1218,17 @@ impl Checker {
                 expected.clone()
             }
 
-            // Known compile-time numeric literal identifiers can coerce to
-            // compatible numeric types using the same literal-kind rules.
-            (Expr::Ident(name), ty) if ty.is_numeric() => {
-                if let Some(cv) = self.coercible_literal_value(*name).cloned() {
-                    match (&cv, expected) {
-                        (ConstValue::Integer(value), ty) if ty.is_integer() => {
-                            if !expected.is_numeric_literal() {
-                                let ptr_width = self.pointer_width();
-                                if *value < 0
-                                    && !integer_type_info(expected, ptr_width)
-                                        .is_some_and(|i| i.signed)
-                                {
-                                    self.report_error(
-                                        TypeErrorKind::InvalidOperation,
-                                        span,
-                                        format!(
-                                            "constant `{name}` (value {value}) cannot be assigned to unsigned type `{}`",
-                                            expected.user_facing()
-                                        ),
-                                    );
-                                    return Ty::Error;
-                                }
-                                if !integer_fits_type(*value, expected, ptr_width) {
-                                    let (lo, hi) =
-                                        integer_type_range(expected, ptr_width).unwrap_or((0, 0));
-                                    self.report_error(
-                                        TypeErrorKind::InvalidOperation,
-                                        span,
-                                        format!(
-                                            "constant `{name}` (value {value}) does not fit in `{}` (range {lo}..={hi})",
-                                            expected.user_facing()
-                                        ),
-                                    );
-                                    return Ty::Error;
-                                }
-                            }
-                            // Mark the identifier as used and register any
-                            // closure capture. `synthesize_identifier` uses
-                            // `lookup_with_depth` which tracks the scope index
-                            // and pushes `lambda_capture_facts` when the binding
-                            // is from an outer scope — `env.lookup` would not.
-                            self.expect_inferable_literal_binding(*name, expected, span);
-                            let _ = self.synthesize_identifier(*name, span);
-                            self.record_value_path_resolution(expr, span);
-                            self.record_type(span, expected);
-                            return expected.clone();
-                        }
-                        (ConstValue::Integer(_), ty) if ty.is_float() => {
-                            self.expect_inferable_literal_binding(*name, expected, span);
-                            let _ = self.synthesize_identifier(*name, span);
-                            self.record_value_path_resolution(expr, span);
-                            self.record_type(span, expected);
-                            return expected.clone();
-                        }
-                        (ConstValue::Float(value), ty) if ty.is_float() => {
-                            if !expected.is_numeric_literal() && !float_fits_type(*value, expected)
-                            {
-                                self.report_error(
-                                    TypeErrorKind::InvalidOperation,
-                                    span,
-                                    format!(
-                                        "constant `{name}` (value {value}) does not fit in `{}`",
-                                        expected.user_facing()
-                                    ),
-                                );
-                                return Ty::Error;
-                            }
-                            self.expect_inferable_literal_binding(*name, expected, span);
-                            let _ = self.synthesize_identifier(*name, span);
-                            self.record_value_path_resolution(expr, span);
-                            self.record_type(span, expected);
-                            return expected.clone();
-                        }
-                        _ => {} // fall through to default
-                    }
-                }
-                // Not a coercible const — fall through to default behaviour
-                let actual = self.synthesize(expr, span);
-                // A binding whose type is still an integer- or float-literal
-                // variable (a range-literal loop variable) takes the
-                // contextual width here. `expect_type` normalizes first, which
-                // resolves the variable to its literal kind and loses the root
-                // that `unify` promotes.
-                if matches!(actual, Ty::Var(_))
-                    && self.subst.resolve(&actual).is_numeric_literal()
-                    && !expected.is_numeric_literal()
-                    && self.try_unify_inference_with_owner_identity(expected, &actual)
-                {
-                    self.record_type(span, expected);
-                    return expected.clone();
-                }
-                let n = self.errors.len();
-                self.expect_type(expected, &actual, span);
-                if self.errors.len() > n {
-                    Ty::Error
-                } else {
-                    actual
-                }
+            // A constant of a default width converts to the contextual numeric
+            // type its value fits.
+            (Expr::Ident(_) | Expr::FieldAccess { .. }, ty)
+                if ty.is_numeric()
+                    && !ty.is_numeric_literal()
+                    && self.numeric_constant(expr, span).is_some() =>
+            {
+                let constant = self
+                    .numeric_constant(expr, span)
+                    .expect("the guard found this constant");
+                self.check_numeric_constant(constant, expr, span, expected)
             }
 
             // Unit literal coercion
@@ -1887,10 +1774,10 @@ impl Checker {
     ) -> Ty {
         let left_is_coercible = left
             .operand()
-            .is_some_and(|left| self.is_coercible_numeric(&left.0));
-        let right_is_coercible = self.is_coercible_numeric(&right.0);
+            .is_some_and(|left| self.is_coercible_numeric(&left.0, &left.1));
+        let right_is_coercible = self.is_coercible_numeric(&right.0, &right.1);
 
-        // When one side is a numeric literal (or literal-backed const) and the
+        // When one side is a numeric literal (or default-width constant) and the
         // other is a concrete numeric type, use check_against so the literal
         // adopts the non-literal's type instead of defaulting immediately.
         let (left_ty, right_ty) = if let (true, false, Some(left)) =
@@ -1898,7 +1785,7 @@ impl Checker {
         {
             let rt = self.synthesize(&right.0, &right.1);
             let rt_resolved = self.normalize_for_use(&rt);
-            if rt_resolved.is_numeric() || self.is_numeric_parameter(&rt_resolved) {
+            if self.fixes_literal_operand(&rt_resolved) {
                 let lt = self.check_against(&left.0, &left.1, &rt_resolved);
                 (lt, rt)
             } else {
@@ -1908,7 +1795,7 @@ impl Checker {
         } else if right_is_coercible && !left_is_coercible {
             let lt = self.synthesize_binary_left(left);
             let lt_resolved = self.normalize_for_use(&lt);
-            if lt_resolved.is_numeric() || self.is_numeric_parameter(&lt_resolved) {
+            if self.fixes_literal_operand(&lt_resolved) {
                 let rt = self.check_against(&right.0, &right.1, &lt_resolved);
                 (lt, rt)
             } else {
@@ -1937,23 +1824,6 @@ impl Checker {
             return Ty::Error;
         }
 
-        if left_resolved.is_float() && right_resolved.is_float() {
-            if let Some(common_ty) =
-                common_numeric_type(&left_resolved, &right_resolved, self.pointer_width())
-            {
-                for (operand, source_ty) in
-                    [(left.span(), &left_resolved), (&right.1, &right_resolved)]
-                {
-                    if !source_ty.is_numeric_literal() && *source_ty != common_ty {
-                        self.numeric_operand_coercions.insert(
-                            SpanKey::in_module(operand, self.current_module_idx),
-                            common_ty.clone(),
-                        );
-                    }
-                }
-            }
-        }
-
         match op {
             // Wrapping arithmetic: integer-only. No string concat, no duration,
             // no float. Both operands must be integer types of the same width.
@@ -1962,10 +1832,12 @@ impl Checker {
                     if let Some(common_ty) =
                         common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
-                        self.expect_concrete_integer_operands(
-                            &common_ty, left, &left_ty, right, &right_ty,
+                        self.settle_numeric_operands(
+                            &common_ty,
+                            (left.span(), &left_ty),
+                            (&right.1, &right_ty),
                         );
-                        common_ty
+                        self.integer_result(&common_ty)
                     } else {
                         self.report_error(
                             TypeErrorKind::BinaryOperandTypes,
@@ -2028,10 +1900,12 @@ impl Checker {
                     if let Some(common_ty) =
                         common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
-                        self.expect_concrete_integer_operands(
-                            &common_ty, left, &left_ty, right, &right_ty,
+                        self.settle_numeric_operands(
+                            &common_ty,
+                            (left.span(), &left_ty),
+                            (&right.1, &right_ty),
                         );
-                        common_ty
+                        self.integer_result(&common_ty)
                     } else {
                         self.report_error(
                             TypeErrorKind::BinaryOperandTypes,
@@ -2064,7 +1938,12 @@ impl Checker {
                     if let Some(common_ty) =
                         common_numeric_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
-                        common_ty
+                        self.settle_numeric_operands(
+                            &common_ty,
+                            (left.span(), &left_ty),
+                            (&right.1, &right_ty),
+                        );
+                        self.subst.resolve(&common_ty)
                     } else {
                         self.report_error(
                             TypeErrorKind::BinaryOperandTypes,
@@ -2127,10 +2006,12 @@ impl Checker {
                     if let Some(common_ty) =
                         common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
-                        self.expect_concrete_integer_operands(
-                            &common_ty, left, &left_ty, right, &right_ty,
+                        self.settle_numeric_operands(
+                            &common_ty,
+                            (left.span(), &left_ty),
+                            (&right.1, &right_ty),
                         );
-                        common_ty
+                        self.integer_result(&common_ty)
                     } else {
                         self.report_error(
                             TypeErrorKind::BinaryOperandTypes,
@@ -2174,8 +2055,10 @@ impl Checker {
                     if let Some(common_ty) =
                         common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
-                        self.expect_concrete_integer_operands(
-                            &common_ty, left, &left_ty, right, &right_ty,
+                        self.settle_numeric_operands(
+                            &common_ty,
+                            (left.span(), &left_ty),
+                            (&right.1, &right_ty),
                         );
                     } else {
                         self.report_error(
@@ -2205,9 +2088,15 @@ impl Checker {
                         );
                         return Ty::Bool;
                     }
-                    if common_numeric_type(&left_resolved, &right_resolved, self.pointer_width())
-                        .is_none()
+                    if let Some(common_ty) =
+                        common_numeric_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
+                        self.settle_numeric_operands(
+                            &common_ty,
+                            (left.span(), &left_ty),
+                            (&right.1, &right_ty),
+                        );
+                    } else {
                         self.report_error(
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
@@ -2256,108 +2145,15 @@ impl Checker {
                     if let Some(common_ty) =
                         common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
-                        // When both bounds are integer literals (e.g. `0..8`),
-                        // the element is an integer-literal variable (Rust's
-                        // `{integer}`): casts and integer methods see an
-                        // integer at once, while a later use-site constraint
-                        // (e.g. `vec.push(i)` with `Vec<i32>`) still narrows
-                        // it. Unconstrained, it defaults to i64 with every
-                        // other integer literal.
-                        if left_is_coercible && right_is_coercible {
-                            let var_tv = TypeVar::fresh();
-                            self.subst.insert(var_tv, &Ty::IntLiteral).expect(
-                                "binding a fresh range element var to the integer literal kind \
-                                 must stay acyclic",
-                            );
-                            // When a bound is a bare identifier referring to an
-                            // unannotated `let`-bound literal (`let n = 6; ...
-                            // 0 .. n`), that identifier's OWN inference var
-                            // (from `infer_integer_literal_binding_type`) is
-                            // already bound to `IntLiteral` by the time this
-                            // range is checked — it is a SEPARATE unknown from
-                            // the range's fresh `var_tv`. A later use-site
-                            // constraint on the loop variable (e.g.
-                            // `vec.push(i)` forcing `i32`) narrows only
-                            // `var_tv`; the bound identifier's own var still
-                            // defaults to `i64` independently, producing a
-                            // `Range<i32>` whose own end-bound expression
-                            // resolves to `i64` — a self-inconsistent range
-                            // MIR correctly rejects as a narrowing. Record each
-                            // identifier bound's own binding var alongside the
-                            // deferred span so `apply_deferred_range_bound_types`
-                            // can promote it too once `var_tv` resolves.
-                            let left = left
-                                .operand()
-                                .expect("a range bound is never a binary chain prefix");
-                            let left_binding_var =
-                                Self::coercible_identifier_binding_var(&self.env, &left.0);
-                            let right_binding_var =
-                                Self::coercible_identifier_binding_var(&self.env, &right.0);
-                            // Stash the bound spans + literal values for the
-                            // post-inference pass that re-records them with
-                            // the concrete resolved element type.
-                            // Extract the inner operand span when the bound
-                            // is a negated integer literal (`-5`). The inner
-                            // literal's span must also be re-recorded by
-                            // `apply_deferred_range_bound_types` so HIR
-                            // lowering sees the narrowed type (e.g. `i32`)
-                            // rather than the `IntLiteral`→`I64` default.
-                            let left_inner_span = if let hew_parser::ast::Expr::Unary {
-                                op: hew_parser::ast::UnaryOp::Negate,
-                                operand,
-                            } = &left.0
-                            {
-                                if matches!(
-                                    operand.0,
-                                    hew_parser::ast::Expr::Literal(
-                                        hew_parser::ast::Literal::Integer { .. }
-                                    )
-                                ) {
-                                    Some(operand.1.clone())
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            };
-                            let right_inner_span = if let hew_parser::ast::Expr::Unary {
-                                op: hew_parser::ast::UnaryOp::Negate,
-                                operand,
-                            } = &right.0
-                            {
-                                if matches!(
-                                    operand.0,
-                                    hew_parser::ast::Expr::Literal(
-                                        hew_parser::ast::Literal::Integer { .. }
-                                    )
-                                ) {
-                                    Some(operand.1.clone())
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            };
-                            self.deferred_range_bounds.push((
-                                left.1.clone(),
-                                var_tv,
-                                extract_integer_literal_value(&left.0),
-                                left_inner_span,
-                                self.current_module_idx,
-                                left_binding_var,
-                            ));
-                            self.deferred_range_bounds.push((
-                                right.1.clone(),
-                                var_tv,
-                                extract_integer_literal_value(&right.0),
-                                right_inner_span,
-                                self.current_module_idx,
-                                right_binding_var,
-                            ));
-                            Ty::range(Ty::Var(var_tv))
-                        } else {
-                            Ty::range(common_ty)
-                        }
+                        // Literal bounds leave the element an open literal:
+                        // casts and integer methods see an integer at once,
+                        // and the first use that fixes a width fixes both.
+                        self.settle_numeric_operands(
+                            &common_ty,
+                            (left.span(), &left_ty),
+                            (&right.1, &right_ty),
+                        );
+                        Ty::range(self.subst.resolve(&common_ty))
                     } else {
                         self.report_error(
                             TypeErrorKind::RangeBoundTypes,

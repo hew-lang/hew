@@ -79,10 +79,11 @@ fn socket_finish(mode: i64) {
 }
 
 fn cancelled_writer(consume connection: net.Connection, during_finish: bool) -> string {
+    let item = "a".repeat(8 * 1024 * 1024).to_bytes();
     scope within 50ms {
         let (input, output) = connection.split();
         input.close();
-        output.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial item accepted");
+        output.try_send(item).expect("partial item accepted");
         if !during_finish {
             sleep(1s);
         }
@@ -122,10 +123,11 @@ fn pipe_cancellation(program: string) {
     let child = process.start(command).expect("silent child starts");
     let output = child.stdout().expect("piped stdout").lines();
     assert(output.recv().expect("ready") == "ready");
+    let item = "a".repeat(8 * 1024 * 1024).to_bytes();
     let started = instant.now();
     let outcome = scope within 50ms {
         let input = child.stdin().expect("piped stdin");
-        input.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial pipe item accepted");
+        input.try_send(item).expect("partial pipe item accepted");
         input.finish();
         "unexpected completion"
     } handle failure {

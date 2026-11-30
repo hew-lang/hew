@@ -1,0 +1,6 @@
+// A literal that does not fit is reported in the file that wrote it.
+import literal_inference_support.misfit;
+
+fn main() {
+    println(misfit.wrapped() ?? 0);
+}

@@ -2427,7 +2427,7 @@ mod tests {
                 end: x_offset + 1,
                 module_idx: 0,
             },
-            Ty::IntLiteral,
+            Ty::int_literal(),
         );
         let tc = TypeCheckOutput {
             expr_types,

@@ -616,10 +616,10 @@ impl Checker {
 
             // The count expr must type as an integer. Synthesise (not
             // check_against a single width) so `config.workers` resolves and an
-            // integer-literal stays `IntLiteral`; reject a non-integer result.
+            // integer literal stays open; reject a non-integer result.
             let count_ty = self.synthesize(&count_expr.0, &count_expr.1);
             let resolved = self.subst.resolve(&count_ty);
-            if !resolved.is_integer() && !matches!(resolved, Ty::IntLiteral | Ty::Error) {
+            if !resolved.is_integer() && !matches!(resolved, Ty::Error) {
                 self.errors.push(TypeError::new(
                     TypeErrorKind::SupervisorError {
                         subkind: SupervisorErrorKind::PoolCountType,
@@ -1175,6 +1175,10 @@ impl Checker {
                     .map_or(fd.decl_span.clone(), |(_, s)| s.clone())),
             );
         }
+
+        // A result inferred from the body is the body's own: its open literals
+        // take their defaults here, so no caller chooses them.
+        self.commit_literal_defaults(&expected_ret);
 
         // Borrowed affine parameters must be cloned before they escape.
         if !fd.is_generator {

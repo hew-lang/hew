@@ -3661,8 +3661,11 @@ pub struct Checker {
     pub(super) serial_layouts: HashMap<crate::NominalId, crate::data_shape::SerialLayout>,
     /// Checker-side accumulator for [`TypeCheckOutput::resolved_calls`].
     pub(super) resolved_calls: HashMap<SpanKey, crate::check::dispatch::ResolvedCall>,
-    pub(super) width_cast_lowerings: HashMap<SpanKey, WidthCastLowering>,
-    pub(super) try_width_cast_lowerings: HashMap<SpanKey, TryWidthCastLowering>,
+    /// Each wrapping or saturating integer conversion: its receiver's type,
+    /// its target and its kind.
+    pub(super) width_casts: HashMap<SpanKey, (Ty, Ty, WidthCastKind)>,
+    /// Each exact numeric conversion: its receiver's type and its target.
+    pub(super) try_width_casts: HashMap<SpanKey, (Ty, Ty)>,
     pub(super) actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
     pub(super) actor_delivery_calls: HashMap<SpanKey, crate::actor_delivery::ActorDeliveryCall>,
     /// Machine method dispatch side-table. Mirrors [`TypeCheckOutput::machine_method_dispatch`].
@@ -4400,8 +4403,10 @@ pub struct Checker {
     pub(super) wasm_reject_spans: HashSet<(SpanKey, WasmUnsupportedFeature)>,
     /// Tracks slice annotation spans we've already rejected so repeated
     /// resolution passes don't emit duplicate diagnostics.
-    /// Compile-time known numeric literal values used by later coercion sites.
-    pub(super) const_values: HashMap<hew_parser::ast::Ident, ConstValue>,
+    /// Method rewrites recorded while a type they carry was open.
+    pub(super) open_rewrites: Vec<super::literals::OpenRewrite>,
+    /// Literals whose types were open when they were checked.
+    pub(super) open_literals: HashMap<SpanKey, super::literals::OpenLiteral>,
     /// Source constants are owned by their declarations, independently of lexical aliases.
     pub(super) source_constants: HashMap<crate::DefId, SourceConstant>,
     /// Inferred type arguments for generic function calls that omit explicit
@@ -4425,51 +4430,6 @@ pub struct Checker {
     pub(super) deferred_bound_checks: Vec<DeferredBoundCheck>,
     /// Wire facade calls awaiting a settled value type.
     pub(super) deferred_wire_codecs: Vec<DeferredWireCodec>,
-    /// Range bounds whose element type is deferred until surrounding inference
-    /// settles. Each entry is:
-    ///   (outer-span, element-TypeVar, literal-value-if-any, inner-operand-span-if-negated,
-    ///    module-idx, identifier-binding-var-if-any)
-    /// The fourth field carries the inner literal span when the bound is a
-    /// negated integer literal (`-5`) so `apply_deferred_range_bound_types`
-    /// can re-record the inner span too.  Without this, the inner literal's
-    /// recorded type remains `IntLiteral` → `I64` (after
-    /// `materialize_literal_defaults`), while the outer span is correctly
-    /// narrowed to the resolved type (e.g. `I32`), causing a
-    /// `UnaryOperatorUnsupportedInMir` width mismatch in HIR.
-    /// The sixth field carries the bound's own binding `TypeVar` when the
-    /// bound is a bare identifier referring to an unannotated `let` literal
-    /// (`let n = 6; ... 0 .. n`) — see `coercible_identifier_binding_var`.
-    /// That identifier's own var is a SEPARATE unknown from the range's
-    /// element var; without also promoting it here, the identifier's
-    /// declaration-site type stays defaulted to `i64` even after the range's
-    /// element var narrows to a concrete width elsewhere (e.g. `i32` from a
-    /// loop-variable use-site constraint), producing a self-inconsistent
-    /// range MIR fail-closes on.
-    /// Processed in `apply_deferred_range_bound_types` after all inference and
-    /// literal defaulting is complete.
-    // The tuple carries (span, var, literal_value, inner_span, module_idx,
-    // identifier_binding_var). A named struct would be cleaner but the field is
-    // private and short-lived — it never escapes the deferred-resolution pass.
-    #[allow(
-        clippy::type_complexity,
-        reason = "short-lived tuple; a named struct would be overkill for an internal deferred-resolution pass"
-    )]
-    pub(super) deferred_range_bounds: Vec<(
-        Span,
-        TypeVar,
-        Option<i128>,
-        Option<Span>,
-        u32,
-        Option<TypeVar>,
-    )>,
-    /// Maps a literal-defaulting `TypeVar` (created by
-    /// `infer_integer_literal_binding_type` for an unannotated `let`/`var`
-    /// integer literal) back to the span + module index where that literal
-    /// was recorded, so `apply_deferred_range_bound_types` can re-record the
-    /// DECLARATION site when it promotes such a var via a range-bound
-    /// identifier reference — not just the reference site that triggered the
-    /// promotion. See the call site in `infer_integer_literal_binding_type`.
-    pub(super) literal_binding_value_spans: HashMap<TypeVar, (Span, u32)>,
     /// Intrinsic declarations seen during registration: fn name → intrinsic key.
     ///
     /// Populated in `register_fn` for functions with `#[intrinsic("key")]`.
@@ -4723,8 +4683,8 @@ impl Checker {
             method_call_rewrites: HashMap::new(),
             serial_layouts: HashMap::new(),
             resolved_calls: HashMap::new(),
-            width_cast_lowerings: HashMap::new(),
-            try_width_cast_lowerings: HashMap::new(),
+            width_casts: HashMap::new(),
+            try_width_casts: HashMap::new(),
             actor_method_dispatch: HashMap::new(),
             actor_delivery_calls: HashMap::new(),
             machine_method_dispatch: HashMap::new(),
@@ -4922,7 +4882,8 @@ impl Checker {
             finalization_memo: super::dependency_analysis::FinalizationMemo::default(),
             wasm_warning_spans: HashSet::new(),
             wasm_reject_spans: HashSet::new(),
-            const_values: HashMap::new(),
+            open_rewrites: Vec::new(),
+            open_literals: HashMap::new(),
             source_constants: HashMap::new(),
             call_type_args: HashMap::new(),
             callable_value_specializations: BTreeMap::new(),
@@ -4930,8 +4891,6 @@ impl Checker {
             builtin_result_output_type_args: HashMap::new(),
             deferred_bound_checks: Vec::new(),
             deferred_wire_codecs: Vec::new(),
-            deferred_range_bounds: Vec::new(),
-            literal_binding_value_spans: HashMap::new(),
             intrinsic_declarations: HashMap::new(),
             pending_let_closure_name: None,
             pending_pattern_resolutions: HashMap::new(),

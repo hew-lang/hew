@@ -160,7 +160,7 @@ fn float_literal_is_hash_and_eq() {
     let reg = r();
     // Literal forms inherit their numeric family's marker constraints.
     // FloatLiteral shares the F32/F64 bitwise/total Hash+Eq derivation.
-    assert_hash_eq_pos(&reg, &Ty::FloatLiteral, "FloatLiteral");
+    assert_hash_eq_pos(&reg, &Ty::float_literal(), "FloatLiteral");
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn int_literal_is_hash_and_eq() {
     // marker membership AND resolution to a concrete fixed-width int;
     // the latter is enforced separately by the post-inference contract.
     let reg = r();
-    assert_hash_eq_pos(&reg, &Ty::IntLiteral, "IntLiteral");
+    assert_hash_eq_pos(&reg, &Ty::int_literal(), "IntLiteral");
 }
 
 #[test]

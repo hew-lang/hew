@@ -3746,7 +3746,7 @@ fn primitive_impl_dispatch_unknown_method_still_emits_error() {
 
 #[test]
 fn primitive_trait_dispatch_int_literal_receiver() {
-    // #1668 reproducer: an `IntLiteral` receiver (no enclosing typed binding)
+    // #1668 reproducer: an open literal receiver (no enclosing typed binding)
     // must default to `i64` before the side-table lookup so `(42).fmt()`
     // resolves the same way `let x: i64 = 42; x.fmt()` does.  Pre-fix this
     // emitted `no method `fmt` on i64` because
@@ -3767,9 +3767,8 @@ fn primitive_trait_dispatch_int_literal_receiver() {
 
 #[test]
 fn primitive_trait_dispatch_float_literal_receiver() {
-    // Mirror of the i64-literal case for `FloatLiteral`.  Defaulting must
-    // collapse the literal to `f64` (via `materialize_literal_defaults`)
-    // before canonical-key lookup.
+    // Mirror of the i64-literal case for an open float literal: lookup fixes
+    // it at `f64`.
     assert_primitive_trait_dispatch_records_metadata(
         r#"
             impl Display for f64 {
@@ -3787,7 +3786,7 @@ fn primitive_trait_dispatch_float_literal_receiver() {
 #[test]
 fn primitive_trait_dispatch_ufcs_int_literal() {
     // Stage A3 (UFCS) sentinel: `Display::fmt(42)` must default the
-    // synthesized receiver `IntLiteral` the same way Stage A2 does for
+    // open synthesized receiver the same way Stage A2 does for
     // method-form.  Without UFCS-side defaulting the helper returns None
     // and the trait-qualified path mis-arities (sig.params=[] vs args=[42]).
     assert_primitive_trait_dispatch_records_metadata(

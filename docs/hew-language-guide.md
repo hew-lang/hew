@@ -285,7 +285,7 @@ fn main() {
 }
 ```
 
-Never mix widths in one expression. Cast the narrower operand with `as` before combining; integer literals adopt the surrounding type.
+Never mix widths in one expression. Cast the narrower operand with `as` before combining; a literal takes the surrounding type, or the type of its first use that has one when it goes through a binding or an aggregate (`let cell = Cell { value: 42 };` returned as `Cell<i32>`).
 
 ### Explicit-intent arithmetic — `.wrapping_*` / `.checked_*` / `.saturating_*`
 
@@ -2391,7 +2391,7 @@ actor Counter {
 }
 ```
 
-An actor method has no mailbox slot, so it is unreachable from outside the actor — `Counter.next()` from `main` is `E_ACTOR_METHOD_OUTSIDE`. Call the actor through one of its `receive fn` handlers instead; those handlers are reachable through a handle of the actor's own type.
+An actor method has no mailbox slot, so it is unreachable from outside the actor — `Counter.next()` from `main` is `E_ACTOR_METHOD_OUTSIDE`. Call the actor through one of its `receive fn` handlers instead; those handlers are reachable through a handle of the actor's own type. A closure, fork, generator or lambda actor written in a handler runs apart from the actor's turn and cannot call one either: call it in the handler and capture its result. State fields, by contrast, are captured by name, each as an independent snapshot.
 
 ### Actor-to-actor messaging
 

@@ -1,0 +1,15 @@
+pub const LIMIT: i64 = 3;
+
+pub type Cell<T> {
+    value: T;
+}
+
+pub fn cell<T>(consume value: T) -> Cell<T> {
+    let built = Cell { value: value };
+    built
+}
+
+pub fn narrow() -> Cell<i32> {
+    let built = cell(42);
+    built
+}

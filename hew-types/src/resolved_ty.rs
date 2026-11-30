@@ -80,8 +80,8 @@ impl ReceiverInstance {
 ///
 /// - `Var(_)` — unresolved inference variable
 /// - `Error` — error-recovery placeholder
-/// - `IntLiteral` — numeric literal awaiting contextual defaulting
-/// - `FloatLiteral` — numeric literal awaiting contextual defaulting
+/// - `IntLiteral` — an integer literal type no use has fixed
+/// - `FloatLiteral` — a float literal type no use has fixed
 ///
 /// Producing a `ResolvedTy` therefore proves at the type level that none of
 /// those four states leaked past the checker.
@@ -926,8 +926,8 @@ impl ResolvedTy {
             Ty::Duration => Ok(ResolvedTy::Duration),
             Ty::Unit => Ok(ResolvedTy::Unit),
             Ty::Never => Ok(ResolvedTy::Never),
-            Ty::IntLiteral => Err(BoundaryError::UnmaterializedLiteral { is_integer: true }),
-            Ty::FloatLiteral => Err(BoundaryError::UnmaterializedLiteral { is_integer: false }),
+            Ty::IntLiteral { .. } => Err(BoundaryError::UnmaterializedLiteral { is_integer: true }),
+            Ty::FloatLiteral(_) => Err(BoundaryError::UnmaterializedLiteral { is_integer: false }),
             Ty::Var(var) => Err(BoundaryError::UnresolvedInference { var: *var }),
             Ty::Error => Err(BoundaryError::TaintedError),
             Ty::Tuple(elems) => Ok(ResolvedTy::Tuple(Self::convert_vec(elems)?)),
@@ -2063,7 +2063,7 @@ mod tests {
     #[test]
     fn from_ty_rejects_int_literal() {
         assert_eq!(
-            ResolvedTy::from_ty(&Ty::IntLiteral),
+            ResolvedTy::from_ty(&Ty::int_literal()),
             Err(BoundaryError::UnmaterializedLiteral { is_integer: true })
         );
     }
@@ -2071,7 +2071,7 @@ mod tests {
     #[test]
     fn from_ty_rejects_float_literal() {
         assert_eq!(
-            ResolvedTy::from_ty(&Ty::FloatLiteral),
+            ResolvedTy::from_ty(&Ty::float_literal()),
             Err(BoundaryError::UnmaterializedLiteral { is_integer: false })
         );
     }
@@ -2098,7 +2098,7 @@ mod tests {
 
     #[test]
     fn from_ty_rejects_nested_literal_in_tuple() {
-        let ty = Ty::Tuple(vec![Ty::I32, Ty::FloatLiteral]);
+        let ty = Ty::Tuple(vec![Ty::I32, Ty::float_literal()]);
         assert_eq!(
             ResolvedTy::from_ty(&ty),
             Err(BoundaryError::UnmaterializedLiteral { is_integer: false })
@@ -2109,13 +2109,13 @@ mod tests {
     fn from_ty_accepts_materialized_int_literal_as_i64() {
         // Contract check: after `materialize_literal_defaults`, the int
         // literal kind becomes I64 (Hew's current default integer width).
-        let defaulted = Ty::IntLiteral.materialize_literal_defaults();
+        let defaulted = Ty::int_literal().materialize_literal_defaults();
         assert_eq!(ResolvedTy::from_ty(&defaulted), Ok(ResolvedTy::I64));
     }
 
     #[test]
     fn from_ty_accepts_materialized_float_literal_as_f64() {
-        let defaulted = Ty::FloatLiteral.materialize_literal_defaults();
+        let defaulted = Ty::float_literal().materialize_literal_defaults();
         assert_eq!(ResolvedTy::from_ty(&defaulted), Ok(ResolvedTy::F64));
     }
 

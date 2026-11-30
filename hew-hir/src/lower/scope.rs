@@ -25,7 +25,7 @@ impl LowerCtx<'_> {
     ) -> HirBinding {
         let id = self.ids.binding();
         if let Some(scope) = self.binding_scopes.last_mut() {
-            scope.insert(id, (name.clone(), ty.clone(), span.clone(), mutable));
+            scope.insert(id, (name.clone(), mutable));
         }
         HirBinding {
             id,
@@ -128,6 +128,40 @@ impl LowerCtx<'_> {
         })
     }
 
+    /// The enclosing HIR binding a checked capture names: a lexical local, or
+    /// the state seat of the actor whose body encloses the capture.
+    pub(super) fn lookup_captured(&self, source: TypeBindingId) -> Option<(BindingId, ResolvedTy)> {
+        self.lookup_checked(source).or_else(|| {
+            let (owner, index) = self.checked_actor_fields.get(&source)?;
+            self.lookup_checked_field(*owner, *index)
+        })
+    }
+
+    /// Seat a captured source binding in fresh storage for the current scope,
+    /// so references to it there read that storage and not the enclosing one.
+    pub(super) fn bind_captured(
+        &mut self,
+        fact: &ClosureCaptureFact,
+        ty: ResolvedTy,
+        span: Span,
+    ) -> HirBinding {
+        let binding = self.bind(
+            fact.name.clone(),
+            ty,
+            fact.access == hew_types::ClosureCaptureAccess::Var,
+            span,
+        );
+        let seat = (binding.id, binding.ty.clone(), binding.span.clone());
+        if let Some(field) = self.checked_actor_fields.get(&fact.binding_id) {
+            if let Some(scope) = self.checked_field_scopes.last_mut() {
+                scope.insert(*field, seat);
+            }
+        } else if let Some(scope) = self.checked_scopes.last_mut() {
+            scope.insert(fact.binding_id, seat);
+        }
+        binding
+    }
+
     /// Lower an AST function value parameter to its `HirBinding`, carrying the
     /// `consume` modifier (`param.is_consume`) onto the binding so the
     /// param-ownership classifier can pin its by-move disposition. Mirrors
@@ -175,7 +209,7 @@ impl LowerCtx<'_> {
         let key = self.mk_key(&span);
         let source = self.resolutions.get(&key).copied();
         if let Some(scope) = self.binding_scopes.last_mut() {
-            scope.insert(id, (name.clone(), ty.clone(), span.clone(), mutable));
+            scope.insert(id, (name.clone(), mutable));
         }
         match source {
             Some(Resolution::Local(source)) => {

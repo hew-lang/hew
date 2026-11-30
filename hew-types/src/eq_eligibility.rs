@@ -97,7 +97,7 @@ fn eq_ineligibility_inner(
         Ty::I8
         | Ty::I16
         | Ty::I32
-        | Ty::IntLiteral
+        | Ty::IntLiteral { .. }
         | Ty::U8
         | Ty::U16
         | Ty::U32
@@ -113,7 +113,7 @@ fn eq_ineligibility_inner(
         // (bitwise/total semantics — reflexive, NaN==NaN iff identical bits).
         | Ty::F32
         | Ty::F64
-        | Ty::FloatLiteral
+        | Ty::FloatLiteral(_)
         | Ty::String
         | Ty::Named { head: crate::TypeHead::Builtin(BuiltinType::NodeId | BuiltinType::Location), .. } => None,
         Ty::Tuple(elems) => elems.iter().enumerate().find_map(|(index, elem)| {
@@ -337,7 +337,7 @@ mod tests {
         let output = checked("fn main() {}");
         assert_eq!(
             ty_eq_ineligibility(
-                &Ty::Tuple(vec![Ty::IntLiteral, Ty::FloatLiteral]),
+                &Ty::Tuple(vec![Ty::int_literal(), Ty::float_literal()]),
                 output.types()
             ),
             None

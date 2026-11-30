@@ -157,13 +157,7 @@ impl Builder<'_, '_> {
             &place.root_ty,
             SemOpKind::LoadTake { place: root },
         )?;
-        if matches!(
-            self.places[root.0 as usize].origin,
-            PlaceOrigin::ActorState { .. }
-        ) || self.in_var_self_receiver(root)
-        {
-            self.state_taken.insert(root);
-        }
+        self.note_taken_seat(root);
         let mut levels = Vec::with_capacity(place.projections.len());
         for (ty, shape, index) in &place.projections {
             let fields = self.emit_destructure_value(value, ty, *shape, provenance.clone())?;

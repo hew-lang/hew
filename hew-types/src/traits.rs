@@ -536,7 +536,7 @@ impl TraitRegistry {
             | Ty::I16
             | Ty::I32
             | Ty::I64
-            | Ty::IntLiteral
+            | Ty::IntLiteral { .. }
             | Ty::U8
             | Ty::U16
             | Ty::U32
@@ -560,7 +560,7 @@ impl TraitRegistry {
             // Still NOT Ord — float ordering stays IEEE partial (`PartialOrd`,
             // granted above via `is_numeric`); a total bitwise order is a
             // separate decision. NOT Resource (value type).
-            Ty::F32 | Ty::F64 | Ty::FloatLiteral => {
+            Ty::F32 | Ty::F64 | Ty::FloatLiteral(_) => {
                 !matches!(marker, MarkerTrait::Ord | MarkerTrait::Resource)
             }
 

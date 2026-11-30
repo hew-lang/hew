@@ -1,0 +1,13 @@
+[[case]]
+id = "literal-inference-module-misfit"
+intent = "A literal that does not fit the type its uses select is reported in the file that wrote it."
+source = "cases/literal-inference-module-misfit.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 2
+column = 29
+file = "literal_inference_support/misfit.hew"

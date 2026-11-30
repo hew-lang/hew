@@ -1046,16 +1046,6 @@ pub enum TypeErrorKind {
         /// User-facing type of the captured binding.
         ty: String,
     },
-    /// Checker output is missing the binding-resolved capture contract.
-    /// This is a structural checker-to-HIR boundary violation.
-    ClosureCaptureModeUnresolved {
-        /// Captured binding name whose mode the checker could not classify.
-        name: String,
-    },
-    /// The escape classifier produced no `ClosureEscapeKind` at all
-    /// (distinct from returning `Escapes` conservatively). Structural
-    /// bug in the classifier, not user-code shape.
-    ClosureEscapeKindUnresolved,
     /// A closure attempted to capture the binding being defined by the same
     /// closure literal. Recursive closures require a fixed-point surface that
     /// v0.5 intentionally does not expose.
@@ -1621,8 +1611,6 @@ impl TypeErrorKind {
             Self::TraitNotObjectSafe { .. } => "TraitNotObjectSafe",
             Self::MissingAssocTypeBinding { .. } => "MissingAssocTypeBinding",
             Self::ClosureExplicitMoveRequired { .. } => "ClosureExplicitMoveRequired",
-            Self::ClosureCaptureModeUnresolved { .. } => "ClosureCaptureModeUnresolved",
-            Self::ClosureEscapeKindUnresolved => "ClosureEscapeKindUnresolved",
             Self::RecursiveClosureUnsupported { .. } => "RecursiveClosureUnsupported",
             Self::ClosureCapturesDuplexHandle { .. } => "ClosureCapturesDuplexHandle",
             Self::AssocTypeProjectionFailed { .. } => "AssocTypeProjectionFailed",

@@ -582,6 +582,9 @@ struct InstanceService<'a> {
     synthetic_sources: HashMap<CallableId, (HirFn, TypeSubstitution)>,
     closures_by_instance: HashMap<crate::ClosureInstanceKey, crate::ClosureId>,
     closure_sources: Vec<(Box<HirExpr>, TypeSubstitution)>,
+    /// Closure entries made for one specialization of a generic literal. A
+    /// monomorphic literal has one entry and needs no bound.
+    specialized_closure_entries: usize,
     callable_specializations: Vec<Vec<ResolvedTy>>,
     callable_demands: BTreeMap<ResolvedTy, BTreeSet<crate::CallableSpecializationId>>,
     callable_coercions: BTreeSet<(ResolvedTy, ResolvedTy)>,

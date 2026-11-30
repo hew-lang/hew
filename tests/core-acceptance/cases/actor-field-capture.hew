@@ -1,0 +1,114 @@
+// A closure, task, generator or lambda actor written inside an actor captures
+// the state fields it names, as it captures locals: an independent value taken
+// when it is built.
+type Tally {
+    names: Vec<string>;
+}
+
+fn twice(f: fn() -> i64) -> i64 {
+    f() + f()
+}
+
+actor Counter {
+    let base: i64;
+    var count: i64 = 40;
+    var tally: Tally = Tally { names: [] };
+
+    init(start: i64) {
+        base = start;
+        let first = || base + count;
+        println(f"init {first()}");
+    }
+
+    #[on(start)]
+    fn started() {
+        let seen = || base + self.count;
+        println(f"start {seen()}");
+    }
+
+    #[on(stop)]
+    fn stopping() {
+        let seen = || base + count;
+        println(f"stop {seen()}");
+    }
+
+    fn helper() -> i64 {
+        let doubled = || count * 2;
+        doubled()
+    }
+
+    receive fn reads() -> i64 {
+        let bare = || count + 2;
+        let own = || self.count + 2;
+        let nested = || {
+            let inner = || count + base;
+            inner() + bare()
+        };
+        count = 50;
+        println(f"reads {bare()} {own()} {nested()} {twice(bare)} {helper()}");
+        count
+    }
+
+    receive fn writes() -> i64 {
+        var bump = || {
+            count = count + 1;
+            self.count
+        };
+        let first = bump();
+        println(f"writes {first} {bump()} {count}");
+        count
+    }
+
+    receive fn owned() -> i64 {
+        tally.names.push("a");
+        let size = || tally.names.len();
+        tally.names.push("b");
+        println(f"owned {size()} {tally.names.len()}");
+        [1, 2, 3].map(|x| x + count).fold(0, |a, b| a + b)
+    }
+
+    receive fn concurrent() -> i64 {
+        let forked = scope {
+            let task = fork {
+                count + 1
+            };
+            await task
+        };
+        let lambda = actor |n: i64| -> i64 {
+            count = count + n;
+            let again = || count + base;
+            again()
+        };
+        let one = lambda(1).expect("lambda");
+        let two = lambda(1).expect("lambda");
+        var total = 0;
+        let values = gen {
+            let step = || count + 1;
+            yield step();
+            yield count;
+        };
+        for value in values {
+            total += value;
+        }
+        println(f"concurrent {forked} {one} {two} {total} {count}");
+        count
+    }
+
+    receive gen fn stream() -> i64 {
+        let step = || count + base;
+        yield step();
+    }
+}
+
+fn main() {
+    let counter = spawn Counter { start: 100 };
+    println(counter.reads().expect("reads"));
+    println(counter.writes().expect("writes"));
+    println(counter.owned().expect("owned"));
+    println(counter.concurrent().expect("concurrent"));
+    for value in counter.stream() {
+        println(value);
+    }
+    stop(counter);
+    stopped(counter);
+}

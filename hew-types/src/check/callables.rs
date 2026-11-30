@@ -505,7 +505,7 @@ impl Checker {
                 .value_candidates(fact.binding_id)
                 .cloned()
                 .unwrap_or_else(super::IndirectCallCandidates::unknown);
-            fact.ty = self.subst.resolve(&fact.ty).materialize_literal_defaults();
+            fact.ty = self.subst.resolve(&fact.ty);
             let fork_snapshot = is_fork_body
                 && !matches!(fact.ty, Ty::Borrow { .. })
                 && self.parameter_has_independent_clone(&fact.ty);
@@ -762,7 +762,7 @@ impl Checker {
         ) {
             return self.registry.implements_marker(ty, MarkerTrait::Copy);
         }
-        let Ok(resolved) = ResolvedTy::from_ty(ty) else {
+        let Ok(resolved) = ResolvedTy::from_ty(&ty.materialize_literal_defaults()) else {
             return false;
         };
         let declarations = self.class_declarations();
@@ -1277,6 +1277,7 @@ impl Checker {
                 self.join_callable_types(left, right)
                     .map(|ty| Ty::Array(Box::new(ty), *left_len))
             }
+            _ if self.same_type_joining_literals(left, right) => Some(self.subst.resolve(left)),
             _ => None,
         }
     }

@@ -23,7 +23,9 @@ impl Checker {
         else {
             return false;
         };
-        let Ok(resolved) = crate::ResolvedTy::from_ty(&self.subst.resolve(ty)) else {
+        let Ok(resolved) =
+            crate::ResolvedTy::from_ty(&self.subst.resolve(ty).materialize_literal_defaults())
+        else {
             return true;
         };
         crate::type_facts::select_builtin_display_plan(

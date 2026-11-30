@@ -257,8 +257,9 @@ impl Stream<string> {
 
 impl Stream<bytes> {
     /// Yield newline-free UTF-8 lines, normalizing CRLF and flushing a final
-    /// unterminated line at EOF. Lines longer than one MiB are split into
-    /// bounded pieces at UTF-8 scalar boundaries. Closing the adapter closes its source cooperatively.
+    /// unterminated line at EOF, without a character it ends inside. Lines
+    /// longer than one MiB are split into bounded pieces at UTF-8 scalar
+    /// boundaries. Closing the adapter closes its source cooperatively.
     pub fn lines(consume self) -> Stream<string> {
         from_generator(normalized_lines(self))
     }
@@ -279,6 +280,19 @@ impl Stream<bytes> {
 fn line_text(content: bytes) -> string {
     match utf8.decode(content) {
         .Ok(text) => text,
+        .Err(_) => panic("stream line contains invalid UTF-8"),
+    }
+}
+
+// The text before a character that `content` ends inside, and how many bytes
+// it took.
+fn whole_text(content: bytes) -> (string, i64) {
+    match utf8.decode(content) {
+        .Ok(text) => (text, content.len()),
+        .Err(error) if error.error_len.is_none() => {
+            let valid_end = error.valid_up_to;
+            (line_text(content[0..valid_end]), valid_end)
+        }
         .Err(_) => panic("stream line contains invalid UTF-8"),
     }
 }
@@ -322,14 +336,7 @@ gen fn normalized_lines(consume input: Stream<bytes>) -> string {
         }
         let pending_cr = !done && buffer.len() == limit && buffer[limit - 1] == 13;
         if buffer.len() >= limit && !pending_cr {
-            let (line, consumed) = match utf8.decode(buffer[0..limit]) {
-                .Ok(text) => (text, limit),
-                .Err(error) if error.error_len.is_none() => {
-                    let valid_end = error.valid_up_to;
-                    (line_text(buffer[0..valid_end]), valid_end)
-                }
-                .Err(_) => panic("stream line contains invalid UTF-8"),
-            };
+            let (line, consumed) = whole_text(buffer[0..limit]);
             buffer = buffer[consumed..buffer.len()];
             skip_delimiter = consumed == limit;
             scanned = 0;
@@ -337,8 +344,10 @@ gen fn normalized_lines(consume input: Stream<bytes>) -> string {
             continue;
         }
         if done {
-            if !buffer.is_empty() {
-                yield line_text(buffer);
+            // A shutdown request can end the stream inside a character.
+            let (line, _) = whole_text(buffer);
+            if !line.is_empty() {
+                yield line;
             }
             return;
         }

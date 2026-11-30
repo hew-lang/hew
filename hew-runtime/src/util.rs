@@ -713,7 +713,7 @@ pub(crate) mod test_allocator {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     #[test]
     fn json_array_empty_returns_empty_array() {
@@ -831,6 +831,21 @@ mod tests {
     /// The allocator's release watch is one per process.
     static WATCH: Mutex<()> = Mutex::new(());
 
+    /// Drops of [`Boxed`] values, which only the teardown test makes.
+    static TYPED_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A typed pool value the teardown test watches, whose layout differs
+    /// from [`TEARDOWN_BLOCK`].
+    struct Boxed {
+        _words: [usize; 5],
+    }
+
+    impl Drop for Boxed {
+        fn drop(&mut self) {
+            TYPED_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     /// Freeing pooled storage from a thread-local destructor that runs after
     /// the thread's pools are torn down reaches the allocator with the block's
     /// layout, and neither that free nor a fresh allocation consults the dead
@@ -838,7 +853,6 @@ mod tests {
     /// also drops the value. The pool's own teardown returns the block it
     /// cached.
     #[test]
-    #[cfg(target_os = "linux")]
     fn a_release_after_its_pool_is_torn_down_reaches_the_allocator() {
         static CACHED_RETURNED: AtomicBool = AtomicBool::new(false);
         static TORN_DOWN: AtomicBool = AtomicBool::new(false);
@@ -846,7 +860,6 @@ mod tests {
         static RELEASED: AtomicUsize = AtomicUsize::new(0);
         static SELECTED: AtomicUsize = AtomicUsize::new(0);
         static TYPED_RELEASED: AtomicUsize = AtomicUsize::new(0);
-        static TYPED_DROPS: AtomicUsize = AtomicUsize::new(0);
 
         std::thread_local! {
             static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TLS_POOL_CAP) };
@@ -859,15 +872,6 @@ mod tests {
         fn counted(pool: &TlsPool) -> &TlsPool {
             SELECTED.fetch_add(1, Ordering::SeqCst);
             pool
-        }
-
-        /// A typed pool value whose layout differs from [`TEARDOWN_BLOCK`].
-        struct Boxed([usize; 5]);
-
-        impl Drop for Boxed {
-            fn drop(&mut self) {
-                TYPED_DROPS.fetch_add(1, Ordering::SeqCst);
-            }
         }
 
         struct Holder(Cell<*mut u8>, Cell<*mut Boxed>);
@@ -883,7 +887,7 @@ mod tests {
                     Ordering::SeqCst,
                 );
                 TYPED_DROPS.store(0, Ordering::SeqCst);
-                for value in [self.1.get(), BOXES.alloc(Boxed([0; 5]))] {
+                for value in [self.1.get(), BOXES.alloc(Boxed { _words: [0; 5] })] {
                     test_allocator::watch_release(value.cast());
                     // SAFETY: each value came from `BOXES` and is freed once.
                     unsafe { BOXES.free(value) };
@@ -913,9 +917,12 @@ mod tests {
         std::thread::spawn(|| {
             // Register the holder's destructor first, then the pools': thread
             // locals are destroyed in reverse order, so the pools go first.
+            // A sanitized build never touches them, so they are touched here.
             HOLDER.with(|holder| {
+                POOL.with(|_| ());
+                BOXES.with(|_| ());
                 holder.0.set(alloc_block(&POOL, counted, TEARDOWN_BLOCK));
-                holder.1.set(BOXES.alloc(Boxed([1; 5])));
+                holder.1.set(BOXES.alloc(Boxed { _words: [1; 5] }));
             });
             let cached = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
             test_allocator::watch_release(cached);
@@ -947,14 +954,12 @@ mod tests {
             "nothing after teardown consults the dead pool"
         );
         assert_eq!(
-            TYPED_DROPS.load(Ordering::SeqCst),
-            2,
-            "a typed free after teardown drops each value"
-        );
-        assert_eq!(
-            TYPED_RELEASED.load(Ordering::SeqCst),
-            2,
-            "both late typed frees reach the allocator with the value's layout"
+            (
+                TYPED_DROPS.load(Ordering::SeqCst),
+                TYPED_RELEASED.load(Ordering::SeqCst)
+            ),
+            (2, 2),
+            "each late typed free drops its value and releases it with the value's layout"
         );
     }
 
@@ -962,7 +967,6 @@ mod tests {
     /// lives is cached there, and the pool's own teardown then returns it to
     /// the allocator with its layout.
     #[test]
-    #[cfg(target_os = "linux")]
     fn a_release_cached_during_teardown_reaches_the_allocator_with_its_pool() {
         static POOL_ALIVE: AtomicBool = AtomicBool::new(false);
         static RELEASED_AT_FREE: AtomicBool = AtomicBool::new(true);
@@ -997,6 +1001,7 @@ mod tests {
         let _watch = WATCH.lock_or_recover();
         std::thread::spawn(|| {
             // The pool's destructor is registered first, so it runs last.
+            POOL.with(|_| ());
             let block = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
             HOLDER.with(|holder| holder.0.set(block));
         })
@@ -1024,13 +1029,15 @@ mod tests {
     /// calling thread's pool, reaches the allocator with the block's layout
     /// without consulting the dead pool. It runs in a child process, so the
     /// exit, or an abort from touching the dead pool, ends only the child.
+    /// These systems run the exiting thread's local destructors in `exit`.
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn a_release_from_an_atexit_handler_reaches_the_allocator() {
         /// The child's status when `exit` returns without running the handler.
         const HANDLER_SKIPPED: i32 = 40;
 
-        static HELD: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
+        static HELD: std::sync::atomic::AtomicPtr<u8> =
+            std::sync::atomic::AtomicPtr::new(ptr::null_mut());
         static SELECTED: AtomicUsize = AtomicUsize::new(0);
 
         std::thread_local! {
@@ -1087,7 +1094,9 @@ mod tests {
             || {
                 // Cache one block, hold another, then exit from this thread:
                 // `exit` destroys this thread's locals before it runs exit
-                // handlers.
+                // handlers. A sanitized build never touches the pool, so it is
+                // touched here.
+                POOL.with(|_| ());
                 let cached = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
                 HELD.store(
                     alloc_block(&POOL, counted, TEARDOWN_BLOCK),

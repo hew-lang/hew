@@ -456,6 +456,27 @@ fn supervisor_restart_one_for_one_runs_under_wasi() {
     assert_native_wasi_cases(&["supervisor-restart-one-for-one"]);
 }
 
+// A program runs until its accepted work is done, and a shutdown deadline cuts
+// at its virtual instant, the same natively and under WASI.
+mod program_end {
+    use super::assert_native_wasi_cases;
+
+    #[test]
+    fn queued_work_finishes() {
+        assert_native_wasi_cases(&["program-end-queued-work-finishes"]);
+    }
+
+    #[test]
+    fn sleeping_handler_finishes() {
+        assert_native_wasi_cases(&["program-end-sleeping-handler-finishes"]);
+    }
+
+    #[test]
+    fn deadline_cuts_work() {
+        assert_native_wasi_cases(&["program-end-deadline-cuts-work"]);
+    }
+}
+
 // Each fixture keeps native/WASI and O0/O2 coverage under its own test deadline.
 // An aggregate test accumulates compiler work across every fixture before the
 // runner can report a result or identify a slow case.

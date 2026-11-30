@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stream-producer-finishes"
+intent = "A consumer whose producer sends finishes its wait; nothing remains and the program exits 0."
+source = "cases/program-end-stream-producer-finishes.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main done\ngot 7\nproducer stop at 0ms\n"
+exit = 0

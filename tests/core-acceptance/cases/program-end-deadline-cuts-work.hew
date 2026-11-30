@@ -1,0 +1,70 @@
+// shutdown(within: 2s) bounds the work left after the request. The sleeper
+// needs 10s and the queue four 3s turns (done at 12s).
+//
+// The 2s deadline cancels both busy actors: their #[on(stop)] hooks do not
+// run and the sleeper's #[resource] field is still closed, so the lease line
+// is the only output after the request. The cut report names both actors and
+// the queue's 3 queued turns on stderr (checked by the sandbox parity test),
+// and the run exits 1 at virtual 2 000 ms. An idle actor beside the cut is
+// program-end-deadline-cut-stops-idle-gracefully; keeping it out of this
+// program keeps the output independent of the order of the two stops.
+//
+// Negative control: program-end-deadline-spares-work, the same busy actors
+// with within: 20s, runs every hook and exits 0.
+#[resource]
+type Lease {
+    started: instant;
+}
+
+impl Lease {
+    fn close(consume self) {
+        let elapsed = instant.now().duration_since(self.started);
+        println(f"lease closed at {elapsed.millis()}ms");
+    }
+}
+
+actor Sleeper {
+    var started: instant = instant.now();
+    var lease: Lease;
+
+    receive fn nap() {
+        sleep(10s);
+        println(f"sleeper woke at {instant.now().duration_since(started).millis()}ms");
+        stop(self);
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"sleeper stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+actor Queue {
+    var started: instant = instant.now();
+    var handled: i64 = 0;
+
+    receive fn item() {
+        sleep(3s);
+        handled += 1;
+        if handled == 4 {
+            println(f"queue drained {handled} at {instant.now().duration_since(started).millis()}ms");
+            stop(self);
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"queue stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+fn main() {
+    let sleeper = spawn Sleeper { lease: Lease { started: instant.now() } };
+    let queue = spawn Queue;
+    let _ = mailbox(sleeper).nap();
+    for _ in 0..4 {
+        let _ = mailbox(queue).item();
+    }
+    shutdown(within: 2s);
+    println("shutdown requested");
+}

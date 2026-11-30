@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-deadline-spares-work"
+intent = "A shutdown(within:) deadline later than the remaining work cancels nothing: every turn and stop hook runs and the program exits 0."
+source = "cases/program-end-deadline-spares-work.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "shutdown requested\nsleeper woke at 10000ms\nsleeper stop at 10000ms\nlease closed at 10000ms\nqueue drained 4 at 12000ms\nqueue stop at 12000ms\nidle stop at 12000ms\n"
+exit = 0

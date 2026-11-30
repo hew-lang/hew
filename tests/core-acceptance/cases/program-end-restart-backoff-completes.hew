@@ -1,0 +1,44 @@
+// A child crashes and its supervisor arms a 10s restart backoff; then main
+// returns. The armed backoff is work, so the program waits for the restart
+// to take effect, the fault is recovered and the run exits 0.
+//
+// Negative control: a shutdown at main's return that cancels the backoff
+// leaves the fault unrecovered, prints only the first start and exits 1.
+import std.restart;
+
+actor Witness {
+    var started: instant = instant.now();
+
+    receive fn started_worker() {
+        println(f"worker started at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+actor Worker {
+    let witness: Witness;
+
+    init(observer: Witness) {
+        self.witness = observer;
+    }
+
+    #[on(start)]
+    fn announce() {
+        let _ = mailbox(witness).started_worker();
+    }
+
+    receive fn crash() {
+        panic("crash once");
+    }
+}
+
+supervisor App {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child witness: Witness;
+    child worker: Worker backoff: restart.exponential(initial: 10s) wired_to: { observer: witness };
+}
+
+fn main() {
+    let app = spawn App;
+    let _ = app.worker.crash();
+}

@@ -1,0 +1,43 @@
+// The consumer waits on a stream whose producer is idle and will never send:
+// work remains that nothing can wake. The runtime reports the stall at once,
+// naming the consumer, runs the stop sequence and exits 1, adding no virtual
+// time. The consumer prints nothing when its stream ends, so the output does
+// not depend on the order the two actors stop in.
+//
+// Negative controls: program-end-stream-producer-finishes, where the producer
+// sends, exits 0; a drain that advances a stuck clock to a fixed window skips
+// the producer's stop hook.
+import std.stream;
+
+actor Producer {
+    var started: instant = instant.now();
+    let out: Sink<i64>;
+
+    receive fn emit() {
+        out.send(7).expect("send");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"producer stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+actor Consumer {
+    let input: Stream<i64>;
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+}
+
+fn main() {
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let producer = spawn Producer { out: tx };
+    let consumer = spawn Consumer { input: rx };
+    let _ = mailbox(consumer).drain();
+    let _keep = producer;
+    println("main done");
+}

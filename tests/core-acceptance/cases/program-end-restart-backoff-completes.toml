@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-restart-backoff-completes"
+intent = "An armed restart backoff is work: after main returns the program waits for the restart, the fault is recovered and the run exits 0."
+source = "cases/program-end-restart-backoff-completes.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "worker started at 0ms\nworker started at 10000ms\n"
+exit = 0

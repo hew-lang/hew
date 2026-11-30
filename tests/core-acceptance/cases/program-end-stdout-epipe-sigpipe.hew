@@ -1,0 +1,34 @@
+// A writer piped into `head -1` loses its reader after the first line. The
+// write that meets EPIPE ends the process by SIGPIPE, as in C and Go, so the
+// shell sees status 141 instead of a writer that keeps running or exits 0.
+//
+// The harness runs itself as the writer through `sh`, under the
+// deterministic driver; the parent only collects the pipeline's output.
+//
+// Negative control: a runtime that ignores EPIPE on stdout finishes the
+// million-line loop and reports status 0.
+import std.os;
+
+import std.process;
+
+fn write_lines() {
+    for i in 0..1000000 {
+        println(f"line {i}");
+    }
+}
+
+fn main() {
+    if !os.args_tail().is_empty() {
+        write_lines();
+        return;
+    }
+    let writer = "HEW_DETERMINISTIC= '" + os.args()[0] + "' write";
+    let script = "{ " + writer + "; echo \"writer status $?\" >&2; } | head -1";
+    let pipeline = process.run(script).expect("pipeline");
+    print(f"head read: {pipeline.stdout}");
+    for line in pipeline.stderr.lines() {
+        if line.starts_with("writer status") {
+            println(line);
+        }
+    }
+}

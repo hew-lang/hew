@@ -1,0 +1,40 @@
+// A cut cancels only the actors that still have work. The sleeper needs 10s
+// when shutdown(within: 2s) cuts it, so its #[on(stop)] hook does not run;
+// the idle actor had nothing left to do and stops gracefully, running its
+// hook at the deadline's virtual instant. The cut still fails the run:
+// exit 1.
+//
+// The sleeper prints nothing when it is cancelled, so the idle actor's hook
+// is the only output after the request and the case does not depend on the
+// order of the two stops.
+//
+// Negative control: program-end-deadline-spares-work, where with within: 20s
+// the sleeper's hook runs too and the run exits 0.
+actor Sleeper {
+    receive fn nap() {
+        sleep(10s);
+        println("sleeper woke");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("sleeper stop");
+    }
+}
+
+actor Idle {
+    var started: instant = instant.now();
+
+    #[on(stop)]
+    fn finish() {
+        println(f"idle stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+fn main() {
+    let sleeper = spawn Sleeper;
+    let _idle = spawn Idle;
+    let _ = mailbox(sleeper).nap();
+    shutdown(within: 2s);
+    println("shutdown requested");
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-shutdown-code-status"
+intent = "shutdown(code:) from a handler closes root admission, so main's next call is rejected with LocalShutdown, and the requested code becomes the exit status when main returns unit."
+source = "cases/program-end-shutdown-code-status.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "call rejected: LocalShutdown\nmain done\n"
+exit = 3

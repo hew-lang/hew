@@ -74,7 +74,8 @@ pub(crate) struct Row {
     pub platforms: Vec<String>,
     pub id: String,
     pub expect: Expect,
-    pub issue: String,
+    /// `#<number>` in the ledger, or `-` for a row that cites no issue.
+    pub issue: Option<u64>,
     pub reason: String,
 }
 
@@ -125,16 +126,20 @@ pub(crate) fn parse_ledger(text: &str) -> Result<Vec<Row>> {
         let id = fields[2].to_string();
         let expect = Expect::parse(fields[3])
             .map_err(|err| format!("{LEDGER_PATH}:{}: {err}", index + 1))?;
-        let issue = fields[4].to_string();
-        let valid_issue = issue
-            .strip_prefix('#')
-            .is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()));
-        if !valid_issue {
-            return Err(format!(
-                "{LEDGER_PATH}:{}: issue must be '#<number>', got {issue:?}",
-                index + 1
-            ));
-        }
+        let issue = match fields[4] {
+            "-" => None,
+            cited => Some(
+                cited
+                    .strip_prefix('#')
+                    .and_then(|number| number.parse().ok())
+                    .ok_or_else(|| {
+                        format!(
+                            "{LEDGER_PATH}:{}: issue must be '#<number>' or '-', got {cited:?}",
+                            index + 1
+                        )
+                    })?,
+            ),
+        };
         let reason = fields[5].to_string();
 
         let key = (suite.clone(), id.clone());
@@ -1188,19 +1193,13 @@ fn run_issues(args: &[String]) -> Result<()> {
     };
     let issues: Vec<GhIssue> =
         serde_json::from_str(&json).map_err(|err| format!("parse gh issue list: {err}"))?;
-    print!("{}", issue_report(&rows, &issues)?);
+    print!("{}", issue_report(&rows, &issues));
     Ok(())
 }
 
 /// The report text for a ledger and the repository's issue list.
-fn issue_report(rows: &[Row], issues: &[GhIssue]) -> Result<String> {
-    let mut cited = std::collections::BTreeSet::new();
-    for row in rows {
-        let number: u64 = row.issue[1..]
-            .parse()
-            .map_err(|_| format!("{LEDGER_PATH}: malformed issue {:?}", row.issue))?;
-        cited.insert(number);
-    }
+fn issue_report(rows: &[Row], issues: &[GhIssue]) -> String {
+    let cited: std::collections::BTreeSet<u64> = rows.iter().filter_map(|row| row.issue).collect();
     let mut report = String::new();
     for number in &cited {
         match issues.iter().find(|issue| issue.number == *number) {
@@ -1228,7 +1227,7 @@ fn issue_report(rows: &[Row], issues: &[GhIssue]) -> Result<String> {
     if report.is_empty() {
         report.push_str("ratchet issues: ledger and issues agree\n");
     }
-    Ok(report)
+    report
 }
 
 #[cfg(test)]
@@ -1248,7 +1247,7 @@ mod tests {
                 platforms: vec![platform.to_string()],
                 id: id.to_string(),
                 expect: Expect::parse(expect).unwrap(),
-                issue: "#1".to_string(),
+                issue: Some(1),
                 reason: "tracked bug".to_string(),
             },
         );
@@ -1280,8 +1279,19 @@ mod tests {
 
     #[test]
     fn refuses_a_row_with_a_malformed_issue() {
-        let text = "corpus\t*\ta.hew\tcompile\tN123\tone\n";
-        let _ = parse_ledger(text).unwrap_err();
+        for issue in ["N123", "#", "#12x"] {
+            let text = format!("corpus\t*\ta.hew\tcompile\t{issue}\tone\n");
+            let _ = parse_ledger(&text).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn a_row_need_not_cite_an_issue() {
+        let text = "corpus\t*\ta.hew\tcompile\t-\tone\n\
+                     corpus\t*\tb.hew\tcompile\t#2\ttwo\n";
+        let rows = parse_ledger(text).unwrap();
+        assert_eq!(rows[0].issue, None);
+        assert_eq!(rows[1].issue, Some(2));
     }
 
     #[test]

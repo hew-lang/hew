@@ -308,7 +308,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
             if terminal == HewActorState::Crashed as i32 {
                 if let Some(start) = native.crash {
                     let code = actor.error_code.load(Ordering::Acquire);
-                    let message = native.completion.fault_message().unwrap_or_else(|| {
+                    let message = native.fault_message().unwrap_or_else(|| {
                         crate::internal::types::ExitReason::from_error_code(code)
                             .trap_kind_name()
                             .to_owned()
@@ -468,11 +468,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
         let code = if terminal != 0 {
             // A fault raised while closing is a separate observation from the
             // crash that selected this terminal path.
-            if let Some(completion) = actor.native_completion() {
-                completion.record_close_fault(*fault)
-            } else {
-                super::report_checked_failure(&fault)
-            }
+            native.record_close_fault(*fault)
         } else {
             super::report_actor_failure(actor, *fault)
         };

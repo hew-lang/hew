@@ -7373,6 +7373,44 @@ fn a_held_handle_keeps_the_result_but_not_the_cleanup_owners() {
     assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
 }
 
+/// A crash is reported when it happens, and `stopped` never repeats it, so a
+/// handle that outlives the crashed actor does not keep the crash's fault.
+#[test]
+fn a_held_handle_does_not_keep_its_actors_crash() {
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    crate::exit_status::reset_process_exit_status();
+    let token = publish_native_test_actor();
+    let id = live_actors::resolve_token(token).expect("live actor");
+    let crash = {
+        let pin = live_actors::pin_actor_by_id(id).expect("live actor pins");
+        let actor = pin.actor();
+        let native = actor.native.as_ref().expect("a native actor");
+        native.record_fault(crate::fault::HewFault::with_message(
+            212,
+            "handler crash".into(),
+        ));
+        // SAFETY: the pin keeps the actor allocated across the trap.
+        unsafe { hew_actor_trap(ptr::from_ref(actor).cast_mut(), 212) };
+        std::sync::Arc::downgrade(&native.fault_snapshot().expect("the crash's snapshot"))
+    };
+    run_queued(&sched);
+    assert_eq!(
+        live_actors::actor_count_for_test(),
+        0,
+        "the allocation is freed"
+    );
+    assert!(
+        crash.upgrade().is_none(),
+        "the freed allocation took its crash with it"
+    );
+    let (completion, _) =
+        live_actors::token_completion(token).expect("the handle still names the identity");
+    assert!(completion.is_finished());
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
+    crate::exit_status::reset_process_exit_status();
+}
+
 /// Requests still queued when a pool is terminated are counted on the pool's
 /// actor type, and the count outlives the freed incarnations.
 #[cfg(feature = "profiler")]
@@ -7492,7 +7530,7 @@ fn stopped_after_reclamation_reads_the_retained_close_fault() {
     crate::exit_status::reset_process_exit_status();
     let token = publish_native_test_actor();
     let (completion, _) = live_actors::token_completion(token).expect("completion");
-    completion.record_close_fault(crate::fault::HewFault::with_message(
+    completion.retain_close_fault(crate::fault::HewFault::with_message(
         212,
         "state close failed".into(),
     ));
@@ -7529,7 +7567,7 @@ fn a_late_remote_watcher_reads_a_freed_actors_retained_result() {
     crate::exit_status::reset_process_exit_status();
     let token = publish_native_test_actor();
     let (completion, incarnation) = live_actors::token_completion(token).expect("completion");
-    completion.record_close_fault(crate::fault::HewFault::with_message(
+    completion.retain_close_fault(crate::fault::HewFault::with_message(
         212,
         "state close failed".into(),
     ));

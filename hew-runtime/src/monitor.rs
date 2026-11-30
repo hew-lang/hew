@@ -3351,7 +3351,7 @@ mod tests {
                 RemoteWatcherSetup::Registered
             );
             state.remove_remote_watcher(destination, watcher, 1);
-            completion.record_close_fault(crate::fault::HewFault::with_message(
+            completion.retain_close_fault(crate::fault::HewFault::with_message(
                 212,
                 "late cleanup failure".into(),
             ));

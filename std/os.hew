@@ -202,16 +202,24 @@ pub fn temp_dir() -> string {
 }
 
 /// Receive the process's termination requests: SIGTERM and SIGINT on Unix,
-/// Ctrl-C, Ctrl-Break and console close on Windows.
+/// Ctrl-C and console close on Windows.
 ///
 /// Each request delivers one `()`; requests that arrive before the next
-/// receive coalesce into one. While any such stream is open, a request no
-/// longer starts runtime shutdown: the program decides when to stop, and
-/// returning from `main` drains its actors as usual. Closing every stream
-/// restores the default reaction (spec §5.9). The stream never ends on its
-/// own, and it is a `select` source. Windows ends the process as soon as a
-/// console close request is handed over, so the program cannot rely on acting
-/// on that one; Ctrl-C and Ctrl-Break leave it running.
+/// receive coalesce into one. While any such stream is open, a request does
+/// not start a shutdown: the program decides what happens next, usually by
+/// calling `shutdown`, or by returning from `main` and letting its actors
+/// finish. Closing every stream restores the default reaction, which is a
+/// shutdown request (spec §5.9). The stream ends only when a shutdown request
+/// closes it: a parked `recv` then returns `None`, and so does every later
+/// one. It is a `select` source. An actor or `main` parked on its `recv` keeps
+/// the program open, which is how a daemon with only `#[every]` handlers waits
+/// and why a handler's `shutdown(code: 3)` lets that `main` return. Windows
+/// ends the process as soon as a console close request is handed over, so the
+/// program cannot rely on acting on that one; Ctrl-C leaves it running.
+///
+/// Because the program, not the signal, requests the shutdown, the operator's
+/// `HEW_SHUTDOWN_WITHIN` deadline does not apply to it. Pass `within:` to
+/// `shutdown`, below the platform's grace period.
 ///
 /// # Examples
 ///

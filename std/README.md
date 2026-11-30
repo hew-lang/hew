@@ -60,7 +60,9 @@ typed request recovery in `ActorError` follow the contracts in
 Resource cleanup uses `close(consume self)` returning unit, automatically at
 scope exit or explicitly for early release. Handle any separate fallible
 finish or flush operation first, where the type provides one. Explicit
-`exit(code)` skips cleanup; returning from `main` allows orderly cleanup.
+`exit(code)` skips cleanup. Returning from `main` lets the actors finish their
+work, then stops them in order; `shutdown` requests the same stop with an
+optional deadline and status.
 
 Unbounded generic `Vec<T>` indexing and iteration borrow elements. Use
 `into_iter()` for owned items; the current implementation may still clone

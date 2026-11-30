@@ -7217,19 +7217,29 @@ was observed, such as an age or a remaining time, prints in the largest whole
 unit it reaches, rounded down (`42s`, `58m`).
 
 The **held-open report** says what keeps a program running. It is printed for
-SIGQUIT, SIGINFO and Ctrl-Break, and it follows the first line of the stall and
-cut reports, of a `hew test` timeout and of an exhausted sandbox step budget:
+SIGQUIT, SIGINFO and Ctrl-Break, for a `hew test` or `hew run --timeout` that
+runs out of time, and when the sandbox or the deterministic driver spends its
+step budget:
 
 ```text
-hew: main returned 42s ago; held open by 2 actors
-hew:   Refresher#3 handler run: sleeping, wakes in 58m
-hew:   Sink#4: 61 queued
+hew: main returned 42s ago; held open by 3 actors
+hew:   Indexer#7 handler rebuild: running on worker 2, 61 queued
+hew:   Refresher#9: suspended, timer pending
+hew:   supervisor#4/cache: restart pending
 ```
 
 While `main` has not returned, the first line reads
-`hew: main is running; 2 actors hold work` (`1 actor holds work`). Each actor
-line gives its type and id, the handler it is in and what that handler waits
-on, or its queued count.
+`hew: main is running; 2 actors hold work` (`1 actor holds work`).
+
+One line follows for each actor the heading counts, in the order of their ids:
+`Type#id[ handler name]: activity[, N queued][, timer pending]`. The activity is
+`running on worker N` or `running on the main thread` for a turn that runs now,
+whose handler the line names; `runnable` for one that waits for its turn;
+`suspended` for one that waits for something, a stop hook included; and
+`stopping` for an actor whose end is under way. An actor that only has queued
+messages or a pending one-shot timer shows no activity. A crashed child whose
+restart waits on its backoff counts as an actor. Its line comes after the
+others and gives its role path, the outermost supervisor first.
 
 The other reports have these forms:
 
@@ -7240,16 +7250,17 @@ hew: program cannot finish: 2 actors wait on work that cannot arrive
 hew: program cannot finish: 1 actor waits on work that cannot arrive
 hew: shutdown deadline (25s) reached; cancelled 2 actors
 hew: Indexer#7 did not yield after cancellation (handler rebuild); exiting without its cleanup
+hew: main did not yield after cancellation; exiting without its cleanup
 ```
 
 The `stopping` line is printed at once when a signal requests shutdown while
-work remains, followed by the held-open lines; it is not printed when no work
-remains. The deadline in it is the one in force, the operator's or the
-program's, whichever is earlier. The cut report lists each cancelled actor with
-its type, id, handler, what it waited on and its queued count, one line each
-in the same form as a held-open line. A cut `main` is listed first as
-`hew:   main: running` and is not counted. The unresponsive line names the
-handler only when one was running.
+work remains; it is not printed when no work remains. The deadline in it is the
+one in force, the operator's or the program's, whichever is earlier. The
+`stopping`, stall and cut headings are followed by the lines of what they
+count, in the form above. A `main` that has not returned is listed first, as
+`hew:   main: suspended` when it waits for something and `hew:   main: running`
+otherwise, and is not counted. The unresponsive line names the handler only
+when one was running.
 
 #### 5.9.6 Termination signals
 
@@ -7257,9 +7268,8 @@ SIGTERM and SIGINT on Unix, and Ctrl-C and console close on Windows, are
 termination requests. By default a request is a shutdown request (§5.9.2);
 `main` keeps running and observes it only through refused calls and cancelled
 waits. A program with no actors keeps the platform default and ends without
-cleanup. SIGQUIT, SIGINFO and Ctrl-Break are not requests: in a program that
-runs actors they print the held-open report (§5.9.5) and the program carries
-on.
+cleanup. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
+held-open report (§5.9.5) and the program carries on.
 
 **Operator deadline.** `HEW_SHUTDOWN_WITHIN=<duration>` in the environment
 applies `within` to every shutdown that a signal requests. The value is a

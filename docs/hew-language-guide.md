@@ -2236,8 +2236,8 @@ that sleeps forever, is marked `#[background]`. When everything else is done it
 is cancelled quietly and the exit status is unaffected.
 
 If a program seems not to end, send it SIGQUIT (Ctrl-\ at a terminal): it
-prints what is holding it open, for example `hew:   Refresher#3 handler run:
-sleeping, wakes in 58m`. Ctrl-C starts an orderly stop and, while work remains,
+prints what is holding it open, for example `hew:   Refresher#3: suspended, 2
+queued`. Ctrl-C starts an orderly stop and, while work remains,
 prints `hew: stopping; finishing 2 actors (no deadline). Signal again to end
 now.` Press it a second time to end the program at once.
 

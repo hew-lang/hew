@@ -540,6 +540,15 @@ scalar!(
 /// Bytes of a record whose size is no power of two.
 type Bytes = [u8; 12];
 
+/// What a move out of a vector produced, or zeros, which no element is.
+fn moved_out(status: i32, out: Bytes) -> Bytes {
+    if status == 1 {
+        out
+    } else {
+        [0; _]
+    }
+}
+
 /// Records by type layout.
 struct TypeLayout;
 
@@ -577,13 +586,14 @@ impl Family for TypeLayout {
     }
     unsafe fn pop(v: *mut HewVec) -> Bytes {
         let mut out = [0; _];
-        hew_vec_pop_layout(v, (&raw mut out).cast(), &raw const TYPE_LAYOUT);
-        out
+        let status = hew_vec_pop_layout(v, (&raw mut out).cast(), &raw const TYPE_LAYOUT);
+        moved_out(status, out)
     }
     unsafe fn remove_at(v: *mut HewVec, index: i64) -> Bytes {
         let mut out = [0; _];
-        hew_vec_remove_at_layout(v, index, (&raw mut out).cast(), &raw const TYPE_LAYOUT);
-        out
+        let status =
+            hew_vec_remove_at_layout(v, index, (&raw mut out).cast(), &raw const TYPE_LAYOUT);
+        moved_out(status, out)
     }
     unsafe fn copy(v: *const HewVec) -> *mut HewVec {
         hew_vec_clone_layout(v, &raw const TYPE_LAYOUT)
@@ -594,9 +604,9 @@ impl Family for TypeLayout {
 }
 
 /// Elements by size alone.
-struct Sized;
+struct SizeOnly;
 
-impl Family for Sized {
+impl Family for SizeOnly {
     type Element = Bytes;
     const OPS: &'static [Op] = family_ops!(Op::SliceOther,);
     fn numbered(number: u8) -> Bytes {
@@ -622,13 +632,13 @@ impl Family for Sized {
     }
     unsafe fn pop(v: *mut HewVec) -> Bytes {
         let mut out = [0; _];
-        hew_vec_pop_generic(v, (&raw mut out).cast());
-        out
+        let status = hew_vec_pop_generic(v, (&raw mut out).cast());
+        moved_out(status, out)
     }
     unsafe fn remove_at(v: *mut HewVec, index: i64) -> Bytes {
         let mut out = [0; _];
-        hew_vec_remove_at_owned(v, index, (&raw mut out).cast());
-        out
+        let status = hew_vec_remove_at_owned(v, index, (&raw mut out).cast());
+        moved_out(status, out)
     }
     unsafe fn slice(v: *mut HewVec, start: i64, end: i64) -> *mut HewVec {
         hew_vec_slice_range_bytesize(v, start, end)
@@ -1396,7 +1406,7 @@ fn main() {
         histories::<Plain<f64>>,
         histories::<Plain<*mut c_void>>,
         histories::<Plain<TypeLayout>>,
-        histories::<Plain<Sized>>,
+        histories::<Plain<SizeOnly>>,
         histories::<Compiled<Unit>>,
         histories::<Compiled<Record>>,
         histories::<Compiled<Owned>>,

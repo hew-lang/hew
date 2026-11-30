@@ -570,6 +570,9 @@ const UNIT_FAMILIES = {
   SinkFromEncoder: (host, args) =>
     host.encoderSink!(arg(args, 0), arg(args, 1)),
   SinkClone: (host, args) => host.cloneSink!(arg(args, 0)),
+  // No shutdown request ends a wait here.
+  SinkForward: () => UNIT,
+  StreamEnded: () => bool(false),
   SinkClose: resumable({ handler: "close" }),
   StreamClose: resumable({ handler: "close" }),
   StringConcat: (_host, args) => str(`${text(args, 0)}${text(args, 1)}`),

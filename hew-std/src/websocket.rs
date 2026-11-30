@@ -8,9 +8,10 @@
 use crate::bind_addr::normalize_bind_addr;
 use crate::tls::{self, ConnectFailure, Trust};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-use hew_runtime::async_io::library::{self, LibraryWait, SocketCancellation};
+use hew_runtime::async_io::library::{self, SocketCancellation};
 use hew_runtime::bytes::BytesTriple;
 use hew_runtime::transport::{AttachCallback, NativeActorToken, NativeAttachment};
+use std::collections::VecDeque;
 #[cfg(test)]
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
@@ -87,8 +88,10 @@ struct HewWsConnInner {
     active_recvs: AtomicUsize,
     /// The subprotocol the server selected from the client's offer.
     subprotocol: Option<String>,
-    /// The payload of the last `hew_ws_recv_next` message, until taken.
+    /// The payload of the last received message, until taken.
     pending: Mutex<Vec<u8>>,
+    /// What a receive its caller gave up on read, for the next one.
+    unread: Mutex<VecDeque<Received>>,
 }
 
 type HewWs = WebSocket<MaybeTlsStream<DeadlineTcp>>;
@@ -244,7 +247,7 @@ enum Received {
     Failed(tungstenite::Error),
 }
 
-/// `hew_ws_recv_next` statuses, mirrored by `websocket.hew`.
+/// Receive statuses, mirrored by `websocket.hew`.
 const RECV_TEXT: i32 = 0;
 const RECV_BINARY: i32 = 1;
 const RECV_CLOSED: i32 = 2;
@@ -386,6 +389,7 @@ impl HewWsConn {
                 active_recvs: AtomicUsize::new(0),
                 subprotocol,
                 pending: Mutex::new(Vec::new()),
+                unread: Mutex::new(VecDeque::new()),
             }),
         }
     }
@@ -788,18 +792,25 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
     Ok(())
 }
 
-/// Read the next data message, answering control frames, until `deadline` or
-/// until a shutdown request ends `wait`.
+/// Read the next data message, answering control frames, until `deadline`,
+/// until a shutdown request ends the wait, or until its caller gives up.
 ///
 /// The lock and each socket read are bounded by the reader pacing interval
 /// so a concurrent close or an attached reader holding the framer cannot
 /// stall the caller past its deadline.
-fn receive(inner: &Arc<HewWsConnInner>, deadline: Option<Instant>, wait: &LibraryWait) -> Received {
+fn receive(
+    inner: &Arc<HewWsConnInner>,
+    deadline: Option<Instant>,
+    cancellation: &SocketCancellation,
+) -> Received {
+    if let Some(unread) = lock_or_recover(&inner.unread).pop_front() {
+        return unread;
+    }
     loop {
         if inner.closed.load(Ordering::Acquire) {
             return Received::Closed;
         }
-        if wait.ended() {
+        if cancellation.is_cancelled() || cancellation.wait_ended() {
             return Received::Cancelled;
         }
         let slice = match deadline {
@@ -846,6 +857,21 @@ struct ConnectOptions<'a> {
     io: Option<Duration>,
 }
 
+impl<'a> ConnectOptions<'a> {
+    fn new(protocols: &'a str, trust: i32, pem: &'a [u8], handshake_ms: i64, io_ms: i64) -> Self {
+        Self {
+            subprotocols: protocols.split(',').filter(|p| !p.is_empty()).collect(),
+            trust: if trust == 1 {
+                Trust::Pem(pem)
+            } else {
+                Trust::Bundled
+            },
+            handshake: tls::io_timeout(handshake_ms),
+            io: tls::io_timeout(io_ms),
+        }
+    }
+}
+
 /// A failed client connect: the error-slot errno and its detail.
 type ConnectError = (i64, String);
 
@@ -862,68 +888,6 @@ fn tungstenite_failure(err: &tungstenite::Error) -> ConnectError {
     (ws_errno_of(err), err.to_string())
 }
 
-/// Connect to a WebSocket server.
-///
-/// `protocols` is the comma-separated subprotocol offer, in preference
-/// order, or empty. `wss://` verifies the server with `trust` (`0` bundled
-/// roots, `1` only the CAs in `pem`). `handshake_ms` bounds the TCP connect,
-/// the TLS handshake and the upgrade together; `io_ms` then bounds each
-/// write. Zero means no bound. Returns null on failure with the errno (`-1`
-/// invalid argument, `-2` timed out) and detail in the error slot.
-///
-/// # Safety
-///
-/// `url` and `protocols` must be live managed string handles (null means
-/// empty); `pem` must be null or a live `BytesTriple`.
-#[no_mangle]
-pub unsafe extern "C" fn hew_ws_connect(
-    url: *const HewString,
-    protocols: *const HewString,
-    trust: i32,
-    pem: *const BytesTriple,
-    handshake_ms: i64,
-    io_ms: i64,
-) -> *mut HewWsConn {
-    // SAFETY: the caller borrows live managed strings and bytes.
-    let (url_str, protocols, pem) = unsafe {
-        (
-            string_as_str(url),
-            string_as_str(protocols),
-            tls::bytes_view(pem),
-        )
-    };
-    let options = ConnectOptions {
-        subprotocols: protocols.split(',').filter(|p| !p.is_empty()).collect(),
-        trust: if trust == 1 {
-            Trust::Pem(pem)
-        } else {
-            Trust::Bundled
-        },
-        handshake: tls::io_timeout(handshake_ms),
-        io: tls::io_timeout(io_ms),
-    };
-    if library::refuses_new_work() {
-        set_ws_last_error(
-            i64::from(library::CANCELLED_ERRNO),
-            library::refusal_message("websocket.connect"),
-        );
-        return std::ptr::null_mut();
-    }
-    let attempt = websocket_config_from_env()
-        .map_err(|err| (WS_INVALID_ARGUMENT, format!("invalid config: {err}")))
-        .and_then(|config| connect_client(url_str, config, 3, &options));
-    match attempt {
-        Ok((ws, subprotocol)) => {
-            clear_ws_last_error();
-            Box::into_raw(Box::new(HewWsConn::new(ws, Role::Client, subprotocol)))
-        }
-        Err((errno, detail)) => {
-            set_ws_last_error(errno, format!("websocket.connect: {detail}"));
-            std::ptr::null_mut()
-        }
-    }
-}
-
 /// Connect, following up to `max_redirects` redirects that keep the first
 /// request's transport (a `wss://` connection never continues as `ws://`),
 /// and return the socket with the subprotocol the server selected.
@@ -936,6 +900,7 @@ fn connect_client(
     config: WebSocketConfig,
     max_redirects: u8,
     options: &ConnectOptions<'_>,
+    cancellation: Option<&SocketCancellation>,
 ) -> Result<(HewWs, Option<String>), ConnectError> {
     let deadline = options.handshake.map(|limit| Instant::now() + limit);
     let mut current = url_str.to_owned();
@@ -968,6 +933,11 @@ fn connect_client(
             tls::connect_tcp(&host, port, deadline).map_err(|failure| connect_failure(&failure))?;
         tcp.set_nodelay(true)
             .map_err(|err| connect_failure(&ConnectFailure::from_io("connect", &err)))?;
+        if let Some(cancellation) = cancellation {
+            cancellation
+                .bind(&tcp)
+                .map_err(|err| connect_failure(&ConnectFailure::from_io("connect", &err)))?;
+        }
         let stream = match mode {
             Mode::Plain => MaybeTlsStream::Plain(DeadlineTcp::new(tcp).map_err(|err| {
                 connect_failure(&ConnectFailure::from_io("socket timeout", &err))
@@ -1221,55 +1191,6 @@ pub unsafe extern "C" fn hew_ws_send_binary(ws: *mut HewWsConn, data: *const Byt
     // SAFETY: the caller passes null or a live triple.
     let data = unsafe { tls::bytes_view(data) };
     send_reporting(ws, Message::binary(data.to_vec()), "websocket.send_binary")
-}
-
-/// Receive the next text or binary message, waiting at most `deadline_ms`
-/// (negative waits indefinitely, zero only checks what has arrived).
-///
-/// Returns `0` text or `1` binary, with the payload held for
-/// [`hew_ws_take_text`] or [`hew_ws_take_binary`]; `2` when the connection
-/// closed; `3` when the deadline passed; `4` on failure, with the errno and
-/// detail in the error slot.
-///
-/// # Safety
-///
-/// `ws` must be a valid connection pointer, or null.
-#[no_mangle]
-pub unsafe extern "C" fn hew_ws_recv_next(ws: *mut HewWsConn, deadline_ms: i64) -> i32 {
-    // SAFETY: the caller passes a live connection or null.
-    let Some(conn) = (unsafe { ws.as_ref() }) else {
-        set_ws_last_error(
-            WS_INVALID_ARGUMENT,
-            "websocket.recv: null connection".to_owned(),
-        );
-        return RECV_FAILED;
-    };
-    let inner = Arc::clone(&conn.inner);
-    // The receive looks between its bounded reads, so nothing has to wake it.
-    let wait = LibraryWait::begin(|| {});
-    let _recv_guard = ActiveCallGuard::new(&inner.active_recvs);
-    let deadline = u64::try_from(deadline_ms)
-        .ok()
-        .map(|ms| Instant::now() + Duration::from_millis(ms));
-    let (status, payload) = match receive(&inner, deadline, &wait) {
-        Received::Text(text) => (RECV_TEXT, text.into_bytes()),
-        Received::Binary(data) => (RECV_BINARY, data),
-        Received::Closed => (RECV_CLOSED, Vec::new()),
-        Received::TimedOut => (RECV_TIMED_OUT, Vec::new()),
-        Received::Cancelled => {
-            set_ws_last_error(
-                i64::from(library::CANCELLED_ERRNO),
-                "websocket.recv: ended because the runtime is shutting down".to_owned(),
-            );
-            (RECV_FAILED, Vec::new())
-        }
-        Received::Failed(err) => {
-            set_ws_last_error(ws_errno_of(&err), format!("websocket.recv: {err}"));
-            (RECV_FAILED, Vec::new())
-        }
-    };
-    *lock_or_recover(&inner.pending) = payload;
-    status
 }
 
 /// Take the held text payload as a managed string.
@@ -1816,6 +1737,7 @@ mod tests {
     use crate::net_error_slot_test_support::{
         run_in_isolated_test_process, NetErrorSlotRuntimeGuard,
     };
+    use crate::test_operation::Pending;
     use crate::test_string::ManagedString;
     use hew_runtime::actor;
     use hew_runtime::async_io::AsyncIoStatus;
@@ -1826,6 +1748,37 @@ mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::Barrier;
     use std::sync::OnceLock;
+
+    /// Connect on this thread.
+    unsafe fn hew_ws_connect(
+        url: *const HewString,
+        protocols: *const HewString,
+        trust: i32,
+        pem: *const BytesTriple,
+        handshake_ms: i64,
+        io_ms: i64,
+    ) -> *mut HewWsConn {
+        let (url, protocols, pem) = unsafe {
+            (
+                string_as_str(url),
+                string_as_str(protocols),
+                tls::bytes_view(pem),
+            )
+        };
+        let options = ConnectOptions::new(protocols, trust, pem, handshake_ms, io_ms);
+        native_io::publish_connect(native_io::connect(url, &options, None))
+    }
+
+    /// Receive on this thread.
+    unsafe fn hew_ws_recv_next(ws: *mut HewWsConn, deadline_ms: i64) -> i32 {
+        let inner = Arc::clone(unsafe { &(*ws).inner });
+        let deadline = u64::try_from(deadline_ms)
+            .ok()
+            .map(|ms| Instant::now() + Duration::from_millis(ms));
+        let _receiving = ActiveCallGuard::new(&inner.active_recvs);
+        let received = receive(&inner, deadline, &SocketCancellation::default());
+        native_io::publish_received(&inner, received)
+    }
 
     const TEST_STOP_TYPE: i32 = 101;
     const TEST_CRASH_TYPE: i32 = 102;
@@ -2444,16 +2397,6 @@ mod tests {
         );
     }
 
-    /// `hew_ws_recv_next` with null ws fails without touching memory.
-    #[test]
-    fn recv_null_ws_fails() {
-        // SAFETY: null ws is explicitly handled.
-        assert_eq!(
-            unsafe { hew_ws_recv_next(std::ptr::null_mut(), 0) },
-            RECV_FAILED
-        );
-    }
-
     /// `hew_ws_close` with null ws is a no-op.
     #[test]
     fn close_null_ws_is_noop() {
@@ -2547,6 +2490,7 @@ mod tests {
             WebSocketConfig::default(),
             3,
             &options,
+            None,
         );
         let Err((errno, detail)) = result else {
             panic!("a ws:// to wss:// redirect must be refused");
@@ -3349,7 +3293,7 @@ mod tests {
         let recv_thread = std::thread::spawn(move || {
             let _recv_guard = ActiveCallGuard::new(&inner.active_recvs);
             matches!(
-                receive(&inner, None, &LibraryWait::default()),
+                receive(&inner, None, &SocketCancellation::default()),
                 Received::Closed
             )
         });
@@ -3386,29 +3330,35 @@ mod tests {
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut client) = attach_test_conn();
-                let address = conn as usize;
-                let parked = std::thread::spawn(move || {
-                    // SAFETY: the connection outlives this thread, which joins.
-                    let status = unsafe { hew_ws_recv_next(address as *mut HewWsConn, -1) };
-                    (status, hew_ws_last_errno())
-                });
-                // The wait is registered before the receive counts itself.
-                wait_until(|| {
-                    // SAFETY: `conn` stays live until it is closed below.
-                    unsafe { &*conn }.inner.active_recvs.load(Ordering::Acquire) == 1
-                });
+                let start = |ws: *const HewWsConn| {
+                    // SAFETY: the connection outlives the receive.
+                    Pending::start(|waker| unsafe { native_io::hew_async_ws_recv(ws, -1, waker) })
+                };
+                // SAFETY: the operation is a receive.
+                let take = |receive: &Pending| unsafe {
+                    receive.take(-1, native_io::hew_async_ws_take_recv)
+                };
+                assert_eq!(take(&start(std::ptr::null())), RECV_FAILED);
+                assert_eq!(hew_ws_last_errno(), WS_INVALID_ARGUMENT);
+
+                // One its caller gave up on leaves the message to the next.
+                let given_up = start(conn);
+                given_up.cancel();
+                client.send(Message::text("early")).expect("send");
+                assert_eq!(take(&start(conn)), RECV_TEXT);
+
+                let parked = start(conn);
                 // SAFETY: the request has no preconditions.
                 unsafe { hew_shutdown_request(-1, 0, false) };
-                assert_eq!(
-                    parked.join().expect("the receive ends"),
-                    (RECV_FAILED, i64::from(library::CANCELLED_ERRNO))
-                );
+                assert_eq!(take(&parked), RECV_FAILED);
+                assert_eq!(hew_ws_last_errno(), i64::from(library::CANCELLED_ERRNO));
+                let later = start(conn);
                 client
                     .send(Message::text("late"))
                     .expect("the connection is open");
+                assert_eq!(take(&later), RECV_TEXT);
                 // SAFETY: both handles are closed exactly once.
                 unsafe {
-                    assert_eq!(hew_ws_recv_next(conn, -1), RECV_TEXT);
                     hew_ws_close(conn);
                     hew_ws_server_close(server);
                 }

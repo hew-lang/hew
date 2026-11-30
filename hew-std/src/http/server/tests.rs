@@ -1,0 +1,721 @@
+use super::*;
+use crate::test_operation::Pending;
+use crate::test_string::ManagedString;
+use std::io::{Read as _, Write as _};
+use std::net::{Shutdown, TcpStream};
+
+fn owned_text(text: *mut HewString) -> String {
+    // SAFETY: the caller hands over an owned managed string, or null.
+    let owned = unsafe { string_as_str(text) }.to_owned();
+    // SAFETY: as above; the borrow has ended.
+    unsafe { string_release(text) };
+    owned
+}
+
+fn http_last_error_text() -> String {
+    owned_text(crate::http::client::hew_http_last_error())
+}
+
+// -- Handles ------------------------------------------------------------
+
+struct Server(*mut HewHttpServer);
+
+impl Server {
+    fn new() -> Self {
+        let addr = ManagedString::new("127.0.0.1:0");
+        // SAFETY: addr is a live managed string.
+        let server = unsafe { hew_http_server_new(addr.as_ptr()) };
+        assert!(!server.is_null(), "{}", http_last_error_text());
+        Self(server)
+    }
+
+    fn port(&self) -> u16 {
+        // SAFETY: the server is live.
+        u16::try_from(unsafe { hew_http_server_port(self.0) }).unwrap()
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port())
+    }
+
+    fn connect(&self) -> TcpStream {
+        TcpStream::connect(("127.0.0.1", self.port())).unwrap()
+    }
+
+    fn start_accept(&self) -> Pending {
+        // SAFETY: the server outlives the submission.
+        Pending::start(|waker| unsafe { hew_async_http_server_recv(self.0, waker) })
+    }
+
+    fn accept(&self) -> AcceptedRequest {
+        AcceptedRequest::take(&self.start_accept())
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // SAFETY: the server is released once.
+        unsafe { hew_http_server_close(self.0) };
+    }
+}
+
+struct AcceptedRequest(*mut HewHttpRequest);
+
+impl AcceptedRequest {
+    fn take(accept: &Pending) -> Self {
+        // SAFETY: the operation is an accept.
+        let request = unsafe { accept.take(std::ptr::null_mut(), hew_async_http_take_request) };
+        assert!(!request.is_null(), "{}", http_last_error_text());
+        Self(request)
+    }
+
+    fn method(&self) -> String {
+        // SAFETY: the request is live.
+        owned_text(unsafe { hew_http_request_method(self.0) })
+    }
+
+    fn path(&self) -> String {
+        // SAFETY: the request is live.
+        owned_text(unsafe { hew_http_request_path(self.0) })
+    }
+
+    fn header(&self, name: &str) -> Option<String> {
+        let name = ManagedString::new(name);
+        // SAFETY: both handles are live.
+        unsafe {
+            hew_http_request_has_header(self.0, name.as_ptr())
+                .then(|| owned_text(hew_http_request_header(self.0, name.as_ptr())))
+        }
+    }
+
+    fn headers(&self) -> Vec<(String, String)> {
+        // SAFETY: the request is live and each element is one string pair.
+        unsafe {
+            let list = hew_http_request_headers(self.0);
+            let pairs = (0..(*list).len)
+                .map(|index| {
+                    let pair = (*list)
+                        .data
+                        .add(index * (*list).elem_size)
+                        .cast::<HewStringPair>()
+                        .read_unaligned();
+                    (
+                        string_as_str(pair.name).to_owned(),
+                        string_as_str(pair.value).to_owned(),
+                    )
+                })
+                .collect();
+            hew_cabi::vec::hew_vec_free_owned(list);
+            pairs
+        }
+    }
+
+    fn start_body(&self) -> Pending {
+        // SAFETY: the request outlives the submission.
+        Pending::start(|waker| unsafe { hew_async_http_request_body(self.0, waker) })
+    }
+
+    fn body(&self) -> Result<String, String> {
+        take_body(&self.start_body())
+    }
+
+    fn start_respond(&self, status: i32, content_type: &str, body: &str) -> Pending {
+        let (content_type, body) = (ManagedString::new(content_type), ManagedString::new(body));
+        // SAFETY: the request and both strings outlive the submission.
+        Pending::start(|waker| unsafe {
+            hew_async_http_respond(self.0, status, content_type.as_ptr(), body.as_ptr(), waker)
+        })
+    }
+
+    fn respond(&self, status: i32, content_type: &str, body: &str) -> Result<(), String> {
+        take_respond(&self.start_respond(status, content_type, body))
+    }
+
+    fn respond_stream(&self) -> *mut HewSink {
+        let content_type = ManagedString::new("text/plain");
+        // SAFETY: the request and the string are live.
+        let sink = unsafe { hew_http_respond_stream(self.0, 200, content_type.as_ptr()) };
+        assert!(!sink.is_null());
+        sink
+    }
+}
+
+impl Drop for AcceptedRequest {
+    fn drop(&mut self) {
+        // SAFETY: the request is released once.
+        unsafe { hew_http_request_free(self.0) };
+    }
+}
+
+fn take_body(read: &Pending) -> Result<String, String> {
+    // SAFETY: the operation is a body read.
+    let body = owned_text(unsafe { read.take(std::ptr::null_mut(), hew_async_http_take_body) });
+    match http_last_error_text() {
+        error if error.is_empty() => Ok(body),
+        error => Err(error),
+    }
+}
+
+fn take_respond(respond: &Pending) -> Result<(), String> {
+    // SAFETY: the operation is a response.
+    if unsafe { respond.take(0, hew_async_http_take_respond) } == 0 {
+        Ok(())
+    } else {
+        Err(http_last_error_text())
+    }
+}
+
+fn consumed_request() -> HewHttpRequest {
+    HewHttpRequest {
+        inner: None,
+        max_body_size: 0,
+        request_body_timeout: Duration::ZERO,
+    }
+}
+
+fn get(url: String) -> std::thread::JoinHandle<(u16, String)> {
+    std::thread::spawn(move || {
+        let response = reqwest::blocking::get(url).unwrap();
+        (response.status().as_u16(), response.text().unwrap())
+    })
+}
+
+fn post(url: String, body: &'static str) -> std::thread::JoinHandle<(u16, String)> {
+    std::thread::spawn(move || {
+        let response = reqwest::blocking::Client::new()
+            .post(url)
+            .body(body)
+            .send()
+            .unwrap();
+        (response.status().as_u16(), response.text().unwrap())
+    })
+}
+
+const GET: &[u8] = b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+
+/// The bytes of a chunked response's body, and whether its end arrived.
+fn chunked_body(response: &[u8]) -> (Vec<u8>, bool) {
+    let head = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("response head");
+    let mut rest = &response[head + 4..];
+    let mut body = Vec::new();
+    while let Some(line) = rest.windows(2).position(|window| window == b"\r\n") {
+        let size = usize::from_str_radix(std::str::from_utf8(&rest[..line]).unwrap(), 16).unwrap();
+        rest = &rest[line + 2..];
+        if size == 0 {
+            return (body, true);
+        }
+        if rest.len() < size + 2 {
+            body.extend_from_slice(&rest[..size.min(rest.len())]);
+            break;
+        }
+        body.extend_from_slice(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
+    (body, false)
+}
+
+// -- Errors and validation ----------------------------------------------
+
+#[test]
+fn http_error_and_errno_follow_actor_across_worker_threads() {
+    crate::net_error_slot_test_support::run_in_isolated_test_process(
+        "http::server::tests::http_error_and_errno_follow_actor_across_worker_threads",
+        &[],
+        || {
+            use crate::net_error_slot_test_support::{
+                spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
+            };
+
+            let _runtime = NetErrorSlotRuntimeGuard::new();
+            for _ in 0..3 {
+                let actor = spawn_error_slot_test_actor();
+                assert!(!actor.is_null());
+                let actor_addr = actor as usize;
+                let barrier = Arc::new(std::sync::Barrier::new(2));
+                let worker_barrier = Arc::clone(&barrier);
+                let worker = std::thread::spawn(move || {
+                    worker_barrier.wait();
+                    let actor = actor_addr as *mut hew_runtime::actor::HewActor;
+                    with_actor_context(actor, || {
+                        (hew_http_last_listen_errno(), http_last_error_text())
+                    })
+                });
+
+                with_actor_context(actor, || {
+                    // SAFETY: null is the documented invalid-address path.
+                    let server = unsafe { hew_http_server_new(std::ptr::null()) };
+                    assert!(server.is_null());
+                });
+                barrier.wait();
+                assert_eq!(
+                    worker.join().expect("worker should read actor error"),
+                    (-1, "http.listen: address is null".to_owned())
+                );
+
+                // Reading the classification while building NetError must not
+                // consume the detail observed by a later last_error call.
+                with_actor_context(actor, || {
+                    assert_eq!(hew_http_last_listen_errno(), -1);
+                    assert_eq!(http_last_error_text(), "http.listen: address is null");
+                });
+
+                // SAFETY: actor is live and owned by this test.
+                unsafe { hew_runtime::actor::hew_actor_stop(actor) };
+                // SAFETY: actor was stopped immediately above and is freed once.
+                assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(actor) }, 0);
+            }
+        },
+    );
+}
+
+#[test]
+fn response_status_and_content_type_are_checked() {
+    assert_eq!(validate_http_status(99), None);
+    assert_eq!(validate_http_status(600), None);
+    assert_eq!(validate_http_status(200), Some(StatusCode::OK));
+
+    for (value, refusal) in [
+        ("text/plain\r\nX-Injected: yes", "forbidden bytes"),
+        ("text/pl\0ain", "NUL"),
+        ("t\u{e9}xt/plain", "forbidden bytes"),
+    ] {
+        let error = content_type_header(value).unwrap_err();
+        assert!(error.contains(refusal), "{error}");
+    }
+    assert_eq!(content_type_header(""), Ok(None));
+
+    let server = Server::new();
+    let client = get(server.url());
+    let request = server.accept();
+    assert_eq!(
+        request.respond(600, "text/plain", ""),
+        Err("invalid HTTP response status 600: expected 100..=599".to_owned())
+    );
+    // The refusal leaves the request to be answered.
+    request.respond(200, "text/plain", "answered").unwrap();
+    assert_eq!(client.join().unwrap(), (200, "answered".to_owned()));
+}
+
+#[test]
+fn a_consumed_or_null_request_answers_nothing() {
+    let mut consumed = consumed_request();
+    let name = ManagedString::new("content-type");
+    for request in [std::ptr::null_mut(), &raw mut consumed] {
+        // SAFETY: null and a local request without a connection are the cases.
+        unsafe {
+            assert!(hew_http_request_method(request).is_null());
+            assert!(hew_http_request_path(request).is_null());
+            assert!(hew_http_request_header(request, name.as_ptr()).is_null());
+            assert!(hew_http_request_header(request, std::ptr::null()).is_null());
+            assert!(!hew_http_request_has_header(request, name.as_ptr()));
+            let headers = hew_http_request_headers(request);
+            assert_eq!(hew_cabi::vec::hew_vec_len(headers), 0);
+            hew_cabi::vec::hew_vec_free_owned(headers);
+            assert!(hew_http_respond_stream(request, 200, name.as_ptr()).is_null());
+            hew_cabi::sink::take_last_error().expect("a refused stream says why");
+            let body = take_body(&Pending::start(|waker| {
+                hew_async_http_request_body(request, waker)
+            }));
+            assert_eq!(
+                body,
+                Err("http.request.body: request is unavailable".to_owned())
+            );
+            take_respond(&Pending::start(|waker| {
+                hew_async_http_respond(request, 200, std::ptr::null(), std::ptr::null(), waker)
+            }))
+            .unwrap_err();
+        }
+    }
+    // SAFETY: null is the tested case.
+    unsafe {
+        assert!(hew_http_server_new(std::ptr::null()).is_null());
+        assert_eq!(hew_http_server_port(std::ptr::null()), -1);
+        hew_http_server_close(std::ptr::null_mut());
+        hew_http_request_free(std::ptr::null_mut());
+    }
+}
+
+#[test]
+fn a_bad_address_says_why() {
+    let addr = ManagedString::new("not-a-valid-address");
+    // SAFETY: addr is a live managed string.
+    let server = unsafe { hew_http_server_new(addr.as_ptr()) };
+    assert!(server.is_null(), "invalid address should return null");
+    assert_eq!(hew_http_last_listen_errno(), -1);
+    let detail = http_last_error_text();
+    let prefix = "http.listen: cannot bind `not-a-valid-address`: ";
+    assert!(detail.starts_with(prefix), "{detail}");
+    assert!(detail.len() > prefix.len(), "{detail}");
+    // Classification and detail are observational; neither read consumes
+    // the actor-local pair needed by the Hew surface.
+    assert_eq!(hew_http_last_listen_errno(), -1);
+    assert_eq!(http_last_error_text(), detail);
+}
+
+#[test]
+fn a_closed_server_gives_its_address_back() {
+    let server = Server::new();
+    let address = format!("127.0.0.1:{}", server.port());
+    drop(server);
+    let addr = ManagedString::new(&address);
+    for _ in 0..20 {
+        // SAFETY: addr is a live managed string.
+        let again = unsafe { hew_http_server_new(addr.as_ptr()) };
+        assert!(!again.is_null(), "{}", http_last_error_text());
+        // SAFETY: the server is released once.
+        unsafe { hew_http_server_close(again) };
+    }
+}
+
+#[test]
+fn limits_must_be_positive() {
+    let server = Server::new();
+    // SAFETY: the server is live, or null.
+    unsafe {
+        for bad in [0, -1] {
+            assert_eq!(hew_http_server_set_max_body(server.0, bad), -1);
+            assert_eq!(hew_http_server_set_request_timeout_ms(server.0, bad), -1);
+        }
+        assert_eq!(hew_http_server_set_max_body(server.0, 4096), 0);
+        assert_eq!(hew_http_server_set_request_timeout_ms(server.0, 250), 0);
+        assert_eq!(hew_http_server_set_max_body(std::ptr::null_mut(), 1), -1);
+        assert_eq!(
+            hew_http_server_set_request_timeout_ms(std::ptr::null_mut(), 1),
+            -1
+        );
+    }
+}
+
+// -- Requests -----------------------------------------------------------
+
+#[test]
+fn a_request_shows_its_head() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client
+        .write_all(
+            b"GET /path?query=1 HTTP/1.1\r\nHost: test\r\nX-One: a\r\nX-Two: b\r\nX-Empty:\r\n\
+              Connection: close\r\n\r\n",
+        )
+        .unwrap();
+    let request = server.accept();
+    assert_eq!(request.method(), "GET");
+    assert_eq!(request.path(), "/path?query=1");
+    assert_eq!(request.header("x-ONE").as_deref(), Some("a"));
+    assert_eq!(request.header("X-Empty").as_deref(), Some(""));
+    assert_eq!(request.header("x-missing"), None);
+    let named: Vec<_> = request
+        .headers()
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("x-"))
+        .collect();
+    assert_eq!(
+        named,
+        [("x-one", "a"), ("x-two", "b"), ("x-empty", "")]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    );
+    request
+        .respond(404, "application/json", "{\"a\":1}")
+        .unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 404 "), "{response}");
+    assert!(
+        response.contains("content-type: application/json\r\n"),
+        "{response}"
+    );
+    assert!(response.contains("content-length: 7\r\n"), "{response}");
+    assert!(response.ends_with("{\"a\":1}"), "{response}");
+}
+
+#[test]
+fn a_header_that_is_not_text_is_refused() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: test\r\nX-Bad: \xff\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 400 "), "{response}");
+    assert!(server.start_accept().is_pending());
+}
+
+#[test]
+fn bodies_are_read_to_their_end() {
+    let server = Server::new();
+    for (sent, seen) in [("hello", "hello"), ("", "")] {
+        let client = post(server.url(), sent);
+        let request = server.accept();
+        assert_eq!(request.method(), "POST");
+        assert_eq!(request.body().as_deref(), Ok(seen));
+        // All of it was read.
+        assert_eq!(request.body().as_deref(), Ok(""));
+        request.respond(200, "", "").unwrap();
+        assert_eq!(client.join().unwrap(), (200, String::new()));
+    }
+}
+
+#[test]
+fn a_body_that_is_not_text_is_an_error() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client
+        .write_all(b"POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 2\r\n\r\n\xff\xfe")
+        .unwrap();
+    let request = server.accept();
+    assert_eq!(
+        request.body(),
+        Err("http.request.body: body is not valid UTF-8".to_owned())
+    );
+}
+
+#[test]
+fn a_body_over_the_limit_is_refused() {
+    let server = Server::new();
+    // SAFETY: the server is live.
+    assert_eq!(unsafe { hew_http_server_set_max_body(server.0, 4) }, 0);
+    let client = post(server.url(), "too long");
+    let request = server.accept();
+    assert_eq!(
+        request.body(),
+        Err("http.request.body: exceeds 4 bytes".to_owned())
+    );
+    assert_eq!(client.join().unwrap().0, 413);
+    // The refusal answered the request.
+    assert_eq!(
+        request.respond(200, "", ""),
+        Err("http.respond: request already responded to".to_owned())
+    );
+}
+
+#[test]
+fn a_stalled_body_times_out() {
+    let server = Server::new();
+    // SAFETY: the server is live.
+    let set = unsafe { hew_http_server_set_request_timeout_ms(server.0, 20) };
+    assert_eq!(set, 0);
+    let mut client = server.connect();
+    client
+        .write_all(b"POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\nab")
+        .unwrap();
+    let request = server.accept();
+    assert_eq!(
+        request.body(),
+        Err("http.request.body: request body read deadline exceeded".to_owned())
+    );
+    let mut status = [0; 12];
+    client.read_exact(&mut status).unwrap();
+    assert_eq!(&status, b"HTTP/1.1 408");
+}
+
+#[test]
+fn a_body_whose_client_leaves_is_an_error() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client
+        .write_all(b"POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\nab")
+        .unwrap();
+    let request = server.accept();
+    client.shutdown(Shutdown::Both).unwrap();
+    request.body().unwrap_err();
+}
+
+#[test]
+fn a_read_given_up_leaves_the_body_to_the_next() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client
+        .write_all(b"POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\nab")
+        .unwrap();
+    let request = server.accept();
+    let given_up = request.start_body();
+    assert!(given_up.is_pending());
+    given_up.cancel();
+    let read = request.start_body();
+    client.write_all(b"cde").unwrap();
+    assert_eq!(take_body(&read).as_deref(), Ok("abcde"));
+}
+
+// -- Accepts ------------------------------------------------------------
+
+#[test]
+fn an_accept_given_up_loses_no_request() {
+    let server = Server::new();
+    let (given_up, waiting) = (server.start_accept(), server.start_accept());
+    given_up.cancel();
+    let mut client = server.connect();
+    client.write_all(GET).unwrap();
+    let request = AcceptedRequest::take(&waiting);
+    request.respond(200, "", "first").unwrap();
+
+    // One that a request already completed gives it back, unless it is taken.
+    let completed = server.start_accept();
+    let client = get(server.url());
+    completed.wait();
+    drop(completed);
+    server.accept().respond(200, "", "second").unwrap();
+    assert_eq!(client.join().unwrap(), (200, "second".to_owned()));
+}
+
+#[test]
+fn an_unanswered_request_is_a_server_error() {
+    let server = Server::new();
+    let client = get(server.url());
+    drop(server.accept());
+    assert_eq!(client.join().unwrap().0, 500);
+}
+
+#[test]
+fn closing_a_server_turns_away_what_it_did_not_accept() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client.write_all(GET).unwrap();
+    // The request has arrived once this accept completes; it goes back.
+    let accept = server.start_accept();
+    accept.wait();
+    drop(accept);
+    drop(server);
+    let mut status = [0; 12];
+    client.read_exact(&mut status).unwrap();
+    assert_eq!(&status, b"HTTP/1.1 503");
+}
+
+// -- Responses ----------------------------------------------------------
+
+/// More than a connection's buffers hold.
+fn large_body() -> String {
+    "0123456789abcdef".repeat(1 << 20)
+}
+
+#[test]
+fn a_response_waits_until_its_client_has_taken_it() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client.write_all(GET).unwrap();
+    let body = large_body();
+    let request = server.accept();
+    let respond = request.start_respond(200, "", &body);
+    assert!(respond.is_pending());
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    take_respond(&respond).unwrap();
+    assert!(response.ends_with(&body.as_bytes()[body.len() - 64..]));
+    assert!(response.len() > body.len());
+}
+
+#[test]
+fn a_response_whose_client_left_is_over() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client.write_all(GET).unwrap();
+    let request = server.accept();
+    let respond = request.start_respond(200, "", &large_body());
+    drop(client);
+    take_respond(&respond).unwrap();
+}
+
+#[test]
+fn a_head_request_gets_no_body() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client
+        .write_all(b"HEAD / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    server.accept().respond(200, "", "not sent").unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.contains("content-length: 8\r\n"), "{response}");
+    assert!(response.ends_with("\r\n\r\n"), "{response}");
+}
+
+fn start_finish(sink: *mut HewSink) -> Pending {
+    // SAFETY: the sink outlives its finish.
+    Pending::start(|waker| unsafe { hew_runtime::async_io::hew_async_sink_finish(sink, waker) })
+}
+
+fn release_sink(sink: *mut HewSink) {
+    // SAFETY: the sink is released once.
+    unsafe { hew_runtime::stream::hew_sink_close(sink) };
+}
+
+#[test]
+fn closing_a_server_leaves_its_responses_going() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client.write_all(GET).unwrap();
+    let request = server.accept();
+    let sink = request.respond_stream();
+    // SAFETY: the sink is live.
+    unsafe { (*sink).write_item(b"before ") };
+    drop(server);
+    // SAFETY: as above.
+    unsafe { (*sink).write_item(b"after") };
+    start_finish(sink).wait();
+    release_sink(sink);
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    assert_eq!(chunked_body(&response), (b"before after".to_vec(), true));
+}
+
+#[test]
+fn finishing_a_stream_waits_until_its_client_has_taken_it() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client.write_all(GET).unwrap();
+    let request = server.accept();
+    let sink = request.respond_stream();
+    let body = large_body();
+    // SAFETY: the sink is live.
+    unsafe { (*sink).write_item(body.as_bytes()) };
+    let finish = start_finish(sink);
+    assert!(finish.is_pending());
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    finish.wait();
+    release_sink(sink);
+    let (received, ended) = chunked_body(&response);
+    assert!(ended);
+    assert_eq!(received.len(), body.len());
+}
+
+#[test]
+fn a_stream_whose_client_left_is_over() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client.write_all(GET).unwrap();
+    let request = server.accept();
+    let sink = request.respond_stream();
+    // SAFETY: the sink is live.
+    unsafe { (*sink).write_item(large_body().as_bytes()) };
+    let finish = start_finish(sink);
+    drop(client);
+    finish.wait();
+    release_sink(sink);
+}
+
+#[test]
+fn a_stream_released_by_a_crash_has_no_end() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client.write_all(GET).unwrap();
+    let request = server.accept();
+    let sink = request.respond_stream();
+    // SAFETY: the sink is live, and its core outlives this call.
+    unsafe {
+        (*sink).write_item(b"partial");
+        (*(*sink)
+            .channel_core_ptr()
+            .cast::<hew_runtime::channel_core::ChannelCore>())
+        .fault_close(7);
+    }
+    // Nothing is left to wait for, and the connection closes.
+    start_finish(sink).wait();
+    release_sink(sink);
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    assert_eq!(chunked_body(&response), (b"partial".to_vec(), false));
+}

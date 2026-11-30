@@ -5,7 +5,7 @@
 //! opaque handles compatible with the runtime's C ABI.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 // ── Stream/sink error channel (single owner: hew-runtime) ─────────────────────
@@ -420,6 +420,7 @@ impl<T: Send> SinkOps for NonblockingSink<T> {
 pub struct HewSink {
     state: Mutex<SinkState>,
     runtime_adapter: AtomicPtr<core::ffi::c_void>,
+    forwarding: AtomicBool,
 }
 
 /// Backing retained while an admitted finish waits for native readiness.
@@ -541,7 +542,20 @@ impl HewSink {
         Self {
             state: Mutex::new(state),
             runtime_adapter: AtomicPtr::new(adapter.cast_mut()),
+            forwarding: AtomicBool::new(false),
         }
+    }
+
+    /// Give this endpoint to a forwarder, which has no outcome to report an
+    /// ended send through, and says by finishing that it delivered everything.
+    pub fn start_forwarding(&self) {
+        self.forwarding.store(true, Ordering::Release);
+    }
+
+    /// Whether a forwarder owns this endpoint.
+    #[must_use]
+    pub fn is_forwarding(&self) -> bool {
+        self.forwarding.load(Ordering::Acquire)
     }
 
     fn state(&self) -> MutexGuard<'_, SinkState> {

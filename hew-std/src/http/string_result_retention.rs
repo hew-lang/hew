@@ -11,6 +11,7 @@ use hew_cabi::cabi::str_to_malloc;
 use hew_cabi::string::{string_as_str, string_release, string_retain, HewString};
 
 use super::{client, server};
+use crate::test_operation::Pending;
 
 fn assert_owned_results(
     symbol: &str,
@@ -87,8 +88,11 @@ impl RequestFixture {
             response
         });
 
-        // SAFETY: `server` is live and the client has sent one request.
-        let request = unsafe { server::hew_http_server_recv(server) };
+        // SAFETY: `server` is live, and the operation is an accept.
+        let request = unsafe {
+            Pending::start(|waker| server::hew_async_http_server_recv(server, waker))
+                .take(std::ptr::null_mut(), server::hew_async_http_take_request)
+        };
         assert!(
             !request.is_null(),
             "loopback server must receive the request"
@@ -107,7 +111,18 @@ impl Drop for RequestFixture {
         // SAFETY: the fixture owns a live request. A body read restores the
         // inner request, so this response also proves the request remains
         // operational after caller-side result releases.
-        let status = unsafe { server::hew_http_respond_text(self.request, 200, response.as_ptr()) };
+        let status = unsafe {
+            Pending::start(|waker| {
+                server::hew_async_http_respond(
+                    self.request,
+                    200,
+                    std::ptr::null(),
+                    response.as_ptr(),
+                    waker,
+                )
+            })
+            .take(0, server::hew_async_http_take_respond)
+        };
         assert_eq!(status, 0, "request must remain usable for a response");
         // SAFETY: the fixture owns both handles and closes each exactly once.
         unsafe {
@@ -158,16 +173,20 @@ fn request_method_path_and_header_results_are_transferred() {
     );
 }
 
+fn read_body(request: *const server::HewHttpRequest) -> *mut HewString {
+    // SAFETY: the request is null or live, and the operation is a body read.
+    unsafe {
+        Pending::start(|waker| server::hew_async_http_request_body(request, waker))
+            .take(std::ptr::null_mut(), server::hew_async_http_take_body)
+    }
+}
+
 #[test]
 fn request_body_result_is_transferred_and_request_survives_release() {
     let fixture = RequestFixture::new();
-    let encoding = ManagedString::new("utf-8");
-
-    // SAFETY: the fixture lends its live request and encoding strings.
-    let first = unsafe { server::hew_http_request_body_string(fixture.request, encoding.as_ptr()) };
-    // SAFETY: the request's body reader is now at EOF.
-    let second =
-        unsafe { server::hew_http_request_body_string(fixture.request, encoding.as_ptr()) };
+    let first = read_body(fixture.request);
+    // The request's body is now at its end.
+    let second = read_body(fixture.request);
     drop(fixture);
     // SAFETY: both returned values own their strings independently of the request.
     unsafe {
@@ -184,9 +203,7 @@ fn request_null_and_missing_header_paths_are_not_static_results() {
     unsafe {
         assert!(server::hew_http_request_method(std::ptr::null()).is_null());
         assert!(server::hew_http_request_path(std::ptr::null()).is_null());
-        assert!(
-            server::hew_http_request_body_string(std::ptr::null_mut(), std::ptr::null()).is_null()
-        );
+        assert!(read_body(std::ptr::null()).is_null());
         assert!(server::hew_http_request_header(std::ptr::null(), std::ptr::null()).is_null());
     }
 

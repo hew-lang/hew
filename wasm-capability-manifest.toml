@@ -418,24 +418,20 @@ generate = "refuse"
 generate_endpoints = [
   "hew_http_server_new",
   "hew_http_server_recv",
-  "hew_http_respond_bridge",
-  "hew_http_respond_text",
-  "hew_http_respond_json",
+  "hew_http_respond",
   "hew_http_respond_stream",
 ]
 deterministic = "refuse"
 deterministic_endpoints = [
   "hew_http_server_new",
   "hew_http_server_recv",
-  "hew_http_respond_bridge",
-  "hew_http_respond_text",
-  "hew_http_respond_json",
+  "hew_http_respond",
   "hew_http_respond_stream",
 ]
 enum_variant = "HttpServer"
 label = "HTTP server operations"
 prose_label = "`http.listen`, `http.Server.*`, `http.Request.*`"
-reason = "the std.net.http server is backed by native sockets and tiny_http and has no cooperative wasm32 implementation"
+reason = "the std.net.http server is backed by native sockets and an event loop and has no cooperative wasm32 implementation"
 checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only runtime module"

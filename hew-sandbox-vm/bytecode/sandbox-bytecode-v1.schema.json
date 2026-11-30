@@ -658,7 +658,13 @@
         "FileWrite",
         "WebSocketAccept",
         "WebSocketSendText",
-        "WebSocketSendBinary"
+        "WebSocketSendBinary",
+        "WebSocketConnect",
+        "WebSocketRecv",
+        "HttpAccept",
+        "HttpRequestBody",
+        "HttpRespond",
+        "HttpSend"
       ],
       "type": "string"
     },
@@ -6242,6 +6248,26 @@
             },
             "family": {
               "const": "ReplyPayloadFree"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "SinkForward"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "StreamEnded"
             }
           }
         },

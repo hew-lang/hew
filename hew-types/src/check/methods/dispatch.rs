@@ -736,13 +736,6 @@ impl Checker {
             };
         }
         self.reject_if_wasm_native_only_handle(&resolved, span);
-        if let Some(receiver) = match &resolved {
-            Ty::Named { head, .. } => head.nominal(),
-            _ => None,
-        } {
-            let name = self.defs.path(receiver.declaration()).to_string();
-            self.warn_if_blocking_handle_method(&name, method, span);
-        }
         // Structural clone admission is member-wise for tuples and built-in
         // value enums and ranges. Collection clones keep their runtime rewrites,
         // but pass through the same affine/member gate first.

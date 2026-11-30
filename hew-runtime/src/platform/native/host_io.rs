@@ -566,6 +566,8 @@ pub(crate) unsafe fn start_async_sink_finish(
     waker: *const HewWaker,
 ) -> bool {
     use crate::util::MutexExt as _;
+    // SAFETY: the sink retains its channel core until it finishes below.
+    let delivering = unsafe { crate::stream::delivering_core(sink_ref) };
     // SAFETY: caller's loan survives mandatory finish drain.
     let Some(pending) = (unsafe { sink_ref.begin_finish() }) else {
         return false;
@@ -573,6 +575,11 @@ pub(crate) unsafe fn start_async_sink_finish(
     if !pending.needs_close() {
         pending.finish();
         operation.complete(Ok(crate::async_io::IoValue::Count(0)));
+        return true;
+    }
+    if let Some(core) = delivering {
+        pending.finish();
+        core.settle(operation);
         return true;
     }
     // SAFETY: the pending backing pins its exact adapter allocation.
@@ -686,6 +693,14 @@ impl StreamAsyncIo {
     pub(crate) unsafe fn failure_message(&self) -> Option<String> {
         // SAFETY: forwarded from caller contract.
         unsafe { crate::async_io::failure_message(self.0) }
+    }
+
+    /// # Safety
+    /// Caller owns a live operation reference.
+    #[inline]
+    pub(crate) unsafe fn ended_by_shutdown(&self) -> bool {
+        // SAFETY: the caller keeps the request live.
+        unsafe { self.0.as_ref() }.is_some_and(crate::async_io::HewAsyncIo::ended_by_shutdown)
     }
 
     /// # Safety
@@ -1078,6 +1093,7 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
     data: *mut c_void,
     layout: HewValueLayout,
     parent: *const crate::coro_state::HewCoroState,
+    forwarding: bool,
 ) -> Option<Result<(StreamAsyncIo, StreamIoFields), i32>> {
     // SAFETY: the sender gate retains the exclusive endpoint loan.
     if unsafe { (*sink).is_closed() || !(*sink).channel_core_ptr().is_null() } {
@@ -1112,10 +1128,12 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
         // SAFETY: the sender gate retains the live sink and serializes pending-content access.
         let io = if let Some(connection) = unsafe { (*sink).native_connection() } {
             // SAFETY: the operation retains the endpoint loan and borrowed waker until producer quiescence.
-            unsafe { crate::async_io::start_tcp_stream_write(connection, content, waker) }
+            unsafe {
+                crate::async_io::start_tcp_stream_write(connection, content, forwarding, waker)
+            }
         } else {
             // SAFETY: the operation retains the endpoint loan and borrowed waker until producer quiescence.
-            unsafe { crate::async_io::start_sink_write(sink, content, waker) }
+            unsafe { crate::async_io::start_sink_write(sink, content, forwarding, waker) }
         };
         Ok((
             StreamAsyncIo(io),

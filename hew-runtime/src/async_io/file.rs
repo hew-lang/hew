@@ -12,7 +12,12 @@ use crate::wake::HewWaker;
 
 enum FileRequest {
     StreamRead(*mut crate::stream::HewStream),
-    SinkWrite(*mut crate::stream::HewSink, Arc<super::content::Content>),
+    SinkWrite {
+        sink: *mut crate::stream::HewSink,
+        content: Arc<super::content::Content>,
+        #[cfg_attr(not(windows), expect(dead_code, reason = "only Windows ends it"))]
+        forwarding: bool,
+    },
     SinkFinish(hew_cabi::sink::PendingFinish),
     ReadFile(*const crate::file_resources::HewReadFile),
     WriteFile(*const crate::file_resources::HewWriteFile, Vec<u8>),
@@ -29,10 +34,23 @@ impl FileRequest {
             pending.finish();
         }
     }
+    /// The pipe whose wait a shutdown request ends. A finish, and the send of
+    /// a forwarder, have no outcome to report that through.
+    #[cfg(windows)]
+    fn ending_handle(&self) -> Option<usize> {
+        match self {
+            Self::SinkFinish(_)
+            | Self::SinkWrite {
+                forwarding: true, ..
+            } => None,
+            _ => self.cancellation_handle(),
+        }
+    }
+
     #[cfg(windows)]
     fn cancellation_handle(&self) -> Option<usize> {
         match self {
-            Self::SinkWrite(sink, _) => {
+            Self::SinkWrite { sink, .. } => {
                 // SAFETY: this request retains the exclusive sink loan.
                 unsafe { (**sink).native_pipe_handle() }
             }
@@ -68,11 +86,11 @@ impl FileRequest {
                 // SAFETY: the producer lease keeps the caller's exclusive loan live.
                 unsafe { crate::stream::native::read_content(stream) }.map(IoValue::StreamItem)
             }
-            Self::SinkWrite(sink, data) => {
+            Self::SinkWrite { sink, content, .. } => {
                 // SAFETY: the producer lease keeps the caller's exclusive loan live.
-                unsafe { crate::stream::native::write_content(sink, &data) }?;
+                unsafe { crate::stream::native::write_content(sink, &content) }?;
                 Ok(IoValue::Count(
-                    i64::try_from(data.len()).expect("stream item size"),
+                    i64::try_from(content.len()).expect("stream item size"),
                 ))
             }
             Self::SinkFinish(pending) => {
@@ -115,7 +133,7 @@ impl FileJob {
     fn new(operation: &Arc<HewAsyncIo>, request: FileRequest) -> Self {
         Self {
             #[cfg(windows)]
-            wait: match request.cancellation_handle() {
+            wait: match request.ending_handle() {
                 Some(_) => {
                     let operation = Arc::downgrade(operation);
                     super::library::LibraryWait::begin(move || {
@@ -280,7 +298,8 @@ pub(crate) unsafe fn start_stream_read(
 /// `sink` remains live and untouched until cleanup is ready. `waker` is borrowed.
 pub(crate) unsafe fn start_sink_write(
     sink: *mut crate::stream::HewSink,
-    data: Arc<super::content::Content>,
+    content: Arc<super::content::Content>,
+    forwarding: bool,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: the job owns data and the caller retains the exclusive heap loan.
@@ -288,7 +307,11 @@ pub(crate) unsafe fn start_sink_write(
         submit(
             shared_blocking_pool_opt(),
             waker,
-            Ok(FileRequest::SinkWrite(sink, data)),
+            Ok(FileRequest::SinkWrite {
+                sink,
+                content,
+                forwarding,
+            }),
             None,
         )
     }

@@ -119,8 +119,9 @@ impl Ending {
     }
 
     /// A send that does not park reports a full sink instead.
-    fn of_new_send(park: bool) -> Self {
-        if park {
+    /// Neither does one that has no outcome to report an end through.
+    fn of_new_send(park: bool, forwarding: bool) -> Self {
+        if park && !forwarding {
             Self::of_new_receive()
         } else {
             Self::Untouched
@@ -144,6 +145,26 @@ impl StreamState {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Whether the end this receive found is that of a wait a shutdown request
+    /// ended: a reactor's own, or one a generator's body may have met.
+    fn reports_ended_wait(&self) -> bool {
+        match &self.backing {
+            // SAFETY: this operation owns the live async request.
+            Backing::Io(io) => unsafe { io.ended_by_shutdown() },
+            Backing::Generator { .. } => {
+                self.ending == Ending::AtClose && crate::program_end::request_took_effect()
+            }
+            _ => false,
+        }
+    }
+
+    fn mark_ended(&self) {
+        if let Some(stream) = self.read_stream {
+            // SAFETY: the operation holds its source loan through cleanup.
+            unsafe { (*stream).ended = true };
         }
     }
 
@@ -300,6 +321,7 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
         } else {
             Ending::of_new_receive()
         };
+        (*stream).ended = false;
         ((*stream).exhausted(), ending)
     };
     let (backing, io) = if exhausted {
@@ -398,7 +420,8 @@ pub unsafe extern "C" fn hew_stream_write_start_native(
     unsafe { super::sender::retain(sink, sink_layout, false) };
     // SAFETY: the installed owner serializes every underlying write through terminal cleanup.
     unsafe {
-        match start_underlying(sink, waker, data, layout, parent, park) {
+        let forwarding = (*sink).is_forwarding();
+        match start_underlying(sink, waker, data, layout, parent, park, forwarding) {
             Ok(operation) => operation,
             Err(status) => {
                 out_status.write(status);
@@ -421,6 +444,7 @@ pub(super) unsafe fn start_underlying(
     layout: *const HewValueLayout,
     parent: *const crate::coro_state::HewCoroState,
     park: bool,
+    forwarding: bool,
 ) -> Result<*mut HewNativeStream, i32> {
     // SAFETY: the compiler provides a static descriptor and a live owned value.
     let layout = unsafe { *move_elem_layout_witness(layout, "native stream write") };
@@ -437,13 +461,15 @@ pub(super) unsafe fn start_underlying(
 
                 // SAFETY: the shared endpoint, parent and typed input remain live for construction.
                 backing: Backing::Shared(Box::new(unsafe {
-                    super::sender::SharedWrite::new(owner, sink, parent, park, data, &layout)?
+                    super::sender::SharedWrite::new(
+                        owner, sink, parent, park, forwarding, data, &layout,
+                    )?
                 })),
                 envelope: None,
                 read_stream: None,
                 io: platform::host_io::StreamIoFields::EMPTY,
                 fault: std::ptr::null_mut(),
-                ending: Ending::of_new_send(park),
+                ending: Ending::of_new_send(park, forwarding),
             };
             // SAFETY: the caller lends a live descriptor during header construction.
             unsafe { HewNativeStream::new(waker, state) }
@@ -481,7 +507,7 @@ pub(super) unsafe fn start_underlying(
                 read_stream: None,
                 io: platform::host_io::StreamIoFields::EMPTY,
                 fault: std::ptr::null_mut(),
-                ending: Ending::of_new_send(park),
+                ending: Ending::of_new_send(park, forwarding),
             };
             // SAFETY: the caller lends a live descriptor during header construction.
             unsafe { HewNativeStream::new(waker, state) }
@@ -501,7 +527,7 @@ pub(super) unsafe fn start_underlying(
                 read_stream: None,
                 io,
                 fault: std::ptr::null_mut(),
-                ending: Ending::of_new_send(park),
+                ending: Ending::of_new_send(park, forwarding),
             };
             // SAFETY: the caller lends a live descriptor during header construction.
             unsafe { HewNativeStream::new(waker, state) }
@@ -510,7 +536,9 @@ pub(super) unsafe fn start_underlying(
     if let Some(started) =
         // SAFETY: caller holds exclusive sink loan and live operands through reactor start.
         unsafe {
-            platform::host_io::try_start_sink_reactor_write(sink, waker, data, layout, parent)
+            platform::host_io::try_start_sink_reactor_write(
+                sink, waker, data, layout, parent, forwarding,
+            )
         }
     {
         let (reactor_io, io) = started?;
@@ -524,7 +552,7 @@ pub(super) unsafe fn start_underlying(
                 read_stream: None,
                 io,
                 fault: std::ptr::null_mut(),
-                ending: Ending::of_new_send(park),
+                ending: Ending::of_new_send(park, forwarding),
             };
             // SAFETY: the caller lends a live descriptor during header construction.
             unsafe { HewNativeStream::new(waker, state) }
@@ -547,7 +575,7 @@ pub(super) unsafe fn start_underlying(
                 read_stream: None,
                 io: platform::host_io::StreamIoFields::EMPTY,
                 fault: std::ptr::null_mut(),
-                ending: Ending::of_new_send(park),
+                ending: Ending::of_new_send(park, forwarding),
             };
             // SAFETY: the caller lends a live descriptor during header construction.
             unsafe { HewNativeStream::new(waker, state) }
@@ -570,7 +598,7 @@ pub(super) unsafe fn start_underlying(
             read_stream: None,
             io: platform::host_io::StreamIoFields::EMPTY,
             fault: std::ptr::null_mut(),
-            ending: Ending::of_new_send(park),
+            ending: Ending::of_new_send(park, forwarding),
         };
         // SAFETY: the caller lends a live descriptor during header construction.
         unsafe { HewNativeStream::new(waker, state) }
@@ -613,7 +641,11 @@ pub unsafe extern "C" fn hew_stream_read_poll_native(operation: *mut HewNativeSt
         Backing::Finished => (2, None),
     };
     if status == 0 && operation.receive_ended() {
+        operation.mark_ended();
         return 2;
+    }
+    if status == 2 && operation.reports_ended_wait() {
+        operation.mark_ended();
     }
     if status == 1 {
         if let Some(stream) = operation.read_stream.take() {
@@ -1074,6 +1106,7 @@ mod native_blocking {
                 async_io::start_tcp_stream_write(
                     connection,
                     async_io::content::Content::unbounded(content.to_vec()),
+                    false,
                     waker,
                 )
             }
@@ -1225,6 +1258,7 @@ mod tests {
                 &raw const layout,
                 std::ptr::null(),
                 true,
+                false,
             )
             .unwrap();
             assert_eq!(hew_stream_write_poll_native(write), 1);
@@ -1366,6 +1400,7 @@ mod tests {
                 &raw const layout,
                 std::ptr::null(),
                 true,
+                false,
             );
             let first_op = first_op.unwrap();
             assert_eq!(hew_stream_write_poll_native(first_op), 1);
@@ -1378,6 +1413,7 @@ mod tests {
                 &raw const layout,
                 std::ptr::null(),
                 true,
+                false,
             );
             let second_op = second_op.unwrap();
             assert_eq!(hew_stream_write_poll_native(second_op), 0);
@@ -1582,6 +1618,7 @@ mod tests {
                 layout,
                 state,
                 true,
+                false,
             )
             .unwrap();
             started.recv_timeout(Duration::from_secs(5)).unwrap();

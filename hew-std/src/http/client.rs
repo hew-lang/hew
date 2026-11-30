@@ -8,6 +8,7 @@
 // Hew has a browser/WASM networking bridge.
 
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
+use super::runtime::{record_failure, runtime};
 use hew_cabi::{
     cabi::{free_cstring, str_to_malloc},
     string::{
@@ -16,11 +17,16 @@ use hew_cabi::{
     },
     vec::{ElemKind, HewVec},
 };
-use reqwest::blocking::Client;
+use hew_runtime::async_io::library::{start_operation, take_library_result, OperationKind};
+use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::wake::HewWaker;
+use reqwest::Client;
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// Global timeout for all HTTP requests, in milliseconds. Default: 30 000 ms.
 static HTTP_TIMEOUT_MS: AtomicI32 = AtomicI32::new(30_000);
@@ -251,14 +257,22 @@ pub unsafe extern "C" fn hew_http_set_timeout(timeout_ms: i32) {
     HTTP_TIMEOUT_MS.store(timeout_ms, Ordering::Relaxed);
 }
 
-fn build_http_client() -> Result<Client, String> {
-    Client::builder()
-        .timeout(None)
-        .build()
-        .map_err(|error| error.to_string())
+/// The process's client, which keeps its connections between requests.
+fn http_client() -> Result<Client, String> {
+    static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    HTTP_CLIENT
+        .get_or_init(|| Client::builder().build().map_err(|error| error.to_string()))
+        .clone()
 }
 
-const MAX_BODY_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+struct Outbound {
+    method: String,
+    url: String,
+    body: Option<Vec<u8>>,
+    headers: Vec<(String, String)>,
+}
 
 struct Reply {
     status: u16,
@@ -266,56 +280,42 @@ struct Reply {
     body: String,
 }
 
-fn execute_request(
-    method: &str,
-    url: &str,
-    body: Option<&[u8]>,
-    headers: &[(String, String)],
-) -> Result<Reply, String> {
+async fn execute_request(outbound: Outbound) -> Result<Reply, String> {
     use reqwest::Method;
-    use std::io::Read as _;
 
-    let method = match method.to_ascii_uppercase().as_str() {
+    let method = match outbound.method.to_ascii_uppercase().as_str() {
         "GET" => Method::GET,
         "HEAD" => Method::HEAD,
         "DELETE" => Method::DELETE,
         "POST" => Method::POST,
         "PUT" => Method::PUT,
         "PATCH" => Method::PATCH,
-        _ => return Err(format!("unsupported HTTP method: {method}")),
+        _ => return Err(format!("unsupported HTTP method: {}", outbound.method)),
     };
-    // Dropping a blocking client joins its worker. Windows holds the loader
-    // lock during thread-local destruction, which prevents the worker exiting.
-    #[cfg(windows)]
-    let client = build_http_client()?;
-    #[cfg(not(windows))]
-    let client = {
-        thread_local! {
-            static HTTP_CLIENT: Result<Client, String> = build_http_client();
-        }
-        HTTP_CLIENT.with(Clone::clone)?
-    };
-    let mut request = client.request(method.clone(), url);
-    for (name, value) in headers {
+    let mut request = http_client()?.request(method.clone(), &outbound.url);
+    for (name, value) in &outbound.headers {
         request = request.header(name, value);
     }
     if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
-        request = request.body(body.unwrap_or_default().to_vec());
+        request = request.body(outbound.body.unwrap_or_default());
     }
     let timeout = HTTP_TIMEOUT_MS.load(Ordering::Relaxed);
     if timeout > 0 {
         request = request.timeout(Duration::from_millis(u64::from(timeout.cast_unsigned())));
     }
-    let response = request.send().map_err(|error| error.to_string())?;
+    let mut response = request.send().await.map_err(|error| error.to_string())?;
     let status = response.status().as_u16();
     let headers = capture_headers(response.headers())?;
     let mut body = Vec::new();
-    response
-        .take(MAX_BODY_BYTES + 1)
-        .read_to_end(&mut body)
-        .map_err(|error| format!("failed to read response body: {error}"))?;
-    if body.len() as u64 > MAX_BODY_BYTES {
-        return Err("failed to read response body: exceeds the 10 MiB limit".to_string());
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("failed to read response body: {error}"))?
+    {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_BODY_BYTES {
+            return Err("failed to read response body: exceeds the 10 MiB limit".to_string());
+        }
     }
     let body = String::from_utf8(body)
         .map_err(|_| "failed to read response body: invalid UTF-8".to_string())?;
@@ -326,26 +326,7 @@ fn execute_request(
     })
 }
 
-/// Execute a synchronous request, including when an embedding application calls
-/// the C ABI from an async runtime that cannot itself run a blocking client.
-fn send_request(
-    method: &str,
-    url: &str,
-    body: Option<&[u8]>,
-    headers: &[(String, String)],
-) -> *mut HewHttpResponse {
-    let execute = || execute_request(method, url, body, headers);
-    let result = if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .spawn_scoped(scope, execute)
-                .map_err(|error| error.to_string())?
-                .join()
-                .map_err(|_| "HTTP worker stopped unexpectedly".to_string())?
-        })
-    } else {
-        execute()
-    };
+fn response_of(result: Result<Reply, String>) -> *mut HewHttpResponse {
     match result {
         Ok(reply) => build_response(
             i32::from(reply.status),
@@ -354,6 +335,34 @@ fn send_request(
         ),
         Err(error) => error_response(&error),
     }
+}
+
+/// Send a request for an embedding application and block until its answer.
+fn send_request(
+    method: &str,
+    url: &str,
+    body: Option<&[u8]>,
+    headers: &[(String, String)],
+) -> *mut HewHttpResponse {
+    let outbound = Outbound {
+        method: method.to_owned(),
+        url: url.to_owned(),
+        body: body.map(<[u8]>::to_vec),
+        headers: headers.to_vec(),
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(error) => return error_response(&error.to_string()),
+    };
+    let (answer, answered) = mpsc::channel();
+    runtime.spawn(async move {
+        let _ = answer.send(execute_request(outbound).await);
+    });
+    response_of(
+        answered
+            .recv()
+            .unwrap_or_else(|_| Err("HTTP request stopped unexpectedly".to_string())),
+    )
 }
 
 /// Parse C ABI request inputs and execute them through [`send_request`].
@@ -476,25 +485,21 @@ pub unsafe extern "C" fn hew_http_request(
     unsafe { request_from_c_parts(method, url, body, &parsed_headers) }
 }
 
-/// Hew-facing wrapper for [`hew_http_request`] that accepts `Vec<(String, String)>` headers.
+/// A request's inputs, copied out of the program's values.
 ///
 /// # Safety
 ///
 /// `method`, `url`, and `body` borrow managed strings (null means empty).
 /// `headers` must be null or a valid `Vec<(String, String)>` handle
 /// (Plain-kind `HewVec` with element size matching two pointer-width fields).
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_request_hew(
+unsafe fn outbound_from_hew(
     method: *const HewString,
     url: *const HewString,
     body: *const HewString,
     headers: *mut HewVec,
-) -> *mut HewHttpResponse {
+) -> Result<Outbound, String> {
     // SAFETY: headers follows this function's documented tuple vector ABI.
-    let parsed_headers = match unsafe { parse_headers_from_hew_tuple_vec(headers) } {
-        Ok(headers) => headers,
-        Err(message) => return error_response(&message),
-    };
+    let headers = unsafe { parse_headers_from_hew_tuple_vec(headers) }?;
     // SAFETY: the caller borrows managed strings throughout this call.
     let (method, url, body) = unsafe {
         (
@@ -504,9 +509,84 @@ pub unsafe extern "C" fn hew_http_request_hew(
         )
     };
     if method.contains('\0') || url.contains('\0') {
-        return error_response("HTTP method or URL contains NUL");
+        return Err("HTTP method or URL contains NUL".to_owned());
     }
-    send_request(method, url, Some(body), &parsed_headers)
+    Ok(Outbound {
+        method: method.to_owned(),
+        url: url.to_owned(),
+        body: Some(body.to_vec()),
+        headers,
+    })
+}
+
+/// Send a request and wait for its whole response. The request is dropped when
+/// its caller gives up, and a shutdown request ends the wait.
+///
+/// # Safety
+///
+/// `method`, `url`, and `body` borrow managed strings (null means empty), and
+/// `headers` is null or a valid `Vec<(String, String)>` handle, during
+/// submission. `waker` is null or live.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_http_send(
+    method: *const HewString,
+    url: *const HewString,
+    body: *const HewString,
+    headers: *mut HewVec,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends its values until this copies them.
+    let outbound = unsafe { outbound_from_hew(method, url, body, headers) }
+        .and_then(|outbound| Ok((outbound, runtime().map_err(|error| error.to_string())?)));
+    // SAFETY: the caller lends the descriptor; the operation owns the request.
+    unsafe {
+        start_operation(waker, OperationKind::Exchange, |operation| {
+            let (outbound, runtime) = match outbound {
+                Ok(outbound) => outbound,
+                Err(error) => return operation.complete(Err::<Reply, _>(error)),
+            };
+            let interrupted = Arc::new(Notify::new());
+            let notify = Arc::clone(&interrupted);
+            operation.on_interrupt(move |_| notify.notify_one());
+            runtime.spawn(async move {
+                tokio::select! {
+                    biased;
+                    answer = execute_request(outbound) => operation.complete(answer),
+                    () = interrupted.notified() => {
+                        if operation.ended_by_request() {
+                            operation.end_by_shutdown();
+                        }
+                    }
+                }
+            });
+        })
+    }
+}
+
+/// Take a request's response. One that failed has no status, and says why in
+/// its body.
+///
+/// # Safety
+///
+/// `operation` is a live request and `out` is writable pointer storage.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_http_take_response(
+    operation: *const HewAsyncIo,
+    out: *mut *mut HewHttpResponse,
+) -> i32 {
+    clear_http_last_error();
+    // SAFETY: the caller owns the matching operation and its output storage.
+    unsafe {
+        let answer = match take_library_result::<Result<Reply, String>>(operation) {
+            Some(answer) => answer,
+            None => match record_failure(operation, "HTTP request") {
+                Some(detail) => Err(detail),
+                None => return 0,
+            },
+        };
+        *out = response_of(answer);
+    }
+    1
 }
 
 /// Free a [`HewHttpResponse`] previously returned by [`hew_http_get`],
@@ -827,36 +907,10 @@ pub unsafe extern "C" fn hew_http_request_string(
     unsafe { take_body_string(resp) }
 }
 
-/// Hew-facing wrapper for [`hew_http_request_string`] that accepts `Vec<(String, String)>`
-/// headers.
-///
-/// # Safety
-///
-/// This shares the same pointer contracts as [`hew_http_request_hew`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_request_string_hew(
-    method: *const HewString,
-    url: *const HewString,
-    body: *const HewString,
-    headers: *mut HewVec,
-) -> *mut HewString {
-    // SAFETY: all pointers are forwarded with the same managed ABI contract.
-    let response = unsafe { hew_http_request_hew(method, url, body, headers) };
-    // SAFETY: response is an owned result, valid until the release below.
-    let result = if unsafe { hew_http_response_status(response) } < 0 {
-        std::ptr::null_mut()
-    } else {
-        // SAFETY: response remains live while its body is copied.
-        unsafe { hew_http_response_body(response) }
-    };
-    // SAFETY: response was created above and is released exactly once.
-    unsafe { hew_http_response_free(response) };
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_operation::Pending;
     use crate::test_string::ManagedString;
     use std::ffi::CString;
     use std::ptr;
@@ -1089,9 +1143,7 @@ mod tests {
             // SAFETY: the fixture returns an owned vector of managed string pairs.
             let headers = unsafe { make_tuple_vec(&fields) };
             // SAFETY: all arguments remain borrowed and live throughout the call.
-            let response = unsafe {
-                hew_http_request_hew(method.as_ptr(), url.as_ptr(), ptr::null(), headers)
-            };
+            let response = send(&method, &url, headers);
             // SAFETY: response is owned here; the rejected headers remain caller-owned.
             let (status, detail) = unsafe { take_response(response) };
             assert_eq!(status, -1);
@@ -1569,9 +1621,7 @@ mod tests {
         // valid Vec<(String, String)> (expected elem_size = 2 * size_of::<*mut c_char>()).
         // SAFETY: hew_vec_new allocates a valid HewVec handle for the tested failure path.
         let headers = unsafe { hew_cabi::vec::hew_vec_new() };
-        // SAFETY: method/url are valid C strings and headers is a live HewVec handle.
-        let resp =
-            unsafe { hew_http_request_hew(method.as_ptr(), url.as_ptr(), ptr::null(), headers) };
+        let resp = send(&method, &url, headers);
         // SAFETY: resp is a valid error response and headers is still owned by the test.
         let (status, body) = unsafe { take_response(resp) };
         assert_eq!(status, -1);
@@ -1581,6 +1631,47 @@ mod tests {
         );
         // SAFETY: headers was allocated by hew_vec_new and has not been freed yet.
         unsafe { hew_cabi::vec::hew_vec_free(headers) };
+    }
+
+    /// Send a request the way a program does, and wait for its response.
+    fn send(
+        method: &ManagedString,
+        url: &ManagedString,
+        headers: *mut HewVec,
+    ) -> *mut HewHttpResponse {
+        // SAFETY: the inputs outlive the submission, and the operation is a send.
+        unsafe {
+            Pending::start(|waker| {
+                hew_async_http_send(method.as_ptr(), url.as_ptr(), ptr::null(), headers, waker)
+            })
+            .take(ptr::null_mut(), hew_async_http_take_response)
+        }
+    }
+
+    #[test]
+    fn a_request_given_up_is_dropped() {
+        use std::io::Read as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let method = ManagedString::new("GET");
+        let url = ManagedString::new(format!("http://{}/", listener.local_addr().unwrap()));
+        // SAFETY: make_tuple_vec returns a live, empty Vec<(String, String)> handle.
+        let headers = unsafe { make_tuple_vec(&[]) };
+        // SAFETY: the inputs outlive the submission.
+        let pending = Pending::start(|waker| unsafe {
+            hew_async_http_send(method.as_ptr(), url.as_ptr(), ptr::null(), headers, waker)
+        });
+        // SAFETY: the submission copied the headers.
+        unsafe { hew_cabi::vec::hew_vec_free(headers) };
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut sent = Vec::new();
+        while !sent.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            peer.read_exact(&mut byte).unwrap();
+            sent.push(byte[0]);
+        }
+        // The peer never answers; the connection closes without it.
+        pending.cancel();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 
     // -- Loopback integration tests -----------------------------------
@@ -1835,9 +1926,7 @@ mod tests {
         let url = ManagedString::new(format!("{addr}/hew-surface"));
         // SAFETY: make_tuple_vec returns a live Vec<(String, String)> handle for this request.
         let headers = unsafe { make_tuple_vec(&[("X-Hew-Surface", "client")]) };
-        // SAFETY: method/url are valid C strings and headers is a valid tuple vec.
-        let resp =
-            unsafe { hew_http_request_hew(method.as_ptr(), url.as_ptr(), ptr::null(), headers) };
+        let resp = send(&method, &url, headers);
         assert!(!resp.is_null());
         // SAFETY: resp is a valid response handle.
         let (status, body) = unsafe { take_response(resp) };
@@ -1881,33 +1970,11 @@ mod tests {
         handle.join().unwrap();
     }
 
-    #[test]
-    fn loopback_request_string_hew_returns_body_only() {
-        let (addr, handle) = start_echo_server(200, "hew request string");
-        let method = ManagedString::new("GET");
-        let url = ManagedString::new(format!("{addr}/hew-string"));
-        // SAFETY: make_tuple_vec returns a live, empty Vec<(String, String)> handle.
-        let headers = unsafe { make_tuple_vec(&[]) };
-        // SAFETY: method/url are valid C strings and headers is a valid tuple vec.
-        let result = unsafe {
-            hew_http_request_string_hew(method.as_ptr(), url.as_ptr(), ptr::null(), headers)
-        };
-        assert!(!result.is_null());
-        // SAFETY: headers was allocated by make_tuple_vec and its string fields are freed by hew_vec_free.
-        unsafe { hew_cabi::vec::hew_vec_free(headers) };
-        // SAFETY: result is a valid, live managed string.
-        let body = unsafe { string_as_str(result) }.to_owned();
-        // SAFETY: result is owned by this call and released exactly once via string_release.
-        unsafe { string_release(result) };
-        assert_eq!(body, "hew request string");
-        handle.join().unwrap();
-    }
-
     // -- primitive-chain success path (exercises the Hew-level request_string wrapper) --
 
     #[test]
     fn loopback_primitive_chain_some_path() {
-        // Verifies that the chain hew_http_request_hew → hew_http_response_status →
+        // Verifies that the chain hew_async_http_send → hew_http_response_status →
         // hew_http_response_body → hew_http_response_free works end-to-end with a
         // successful 200 response, matching the logic of the Hew-level `request_string`.
         let (addr, handle) = start_echo_server(200, "primitive chain body");
@@ -1915,9 +1982,7 @@ mod tests {
         let url = ManagedString::new(format!("{addr}/primitive-chain"));
         // SAFETY: make_tuple_vec returns a live, empty Vec<(String, String)> handle.
         let headers = unsafe { make_tuple_vec(&[]) };
-        // SAFETY: method/url are valid C strings and headers is a valid tuple vec.
-        let resp =
-            unsafe { hew_http_request_hew(method.as_ptr(), url.as_ptr(), ptr::null(), headers) };
+        let resp = send(&method, &url, headers);
         // SAFETY: headers was allocated by make_tuple_vec.
         unsafe { hew_cabi::vec::hew_vec_free(headers) };
         assert!(!resp.is_null());

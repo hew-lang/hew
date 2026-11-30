@@ -49,6 +49,8 @@ pub enum HttpError {
     Request(string);
     Body(string);
     Header(string);
+    /// A shutdown request ended or refused the operation.
+    Cancelled;
 }
 
 impl Error for HttpError {}
@@ -59,6 +61,7 @@ impl Display for HttpError {
             .Request(detail) => f"HTTP request: {detail}",
             .Body(detail) => f"HTTP body: {detail}",
             .Header(detail) => f"HTTP header: {detail}",
+            .Cancelled => "HTTP request: cancelled by a shutdown request",
         }
     }
 }
@@ -165,6 +168,9 @@ fn content_type_headers(content_type: string) -> Vec<(string, string)> {
 // ── Module-level functions ────────────────────────────────────────────
 /// Perform an HTTP request and return a `Response` handle.
 ///
+/// A shutdown request that finds the response still awaited ends the request
+/// with `Cancelled`.
+///
 /// Each header entry is a `(name, value)` pair, e.g. `("Accept", "application/json")`.
 ///
 /// # Examples
@@ -185,6 +191,10 @@ pub fn request(method: string, url: string, body: string, headers: Vec<(string, 
         hew_http_request_hew(method, url, body, headers)
     };
     if response.status() < 0 {
+        match net.net_error_from_errno(unsafe { hew_http_last_listen_errno() }) {
+            .Cancelled(_) => return error HttpError.Cancelled,
+            _ => {}
+        }
         let reason = unsafe {
             hew_http_response_body(response)
         };
@@ -322,6 +332,7 @@ extern "C" {
     fn hew_http_request_hew(method: string, url: string, body: string, headers: Vec<(string, string)>) -> Response;
     fn hew_http_set_timeout(timeout_ms: i32);
     fn hew_http_last_error() -> string;
+    fn hew_http_last_listen_errno() -> i64;
     fn hew_http_response_free(consume resp: Response);
     fn hew_http_response_status(resp: Response) -> i32;
     fn hew_http_response_body(resp: Response) -> string;

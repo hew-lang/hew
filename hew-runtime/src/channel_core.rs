@@ -184,6 +184,8 @@ struct Inner {
     actor_stream_cancellation: Option<Arc<crate::coro_state::ActorStreamCancellation>>,
     /// A pipe has one actor-stream producer association for its entire lifetime.
     actor_stream_bound: bool,
+    /// A shutdown request ended the last send, and its item went nowhere.
+    unsent: bool,
 }
 
 /// Shared in-memory pipe state, held by `Arc` from BOTH the stream backing and
@@ -197,6 +199,10 @@ pub struct ChannelCore {
     /// A shutdown request leaves this pipe's waits alone.
     #[cfg(not(hew_protocol_host))]
     outlives_close: bool,
+    /// How far a native library has come with this pipe's content, when one
+    /// reads it.
+    #[cfg(all(not(target_arch = "wasm32"), not(hew_protocol_host)))]
+    delivery: Option<Arc<crate::stream::library::Delivery>>,
     /// Notifies blocking (non-suspending) `recv`/`send` callers — the default
     /// callers (`main`, free fns) that run on a foreign thread with no parkable
     /// continuation. Suspending callers never touch this; they use slots.
@@ -248,11 +254,14 @@ impl ChannelCore {
                 native_producers: SmallVec::new(),
                 actor_stream_cancellation: None,
                 actor_stream_bound: false,
+                unsent: false,
             }),
             #[cfg(not(hew_protocol_host))]
             listed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(not(hew_protocol_host))]
             outlives_close: false,
+            #[cfg(all(not(target_arch = "wasm32"), not(hew_protocol_host)))]
+            delivery: None,
             cv: Condvar::new(),
             #[cfg(test)]
             wait_probe: Mutex::new(None),
@@ -564,6 +573,7 @@ impl ChannelCore {
                 return (0, Some(envelope));
             }
             inner.queue.push_back(envelope.into());
+            inner.unsent = false;
             consumer_wake = inner.consumer.take();
             native_consumer = inner
                 .native_consumer
@@ -674,20 +684,11 @@ impl ChannelCore {
     /// FOREIGN thread on the condvar — never a scheduler worker's coroutine.
     #[must_use]
     pub fn blocking_recv(&self) -> Option<Vec<u8>> {
-        match self.blocking_take() {
-            Ok(item) => item,
-            Err(Some(actor_id)) => Self::panic_faulted(actor_id),
-            Err(None) => None,
-        }
-    }
-
-    /// [`Self::blocking_recv`], with the producer fault it found, and the
-    /// actor that crashed when one is known, as an error.
-    pub(crate) fn blocking_take(&self) -> Result<Option<Vec<u8>>, Option<u64>> {
         let notify_foreign;
         let producer_wake;
         let native_producers;
         let item;
+        let mut fault_actor_id: Option<u64> = None;
         {
             let mut inner = self.locked();
             loop {
@@ -696,9 +697,11 @@ impl ChannelCore {
                     break;
                 }
                 if inner.sink_fault {
-                    return Err(inner.fault_actor_id);
+                    fault_actor_id = inner.fault_actor_id;
+                    item = None;
+                    break;
                 }
-                if inner.sink_closed || inner.stream_closed {
+                if inner.sink_closed {
                     item = None;
                     break;
                 }
@@ -731,7 +734,10 @@ impl ChannelCore {
         if item.is_some() && notify_foreign {
             self.cv.notify_all();
         }
-        Ok(item)
+        if let Some(actor_id) = fault_actor_id {
+            Self::panic_faulted(actor_id);
+        }
+        item
     }
 
     /// Non-blocking consumer poll (`try_recv`). Drains a producer on success.
@@ -990,6 +996,7 @@ impl ChannelCore {
                 return (TrySendResult::Full, Some(item));
             }
             inner.queue.push_back(item.into());
+            inner.unsent = false;
             consumer_wake = inner.consumer.take();
             native_consumer = inner
                 .native_consumer
@@ -1055,7 +1062,11 @@ impl ChannelCore {
             if inner.sink_handles > 0 {
                 return;
             }
-            inner.sink_closed = true;
+            if inner.unsent {
+                inner.sink_fault = true;
+            } else {
+                inner.sink_closed = true;
+            }
             consumer_wake = inner.consumer.take();
             native_consumer = inner
                 .native_consumer

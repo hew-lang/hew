@@ -352,9 +352,12 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
     data: *mut c_void,
     layout: HewValueLayout,
     parent: *const crate::coro_state::HewCoroState,
+    forwarding: bool,
 ) -> Option<Result<(StreamAsyncIo, StreamIoFields), i32>> {
     // SAFETY: forwarded from caller contract.
-    unsafe { imp::host_io::try_start_sink_reactor_write(sink, waker, data, layout, parent) }
+    unsafe {
+        imp::host_io::try_start_sink_reactor_write(sink, waker, data, layout, parent, forwarding)
+    }
 }
 
 /// Fail-closed abort when a stream operation unexpectedly lacks a pipe backing.

@@ -18,6 +18,9 @@ pub enum IoHandleKind {
     WriteFile,
     WebSocketServer,
     WebSocketConnection,
+    HttpServer,
+    HttpRequest,
+    HttpResponse,
 }
 
 impl IoHandleKind {
@@ -31,6 +34,9 @@ impl IoHandleKind {
             Self::WriteFile => "std.fs.WriteFile",
             Self::WebSocketServer => "std.net.websocket.Server",
             Self::WebSocketConnection => "std.net.websocket.Conn",
+            Self::HttpServer => "std.net.http.server.Server",
+            Self::HttpRequest => "std.net.http.server.Request",
+            Self::HttpResponse => "std.net.http.client.Response",
         };
         matches!(ty, ResolvedTy::Named { head, args, .. }
             if head.registry_key() == expected && args.is_empty())
@@ -46,6 +52,9 @@ impl IoHandleKind {
             Self::WriteFile,
             Self::WebSocketServer,
             Self::WebSocketConnection,
+            Self::HttpServer,
+            Self::HttpRequest,
+            Self::HttpResponse,
         ]
         .into_iter()
         .find(|kind| kind.matches(ty))
@@ -109,15 +118,24 @@ pub enum AsyncIoOp {
     WebSocketAccept,
     WebSocketSendText,
     WebSocketSendBinary,
+    WebSocketConnect,
+    WebSocketRecv,
+    HttpAccept,
+    HttpRequestBody,
+    HttpRespond,
+    HttpSend,
 }
 
 impl AsyncIoOp {
     #[must_use]
     pub const fn authority(self) -> crate::runtime_call::RuntimeAuthority {
         match self {
-            Self::StdinReadLine | Self::TcpConnect | Self::TcpConnectTimeout | Self::TlsConnect => {
-                crate::runtime_call::RuntimeAuthority::Ambient
-            }
+            Self::StdinReadLine
+            | Self::TcpConnect
+            | Self::TcpConnectTimeout
+            | Self::TlsConnect
+            | Self::WebSocketConnect
+            | Self::HttpSend => crate::runtime_call::RuntimeAuthority::Ambient,
             Self::TcpRead
             | Self::TcpWrite
             | Self::TcpAccept
@@ -128,7 +146,11 @@ impl AsyncIoOp {
             | Self::FileWrite
             | Self::WebSocketAccept
             | Self::WebSocketSendText
-            | Self::WebSocketSendBinary => crate::runtime_call::RuntimeAuthority::Service,
+            | Self::WebSocketSendBinary
+            | Self::WebSocketRecv
+            | Self::HttpAccept
+            | Self::HttpRequestBody
+            | Self::HttpRespond => crate::runtime_call::RuntimeAuthority::Service,
         }
     }
 
@@ -143,7 +165,13 @@ impl AsyncIoOp {
             | Self::TlsWrite
             | Self::WebSocketAccept
             | Self::WebSocketSendText
-            | Self::WebSocketSendBinary => AsyncIoLoan::UntilSubmitReturns,
+            | Self::WebSocketSendBinary
+            | Self::WebSocketConnect
+            | Self::WebSocketRecv
+            | Self::HttpAccept
+            | Self::HttpRequestBody
+            | Self::HttpRespond
+            | Self::HttpSend => AsyncIoLoan::UntilSubmitReturns,
             Self::TcpRead
             | Self::TcpWrite
             | Self::TcpAccept
@@ -170,6 +198,12 @@ impl AsyncIoOp {
             Self::WebSocketAccept => "hew_ws_server_accept",
             Self::WebSocketSendText => "hew_ws_send_text",
             Self::WebSocketSendBinary => "hew_ws_send_binary",
+            Self::WebSocketConnect => "hew_ws_connect",
+            Self::WebSocketRecv => "hew_ws_recv_next",
+            Self::HttpAccept => "hew_http_server_recv",
+            Self::HttpRequestBody => "hew_http_request_body",
+            Self::HttpRespond => "hew_http_respond",
+            Self::HttpSend => "hew_http_request_hew",
         }
     }
 
@@ -193,6 +227,12 @@ impl AsyncIoOp {
             Self::WebSocketAccept => "hew_async_ws_server_accept",
             Self::WebSocketSendText => "hew_async_ws_send_text",
             Self::WebSocketSendBinary => "hew_async_ws_send_binary",
+            Self::WebSocketConnect => "hew_async_ws_connect",
+            Self::WebSocketRecv => "hew_async_ws_recv",
+            Self::HttpAccept => "hew_async_http_server_recv",
+            Self::HttpRequestBody => "hew_async_http_request_body",
+            Self::HttpRespond => "hew_async_http_respond",
+            Self::HttpSend => "hew_async_http_send",
         }
     }
 
@@ -212,6 +252,12 @@ impl AsyncIoOp {
             Self::WebSocketSendText | Self::WebSocketSendBinary => {
                 AsyncIoResume::Library("hew_async_ws_take_send")
             }
+            Self::WebSocketConnect => AsyncIoResume::Library("hew_async_ws_take_connect"),
+            Self::WebSocketRecv => AsyncIoResume::Library("hew_async_ws_take_recv"),
+            Self::HttpAccept => AsyncIoResume::Library("hew_async_http_take_request"),
+            Self::HttpRequestBody => AsyncIoResume::Library("hew_async_http_take_body"),
+            Self::HttpRespond => AsyncIoResume::Library("hew_async_http_take_respond"),
+            Self::HttpSend => AsyncIoResume::Library("hew_async_http_take_response"),
         }
     }
 
@@ -256,6 +302,17 @@ impl AsyncIoOp {
             ty: IoHandle(IoHandleKind::WebSocketConnection),
             effect: RuntimeArgumentEffect::Borrow,
         };
+        const HTTP_REQUEST: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: IoHandle(IoHandleKind::HttpRequest),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
+        const HEADERS: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: RuntimeValueKind::Applied(
+                crate::BuiltinType::Vec,
+                &[RuntimeValueKind::Tuple(&[String, String])],
+            ),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
         const READ_FILE: RuntimeArgumentContract = RuntimeArgumentContract {
             ty: IoHandle(IoHandleKind::ReadFile),
             effect: RuntimeArgumentEffect::Borrow,
@@ -277,12 +334,39 @@ impl AsyncIoOp {
             Self::WebSocketSendBinary => {
                 runtime_semantic_contract(&[WEBSOCKET, DATA], BitCopy(I32), &[])
             }
+            Self::WebSocketConnect => runtime_semantic_contract(
+                &[PATH, PATH, INTEGER, DATA, TIMEOUT, TIMEOUT],
+                FreshOwned(WEBSOCKET.ty),
+                &[],
+            ),
+            Self::WebSocketRecv => {
+                runtime_semantic_contract(&[WEBSOCKET, TIMEOUT], BitCopy(I32), &[])
+            }
             Self::WebSocketAccept => runtime_semantic_contract(
                 &[RuntimeArgumentContract {
                     ty: IoHandle(IoHandleKind::WebSocketServer),
                     effect: RuntimeArgumentEffect::Borrow,
                 }],
                 FreshOwned(IoHandle(IoHandleKind::WebSocketConnection)),
+                &[],
+            ),
+            Self::HttpAccept => runtime_semantic_contract(
+                &[RuntimeArgumentContract {
+                    ty: IoHandle(IoHandleKind::HttpServer),
+                    effect: RuntimeArgumentEffect::Borrow,
+                }],
+                FreshOwned(HTTP_REQUEST.ty),
+                &[],
+            ),
+            Self::HttpRequestBody => {
+                runtime_semantic_contract(&[HTTP_REQUEST], FreshOwned(String), &[])
+            }
+            Self::HttpRespond => {
+                runtime_semantic_contract(&[HTTP_REQUEST, INTEGER, PATH, PATH], BitCopy(I32), &[])
+            }
+            Self::HttpSend => runtime_semantic_contract(
+                &[PATH, PATH, PATH, HEADERS],
+                FreshOwned(IoHandle(IoHandleKind::HttpResponse)),
                 &[],
             ),
             Self::FileRead => runtime_semantic_contract(&[READ_FILE], FreshOwned(Bytes), &[]),
@@ -364,7 +448,13 @@ impl RuntimeCallFamily {
             AsyncIoOp::FileRead | AsyncIoOp::FileWrite => "std.fs",
             AsyncIoOp::WebSocketAccept
             | AsyncIoOp::WebSocketSendText
-            | AsyncIoOp::WebSocketSendBinary => "std.net.websocket",
+            | AsyncIoOp::WebSocketSendBinary
+            | AsyncIoOp::WebSocketConnect
+            | AsyncIoOp::WebSocketRecv => "std.net.websocket",
+            AsyncIoOp::HttpAccept | AsyncIoOp::HttpRequestBody | AsyncIoOp::HttpRespond => {
+                "std.net.http.server"
+            }
+            AsyncIoOp::HttpSend => "std.net.http.client",
         };
         module == owner
             && symbol == op.c_symbol()

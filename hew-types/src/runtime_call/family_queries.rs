@@ -713,6 +713,8 @@ impl RuntimeCallFamily {
             | F::SinkFromEncoder
             | F::StreamPairSink
             | F::StreamPairStream
+            | F::StreamEnded
+            | F::SinkForward
             | F::SinkClone
             | F::SinkClose
             | F::ActorRequestRelease

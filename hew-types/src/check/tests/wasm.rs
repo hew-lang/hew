@@ -256,40 +256,6 @@ mod wasm_rejects {
         );
     }
 
-    #[test]
-    fn native_stream_receive_does_not_warn_worker_blocking() {
-        let source = concat!(
-            "import std.stream;\n",
-            "actor Worker {\n",
-            "    receive fn run() {\n",
-            "        let (_tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(error), };\n",
-            "        let _ = rx.recv();\n",
-            "        rx.close();\n",
-            "    }\n",
-            "}\n",
-            "fn main() {\n",
-            "    let w = spawn Worker;\n",
-            "    w.run();\n",
-            "}\n",
-        );
-        let result = hew_parser::parse(source);
-        assert!(
-            result.errors.is_empty(),
-            "parse errors: {:?}",
-            result.errors
-        );
-        let mut checker = Checker::new(test_registry());
-        let output = checker.check_program(&result.program);
-        assert!(
-            !output
-                .warnings
-                .iter()
-                .any(|w| w.kind == TypeErrorKind::BlockingCallInReceiveFn),
-            "native rx.recv() suspends without blocking a worker: {:?}",
-            output.warnings
-        );
-    }
-
     // The pipe runs on wasm32, so the `for` loop and the `Stream<T>` methods
     // are admitted on both targets; the pair below is the parity oracle. The
     // backings that still need the native I/O reactor are rejected by their own

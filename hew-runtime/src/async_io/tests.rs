@@ -1694,7 +1694,7 @@ fn a_request_ends_a_write_parked_on_a_child_pipe() {
         let sink = crate::stream::hew_stream_pair_sink(pair);
         crate::stream::hew_stream_pair_free(pair);
         let data = content::Content::unbounded(vec![0; 1024 * 1024]);
-        let write = start_sink_write(sink, Arc::clone(&data), &descriptor(&signal));
+        let write = start_sink_write(sink, Arc::clone(&data), false, &descriptor(&signal));
         assert_eq!(hew_async_io_status(write), AsyncIoStatus::Pending as i32);
         crate::program_end::request(crate::program_end::Origin::Program, None);
         assert_eq!(drive(write, &signal), AsyncIoStatus::Error as i32);

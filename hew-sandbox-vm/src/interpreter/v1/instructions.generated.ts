@@ -99,7 +99,13 @@ export type AsyncIoOp =
   | "FileWrite"
   | "WebSocketAccept"
   | "WebSocketSendText"
-  | "WebSocketSendBinary";
+  | "WebSocketSendBinary"
+  | "WebSocketConnect"
+  | "WebSocketRecv"
+  | "HttpAccept"
+  | "HttpRequestBody"
+  | "HttpRespond"
+  | "HttpSend";
 export type BlockV1 = {
   id: number;
   params: Array<ValueDef>;
@@ -819,7 +825,9 @@ export type RuntimeCallFamily =
   | "SelectFirst"
   | "SinkClone"
   | "SinkClose"
+  | "SinkForward"
   | "StreamClose"
+  | "StreamEnded"
   | "StreamPipe"
   | "StreamFromGenerator"
   | "SinkFromEncoder"

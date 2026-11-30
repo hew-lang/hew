@@ -211,6 +211,9 @@ pub struct HewStream {
     /// A shutdown request ended the selection that chose this stream. Its
     /// receive is the end of the same wait, so it ends instead of parking.
     end_next_receive: bool,
+    /// A shutdown request ended the last receive, so it says nothing about
+    /// where the data ends.
+    ended: bool,
     /// The suspending channel core (NEW-7) when this stream is the read half of
     /// an in-memory pipe; `None` for every other backing. Shared by `Arc` with
     /// the paired sink so `await stream.recv()` can park + be woken by the
@@ -583,6 +586,7 @@ fn into_boxed_stream_ptr(backing: Box<dyn StreamBacking>) -> *mut HewStream {
         closed: false,
         remaining: None,
         end_next_receive: false,
+        ended: false,
         channel: None,
     }))
 }
@@ -2180,9 +2184,16 @@ pub unsafe extern "C" fn hew_sink_release_begin(
     let owner = unsafe { crate::coro_state::cleanup_fault_owner(state) }
         .or_else(crate::fault::crashing_owner);
     // SAFETY: the consuming invocation and sink remain live during cleanup.
-    if unsafe { crate::coro_state::cleanup_abandons_io(state) } || owner.is_some() {
+    let abandoned = unsafe { crate::coro_state::cleanup_abandons_io(state) } || owner.is_some();
+    if abandoned {
         // SAFETY: cleanup retains the endpoint after its active producer drains.
         unsafe { sender::abandon_pending(sink) };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    // SAFETY: the caller owns the sink, or it is null.
+    if abandoned || unsafe { sink.as_ref() }.is_some_and(HewSink::is_forwarding) {
+        // SAFETY: cleanup retains the endpoint after its active producer drains.
+        unsafe { leave_unfinished(sink) };
     }
     let (layout, discarded) = if let Some(actor) = owner.filter(|_| !sink.is_null()) {
         // SAFETY: a live channel sink retains its core through cursor completion.
@@ -2202,6 +2213,65 @@ pub unsafe extern "C" fn hew_sink_release_begin(
         (None, Vec::new())
     };
     HewReleaseCursor::envelopes(discarded, layout, ReleaseItem::Sink { sink })
+}
+
+/// Whether a shutdown request ended the stream's last receive, which answered
+/// as at end of data.
+///
+/// # Safety
+///
+/// `stream` is null or a live stream.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stream_ended(stream: *const HewStream) -> bool {
+    // SAFETY: the caller lends the stream.
+    unsafe { stream.as_ref() }.is_some_and(|stream| stream.ended)
+}
+
+/// Give `sink` to a forwarder: a shutdown request leaves its sends alone, and
+/// it finishes the sink once it delivered everything.
+///
+/// # Safety
+///
+/// `sink` is null or a live sink.
+#[no_mangle]
+pub unsafe extern "C" fn hew_sink_forward(sink: *const HewSink) {
+    // SAFETY: the caller lends the sink.
+    if let Some(sink) = unsafe { sink.as_ref() } {
+        sink.start_forwarding();
+    }
+}
+
+/// The core of a sink whose content a native library delivers.
+///
+/// # Safety
+/// `sink` is a live endpoint, which retains its core until it finishes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) unsafe fn delivering_core(
+    sink: &HewSink,
+) -> Option<Arc<crate::channel_core::ChannelCore>> {
+    let core = sink
+        .channel_core_ptr()
+        .cast::<crate::channel_core::ChannelCore>();
+    // SAFETY: a live channel sink retains its core.
+    unsafe {
+        core.as_ref()?.delivery()?;
+        Arc::increment_strong_count(core);
+        Some(Arc::from_raw(core))
+    }
+}
+
+/// End the content a native library delivers where it stands: `sink` is
+/// released unfinished by a fault, by a turn that was cancelled, or by a
+/// forwarder that did not deliver everything.
+///
+/// # Safety
+/// `sink` is null or a live endpoint with no operation in flight.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn leave_unfinished(sink: *mut HewSink) {
+    // SAFETY: the caller lends the endpoint, which pins its backing.
+    if let Some(core) = unsafe { sender::channel(sink) } {
+        core.leave_unfinished();
+    }
 }
 
 /// `Sink.finish`: publish EOF to the reader and keep the handle.

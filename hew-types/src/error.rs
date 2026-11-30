@@ -955,8 +955,6 @@ pub enum TypeErrorKind {
     MachineExhaustivenessError,
     /// Import cannot be resolved: module not found or failed to parse
     UnresolvedImport,
-    /// Blocking call inside an actor receive function can starve the scheduler
-    BlockingCallInReceiveFn,
     /// Returning a borrowed Rc<T> parameter (or a local tainted by storing
     /// such a parameter) without cloning aliases the caller's pointer,
     /// causing a double-free.  Fail-closed: always an error.
@@ -1608,7 +1606,6 @@ impl TypeErrorKind {
             Self::ClassRecursion => "E_LIMIT_CLASS_RECURSION",
             Self::MachineExhaustivenessError => "MachineExhaustivenessError",
             Self::UnresolvedImport => "UnresolvedImport",
-            Self::BlockingCallInReceiveFn => "BlockingCallInReceiveFn",
             Self::BorrowedParamReturn => "BorrowedParamReturn",
             Self::ForkBorrowCapture { .. } => "ForkBorrowCapture",
             Self::BorrowTypeOutsideExternSignature => "BorrowTypeOutsideExternSignature",

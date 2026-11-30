@@ -1231,67 +1231,6 @@ impl Checker {
         }
     }
 
-    /// Emit a `BlockingCallInReceiveFn` warning when a known blocking operation
-    /// is called from inside an actor receive function.
-    ///
-    /// Actor receive functions run synchronously on scheduler worker threads.
-    /// A blocking call will stall that thread
-    /// for the duration of the wait, preventing other actors from being
-    /// scheduled and potentially causing deadlocks when all worker threads
-    /// are occupied by blocked receive handlers.
-    ///
-    /// `op_desc` should be a short human-readable label such as
-    /// `"http.Server.accept"`. A plain function, forked task, or another actor
-    /// still runs on scheduler workers, so none of those is generic blocking
-    /// isolation. Prefer a runtime-backed suspending operation; otherwise the
-    /// native integration must deliver readiness or work as a message.
-    pub(super) fn warn_if_blocking_in_receive_fn(&mut self, op_desc: &str, span: &Span) {
-        if !self.in_receive_fn {
-            return;
-        }
-        self.warnings.push(TypeError {
-            fixes: Vec::new(),
-            severity: crate::error::Severity::Warning,
-            kind: TypeErrorKind::BlockingCallInReceiveFn,
-            span: span.clone(),
-            message: format!(
-                "blocking call `{op_desc}` inside an actor receive function \
-                 can stall the scheduler thread and cause deadlocks; consider \
-                 passing the value in via a message instead"
-            ),
-            notes: vec![(
-                span.clone(),
-                "actor receive functions run synchronously on scheduler worker threads".to_string(),
-                self.current_module.clone(),
-            )],
-            suggestions: vec![
-                "use a runtime-backed suspending operation, or arrange for the \
-                 native integration to deliver readiness as a message; moving \
-                 the blocking call to a task or another actor does not isolate it"
-                    .to_string(),
-            ],
-            source_module: self.current_module.clone(),
-        });
-    }
-
-    pub(super) fn warn_if_blocking_handle_method(
-        &mut self,
-        type_name: &str,
-        method: &str,
-        span: &Span,
-    ) {
-        // `std.net.Listener.accept` and the current connection receive path
-        // are canonical AsyncIo operations. They park on the reactor even
-        // when called from a receive handler, so warning for them would direct
-        // programmers away from the supported scheduler-safe spelling.
-        if matches!(
-            (type_name, method),
-            ("std.net.http.server.Server", "accept")
-        ) {
-            self.warn_if_blocking_in_receive_fn(&format!("{type_name}.{method}"), span);
-        }
-    }
-
     /// Check a positional record constructor in the selected module namespace.
     /// Its signature lives on the record declaration.
     pub(super) fn try_check_module_record_constructor(

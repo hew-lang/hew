@@ -1109,6 +1109,8 @@ BINARIES = {
     "fault_loom": ("faults", "fault:"),
     "executor_loom": ("executor", "Causality violation:"),
 }
+# Features whose proofs need up to ten gigabytes each.
+HEAVY = {"vector", "fault_records"}
 KANI_PREFIXES = (
     "protocol",
     "wheel",
@@ -1279,7 +1281,7 @@ def main():
     parser.add_argument(
         "--feature", choices=sorted({mutation[1] for mutation in MUTATIONS})
     )
-    # Most checks keep one core busy; a vector proof needs a few gigabytes.
+    # Most checks keep one core busy.
     parser.add_argument(
         "--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 1) // 2))
     )
@@ -1295,6 +1297,12 @@ def main():
     logs = PROOFS / "target/proof-logs"
     logs.mkdir(parents=True, exist_ok=True)
     jobs = min(selected.jobs, len(mutations))
+    # Heavy proofs run one after another in as many chains as memory holds.
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    chains = max(1, min(jobs, memory // (12 << 30)))
+    heavy = [m for m in mutations if m[1] in HEAVY]
+    work = [heavy[chain::chains] for chain in range(chains)]
+    work += [[m] for m in mutations if m[1] not in HEAVY]
     with tempfile.TemporaryDirectory(prefix="hew-protocol-mutants-") as directory:
         trees = SimpleQueue()
         for number in range(jobs):
@@ -1311,7 +1319,8 @@ def main():
             return defect
 
         with ThreadPoolExecutor(jobs) as pool:
-            survivors = [defect for defect in pool.map(survivor, mutations) if defect]
+            results = pool.map(lambda chain: [survivor(m) for m in chain], work)
+            survivors = [defect for chain in results for defect in chain if defect]
     if survivors:
         raise SystemExit(
             "\n".join(

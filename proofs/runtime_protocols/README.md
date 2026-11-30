@@ -281,9 +281,10 @@ Other model names are `cancellation_delivery`, `sleep_teardown`, `semaphore`,
 The mutation runner (`check_mutations.py`) applies each named implementation
 defect to a temporary copy of the runtime source, runs the harness that
 covers it and requires a named counterexample. It runs every selected defect,
-`--jobs` at a time with a copy of the source each, and then lists each one that
-survived; a rejection is evidence only where
-`run.py` passes the same harness on the unmodified source.
+`--jobs` at a time with a copy of the source each and the proofs that need
+gigabytes only as memory holds them, and then lists each one that survived; a
+rejection is evidence only where `run.py` passes the same harness on the
+unmodified source.
 Kani witnesses require a named contract or recognized memory-safety violation
 and concrete playback. Tool errors do
 not count as counterexamples. Mutated files exist only in a temporary tree.

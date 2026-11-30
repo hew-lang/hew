@@ -3653,8 +3653,7 @@ actor Feeder {
 }
 
 actor Drain {
-    let i: stream.Stream<i64>;
-    receive fn run() {
+    receive fn run(i: stream.Stream<i64>) {
         sleep(2s);
         for n in i {
             println(n);
@@ -3724,8 +3723,8 @@ fn a_shutdown_request_ends_the_stream_waits_already_parked() {
     );
     // A forwarder delivers what it has read, and ends with its source.
     quiet(
-        r#"let d = spawn Drain { i: j };
-    let _ = mailbox(d).run();
+        r#"let d = spawn Drain;
+    let _ = mailbox(d).run(j);
     o.send(1).expect("send");
     o.close();
     p.send(0).expect("send");
@@ -3734,8 +3733,8 @@ fn a_shutdown_request_ends_the_stream_waits_already_parked() {
     );
     quiet(
         r#"let _k = spawn Keep { o: o };
-    let d = spawn Drain { i: j };
-    let _ = mailbox(d).run();
+    let d = spawn Drain;
+    let _ = mailbox(d).run(j);
     stream.forward(i, p);
     println("ended");"#,
         "ended\n",

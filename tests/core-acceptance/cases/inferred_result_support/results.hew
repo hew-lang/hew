@@ -1,0 +1,15 @@
+pub fn five() -> _ {
+    5
+}
+
+pub fn pair() -> _ {
+    ("left", 2.5)
+}
+
+pub fn doubled() -> _ {
+    five() + five()
+}
+
+pub fn boxed<T>(consume value: T) -> _ {
+    Option.Some(value)
+}

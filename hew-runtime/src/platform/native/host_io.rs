@@ -1034,9 +1034,20 @@ pub(crate) unsafe fn try_nonblocking_stream_write(
     let status = if sink.is_null() {
         2
     } else {
-        // SAFETY: the sender gate retains this live sink through the synchronous capacity attempt.
-        unsafe { (*sink).try_write_owned(hew_cabi::sink::PendingBytes::retained(content)) }
-            .into_abi_code()
+        let item = hew_cabi::sink::PendingBytes::retained(content);
+        // SAFETY: the sender gate retains this live sink, and with it the pipe
+        // it writes, through the synchronous capacity attempt.
+        unsafe {
+            match (*sink)
+                .channel_core_ptr()
+                .cast::<crate::channel_core::ChannelCore>()
+                .as_ref()
+            {
+                Some(core) => core.try_send(item.to_vec()),
+                None => (*sink).try_write_owned(item),
+            }
+        }
+        .into_abi_code()
     };
     if status == 3 {
         fault = crate::stream::hew_stream_take_error_fault();

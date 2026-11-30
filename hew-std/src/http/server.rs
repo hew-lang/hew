@@ -10,15 +10,16 @@
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
 use crate::bind_addr::normalize_bind_addr;
 use hew_cabi::cabi::malloc_bytes;
-use hew_cabi::sink::{into_write_sink_ptr, set_last_error, HewSink};
+use hew_cabi::sink::{set_last_error, HewSink};
 use hew_cabi::string::{
     string_as_bytes, string_as_str, string_from_str, string_from_utf8, string_release,
     string_to_cstring, HewString,
 };
 use hew_cabi::vec::HewVec;
 use hew_runtime::async_io::library::{self, LibraryWait};
+use hew_runtime::stream::library::{content_sink, ContentCloser, ContentReader};
 use std::ffi::{c_char, c_void, CStr};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc, Arc, Mutex, PoisonError,
@@ -77,7 +78,6 @@ pub unsafe extern "C" fn hew_http_server_port(srv: *const HewHttpServer) -> i32 
 
 const MAX_BODY_SIZE: usize = 10 * 1024 * 1024;
 const DEFAULT_REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
-const RESPONSE_THREAD_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const RESPONSE_THREAD_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Opaque HTTP server handle.
@@ -111,6 +111,8 @@ impl std::fmt::Debug for HewHttpRequest {
 struct TrackedResponseThread {
     done_rx: mpsc::Receiver<()>,
     handle: JoinHandle<()>,
+    /// The streamed body this thread sends, if it sends one.
+    body: Option<ContentCloser>,
 }
 
 #[derive(Clone)]
@@ -129,18 +131,15 @@ impl ResponseThreadTracker {
         }
     }
 
-    fn cancel_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.cancel)
-    }
-
     fn spawn_response(
         &self,
         request: tiny_http::Request,
         status: u16,
         content_type: Option<tiny_http::Header>,
-        reader: ChannelReader,
+        reader: BodyReader,
     ) {
         self.reap_completed();
+        let body = reader.chunks.closer();
         let (done_tx, done_rx) = mpsc::channel();
         let active_count = Arc::clone(&self.active_count);
         active_count.fetch_add(1, Ordering::AcqRel);
@@ -174,7 +173,15 @@ impl ResponseThreadTracker {
         self.threads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(TrackedResponseThread { done_rx, handle });
+            .push(TrackedResponseThread {
+                done_rx,
+                handle,
+                body: Some(body.clone()),
+            });
+        // A server that closed before this one was listed did not see it.
+        if self.cancel.load(Ordering::Acquire) {
+            body.close();
+        }
     }
 
     fn reap_completed(&self) {
@@ -281,7 +288,11 @@ impl ResponseThreadTracker {
         self.threads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(TrackedResponseThread { done_rx, handle });
+            .push(TrackedResponseThread {
+                done_rx,
+                handle,
+                body: None,
+            });
         body_rx
     }
 
@@ -289,6 +300,9 @@ impl ResponseThreadTracker {
         self.cancel.store(true, Ordering::Release);
         let threads =
             std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner));
+        for body in threads.iter().filter_map(|thread| thread.body.as_ref()) {
+            body.close();
+        }
         for thread in threads {
             match thread.done_rx.recv_timeout(RESPONSE_THREAD_JOIN_TIMEOUT) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -944,29 +958,25 @@ pub unsafe extern "C" fn hew_http_respond_json(
 // Streaming response support
 // ---------------------------------------------------------------------------
 
-/// Adapter that bridges a `mpsc::Receiver<Vec<u8>>` into `std::io::Read`
-/// so that `tiny_http` can stream the response body chunk by chunk.
-struct ChannelReader {
-    rx: mpsc::Receiver<Vec<u8>>,
+/// The streamed body as `tiny_http` reads it, chunk by chunk. A peer that has
+/// gone drops it, which closes the program's sink.
+struct BodyReader {
+    chunks: ContentReader,
     buf: Vec<u8>,
-    cancel: Arc<AtomicBool>,
     offset: usize,
 }
 
-impl Read for ChannelReader {
+impl Read for BodyReader {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        // Refill from channel when the current buffer is exhausted.
         while self.offset >= self.buf.len() {
-            if self.cancel.load(Ordering::Acquire) {
-                return Ok(0);
-            }
-            match self.rx.recv_timeout(RESPONSE_THREAD_POLL_INTERVAL) {
-                Ok(data) => {
+            match self.chunks.recv() {
+                Ok(Some(data)) => {
                     self.buf = data;
                     self.offset = 0;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(0), // Sender dropped → EOF
+                Ok(None) => return Ok(0),
+                // The connection closes without the body's end.
+                Err(_) => return Err(io::Error::other("the responding actor crashed")),
             }
         }
         let avail = self.buf.len() - self.offset;
@@ -974,38 +984,6 @@ impl Read for ChannelReader {
         out[..n].copy_from_slice(&self.buf[self.offset..self.offset + n]);
         self.offset += n;
         Ok(n)
-    }
-}
-
-/// Sink backend that forwards writes to a channel for HTTP streaming.
-#[derive(Debug)]
-struct HttpResponseSink {
-    cancel: Arc<AtomicBool>,
-    tx: Option<mpsc::SyncSender<Vec<u8>>>,
-}
-
-impl Write for HttpResponseSink {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if self.cancel.load(Ordering::Acquire) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "HTTP response sink cancelled during server shutdown",
-            ));
-        }
-        if let Some(ref tx) = self.tx {
-            tx.send(data.to_vec()).map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "failed to send to HTTP response sink",
-                )
-            })?;
-        }
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        // tiny_http flushes on its own schedule; nothing to do here.
-        Ok(())
     }
 }
 
@@ -1064,21 +1042,15 @@ pub unsafe extern "C" fn hew_http_respond_stream(
         return std::ptr::null_mut();
     };
 
-    // Bounded channel — backpressure if the network is slower than the producer.
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
-    let cancel = response_threads.cancel_flag();
-    let reader = ChannelReader {
-        rx,
+    // Bounded — backpressure if the network is slower than the producer.
+    let (sink, chunks) = content_sink(64);
+    let reader = BodyReader {
+        chunks,
         buf: Vec::new(),
-        cancel: Arc::clone(&cancel),
         offset: 0,
     };
-
     response_threads.spawn_response(inner, status_u16, ct_header, reader);
-    into_write_sink_ptr(HttpResponseSink {
-        cancel,
-        tx: Some(tx),
-    })
+    sink
 }
 
 fn validate_http_status(status: i32) -> Result<u16, ()> {
@@ -1204,6 +1176,7 @@ pub unsafe extern "C" fn hew_http_request_headers(req: *const HewHttpRequest) ->
 mod tests {
     use super::*;
     use crate::test_string::ManagedString;
+    use std::io::Write as _;
     use std::net::{Shutdown, SocketAddr, TcpStream};
 
     fn http_last_error_text() -> String {
@@ -2234,7 +2207,11 @@ mod tests {
             }
             let _ = done_tx.send(());
         });
-        tracker.push_tracked_thread(TrackedResponseThread { done_rx, handle });
+        tracker.push_tracked_thread(TrackedResponseThread {
+            done_rx,
+            handle,
+            body: None,
+        });
 
         // The response thread is held until release below, so close returns
         // only by detaching it after its join timeout.

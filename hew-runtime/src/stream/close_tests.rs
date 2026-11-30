@@ -71,19 +71,7 @@ impl Pipe {
 
     /// Begin a send of `value`, which the caller keeps until it is released.
     fn send(&self, value: &mut i64) -> *mut HewNativeStream {
-        // SAFETY: the pipe's sink and waker, and the value, outlive the
-        // operation.
-        unsafe {
-            start_underlying(
-                self.sink,
-                self.waker.descriptor(),
-                std::ptr::from_mut(value).cast(),
-                &raw const I64,
-                std::ptr::null(),
-                true,
-            )
-        }
-        .expect("an unbounded account takes the send")
+        send(self.sink, &self.waker, value)
     }
 
     /// Send one item that finds room.
@@ -121,6 +109,22 @@ impl Drop for Pipe {
             crate::stream::hew_stream_close(self.stream);
         }
     }
+}
+
+/// Begin a send of `value` into `sink`. All three outlive the operation.
+fn send(sink: *mut HewSink, waker: &OwnedWaker, value: &mut i64) -> *mut HewNativeStream {
+    // SAFETY: the sink, the waker and the value outlive the operation.
+    unsafe {
+        start_underlying(
+            sink,
+            waker.descriptor(),
+            std::ptr::from_mut(value).cast(),
+            &raw const I64,
+            std::ptr::null(),
+            true,
+        )
+    }
+    .expect("an unbounded account takes the send")
 }
 
 fn release(operation: *mut HewNativeStream) {
@@ -206,6 +210,62 @@ fn a_request_ends_a_send_parked_on_a_pipe_but_not_a_turns_yield() {
         // SAFETY: no frame ran in this invocation.
         unsafe { crate::coro_state::hew_coro_state_free(turn) };
     }
+}
+
+/// A library's thread drains its sink after a request, and once it is gone a
+/// send finds the sink closed.
+#[test]
+fn a_request_ends_the_send_parked_on_a_librarys_sink() {
+    let _runtime = crate::runtime_test_guard();
+    let (sink, reader) = crate::stream::library::content_sink(1);
+    let (_ready, waker) = Readiness::new();
+    let poll = |value: &mut i64, outcomes: &[i32], act: &dyn Fn()| {
+        let operation = send(sink, &waker, value);
+        // SAFETY: this test owns the operation until it is released.
+        unsafe {
+            assert_eq!(hew_stream_write_poll_native(operation), outcomes[0]);
+            if let Some(&outcome) = outcomes.get(1) {
+                act();
+                assert_eq!(hew_stream_write_poll_native(operation), outcome);
+            }
+        }
+        release(operation);
+    };
+    poll(&mut 1, &[1], &|| {});
+    poll(&mut 2, &[0, 5], &|| request(Origin::Program, None));
+    assert_eq!(reader.recv().unwrap(), Some(1_i64.to_ne_bytes().to_vec()));
+    poll(&mut 3, &[1], &|| {});
+    drop(reader);
+    poll(&mut 4, &[2], &|| {});
+    // SAFETY: every operation on the sink has been released.
+    unsafe { crate::stream::hew_sink_close(sink) };
+}
+
+/// A reader tells a sink that finished or was closed from one whose producer
+/// crashed.
+#[test]
+fn a_librarys_sink_tells_its_end_from_its_producers_fault() {
+    let _runtime = crate::runtime_test_guard();
+    let (sink, reader) = crate::stream::library::content_sink(1);
+    // SAFETY: the sink is this test's.
+    unsafe { crate::stream::hew_sink_close(sink) };
+    assert_eq!(reader.recv().unwrap(), None);
+
+    let (sink, reader) = crate::stream::library::content_sink(1);
+    reader.closer().close();
+    assert_eq!(reader.recv().unwrap(), None);
+    // SAFETY: the sink is this test's.
+    unsafe { crate::stream::hew_sink_close(sink) };
+
+    let (sink, reader) = crate::stream::library::content_sink(1);
+    // SAFETY: the sink owns the pipe its crashed actor faults.
+    unsafe {
+        let core = (*sink).channel_core_ptr();
+        (*core.cast::<crate::channel_core::ChannelCore>()).fault_close(7);
+    }
+    assert!(reader.recv().is_err());
+    // SAFETY: the sink is this test's.
+    unsafe { crate::stream::hew_sink_close(sink) };
 }
 
 /// A selection that a request ends is over with one of its streams. The

@@ -674,11 +674,20 @@ impl ChannelCore {
     /// FOREIGN thread on the condvar — never a scheduler worker's coroutine.
     #[must_use]
     pub fn blocking_recv(&self) -> Option<Vec<u8>> {
+        match self.blocking_take() {
+            Ok(item) => item,
+            Err(Some(actor_id)) => Self::panic_faulted(actor_id),
+            Err(None) => None,
+        }
+    }
+
+    /// [`Self::blocking_recv`], with the producer fault it found, and the
+    /// actor that crashed when one is known, as an error.
+    pub(crate) fn blocking_take(&self) -> Result<Option<Vec<u8>>, Option<u64>> {
         let notify_foreign;
         let producer_wake;
         let native_producers;
         let item;
-        let mut fault_actor_id: Option<u64> = None;
         {
             let mut inner = self.locked();
             loop {
@@ -687,11 +696,9 @@ impl ChannelCore {
                     break;
                 }
                 if inner.sink_fault {
-                    fault_actor_id = inner.fault_actor_id;
-                    item = None;
-                    break;
+                    return Err(inner.fault_actor_id);
                 }
-                if inner.sink_closed {
+                if inner.sink_closed || inner.stream_closed {
                     item = None;
                     break;
                 }
@@ -724,10 +731,7 @@ impl ChannelCore {
         if item.is_some() && notify_foreign {
             self.cv.notify_all();
         }
-        if let Some(actor_id) = fault_actor_id {
-            Self::panic_faulted(actor_id);
-        }
-        item
+        Ok(item)
     }
 
     /// Non-blocking consumer poll (`try_recv`). Drains a producer on success.

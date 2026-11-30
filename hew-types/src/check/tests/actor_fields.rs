@@ -307,9 +307,8 @@ fn plain_method_self_call_from_receive_fn_does_not_gain_undefined_method() {
 
 // ── An actor-body plain `fn` is a callable inside its own actor (#3285) ────
 //
-// The signature is filed under `{actor}::{name}`, a key no bare spelling
-// reconstructs, so `check_call` probes the enclosing actor after both
-// free-function keys. Outside the actor the same declaration is refused.
+// A bare call names the enclosing actor's method before any module item of
+// the spelling. Outside the actor the same declaration is refused.
 
 #[test]
 fn bare_call_to_sibling_actor_method_resolves() {
@@ -333,32 +332,100 @@ fn bare_call_to_sibling_actor_method_resolves() {
 }
 
 #[test]
-fn bare_call_to_actor_method_prefers_a_free_function_of_the_same_name() {
-    // The actor rung is the LAST one before the undefined-function fallback,
-    // so a module function keeps its meaning inside an actor body. The oracle
-    // is the return type: the free fn returns `string`, the method `i64`.
+fn an_actor_method_hides_a_module_function_of_the_same_name() {
+    // The method's signature decides the call's type, so a call that names
+    // the module function instead does not check.
     let output = check_source(
         r#"fn helper() -> string {
-    "free"
+    "module"
 }
 
 actor Counter {
     var count: i64 = 0;
+    init() {
+        count = helper();
+    }
     fn helper() -> i64 {
         count + 1
     }
     receive fn bump() {
-        let picked: string = helper();
-        println(picked);
+        let picked: i64 = helper();
+        count = picked;
     }
+    #[on(stop)]
+    fn close() {
+        count = helper();
+    }
+}
+
+fn main() {
+    let outside: string = helper();
+    println(outside);
 }
 "#,
     );
-    assert!(
-        output.errors.is_empty(),
-        "the free function must still win inside an actor body; got: {:#?}",
-        output.errors
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+
+#[test]
+fn an_actor_method_hides_an_extern_function_and_its_unsafe_rule() {
+    let output = check_source(
+        r#"extern "C" {
+    fn abs(x: i32) -> i32;
+}
+
+actor Counter {
+    var count: i32 = 0;
+    fn abs(x: i32) -> i32 {
+        x + count
+    }
+    receive fn bump() {
+        count = abs(2);
+    }
+}
+
+fn main() {
+    let _ = unsafe { abs(2) };
+}
+"#,
     );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+
+#[test]
+fn a_call_of_an_actor_method_resolves_its_callee_token_to_the_method() {
+    let source = "fn helper() {}\nactor Counter {\n    fn helper() {}\n    receive fn bump() { helper (); }\n}\n";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let start = source.rfind("helper (").expect("the bare call");
+    let callee = output
+        .resolutions
+        .iter()
+        .filter(|(key, _)| key.module_idx == 0 && key.start == start)
+        .map(|(_, resolution)| match resolution {
+            crate::check::scope::Resolution::Def(id) => output.defs.path(*id),
+            other => panic!("callee resolves to a declaration, found {other:?}"),
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(callee, std::collections::HashSet::from(["Counter::helper"]));
+}
+
+#[test]
+fn a_field_default_names_module_items_only() {
+    let method_only = check_source(
+        r"actor Counter {
+    var count: i64 = helper();
+    fn helper() -> i64 {
+        count
+    }
+    receive fn bump() {
+        count = helper();
+    }
+}
+",
+    );
+    assert_eq!(method_only.errors.len(), 1, "{:#?}", method_only.errors);
+    assert_eq!(method_only.errors[0].kind, TypeErrorKind::UndefinedFunction);
 }
 
 #[test]

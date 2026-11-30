@@ -773,33 +773,6 @@ fn check_source(source: &str) -> TypeCheckOutput {
     Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program)
 }
 
-#[test]
-fn an_actor_helper_takes_precedence_over_a_prelude_builtin() {
-    let output = check_source(
-        r"
-        actor Clock {
-            var ticks: i64 = 0;
-            fn sleep() {
-                ticks += 1;
-            }
-            receive fn tick() {
-                sleep();
-            }
-        }
-        fn main() { let clock = spawn Clock; let _ = clock.tick(); }
-        ",
-    );
-    assert!(output.errors.is_empty(), "{:?}", output.errors);
-    assert!(
-        super::root_values(&output.direct_call_targets).any(|target| matches!(
-            target,
-            CallTarget::User(declaration) if output.defs.path(*declaration) == "Clock::sleep"
-        )),
-        "{:?}",
-        output.direct_call_targets
-    );
-}
-
 fn shutdown_targets(output: &TypeCheckOutput) -> Vec<CallTarget> {
     super::root_values(&output.direct_call_targets)
         .filter(|target| {
@@ -1066,20 +1039,32 @@ fn shutdown_is_not_a_function_value() {
 
 #[test]
 fn an_actor_helper_named_shutdown_owns_its_bare_calls() {
-    let output = check_source(
-        r"
-        actor Cache {
-            var flushed: i64 = 0;
-            fn shutdown() {
-                flushed += 1;
-            }
-            receive fn close() {
-                shutdown();
-            }
-        }
-        fn main() { let cache = spawn Cache; let _ = cache.close(); }
-        ",
-    );
-    assert!(output.errors.is_empty(), "{:?}", output.errors);
-    assert!(shutdown_targets(&output).is_empty());
+    for root in ["", "fn shutdown(code: i64) -> i64 { code }"] {
+        let output = check_source(&format!(
+            r"
+            {root}
+            actor Cache {{
+                var flushed: i64 = 0;
+                fn shutdown() {{
+                    flushed += 1;
+                }}
+                receive fn close() {{
+                    shutdown();
+                }}
+            }}
+            fn main() {{ let cache = spawn Cache; let _ = cache.close(); }}
+            "
+        ));
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        assert!(shutdown_targets(&output).is_empty());
+        assert!(
+            super::root_values(&output.direct_call_targets).any(|target| matches!(
+                target,
+                CallTarget::User(declaration)
+                    if output.defs.path(*declaration) == "Cache::shutdown"
+            )),
+            "{:?}",
+            output.direct_call_targets
+        );
+    }
 }

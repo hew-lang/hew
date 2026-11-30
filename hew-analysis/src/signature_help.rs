@@ -423,6 +423,42 @@ mod tests {
         );
     }
 
+    fn check(source: &str) -> TypeCheckOutput {
+        let parsed = hew_parser::parse(source);
+        hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]))
+            .check_program(&parsed.program)
+    }
+
+    /// The parameter labels of a signature, as its label spells them.
+    fn parameter_labels(help: &SignatureHelpResult) -> Vec<&str> {
+        let signature = &help.signatures[0];
+        signature
+            .parameters
+            .iter()
+            .map(|param| &signature.label[param.label_start as usize..param.label_end as usize])
+            .collect()
+    }
+
+    #[test]
+    fn sig_help_in_an_actor_shows_its_method_before_a_module_function() {
+        let source = "fn tidy(wide: i64) {}
+            actor Svc {
+                fn tidy(name: string, count: i64) {}
+                receive fn go() { tidy(\"x\", 1); }
+            }
+            fn main() { tidy(2); }";
+        let output = check(source);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        for (call, labels) in [
+            ("tidy(\"x\", ", &["name: string", "count: i64"][..]),
+            ("tidy(2", &["wide: i64"][..]),
+        ] {
+            let offset = source.find(call).expect("a call") + call.len();
+            let help = build_signature_help(source, &output, offset).expect("signature help");
+            assert_eq!(parameter_labels(&help), labels, "{call}");
+        }
+    }
+
     #[test]
     fn sig_help_with_nested_parens() {
         // Inner call is closed — cursor is in the outer call's second parameter

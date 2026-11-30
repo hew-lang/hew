@@ -2286,8 +2286,9 @@ same name; qualifying with the module (or alias) resolves the conflict.
 
 ### 3.6 Trait System
 
-Names resolve in lexical scope: a local callable shadows a module function,
-and module declarations and imports take precedence over prelude functions.
+Names resolve in lexical scope: a local callable shadows an enclosing actor's
+method, which shadows a module function, and module declarations and imports
+take precedence over prelude functions.
 Protected prelude type and trait declarations cannot be redeclared. Compiler
 predicate spellings such as `Clone` and `Send` may name user traits; those
 traits impose their declared methods and do not acquire compiler predicate
@@ -2578,6 +2579,13 @@ bare name like a handler's, and it is callable by bare name from that actor's
 handlers, lifecycle hooks, `init`, and sibling methods. It takes no mailbox
 slot: from outside the actor it is unreachable, and naming it there is
 `E_ACTOR_METHOD_OUTSIDE` — send a message instead.
+
+Inside those bodies the bare name denotes the method even when the module
+declares or imports a function of the same spelling. A call runs in the actor's
+turn, on the state that turn holds, so a closure, a task, a `race` or `select`
+source, a generator block and a lambda actor cannot make one
+(`E_ACTOR_METHOD_OUTSIDE`), and a method is not a value. A field default runs
+before the state exists and names module items only.
 
 ```hew
 actor Counter {

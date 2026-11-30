@@ -1193,7 +1193,13 @@ impl LowerCtx<'_> {
                 }));
             }
             let direct_extern_symbol = match &function.0 {
-                Expr::Ident(name) if self.extern_fn_names.contains(name.name.as_str()) => {
+                Expr::Ident(name)
+                    if self.extern_fn_names.contains(name.name.as_str())
+                        && !matches!(
+                            self.ordinary_call_target(&span),
+                            Some(CallTarget::User(_))
+                        ) =>
+                {
                     Some(name.name.as_str())
                 }
                 _ => None,

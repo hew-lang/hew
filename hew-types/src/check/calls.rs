@@ -805,7 +805,10 @@ impl Checker {
         span: &Span,
     ) -> Option<Ty> {
         if let Some(func) = callee.expr() {
-            self.record_value_path_resolution(&func.0, &func.1);
+            self.record_callee_path_resolution(&func.0, &func.1);
+            if matches!(&func.0, Expr::Ident(name) if self.innermost_callee(*name).0.is_some()) {
+                return None;
+            }
         }
         if let Some(Expr::ContextVariant(context)) = callee.expr().map(|func| &func.0) {
             if let Some(result) = self.dispatch_context_builtin_variant(
@@ -1718,13 +1721,90 @@ impl Checker {
         }
     }
 
-    /// A sibling actor method may be called through its bare source name.
-    fn enclosing_actor_method(&self, name: &str) -> Option<crate::DefId> {
+    /// The enclosing actor's helper a bare callee names, and whether a local
+    /// binding hides every item of that spelling instead. Actor state shares
+    /// the helper's scope, so a field hides only the items outside the actor.
+    pub(super) fn innermost_callee(&self, ident: Ident) -> (Option<crate::DefId>, bool) {
+        let helper = self.enclosing_actor_method(ident);
+        let local = self
+            .env
+            .lookup_ref_with_depth(ident)
+            .filter(|(depth, _)| *depth > 0);
+        let hides_helper = local
+            .is_some_and(|(_, binding)| !self.actor_field_binding_ids.contains_key(&binding.id));
+        if helper.is_some() && !hides_helper {
+            return (helper, false);
+        }
+        let hides_items =
+            local.is_some() && (helper.is_some() || self.visible_fn_declaration(ident).is_some());
+        (None, hides_items)
+    }
+
+    /// The helper a bare name denotes in the enclosing actor's bodies. A field
+    /// default runs before the state exists, so no member is in scope there.
+    pub(super) fn enclosing_actor_method(&self, ident: Ident) -> Option<crate::DefId> {
         let actor = self.current_actor_type.as_ref()?.head()?;
-        let member = self.actor_member(actor, name, crate::DeclarationKind::ActorMethod)?;
-        self.fn_def_spans
-            .contains_key(self.defs.path(member))
+        let construction = actor.nominal()?.declaration();
+        if self.effect_graph.current_body == Some(effects::EffectBody::Declaration(construction)) {
+            return None;
+        }
+        let member = self.actor_member(
+            actor,
+            ident.name.as_str(),
+            crate::DeclarationKind::ActorMethod,
+        )?;
+        (self.defs.ident(member) == ident && self.fn_def_spans.contains_key(self.defs.path(member)))
             .then_some(member)
+    }
+
+    /// A forked call or a `select` source runs apart from the actor's turn, so
+    /// it cannot be a call to one of the actor's own methods.
+    pub(super) fn refuse_concurrent_actor_method(&mut self, call: &Span) {
+        let key = SpanKey::in_module(call, self.current_module_idx);
+        let Some(CallTarget::User(declaration)) = self.direct_call_targets.get(&key) else {
+            return;
+        };
+        let declaration = *declaration;
+        if let Some(owner) = self.actor_method_owner(declaration) {
+            self.report_actor_method_outside(declaration, owner, call);
+        }
+    }
+
+    fn report_actor_method_outside(
+        &mut self,
+        method: crate::DefId,
+        owner: crate::DefId,
+        span: &Span,
+    ) {
+        let leaf = self.defs.name(method).to_string();
+        let actor = self.defs.path(owner).to_string();
+        let (remedy, suggestions) = if self.current_actor_declaration() == Some(owner) {
+            (
+                "this code runs apart from the actor's turn",
+                vec![format!(
+                    "call `{leaf}` in the handler and capture its result"
+                )],
+            )
+        } else {
+            ("send a message instead", Vec::new())
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::ActorMethodOutsideActor,
+            span,
+            format!(
+                "E_ACTOR_METHOD_OUTSIDE: actor methods are reachable only from inside the actor; \
+                 {remedy} (`{leaf}` is declared in actor `{actor}`)"
+            ),
+            suggestions,
+        );
+    }
+
+    fn current_actor_declaration(&self) -> Option<crate::DefId> {
+        self.current_actor_type
+            .as_ref()
+            .and_then(Ty::head)
+            .and_then(crate::TypeHead::nominal)
+            .map(crate::NominalId::declaration)
     }
 
     /// The owning actor of a callable method, excluding runtime lifecycle hooks.
@@ -2180,14 +2260,15 @@ impl Checker {
             );
             return Ty::Error;
         }
-        // A body-local binding shadows a function of the same spelling (R3).
-        // Keep it on the ordinary value-call path below, which also handles
-        // polymorphic closures and actor-handle capture checks.
-        let lexical_shadow_of_item = callee.expr().is_some_and(|func| {
-            matches!(&func.0, Expr::Ident(name)
-                if self.env.lookup_ref_with_depth(*name).is_some_and(|(depth, _)| depth > 0)
-                    && self.visible_fn_declaration(*name).is_some())
-        });
+        // A bare callee names its innermost binding: a local, the enclosing
+        // actor's helper, a module declaration or import, then the prelude.
+        let callee_ident = match callee.expr().map(|func| &func.0) {
+            Some(Expr::Ident(ident)) => Some(*ident),
+            _ => None,
+        };
+        let (actor_helper, lexical_shadow_of_item) =
+            callee_ident.map_or((None, false), |ident| self.innermost_callee(ident));
+        let shadows_module_items = actor_helper.is_some() || lexical_shadow_of_item;
         let func_name = match callee {
             CallCallee::Named { name, .. } => name.to_string(),
             CallCallee::Expr(func) => match &func.0 {
@@ -2260,45 +2341,46 @@ impl Checker {
             },
         };
 
-        if self.report_bare_function_import_ambiguity(&func_name, span) {
+        let names_module_item = callee_ident.is_some() && !shadows_module_items;
+        if names_module_item && self.report_bare_function_import_ambiguity(&func_name, span) {
             return Ty::Error;
         }
 
-        let hygienic_declaration = match callee.expr().map(|func| &func.0) {
-            Some(Expr::Ident(ident)) if ident.ctx != hew_parser::ast::SyntaxContext::ROOT => self
-                .named_item_declaration(*ident)
-                .filter(|id| self.fn_sigs.contains_key(id)),
-            _ => None,
-        };
+        let hygienic_declaration = callee_ident
+            .filter(|ident| {
+                !shadows_module_items && ident.ctx != hew_parser::ast::SyntaxContext::ROOT
+            })
+            .and_then(|ident| self.named_item_declaration(ident))
+            .filter(|id| self.fn_sigs.contains_key(id));
         let resolved_declaration = match callee {
             CallCallee::Named { declaration, .. } => declaration,
-            CallCallee::Expr(_) => hygienic_declaration,
+            CallCallee::Expr(_) => actor_helper.or(hygienic_declaration),
         };
-        let unsafe_declaration = resolved_declaration.or_else(|| {
-            (!lexical_shadow_of_item)
-                .then(|| {
-                    let visible_key =
-                        if let Some(Expr::Ident(ident)) = callee.expr().map(|func| &func.0) {
-                            self.visible_fn_declaration(*ident)
-                        } else {
-                            self.visible_fn_declaration(Ident::new(func_name.as_str()))
-                        };
-                    visible_key.or_else(|| self.scoped_fn_declaration(&func_name, false))
-                })
-                .flatten()
-        });
+        let visible_declaration = if shadows_module_items {
+            None
+        } else {
+            let ident = callee_ident.unwrap_or_else(|| Ident::new(func_name.as_str()));
+            self.visible_fn_declaration(ident)
+        };
+        let unsafe_declaration = resolved_declaration
+            .or(visible_declaration)
+            .or_else(|| self.scoped_fn_declaration(&func_name, shadows_module_items));
         self.require_unsafe(unsafe_declaration, &func_name, span);
-        self.reject_if_wasm_incompatible_call(&func_name, span);
-        if let Some(source_identity) = self
-            .import_fn_name_aliases
-            .get(&(
-                self.current_module.clone(),
-                self.current_module_idx,
-                func_name.clone(),
-            ))
-            .cloned()
-        {
-            self.reject_wasm_native_only_function_identity(&source_identity, span);
+        if !shadows_module_items {
+            self.reject_if_wasm_incompatible_call(&func_name, span);
+        }
+        if names_module_item {
+            if let Some(source_identity) = self
+                .import_fn_name_aliases
+                .get(&(
+                    self.current_module.clone(),
+                    self.current_module_idx,
+                    func_name.clone(),
+                ))
+                .cloned()
+            {
+                self.reject_wasm_native_only_function_identity(&source_identity, span);
+            }
         }
 
         // Check if name is a user-defined enum variant constructor first.
@@ -2312,7 +2394,11 @@ impl Checker {
             return Ty::Error;
         };
         let constructor_name = canonical_lifecycle.as_deref().unwrap_or(&func_name);
-        let constructor_match = self.lookup_variant_constructor(constructor_name);
+        let constructor_match = if actor_helper.is_some() {
+            None
+        } else {
+            self.lookup_variant_constructor(constructor_name)
+        };
         if let Some(VariantConstructor {
             owner,
             expected_params,
@@ -2417,9 +2503,10 @@ impl Checker {
         }
 
         // Observing an actor needs a mailbox to deliver to; the entry
-        // function has none. The file's own declaration of the name is the
-        // callee before any builtin of that spelling.
-        let observes_an_actor = self.scoped_fn_declaration(&func_name, false).is_none()
+        // function has none. A source binding of the name is the callee before
+        // any builtin of that spelling.
+        let source_owned = shadows_module_items || self.declares_function(&func_name);
+        let observes_an_actor = !source_owned
             && matches!(
                 self.call_target_for_signature(&func_name),
                 CallTarget::Runtime(
@@ -2444,14 +2531,9 @@ impl Checker {
             return Ty::Error;
         }
 
-        // A declaration, an enclosing actor's helper or a local binding of
-        // the spelling owns its call site, as for `stop`.
-        let requests_shutdown = !lexical_shadow_of_item
-            && !self.declares_function(&func_name)
-            && self.enclosing_actor_method(&func_name).is_none()
-            && callee.expr().is_some_and(
-                |func| matches!(&func.0, Expr::Ident(name) if self.env.lookup_ref(*name).is_none()),
-            )
+        // A source binding of the spelling owns its call site, as for `stop`.
+        let requests_shutdown = !source_owned
+            && callee_ident.is_some_and(|ident| self.env.lookup_ref(ident).is_none())
             && matches!(
                 self.call_target_for_signature(&func_name),
                 CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::ProcessShutdown { .. })
@@ -2462,6 +2544,7 @@ impl Checker {
 
         // Handle polymorphic constructors with fresh linked type vars
         match func_name.as_str() {
+            _ if shadows_module_items => {}
             // Turbofish constructor `Vec::<T>::new()` or `Vec::new::<T>()`.
             // Guard: only intercept when type_args are supplied; the no-turbofish
             // path falls through to the `fn_sigs` lookup which returns Vec<TypeVar>
@@ -2558,9 +2641,7 @@ impl Checker {
             }
             // Lifecycle requests and waits are distinct checked operations.
             // A source declaration with the same name owns its call site.
-            "stop" | "terminate" | "stopped" | "restarted"
-                if !self.declares_function(&func_name) =>
-            {
+            "stop" | "terminate" | "stopped" | "restarted" if !source_owned => {
                 if !self.check_arity(args, 1, &format!("`{func_name}`"), span) {
                     return Ty::Error;
                 }
@@ -2643,7 +2724,7 @@ impl Checker {
                 self.record_method_call_rewrite(span, MethodCallRewrite::VecFrom);
                 return self.make_vec_type(elem, span);
             }
-            "supervisor_child" if !self.declares_function(&func_name) => {
+            "supervisor_child" if !source_owned => {
                 let target = self.call_target_for_signature(&func_name);
                 self.check_source_call_target(span, &target);
                 for argument in args {
@@ -2674,23 +2755,6 @@ impl Checker {
             }
         }
 
-        // Prefer a declaration or an exact file import, then an enclosing
-        // actor helper. A signature published by another file is not a binding.
-        // A module declaration takes precedence over a prelude builtin, and
-        // an enclosing actor's helper is one.
-        let visible_declaration = if lexical_shadow_of_item {
-            None
-        } else {
-            let visible = if let Some(Expr::Ident(ident)) = callee.expr().map(|func| &func.0) {
-                self.visible_fn_declaration(*ident)
-            } else {
-                self.visible_fn_declaration(Ident::new(func_name.as_str()))
-            };
-            match visible {
-                Some(id) if !self.defs.is_builtin_callable(id) => Some(id),
-                _ => self.enclosing_actor_method(&func_name).or(visible),
-            }
-        };
         let declaration = resolved_declaration.or(visible_declaration);
         let resolved_fn_name = declaration.map_or_else(
             || func_name.clone(),
@@ -2699,29 +2763,18 @@ impl Checker {
         // An actor method reads and writes the actor's own state, so it is
         // entered with the caller's execution context and state pointer. Only
         // the actor's own handlers, hooks, `init`, and sibling methods hold
-        // those; from anywhere else the mailbox is the surface. Refuse the
-        // qualified spelling here rather than letting it type-check and reach
-        // HIR with a target no call site can supply.
+        // those. A closure, task, generator or lambda actor written inside one
+        // runs apart from the turn with captured values alone, so it stands
+        // outside the actor too. Refuse the call here rather than letting it
+        // type-check and reach HIR with a target no call site can supply.
         if let Some(owner) = declaration.and_then(|id| self.actor_method_owner(id)) {
-            let current_actor = self
-                .current_actor_type
-                .as_ref()
-                .and_then(Ty::head)
-                .and_then(crate::TypeHead::nominal)
-                .map(crate::NominalId::declaration);
-            if current_actor != Some(owner) {
-                let leaf = declaration
-                    .map(|id| self.defs.name(id))
-                    .expect("selected method has a declaration");
-                let owner = self.defs.path(owner);
-                self.report_error(
-                    TypeErrorKind::ActorMethodOutsideActor,
+            if self.current_actor_declaration() != Some(owner)
+                || self.lambda_capture_depth.is_some()
+            {
+                self.report_actor_method_outside(
+                    declaration.expect("selected method has a declaration"),
+                    owner,
                     span,
-                    format!(
-                        "E_ACTOR_METHOD_OUTSIDE: actor methods are reachable only from inside \
-                         the actor; send a message instead (`{leaf}` is declared in actor \
-                         `{owner}`)"
-                    ),
                 );
                 return Ty::Error;
             }
@@ -2772,30 +2825,24 @@ impl Checker {
 
             self.record_call_edge(&resolved_fn_name);
             // Mark the originating module as used for unqualified imports
-            if self.unqualified_to_module.contains_key(&(
-                self.current_module.clone(),
-                self.current_module_idx,
-                func_name.clone(),
-            )) {
-                let ident = if let Some(Expr::Ident(ident)) = callee.expr().map(|func| &func.0) {
-                    *ident
-                } else {
-                    Ident::new(func_name.as_str())
-                };
-                self.resolve_import_use(ident);
+            if let Some(ident) = callee_ident.filter(|_| names_module_item) {
+                if self.unqualified_to_module.contains_key(&(
+                    self.current_module.clone(),
+                    self.current_module_idx,
+                    func_name.clone(),
+                )) {
+                    self.resolve_import_use(ident);
+                }
             }
             // `assert` takes one optional parameter, the failure message.
-            let target = hygienic_declaration
-                .map(|id| {
+            let target = hygienic_declaration.map_or_else(
+                || self.classify_callable(&resolved_fn_name, Some(declaration)),
+                |id| {
                     // A rendered name can be shared by distinct expansions.
                     self.signature_call_target(self.callable_spelling(id), Some(id))
                         .unwrap_or_else(|| self.source_call_target(id))
-                })
-                .or_else(|| {
-                    self.scoped_fn_declaration(&func_name, lexical_shadow_of_item)
-                        .and_then(|id| self.declared_call_target(id))
-                })
-                .unwrap_or_else(|| self.classify_callable(&resolved_fn_name, Some(declaration)));
+                },
+            );
             let assertion = target
                 == CallTarget::Builtin {
                     endpoint: crate::stdlib_catalog_identity::ASSERT.to_string(),
@@ -3493,6 +3540,7 @@ impl Checker {
         // Synthesize the operand without executing the ordinary await's
         // ownership transition. Select prepares every handle before choosing.
         let ty = self.synthesize(operand, operand_span);
+        self.refuse_concurrent_actor_method(operand_span);
         let ty = self.subst.resolve(&ty);
         if let Ty::Task(result) = &ty {
             return (

@@ -1,0 +1,121 @@
+// A bare call names its innermost binding: a local, then the enclosing
+// actor's method, then the module's declarations and imports, then the
+// prelude.
+import util.{label, stop};
+
+fn tidy(x: i64) -> string {
+    f"module {x}"
+}
+
+fn seed() -> i64 {
+    40
+}
+
+fn nap(x: i64) -> string {
+    f"module nap {x}"
+}
+
+actor Desk {
+    // A field default runs before the state exists, so it names the module.
+    var count: i64 = seed();
+    var name: string = "desk";
+    init(start: i64) {
+        count += start;
+        name = name + tidy(count);
+    }
+    fn seed() -> i64 {
+        -1
+    }
+    // A state field and a method share one spelling.
+    fn count() -> i64 {
+        count
+    }
+    fn tidy(x: i64) -> string {
+        f" method {x}"
+    }
+    fn label(x: i64) -> string {
+        f"method label {x} {name}"
+    }
+    fn stop(x: i64) -> string {
+        f"method stop {x}"
+    }
+    fn sleep(x: i64) -> string {
+        f"method sleep {x}"
+    }
+    fn mailbox(x: i64) -> string {
+        f"method mailbox {x}"
+    }
+    fn policy(x: i64) -> string {
+        f"method policy {x}"
+    }
+    fn link(x: i64) -> string {
+        f"method link {x}"
+    }
+    fn supervisor_child(x: i64) -> string {
+        f"method supervisor_child {x}"
+    }
+    fn exit(x: i64) -> string {
+        f"method exit {x}"
+    }
+    fn sum(x: i64) -> i64 {
+        if x == 0 { 0 } else { x + sum(x - 1) }
+    }
+    fn items() -> i64 {
+        seed()
+    }
+    receive fn methods() {
+        println(tidy(1) + label(2));
+        println(stop(3));
+        println(sleep(4));
+        println(mailbox(5));
+        println(policy(6));
+        println(link(7));
+        println(supervisor_child(8));
+        println(exit(9));
+        println(sum(4));
+        println(count() + items());
+        println(nap(10));
+        println(util.label(11));
+        for i in 0..2 {
+            if i == 1 {
+                println(tidy(i));
+            }
+        }
+        defer println(tidy(12));
+        println("turn");
+    }
+    receive fn locals(stop: fn(i64) -> i64) {
+        let tidy = |x: i64| x * 2;
+        println(tidy(21));
+        println(stop(6));
+        {
+            let seed = || 5;
+            println(seed());
+        };
+        println(seed());
+    }
+    receive gen fn stream() -> string {
+        yield tidy(13);
+        yield label(14);
+    }
+    #[on(stop)]
+    fn close() {
+        println(tidy(15));
+    }
+}
+
+fn treble(x: i64) -> i64 {
+    x * 3
+}
+
+fn main() {
+    println(tidy(0));
+    println(label(0));
+    println(stop(0));
+    let desk = spawn Desk { start: 2 };
+    desk.methods().expect("methods");
+    desk.locals(treble).expect("locals");
+    for item in desk.stream() {
+        println(item);
+    }
+}

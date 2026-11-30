@@ -46,9 +46,9 @@ moves, is renamed, changes signature or gains an import fails before merge.
 The stub proves nothing: the proofs themselves run in the nightly Formal
 verification workflow, which saves logs, source fingerprints, LLVM graphs and
 certificates. A failing scheduled run opens or comments on the "Nightly
-assurance failing" issue, and the next passing run closes it. Each runner in
-this directory runs every selected harness, model, program and defect, then
-names each one that failed. A defect's rejection is evidence only where its
+assurance failing" issue, and the next passing run closes it. Each proof,
+mutation and program runner here runs every selected harness, model, program
+and defect, then names each one that failed. A defect's rejection is evidence only where its
 harness passes on the unmodified source, so read both results together. Proof
 tooling adds no runtime instrumentation or dependencies.
 

@@ -99,7 +99,7 @@
     "rules": [
       "A parked frame is resumed or destroyed by one worker, and a crash reclaims it once.",
       "A walk reads one wait registration whole, its targets and whether it can block, or none.",
-      "A wait is pending only between its confirmation and its wake, replacement or end, and an operation on a replaced wait leaves its successor alone.",
+      "A wait is pending only between its confirmation and its wake, replacement or end, and, under one owning turn, an operation on a replaced wait leaves its successor alone.",
       "A wake between a walk's read and its claim refutes the read, even after a re-pend.",
       "A cycle claim and a wake on one wait have exactly one winner.",
       "Two actors closing a cycle at once cannot both miss it."

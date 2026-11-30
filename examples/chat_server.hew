@@ -7,7 +7,8 @@
 //   main          — accept loop over `incoming`; spawns a ClientHandler and a
 //                   ClientReader per connection and forks the reader's pump, so
 //                   the loop never waits on a connection. A termination request
-//                   ends the loop, and the parked reads end with `None`
+//                   ends the loop, and the parked reads end with `None`; a
+//                   message in progress gets ten seconds
 //   ChatRoom      — holds Vec<ClientHandler>, fans out via mailbox submission
 //   ClientHandler — owns the write half of one connection
 //   ClientReader  — owns the read half and forwards frames to its handler
@@ -162,4 +163,5 @@ fn main() {
         fork reader.start();
         next_id = next_id + 1;
     }
+    shutdown(within: 10s);
 }

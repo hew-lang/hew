@@ -1156,7 +1156,12 @@ def main():
             if detected(result):
                 print(f"Rejected {name} with a counterexample", flush=True)
             else:
-                survived(f"{name}: no counterexample; see {logs}/mutant-{name}.log")
+                reason = (
+                    "the proof timed out"
+                    if "CBMC timed out" in result.stdout
+                    else "no counterexample"
+                )
+                survived(f"{name}: {reason}; see {logs}/mutant-{name}.log")
     if survivors:
         raise SystemExit(
             "\n".join(

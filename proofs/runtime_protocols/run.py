@@ -113,10 +113,20 @@ def execute(name, args):
     return result, log, time.monotonic() - start
 
 
+def failing(result):
+    """The Kani harnesses, Loom models or tests a failed run names."""
+    names = re.findall(
+        r"^(?:Verification failed for - (.+)|FAILED (.+)|test (.+) \.\.\. FAILED)$",
+        result.stdout,
+        re.M,
+    )
+    return "".join(f" [{''.join(name)}]" for name in names)
+
+
 def kani_problem(result):
     """Why a Kani run is not a complete, non-vacuous pass, or None."""
     if result.returncode != 0:
-        return f"exit status {result.returncode}"
+        return f"exit status {result.returncode}{failing(result)}"
     summary = re.search(
         r"Complete - (\d+) successfully verified harnesses, (\d+) failures, (\d+) total\.",
         result.stdout,
@@ -137,7 +147,7 @@ def kani_problem(result):
 def model_problem(result):
     """Why a Loom binary or filtered test run did not pass, or None."""
     if result.returncode != 0:
-        return f"exit status {result.returncode}"
+        return f"exit status {result.returncode}{failing(result)}"
     ran = [int(n) for n in re.findall(r"^running (\d+) tests?$", result.stdout, re.M)]
     if ran and sum(ran) == 0:
         return "the test filter selected nothing"

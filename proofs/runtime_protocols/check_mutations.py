@@ -221,6 +221,174 @@ MUTATIONS = [
         "pass_on",
     ),
     (
+        "wait_slot_epoch",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "let pending = ((word & !MODE_MASK).wrapping_add(EPOCH_ONE)) | PENDING;",
+        "let pending = (word & !MODE_MASK) | PENDING;",
+        "loom_re_pend_after_a_read_is_not_pending_throughout",
+    ),
+    (
+        "wait_slot_claim_epoch",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.seq.load(Ordering::Acquire) == node.seq\n            && self\n                .state\n                .compare_exchange(\n                    node.state,\n                    node.state & !MODE_MASK,\n                    Ordering::SeqCst,\n                    Ordering::Acquire,\n                )\n                .is_ok()",
+        "        self.seq.load(Ordering::Acquire) == node.seq && self.disarm()",
+        "loom_re_pend_after_a_read_is_not_pending_throughout",
+    ),
+    (
+        "wait_slot_prepare_rmw",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        let _ = self\n            .state\n            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {\n                Some((word & !MODE_MASK) | ARMED)\n            });",
+        "        let word = self.state.load(Ordering::SeqCst);\n        self.state.store((word & !MODE_MASK) | ARMED, Ordering::SeqCst);",
+        "loom_wake_never_leaves_a_satisfied_wait_pending",
+    ),
+    (
+        "wait_slot_pending_visibility",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.state.load(Ordering::SeqCst) & MODE_MASK == PENDING\n    }",
+        "        self.state.load(Ordering::Acquire) & MODE_MASK == PENDING\n    }",
+        "loom_concurrent_cycle_is_seen_by_one_member",
+    ),
+    (
+        "wait_slot_claim_or_wake",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.state.fetch_and(!MODE_MASK, Ordering::SeqCst) & MODE_MASK == PENDING",
+        "        let word = self.state.load(Ordering::SeqCst);\n        self.state.store(word & !MODE_MASK, Ordering::SeqCst);\n        word & MODE_MASK == PENDING",
+        "loom_claim_and_wake_have_one_winner",
+    ),
+    (
+        "wait_slot_registration",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "if seq1 == seq2 {",
+        "if seq1 == seq2 || true {",
+        "loom_snapshot_never_reads_a_torn_registration",
+    ),
+    (
+        "wait_slot_early_flags",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.disarm();\n\n        let mut observed",
+        "        self.flags.store(\n            if external_progress { 0 } else { FLAG_CAN_BLOCK },\n            Ordering::Relaxed,\n        );\n        self.disarm();\n\n        let mut observed",
+        "loom_ask_replacing_a_select_is_read_whole",
+    ),
+    (
+        "wait_slot_lost_alternatives",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "Some((reg_seq, extra_targets.into()));",
+        "None;",
+        "loom_select_replacing_an_ask_is_read_whole",
+    ),
+    (
+        "wait_slot_stale_flags",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "self.flags.store(flags, Ordering::Relaxed);",
+        "self.flags.fetch_or(flags, Ordering::Relaxed);",
+        "loom_escaping_select_replacing_a_select_is_read_whole",
+    ),
+    (
+        "wait_slot_external_progress",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "if !external_progress && primary_target.is_some() {",
+        "if primary_target.is_some() {",
+        "loom_ask_replacing_an_escaping_select_is_read_whole",
+    ),
+    (
+        "wait_slot_no_target",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "if !external_progress && primary_target.is_some() {",
+        "if !external_progress {",
+        "loom_wait_without_a_target_cannot_block",
+    ),
+    (
+        "wait_slot_inherited_pending",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.disarm();\n\n        let mut observed",
+        "        let mut observed",
+        "loom_unconfirmed_registration_is_never_read_as_pending",
+    ),
+    (
+        "wait_slot_ended_pending",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.disarm();\n        if had_extra",
+        "        if had_extra",
+        "loom_ended_wait_is_read_whole_or_not_at_all",
+    ),
+    (
+        "wait_slot_ended_rearm",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        let _ =\n            self.seq\n                .compare_exchange(reg_seq, reg_seq + 2, Ordering::AcqRel, Ordering::Acquire);\n",
+        "",
+        "loom_ended_wait_is_read_whole_or_not_at_all",
+    ),
+    (
+        "wait_slot_replaced_arm",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "    pub(crate) fn prepare(&self, reg_seq: u64) {\n        if self.seq.load(Ordering::Acquire) != reg_seq {",
+        "    pub(crate) fn prepare(&self, reg_seq: u64) {\n        if false {",
+        "loom_replaced_registration_cannot_touch_its_successor",
+    ),
+    (
+        "wait_slot_replaced_confirm",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        if self.seq.load(Ordering::Acquire) != reg_seq {\n            return false;",
+        "        if false {\n            return false;",
+        "loom_replaced_registration_cannot_touch_its_successor",
+    ),
+    (
+        "wait_slot_replaced_end",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "    pub(crate) fn clear_on_free(&self, reg_seq: u64, had_extra: bool) {\n        if self.seq.load(Ordering::Acquire) != reg_seq {",
+        "    pub(crate) fn clear_on_free(&self, reg_seq: u64, had_extra: bool) {\n        if false {",
+        "loom_replaced_registration_cannot_touch_its_successor",
+    ),
+    (
+        "wait_slot_confirmed_twice",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "if word & MODE_MASK != ARMED {",
+        "if word & MODE_MASK == 0 {",
+        "loom_wait_pends_once_per_arming",
+    ),
+    (
+        "cancellation_later_phase",
+        "cancellation",
+        "cancel_state.rs",
+        ".is_ok()",
+        ".is_ok() || state.load(Ordering::Acquire) > HewCancellationState::Completed as i32",
+        None,
+    ),
+    (
+        "await_later_phase",
+        "await",
+        "await_state.rs",
+        "        .is_err()\n",
+        "        .is_err()\n        && state.load(Ordering::Acquire) <= AwaitCancelStatus::TimedOut as i32\n",
+        None,
+    ),
+    (
+        "read_slot_lost_deposit",
+        "read_slot",
+        "read_slot.rs",
+        "    if s.cancelled.load(Ordering::Acquire) != 0 {\n        return false;",
+        "    if s.cancelled.load(Ordering::Acquire) != 0 || status == ReadStatus::Error {\n        return false;",
+        "read_slot_teardown",
+    ),
+    (
         "deadline_rounding",
         "failure_properties",
         "timer_deadline.rs",
@@ -782,6 +950,14 @@ MUTATIONS = [
         "vector_owned_copy_move",
     ),
     (
+        "vector_direct_abort",
+        "vector",
+        "vec.rs",
+        "align.max(core::mem::align_of::<AtomicUsize>()))\n                .unwrap_or_else(|_| abort_vector());",
+        "align.max(core::mem::align_of::<AtomicUsize>()))\n                .unwrap_or_else(|_| libc::abort());",
+        "vector_buffer_layout_checks_full_width_extents",
+    ),
+    (
         "vector_clear",
         "vector",
         "vec.rs",
@@ -798,43 +974,6 @@ MUTATIONS = [
         "vector_owned_self_overwrite",
     ),
 ]
-FILES = [
-    "timer_actor/protocol.rs",
-    "timer_periodic/entry.rs",
-    "reactor_wait.rs",
-    "scheduler_wake.rs",
-    "timer_deadline.rs",
-    "waker_target.rs",
-    "ready_state.rs",
-    "cancel_state.rs",
-    "cancel_token.rs",
-    "cancel_token_wake.rs",
-    "await_state.rs",
-    "await_cancel.rs",
-    "timer_entry.rs",
-    "timer_wheel.rs",
-    "coro_sleep.rs",
-    "request_deadline.rs",
-    "semaphore.rs",
-    "read_slot.rs",
-    "bytes_value.rs",
-    "mem.rs",
-    "lifetime/pin_state.rs",
-    "owned_value_budget/account.rs",
-    "owned_value_budget/budget_limit.rs",
-    "coro_root/poll.rs",
-    "vec.rs",
-    "vec/managed.rs",
-    "vec/bounds.rs",
-    "coro_exec.rs",
-    "internal/cont_tag.rs",
-    "channel_core.rs",
-    "channel_core/item.rs",
-    "channel_envelope.rs",
-    "exit_status/state.rs",
-    "supervisor/restart_policy.rs",
-    "supervisor/restart_history.rs",
-]
 CONCURRENT = {
     "cancellation_delivery",
     "await_race",
@@ -844,6 +983,124 @@ CONCURRENT = {
     "managed_budget",
     "read_slot",
 }
+# Loom binaries: feature -> (binary, assertion prefix its models name).
+BINARIES = {
+    "periodic_loom": ("periodic", "periodic:"),
+    "reactor_loom": ("reactor", "reactor:"),
+    "worker_wake_loom": ("worker-wake", "worker wake:"),
+    "channel_loom": ("channels", "channel:"),
+    "fault_loom": ("faults", "fault:"),
+    "executor_loom": ("executor", "Causality violation:"),
+}
+KANI_PREFIXES = (
+    "protocol",
+    "wheel",
+    "lifecycle",
+    "heap",
+    "root",
+    "vector",
+    "executor",
+    "fault",
+    "restart",
+    "one-shot",
+)
+
+
+def cargo(proof, *args):
+    return [
+        "cargo",
+        args[0],
+        "--manifest-path",
+        str(proof / "Cargo.toml"),
+        "--locked",
+        *args[1:],
+    ]
+
+
+def check(proof, name, feature, harness):
+    """The command that must find the defect, and whether its output did."""
+    if feature in BINARIES:
+        binary, prefix = BINARIES[feature]
+        args = cargo(proof, "run", "--features", feature, "--bin", binary)
+        if harness:
+            args += ["--", harness]
+
+        def detected(result):
+            failure = result.returncode != 0 and "panicked at" in result.stderr
+            if feature == "executor_loom":
+                return (
+                    failure
+                    and prefix in result.stderr
+                    and "UnsafeCell" in result.stderr
+                )
+            return failure and (
+                prefix in result.stderr
+                or (name == "channel_callback_lock" and "deadlock" in result.stderr)
+            )
+
+        return args, detected
+    if feature in ("failure_properties", "wait_slot_loom"):
+        selection = harness or "failure_properties"
+        args = cargo(proof, "test", "--features", feature, "--lib", "--", selection)
+
+        def detected(result):
+            if feature == "failure_properties":
+                return (
+                    result.returncode != 0
+                    and "minimal failing input:" in result.stdout
+                    and "Test failed:" in result.stdout
+                )
+            return (
+                result.returncode != 0
+                and "panicked at" in result.stdout
+                and f"{selection} ... FAILED" in result.stdout
+            )
+
+        return args, detected
+    if feature in CONCURRENT and harness is None:
+        args = cargo(
+            proof, "run", "--features", "loom", "--bin", "protocols", "--", feature
+        )
+
+        def detected(result):
+            return (
+                result.returncode != 0
+                and "panicked at" in result.stderr
+                and any(p + ":" in result.stderr for p in ("protocol", "lifecycle"))
+            )
+
+        return args, detected
+    args = command(proof, feature, playback=True)
+    if harness and feature != "read_slot":
+        if "--harness" in args:
+            args[args.index("--harness") + 1] = harness
+        else:
+            args += ["--harness", harness]
+
+    def detected(result):
+        named = any(f'Failed Checks: "{p}:' in result.stdout for p in KANI_PREFIXES)
+        # These witnesses free a retained object. Their expected violation is
+        # Kani's built-in memory check, not a user assertion after UB.
+        freed = name in ("read_slot_lifetime", "vector_interior") and (
+            "Failed Checks: dereference failure: deallocated dynamic object"
+            in result.stdout
+            or (
+                name == "vector_interior"
+                and "Failed Checks: memcpy source region readable" in result.stdout
+            )
+        )
+        # A C abort outside `abort_vector` fails as an invoked process abort.
+        aborted = (
+            name == "vector_direct_abort"
+            and "Failed Checks: Function abort() was invoked" in result.stdout
+        )
+        return (
+            result.returncode == 1
+            and (named or freed or aborted)
+            and "kani::concrete_playback_run" in result.stdout
+        )
+
+    return args, detected
 
 
 def main():
@@ -863,18 +1120,21 @@ def main():
         raise SystemExit("No implementation defects selected")
     logs = PROOFS / "target/proof-logs"
     logs.mkdir(parents=True, exist_ok=True)
+    survivors = []
+
+    def survived(defect):
+        survivors.append(defect)
+        print(f"SURVIVED {defect}", flush=True)
+
     with tempfile.TemporaryDirectory(prefix="hew-protocol-mutants-") as directory:
         folder = Path(directory)
+        # The whole runtime source tree, so every file a host includes is present.
         runtime = folder / "hew-runtime/src"
-        runtime.mkdir(parents=True)
-        for name in FILES:
-            (runtime / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / "hew-runtime/src" / name, runtime / name)
+        shutil.copytree(ROOT / "hew-runtime/src", runtime)
         proof = folder / "proofs/runtime_protocols"
-        shutil.copytree(PROOFS / "src", proof / "src")
-        shutil.copytree(PROOFS / "examples", proof / "examples")
-        for name in ["Cargo.toml", "Cargo.lock", "build.rs"]:
-            shutil.copy2(PROOFS / name, proof / name)
+        shutil.copytree(
+            PROOFS, proof, ignore=shutil.ignore_patterns("target", "__pycache__")
+        )
         manifest = proof / "Cargo.toml"
         manifest.write_text(
             manifest.read_text().replace(
@@ -884,210 +1144,29 @@ def main():
         for name, feature, filename, before, after, harness in mutations:
             source = (ROOT / "hew-runtime/src" / filename).read_text()
             if source.count(before) != 1:
-                raise SystemExit(f"Mutation site changed; review {feature}: {before!r}")
-            (runtime / filename).write_text(source.replace(before, after, 1))
-            if feature == "periodic_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "periodic",
-                    "--",
-                    harness,
-                ]
-            elif feature == "reactor_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "reactor",
-                    "--",
-                    harness,
-                ]
-            elif feature == "worker_wake_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "worker-wake",
-                    "--",
-                    harness,
-                ]
-            elif feature in ("channel_loom", "fault_loom"):
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "channels" if feature == "channel_loom" else "faults",
-                ]
-                if harness:
-                    args += ["--", harness]
-            elif feature == "failure_properties":
-                args = [
-                    "cargo",
-                    "test",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--lib",
-                    harness or "failure_properties",
-                ]
-            elif feature == "executor_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "executor_loom",
-                    "--bin",
-                    "executor",
-                    "--",
-                    harness,
-                ]
-            elif feature in CONCURRENT and harness is None:
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "loom",
-                    "--bin",
-                    "protocols",
-                    "--",
-                    feature,
-                ]
-            else:
-                args = command(proof, feature, playback=True)
-                if harness and feature != "read_slot":
-                    if "--harness" in args:
-                        index = args.index("--harness")
-                        args[index + 1] = harness
-                    else:
-                        args += ["--harness", harness]
-            result = subprocess.run(args, text=True, capture_output=True)
+                survived(f"{name}: mutation site is not unique in {filename}")
+                continue
+            args, detected = check(proof, name, feature, harness)
+            try:
+                (runtime / filename).write_text(source.replace(before, after, 1))
+                result = subprocess.run(args, text=True, capture_output=True)
+            finally:
+                (runtime / filename).write_text(source)
             (logs / f"mutant-{name}.log").write_text(result.stdout + result.stderr)
-            if feature == "periodic_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "periodic:" in result.stderr
-                )
-            elif feature == "reactor_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "reactor:" in result.stderr
-                )
-            elif feature == "worker_wake_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "worker wake:" in result.stderr
-                )
-            elif feature in ("channel_loom", "fault_loom"):
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and (
-                        "channel:" in result.stderr
-                        or "fault:" in result.stderr
-                        or (
-                            name == "channel_callback_lock"
-                            and "deadlock" in result.stderr
-                        )
-                    )
-                )
-            elif feature == "failure_properties":
-                detected = (
-                    result.returncode != 0
-                    and "minimal failing input:" in result.stdout
-                    and "Test failed:" in result.stdout
-                )
-            elif feature == "executor_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "Causality violation:" in result.stderr
-                    and "UnsafeCell" in result.stderr
-                )
-            elif feature in CONCURRENT and harness is None:
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and any(
-                        prefix + ":" in result.stderr
-                        for prefix in ("protocol", "lifecycle")
-                    )
-                )
+            if detected(result):
+                print(f"Rejected {name} with a counterexample", flush=True)
             else:
-                named_failure = any(
-                    f'Failed Checks: "{prefix}:' in result.stdout
-                    for prefix in (
-                        "protocol",
-                        "wheel",
-                        "lifecycle",
-                        "heap",
-                        "root",
-                        "vector",
-                        "executor",
-                        "fault",
-                        "restart",
-                        "one-shot",
-                    )
-                )
-                # This witness frees a retained object. Its expected violation
-                # is Kani's built-in memory check, not a user assertion after UB.
-                use_after_free = name in ("read_slot_lifetime", "vector_interior") and (
-                    "Failed Checks: dereference failure: deallocated dynamic object"
-                    in result.stdout
-                    or (
-                        name == "vector_interior"
-                        and "Failed Checks: memcpy source region readable"
-                        in result.stdout
-                    )
-                )
-                detected = (
-                    result.returncode == 1
-                    and (named_failure or use_after_free)
-                    and "kani::concrete_playback_run" in result.stdout
-                )
-            if not detected:
-                print(result.stdout)
-                print(result.stderr)
-                raise SystemExit(
-                    f"Expected a protocol counterexample for {name}; see {logs}"
-                )
-            (runtime / filename).write_text(source)
-            print(
-                f"Rejected {name} implementation defect with a counterexample",
-                flush=True,
+                survived(f"{name}: no counterexample; see {logs}/mutant-{name}.log")
+    if survivors:
+        raise SystemExit(
+            "\n".join(
+                [
+                    f"{len(survivors)} of {len(mutations)} implementation defects survived:"
+                ]
+                + survivors
             )
+        )
+    print(f"Rejected all {len(mutations)} implementation defects", flush=True)
 
 
 if __name__ == "__main__":

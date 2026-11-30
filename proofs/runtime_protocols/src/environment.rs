@@ -58,7 +58,9 @@ pub mod actor {
     pub struct HewPanic {
         pub code: i32,
     }
-    pub fn hew_actor_current_id_silent() -> i64 { -1 }
+    pub fn hew_actor_current_id_silent() -> i64 {
+        -1
+    }
     pub struct HewActor {
         pub id: usize,
         #[cfg(feature = "vector")]
@@ -78,6 +80,12 @@ pub mod lifetime {
         impl ActorIncarnation {
             pub unsafe fn of(actor: *mut crate::actor::HewActor) -> Self {
                 Self(if actor.is_null() { 0 } else { (*actor).id })
+            }
+            pub const fn from_id(actor_id: u64) -> Self {
+                Self(actor_id as usize)
+            }
+            pub const fn actor_id(self) -> u64 {
+                self.0 as u64
             }
         }
     }
@@ -154,8 +162,7 @@ pub mod fault {
         panic!("vector: asynchronous finalizer outside proof")
     }
 
-    pub const HEW_FAULT_DEADLINE: i32 = -2;
-    pub const HEW_FAULT_RACE_LOST: i32 = -3;
+    pub use crate::fault_codes::*;
 }
 
 pub mod coro_state {
@@ -174,18 +181,11 @@ pub mod coro_state {
     pub unsafe fn hew_coro_state_free(_: *mut HewCoroState) {
         panic!("vector: asynchronous finalizer outside proof")
     }
-    #[cfg(all(kani, feature = "root_driver"))]
+    pub use crate::coro_status::CoroStatus;
+    #[cfg(feature = "root_driver")]
     pub use crate::root_driver::{
         hew_coro_state_private_status, hew_coro_state_status, HewCoroState,
     };
-    #[repr(i32)]
-    pub enum CoroStatus {
-        Pending = 0,
-        Complete = 1,
-        Fault = 2,
-        Cancelled = 3,
-        Yielded = 4,
-    }
 }
 
 #[cfg(any(
@@ -208,9 +208,7 @@ pub mod timer_periodic {
 #[cfg(any(feature = "semaphore", feature = "vector"))]
 pub mod internal {
     pub mod types {
-        pub const HEW_TRAP_INDEX_OUT_OF_BOUNDS: i32 = 205;
-        pub const HEW_TRAP_HEAP_EXCEEDED: i32 = 200;
-        pub const HEW_TRAP_USER_PANIC: i32 = 1;
+        pub use crate::failure_kinds::*;
     }
 }
 #[cfg(feature = "vector")]

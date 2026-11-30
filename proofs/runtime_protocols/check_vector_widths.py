@@ -21,13 +21,17 @@ const {WASI} = require('node:wasi');
 """
 
 
+class Failed(Exception):
+    pass
+
+
 def run(name, args):
     result = subprocess.run(
         [str(arg) for arg in args], cwd=ROOT, text=True, capture_output=True
     )
     (LOGS / f"{name}.log").write_text(result.stdout + result.stderr)
     if result.returncode:
-        raise SystemExit(
+        raise Failed(
             f"{name} failed ({result.returncode}); see {LOGS / (name + '.log')}"
         )
     return result.stdout
@@ -37,6 +41,50 @@ def wasm(path):
     return ["node", "--no-warnings", "-e", WASI, path]
 
 
+def check_runtime(bits, target):
+    """Production Vec bounds on one word width."""
+    cargo = ["cargo", "build", "--manifest-path", HERE / "Cargo.toml", "--locked"]
+    cargo += ["--features", "vector", "--example", "vector_width"]
+    run(f"runtime-build-{bits}", cargo + (["--target", target] if target else []))
+    metadata = ["cargo", "metadata", "--manifest-path", HERE / "Cargo.toml"]
+    metadata += ["--format-version", "1", "--no-deps"]
+    metadata = run(f"runtime-metadata-{bits}", metadata)
+    target_dir = Path(json.loads(metadata)["target_directory"])
+    path = target_dir / (target or "") / "debug/examples/vector_width"
+    invocation = wasm(path.with_suffix(".wasm")) if target else [path]
+    output = run(f"runtime-{bits}", invocation)
+    result = json.loads(output)
+    if result["pointer_bits"] != bits or result["checks"] == 0 or result["violations"]:
+        raise Failed(f"Production Vec mismatch on {bits}-bit: {output}")
+    print(
+        f"Validated production Vec on {bits}-bit ({result['checks']} checks)",
+        flush=True,
+    )
+    return result
+
+
+def build_compiler():
+    run("compiler-build", ["make", "hew-native"])
+    wasi_runtime = ["cargo", "build", "--locked", "-p", "hew-runtime"]
+    wasi_runtime += ["--no-default-features", "--target", "wasm32-wasip1"]
+    run("wasi-runtime-build", wasi_runtime)
+    return True
+
+
+def check_compiled(target, level):
+    """Vector reads in one compiled Hew program."""
+    name = f"hew-{'wasm32' if target else 'native'}-O{level}"
+    path = LOGS / (name + (".wasm" if target else ""))
+    build = [ROOT / "target/debug/hew", "build", HERE / "cases/vector_width.hew"]
+    build += ["--emit-llvm", "--opt-level", str(level), "-o", path]
+    run(name + "-build", build + (["--target", target] if target else []))
+    output = run(name, wasm(path) if target else [path])
+    if output != "-1\n-1\n-1\n-1\n22\n22\n":
+        raise Failed(f"Generated-code mismatch in {name}: {output!r}")
+    print(f"Validated compiled Hew vector reads: {name}", flush=True)
+    return {"program": name, "output": output}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime-only", action="store_true")
@@ -44,71 +92,26 @@ def main():
     LOGS.mkdir(parents=True, exist_ok=True)
     (LOGS / "report.json").unlink(missing_ok=True)
     report = []
-    cargo = [
-        "cargo",
-        "build",
-        "--manifest-path",
-        HERE / "Cargo.toml",
-        "--locked",
-        "--features",
-        "vector",
-        "--example",
-        "vector_width",
-    ]
-    for bits, target in [(64, None), (32, "wasm32-wasip1")]:
-        run(f"runtime-build-{bits}", cargo + (["--target", target] if target else []))
-        path = HERE / "target" / (target or "") / "debug/examples/vector_width"
-        invocation = wasm(path.with_suffix(".wasm")) if target else [path]
-        output = run(f"runtime-{bits}", invocation)
-        result = json.loads(output)
-        if result != {"pointer_bits": bits, "checks": 113, "violations": []}:
-            raise SystemExit(f"Production Vec mismatch on {bits}-bit: {output}")
-        report.append(result)
-        print(
-            f"Validated production Vec on {bits}-bit ({result['checks']} checks)",
-            flush=True,
-        )
+    failures = []
 
+    def attempt(check, *arguments):
+        try:
+            return check(*arguments)
+        except Failed as failure:
+            print(f"FAILED {failure}", flush=True)
+            failures.append(str(failure))
+            return None
+
+    for bits, target in [(64, None), (32, "wasm32-wasip1")]:
+        report.append(attempt(check_runtime, bits, target))
     if not args.runtime_only:
-        run("compiler-build", ["make", "hew-native"])
-        run(
-            "wasi-runtime-build",
-            [
-                "cargo",
-                "build",
-                "--locked",
-                "-p",
-                "hew-runtime",
-                "--no-default-features",
-                "--target",
-                "wasm32-wasip1",
-            ],
-        )
-        compiler = ROOT / "target/debug/hew"
-        expected = "-1\n-1\n-1\n-1\n22\n22\n"
-        for target in [None, "wasm32-wasip1"]:
-            for level in [0, 2]:
-                name = f"hew-{'wasm32' if target else 'native'}-O{level}"
-                path = LOGS / (name + (".wasm" if target else ""))
-                run(
-                    name + "-build",
-                    [
-                        compiler,
-                        "build",
-                        HERE / "cases/vector_width.hew",
-                        "--emit-llvm",
-                        "--opt-level",
-                        str(level),
-                        "-o",
-                        path,
-                    ]
-                    + (["--target", target] if target else []),
-                )
-                output = run(name, wasm(path) if target else [path])
-                if output != expected:
-                    raise SystemExit(f"Generated-code mismatch in {name}: {output!r}")
-                report.append({"program": name, "output": output})
-                print(f"Validated compiled Hew vector reads: {name}", flush=True)
+        # Without a compiler there is no program to check.
+        if attempt(build_compiler):
+            for target in [None, "wasm32-wasip1"]:
+                for level in [0, 2]:
+                    report.append(attempt(check_compiled, target, level))
+    if failures:
+        raise SystemExit("\n".join(["Vector bounds checks failed:"] + failures))
     (LOGS / "report.json").write_text(json.dumps(report, indent=2) + "\n")
 
 

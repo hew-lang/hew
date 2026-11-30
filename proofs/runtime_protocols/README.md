@@ -1,36 +1,38 @@
 # Runtime ownership and concurrent protocols
 
-These validators check production Rust for ten core contracts and seven
-concurrent models. Run `make prove-runtime-protocols`; failures include
-logs and concrete counterexamples. They supplement the readiness-gate and
-request-deadline proofs.
+These validators check production Rust: Kani harnesses over the runtime's
+own files, and Loom models that run them concurrently. Run
+`make prove-runtime-protocols`; it runs every selected check, then names each
+one that failed, with logs and concrete counterexamples. They supplement the
+readiness-gate and request-deadline proofs.
 
-The target uses Kani 0.68.0, Rust, Python 3, and Loom 0.7.2. The separate
-daily/manual workflow runs `make prove-runtime`. Normal PRs and builds do not
-run the validators or require these tools. No verification code runs in Hew.
+The target uses Kani 0.68.0, Rust, Python 3, and Loom 0.7.2. The nightly
+workflow runs `make prove-runtime`. Every PR compiles each host feature in
+`make lint-rust`, with its Kani harnesses type-checked against a stub of Kani's
+interface, so a hosted item that moves, is renamed or changes signature fails
+before merge. That check runs no proof and needs no proof tools. No
+verification code runs in Hew.
 
-## Ten core contracts
+## Core contracts
 
 Kani compiles the production files directly, including private timer-wheel
-state through a proof-only child module. There are thirteen required Kani
-harnesses: three for timers, two each for the general heap and supervisor pin
-admission/release, and one each for the remaining Kani contracts.
-Semaphore conservation is checked with Loom. Supervisor, read-slot, and
-managed-budget contracts combine Kani and Loom.
-Missing harnesses, unsupported reachable operations, timeouts, and solver
-failures fail the target.
+state through a proof-only child module. Semaphore conservation is checked
+with Loom. Supervisor, read-slot, and managed-budget contracts combine Kani
+and Loom. A feature with no verified harness, an unreached cover property,
+an unsupported reachable operation, a timeout and a solver failure each fail
+the target.
 
 | Contract                                 | Checked property                                                                                                                                                                                       | Quantification and bounds                                                                                                                                                                                                                                                                      |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Retained wakers                          | Each owner holds one retained reference; clone/wake/drop cannot access a logically released target                                                                                                     | Every four-operation sequence over two owned slots, including creator release; an independent callback monitor supplies the reference-count contract                                                                                                                                           |
-| Cancellation publication                 | Zero normalizes to a nonzero reason; the first published reason survives; only one requester gains publication authority                                                                               | Every valid token phase, every existing signed 32-bit reason, two arbitrary signed 32-bit requests                                                                                                                                                                                             |
-| Await settlement                         | A pending await selects one terminal outcome and its cleanup/wake policy; later requests preserve it                                                                                                   | Every valid await phase, every signed 32-bit cancellation input, completion choice, and wake flag                                                                                                                                                                                              |
+| Cancellation publication                 | Zero normalizes to a nonzero reason; the first published reason survives; only one requester gains publication authority                                                                               | Every signed 32-bit token state, every existing signed 32-bit reason, two arbitrary signed 32-bit requests                                                                                                                                                                                     |
+| Await settlement                         | A pending await selects one terminal outcome and its cleanup/wake policy; later requests preserve it                                                                                                   | Every signed 32-bit await state, every signed 32-bit cancellation input, completion choice, and wake flag                                                                                                                                                                                      |
 | Timer registration and payload ownership | Registration preserves deadlines and bucket placement; consumes unique generations until exhaustion; removal respects generation and sibling links; removal and collection cannot both claim a payload | Production registration: two operations from an empty wheel, arbitrary 64-bit generation/cursor/clock/deadline/duration and absolute/relative choice. List removal: three nodes, every removal position and wrong generation. Handoff: one node, every 64-bit deadline/tick/nonzero generation |
 
 | Contract                       | Checked property                                                                                                                                                                                                              | Quantification and bounds                                                                                                                                                                                                                                                        |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Semaphore permits              | Release, timeout, abandonment, and take conserve permits; abandoning a reserved permit hands it to a successor; operations retain backing after the original handle is freed; teardown detaches deadlines and releases wakers | Two queued operations, one release, one optional timer, three workers, two preemptions; take/abandon and timed/untimed cases. Completed results are taken only after observing a terminal status                                                                                 |
-| Read-slot lifecycle            | A retained registration survives creator teardown; terminal status cannot be replaced; competing producers and cancellation have one wake authority, including through the real shared await registration                     | Kani: both cancellation/deposit orders, every signed 32-bit cancellation reason and readiness class, two references. Loom: two depositors and cancellation, two preemptions; both standalone and shared-await attachment                                                         |
+| Read-slot lifecycle            | A retained registration survives creator teardown; terminal status cannot be replaced; competing producers and cancellation have one wake authority, including through the real shared await registration                     | Kani: both cancellation/deposit orders, every signed 32-bit cancellation reason and deposited status, two references. Loom: two depositors and cancellation, two preemptions; both standalone and shared-await attachment                                                        |
 | Supervisor reclamation gate    | Closure refuses new pins; live pins prevent a drained result; close and destructor admission have one winner; teardown handoff rollback does not reopen access                                                                | Kani: every native-word admission state and every nonzero pin release count, including closure and final-pin notification. Loom: two pin workers and two closers, two preemptions, exact-once claim and rollback. Uses the production gate that `SupervisorControl` delegates to |
 | Managed-heap transactions      | Aliases charge once per account; refused admission leaves the account unchanged; acquisition and allocation/growth guard drops refund abandoned work; outstanding reservations count against quota                            | Kani: every 64-bit live/reserved/request/optional limit. Loom: two concurrent alias acquisitions at sizes/limits (0,0), (8,8), (9,8), (MAX,MAX), (MAX,MAX−1); concurrent reservation/growth rollback at an 8-byte live / 16-byte capped account, two preemptions                 |
 | Root/host frame ownership      | Readiness authorizes resume; completed owners are destroyed and cleared before result observation; later polls access no retired frame; invalid boundary states reject                                                        | Every public outcome, frame-presence/completion/readiness combination and signed 32-bit result; two consecutive polls with real modeled allocation/deallocation. Generated frame operations supply explicit boundary contracts                                                   |
@@ -67,10 +69,10 @@ The harness chooses each public outcome, readiness/completion bit and frame
 presence independently. Resume may publish any of the five public outcomes and
 any signed 32-bit private result. Two consecutive polls use the same concrete
 allocation: destruction actually deallocates it in Kani's memory model.
-Seven required cover properties establish that waiting, resuming, completion,
-rejection, and polling after real destruction are reachable. An unreachable
-cover fails the runner. Nine implementation mutations test the guards, abort
-policy, result routing, release, clearing and post-release access.
+Cover properties establish that waiting, resuming, completion, rejection,
+and polling after real destruction are reachable; an unreachable cover fails
+the runner. Implementation mutations test the guards, abort policy, result
+routing, release, clearing and post-release access.
 
 Abort is a checked terminal outcome. Its host stub first asserts that the
 independent state table requires rejection, then terminates that model path.
@@ -128,6 +130,48 @@ Run them with `python3 proofs/runtime_protocols/run.py worker_wake`. The
 mutation runner removes each of the three fences in turn and requires a
 named `worker wake:` counterexample for each.
 
+## Actor wait slot
+
+The host runs two sets of Loom models against the production slot: the slot's
+own, [`actor_native_wait_graph_loom.rs`](../../hew-runtime/src/actor_native_wait_graph_loom.rs),
+which the runtime's test suite also runs, and what a walk reads,
+[`wait_slot.rs`](src/wait_slot.rs). The host supplies only the actor identity
+value the slot records. The models assume that only the actor's own turn
+registers, arms, confirms and ends its waits, so those never race each other;
+walks and wakes run on other threads.
+
+| Model                                                                                             | Checked outcome                                                                                             |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `loom_concurrent_cycle_is_seen_by_one_member`                                                     | Two actors closing a cycle at once: at least one sees the other pending                                     |
+| `loom_wake_never_leaves_a_satisfied_wait_pending`                                                 | A wake that satisfies the predicate never leaves its wait pending                                           |
+| `loom_snapshot_never_reads_a_torn_registration`                                                   | A walk reading a slot while its owner registers again sees one registration's first target or none          |
+| `loom_re_pend_after_a_read_is_not_pending_throughout`                                             | A wake and re-pend between a read and its claim refute the read                                             |
+| `loom_claim_and_wake_have_one_winner`                                                             | A cycle claim and a wake on one pending wait: exactly one wins                                              |
+| `loom_*_replacing_*_is_read_whole`: ask to select, select to ask, and to and from an escaping one | A walk sees every target and the blocking rule of one registration, or none                                 |
+| `loom_unconfirmed_registration_is_never_read_as_pending`                                          | A registration that replaces a pending one is not pending until it is confirmed                             |
+| `loom_wait_without_a_target_cannot_block`                                                         | A wait on no actor never blocks                                                                             |
+| `loom_ended_wait_is_read_whole_or_not_at_all`                                                     | A walk during the end of a wait sees all of it or none; afterwards it is neither pending nor armable        |
+| `loom_wait_pends_once_per_arming`                                                                 | One arming confirms one pending period; a woken wait must be armed again                                    |
+| `loom_replaced_registration_cannot_touch_its_successor`                                           | Arming, confirming or ending a replaced registration leaves the newer one's arming and waiting as they were |
+
+The slot's own models run with three preemptions, the others without a bound.
+An escaping wait is one an outside source can also complete. Run them with
+`python3 proofs/runtime_protocols/run.py wait_slot`. The mutation runner
+requires a counterexample for 18 slot defects, at least one for each model:
+among them an unbumped epoch, a missing sequence recheck, flags stored before
+the old wait is withdrawn, lost or stale alternatives, a pending state that
+outlives its registration, and operations that ignore which registration they
+name.
+
+The sequence counter, the state word and the second checks repeat one another,
+so removing one of some pairs changes no outcome under the rule above: the
+rechecks that follow arming and confirmation, the odd-sequence and second state
+checks of a read, the filter on alternatives and a claim's sequence check. The
+seqlock fences in `install` and `snapshot_if_pending`, and the release order of
+the published sequence, are not covered: a torn read also needs the slot to
+stay pending in the same epoch, which the `SeqCst` state word already excludes
+in every execution Loom explores.
+
 ## Trusted boundaries
 
 The host supplies sampled clocks, a valid installed execution context, actor
@@ -136,7 +180,15 @@ exercise the production readiness gate; actual actor dispatch and frame
 access are outside these checks. FFI pointers and foreign callbacks must obey
 their lifetime contracts, and wheels must outlive their operations.
 
-`boundaries.py` refuses drift in modeled ABI constants and closed state domains.
+The host compiles the runtime's own trap codes (`failure_kinds.rs`), fault
+codes (`fault/codes.rs`) and coroutine status (`coro_state/status.rs`) rather
+than copies. The cancellation and await harnesses take every signed 32-bit
+value as the prior state, and the read-slot harness every `ReadStatus` but
+`Pending`, so a state added to the runtime is explored without an edit here.
+Kani ends a path
+that reaches C `abort` without reporting it, so the host resolves the vector
+code's `libc::abort` to `c_abort`, whose process abort fails any harness that
+reaches it outside the stubbed `abort_vector`.
 Unexpected Kani panics become failing assertions, never successful assumptions.
 Kani's compiler/solver, Loom, Rust/LLVM, library contracts, and the environmental
 boundaries above remain trusted. Passing these checks is not a whole-runtime
@@ -169,10 +221,10 @@ assertion. Rerun one contract with:
 python3 proofs/runtime_protocols/run.py timer
 ```
 
-Other contracts are `waker`, `cancellation`, `await`, `heap`,
-`read_slot`, `supervisor`, `managed_budget`, `root_driver`, and `semaphore`. Selecting a
-lifecycle contract runs its Kani checks where applicable and its Loom model. For a Loom
-counterexample, run:
+`python3 proofs/runtime_protocols/run.py --help` lists the selectable
+contracts. A Loom binary runs each of its models in a process of its own, or
+the one named as its argument. Selecting a lifecycle contract runs its Kani checks where
+applicable and its Loom model. For a Loom counterexample, run:
 
 ```sh
 LOOM_LOG=trace cargo run --manifest-path proofs/runtime_protocols/Cargo.toml \
@@ -182,18 +234,11 @@ LOOM_LOG=trace cargo run --manifest-path proofs/runtime_protocols/Cargo.toml \
 Other model names are `cancellation_delivery`, `sleep_teardown`, `semaphore`,
 `supervisor`, `read_slot`, and `managed_budget`.
 
-The mutation runner requires thirty-three counterexamples: omitted waker retain,
-replaced cancellation reason, reversed await admission, ignored timer
-generation, reused wheel generation, wrong wheel bucket, skipped production removal, skipped
-production callback firing, missed cancelled subscription, attached settled
-await timer, and notification from cancelled collected sleep. Thirteen further defects cover
-lost permit handoff, stranded waiters despite available permits, fabricated timeout permits, post-close supervisor access,
-false drain, lost final-pin drain notification, ignored quota reservations, abandoned acquisition/reservation
-leaks, shrink-to-empty leaks, returning the freed realloc pointer, duplicate
-readiness publication, and freeing a read slot with an outstanding owner. Nine root-driver
-defects cover unready/completed resumption, spurious abort, accepted yield,
-missing/premature destruction, a dangling slot, post-free access and incorrect
-private-result routing.
+The mutation runner (`check_mutations.py`) applies each named implementation
+defect to a temporary copy of the runtime source, runs the harness that
+covers it and requires a named counterexample. It runs every selected defect
+and then lists each one that survived; a rejection is evidence only where
+`run.py` passes the same harness on the unmodified source.
 Kani witnesses require a named contract or recognized memory-safety violation
 and concrete playback. Tool errors do
 not count as counterexamples. Mutated files exist only in a temporary tree.

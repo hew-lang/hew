@@ -406,95 +406,96 @@ mod symbolic {
 pub fn verify(selection: Option<&str>) {
     use loom::sync::Arc;
     use loom::thread;
-    for scenario in ["resume_destroy", "two_resumes", "two_destroys"] {
-        if selection.is_some_and(|selected| selected != scenario) {
-            continue;
-        }
+    let scenarios = ["resume_destroy", "two_resumes", "two_destroys"];
+    let mut models = Vec::new();
+    for scenario in scenarios {
         for ready in [false, true] {
-            println!("Checking executor {scenario}: ready_on_resume={ready}");
-            let mut model = loom::model::Builder::new();
-            model.preemption_bound = None;
-            model.max_permutations = None;
-            model.max_duration = None;
-            model.checkpoint_file = None;
-            model.expect_explicit_explore = false;
-            model.check(move || {
-                let frame = Arc::new(Frame::new(ready));
-                let actor = Arc::new(actor::HewActor::new());
-                park(&actor, &frame);
-                let mut workers = Vec::new();
-                for n in 0..2 {
-                    let a = actor.clone();
-                    let f = frame.clone();
-                    workers.push(thread::spawn(move || {
-                        let _keep_frame_live = f;
-                        if scenario == "two_destroys" || (scenario == "resume_destroy" && n == 1) {
-                            unsafe { coro_exec::destroy_parked(&a) }.is_ok()
-                        } else {
-                            unsafe { coro_exec::resume_park(&a) }.is_some()
+            models.push(crate::models::model(scenario, move || {
+                println!("Checking executor {scenario}: ready_on_resume={ready}");
+                let mut builder = loom::model::Builder::new();
+                builder.preemption_bound = None;
+                builder.max_permutations = None;
+                builder.max_duration = None;
+                builder.checkpoint_file = None;
+                builder.expect_explicit_explore = false;
+                builder.check(move || {
+                    let frame = Arc::new(Frame::new(ready));
+                    let actor = Arc::new(actor::HewActor::new());
+                    park(&actor, &frame);
+                    let mut workers = Vec::new();
+                    for n in 0..2 {
+                        let a = actor.clone();
+                        let f = frame.clone();
+                        workers.push(thread::spawn(move || {
+                            let _keep_frame_live = f;
+                            if scenario == "two_destroys"
+                                || (scenario == "resume_destroy" && n == 1)
+                            {
+                                unsafe { coro_exec::destroy_parked(&a) }.is_ok()
+                            } else {
+                                unsafe { coro_exec::resume_park(&a) }.is_some()
+                            }
+                        }));
+                    }
+                    let successes: usize = workers
+                        .into_iter()
+                        .map(|worker| usize::from(worker.join().unwrap()))
+                        .sum();
+                    let resumes = frame.resumes.load(Ordering::Relaxed);
+                    let destroys = frame.destroys.load(Ordering::Relaxed);
+                    match scenario {
+                        "two_destroys" => {
+                            assert_eq!(successes, 1, "executor: teardown lost or duplicated");
+                            assert_eq!(destroys, 1, "executor: teardown owner missing");
+                            assert_eq!(resumes, 0, "executor: teardown resumed a frame");
                         }
-                    }));
-                }
-                let successes: usize = workers
-                    .into_iter()
-                    .map(|worker| usize::from(worker.join().unwrap()))
-                    .sum();
-                let resumes = frame.resumes.load(Ordering::Relaxed);
-                let destroys = frame.destroys.load(Ordering::Relaxed);
-                match scenario {
-                    "two_destroys" => {
-                        assert_eq!(successes, 1, "executor: teardown lost or duplicated");
-                        assert_eq!(destroys, 1, "executor: teardown owner missing");
-                        assert_eq!(resumes, 0, "executor: teardown resumed a frame");
+                        "two_resumes" => {
+                            assert_eq!(
+                                resumes, successes,
+                                "executor: refused resume touched frame"
+                            );
+                            assert!(
+                                resumes >= 1 && resumes <= if ready { 1 } else { 2 },
+                                "executor: resume ownership violated"
+                            );
+                            assert_eq!(destroys, 0, "executor: resume destroyed a frame");
+                        }
+                        _ => {
+                            assert!(
+                                resumes <= 1 && destroys <= 1,
+                                "executor: frame operation duplicated"
+                            );
+                            assert_eq!(
+                                successes,
+                                resumes + destroys,
+                                "executor: refused operation touched frame"
+                            );
+                        }
                     }
-                    "two_resumes" => {
-                        assert_eq!(resumes, successes, "executor: refused resume touched frame");
-                        assert!(
-                            resumes >= 1 && resumes <= if ready { 1 } else { 2 },
-                            "executor: resume ownership violated"
-                        );
-                        assert_eq!(destroys, 0, "executor: resume destroyed a frame");
+                    assert_eq!(
+                        frame.live(),
+                        destroys == 0,
+                        "executor: frame owner diverged"
+                    );
+                    if destroys == 0 {
+                        assert!(unsafe { coro_exec::destroy_parked(&actor) }.is_ok());
                     }
-                    _ => {
-                        assert!(
-                            resumes <= 1 && destroys <= 1,
-                            "executor: frame operation duplicated"
-                        );
-                        assert_eq!(
-                            successes,
-                            resumes + destroys,
-                            "executor: refused operation touched frame"
-                        );
-                    }
-                }
-                assert_eq!(
-                    frame.live(),
-                    destroys == 0,
-                    "executor: frame owner diverged"
-                );
-                if destroys == 0 {
-                    assert!(unsafe { coro_exec::destroy_parked(&actor) }.is_ok());
-                }
-                assert_eq!(
-                    frame.destroys.load(Ordering::Relaxed),
-                    1,
-                    "executor: frame leaked after race"
-                );
-                assert!(
-                    actor.suspended_cont.load(Ordering::Relaxed).is_null(),
-                    "executor: teardown left dangling slot"
-                );
-                assert!(
-                    unsafe { coro_exec::resume_park(&actor) }.is_none(),
-                    "executor: resumed after destruction"
-                );
-            });
+                    assert_eq!(
+                        frame.destroys.load(Ordering::Relaxed),
+                        1,
+                        "executor: frame leaked after race"
+                    );
+                    assert!(
+                        actor.suspended_cont.load(Ordering::Relaxed).is_null(),
+                        "executor: teardown left dangling slot"
+                    );
+                    assert!(
+                        unsafe { coro_exec::resume_park(&actor) }.is_none(),
+                        "executor: resumed after destruction"
+                    );
+                });
+            }));
         }
-        println!("Verified executor {scenario} (all interleavings, pending and ready frames)");
     }
-    if selection.is_some_and(|selected| {
-        !["resume_destroy", "two_resumes", "two_destroys"].contains(&selected)
-    }) {
-        panic!("executor: unknown scenario");
-    }
+    crate::models::run("executor", selection, models);
 }

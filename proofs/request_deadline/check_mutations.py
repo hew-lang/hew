@@ -42,6 +42,7 @@ MUTATIONS = [
     ),
 ]
 
+survivors = []
 with tempfile.TemporaryDirectory(prefix="hew-deadline-mutants-") as directory:
     folder = Path(directory)
     (folder / "check.rs").write_text(
@@ -52,7 +53,9 @@ with tempfile.TemporaryDirectory(prefix="hew-deadline-mutants-") as directory:
     source = SOURCE.read_text()
     for name, before, after, harness in MUTATIONS:
         if source.count(before) != 1:
-            raise SystemExit(f"mutation site changed; review witness: {before!r}")
+            print(f"SURVIVED {name}: mutation site changed: {before!r}", flush=True)
+            survivors.append(name)
+            continue
         (folder / "request_deadline.rs").write_text(source.replace(before, after, 1))
         result = subprocess.run(
             [
@@ -78,5 +81,9 @@ with tempfile.TemporaryDirectory(prefix="hew-deadline-mutants-") as directory:
         ):
             print(result.stdout)
             print(result.stderr)
-            raise SystemExit(f"expected a deadline-contract counterexample: {name}")
-        print(f"Kani rejected {name} with a concrete counterexample")
+            print(f"SURVIVED {name}", flush=True)
+            survivors.append(name)
+        else:
+            print(f"Kani rejected {name} with a concrete counterexample", flush=True)
+if survivors:
+    raise SystemExit("\n".join(["Deadline defects survived:"] + survivors))

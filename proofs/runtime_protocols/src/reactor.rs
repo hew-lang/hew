@@ -1,5 +1,6 @@
 //! Runs the production reactor loop and wheel. Only kernel waiting and time
 //! are supplied by this host. No elapsed-time or latency assertions.
+use crate::models::{model, run};
 use crate::reactor_wait::{self, Driver, AWAKE};
 use crate::timer_deadline::Deadline;
 use crate::timer_wheel::{self, HewTimerHandle, HewTimerWheel};
@@ -398,16 +399,8 @@ pub fn verify(selection: Option<&str>) {
         ("cancel_idle", || scripted(Scenario::Cancel)),
         ("later_quiet", later_insert_is_quiet),
     ];
-    if let Some(name) = selection {
-        assert!(
-            checks.iter().any(|(candidate, _)| *candidate == name),
-            "unknown reactor model: {name}"
-        );
-    }
-    for &(name, check) in checks {
-        if selection.is_none() || selection == Some(name) {
-            loom::model(check);
-            println!("Verified reactor {name} (no preemption bound)");
-        }
-    }
+    let models = checks
+        .iter()
+        .map(|&(name, check)| model(name, move || loom::model(check)));
+    run("reactor", selection, models.collect());
 }

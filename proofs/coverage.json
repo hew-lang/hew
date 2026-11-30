@@ -9,9 +9,9 @@
       "Frozen or completed work cannot restart.",
       "A worker that stops looking for work sees queued work (deque, global or task queue) published before then, or is woken for it."
     ],
-    "basis": "Lean legal traces; Rust state refinement; bounded races; production wake handshake under weakest publication",
+    "basis": "Lean legal traces; Kani refinement of the production gate; bounded Loom races; Loom on the production wake handshake under the weakest publication",
     "confidence": "Strong local gate; scheduler partly covered",
-    "missing": "Queue/frame integration, fairness, preemption and delivery latency.",
+    "missing": "Queue/frame integration, the handoff slot's first wake, fairness, preemption and delivery latency.",
     "summary": "Permission to resume is exclusive; wakeups are retained."
   },
   {
@@ -21,11 +21,14 @@
     "rules": [
       "An inherited deadline can only tighten.",
       "Deadline arithmetic cannot wrap into extra time.",
-      "A timer payload goes to removal or firing once; stale handles cannot claim it."
+      "A timer payload goes to removal or firing once; stale handles cannot claim it.",
+      "A one-shot timer delivery starts once from its consumed token, and settlement seals later starts.",
+      "A periodic timer keeps its phase across late ticks and stays stopped after cancellation.",
+      "The reactor sleeps no later than its earliest timer and wakes for an earlier insert."
     ],
-    "basis": "All 64-bit arithmetic/registration inputs; bounded lists and callback races",
+    "basis": "All 64-bit arithmetic/registration inputs; bounded lists; Loom on the production wheel, periodic entry and reactor loop",
     "confidence": "Strong arithmetic; timer wheel partly covered",
-    "missing": "Arbitrary calendar cascades, process ticker and real-time scheduling.",
+    "missing": "Arbitrary calendar cascades, the process ticker and real-time scheduling.",
     "summary": "Time budgets only tighten; timer payloads have one terminal owner."
   },
   {
@@ -48,11 +51,12 @@
     "rules": [
       "Each waker owner retains one reference.",
       "Backing aliases charge quota once per account.",
-      "Abandoned allocation/growth guards refund reservations."
+      "Abandoned allocation/growth guards refund reservations.",
+      "Vector reads, writes and copy-on-write keep element sequences and owners on 32- and 64-bit words."
     ],
-    "basis": "Bounded reference sequences and concurrent production ledger operations",
+    "basis": "Bounded reference sequences, concurrent production ledger operations and bounded production Vec states",
     "confidence": "Bounded ownership/accounting evidence",
-    "missing": "Complete descriptor walks, COW mutation, provider transfers and all generated clone/drop paths.",
+    "missing": "Complete descriptor walks, provider transfers and all generated clone/drop paths.",
     "summary": "References and quota balance across aliasing and abandoned work."
   },
   {
@@ -63,9 +67,12 @@
       "Await cleanup has one terminal authority.",
       "Semaphores conserve permits and hand them to live waiters.",
       "Read-slot teardown preserves in-flight ownership.",
-      "Closed supervisors admit no pins; final pin release authorizes drain notification."
+      "Closed supervisors admit no pins; final pin release authorizes drain notification.",
+      "A channel delivers each accepted message once, in order, applies backpressure and wakes both ends on close.",
+      "A crash keeps the process failing until it is recovered or handled; an existing fault record is never overwritten, and a full table or exhausted ids fail the process rather than pass silently.",
+      "Restart windows recover once their budget expires, across clock wrap."
     ],
-    "basis": "Full-width gate arithmetic and bounded production compositions",
+    "basis": "Full-width gate arithmetic and bounded production compositions under Loom",
     "confidence": "Bounded lifecycle evidence; some unbounded scalar rules",
     "missing": "Every shutdown/destructor path, OS wait loops, arbitrary populations and unbounded progress.",
     "summary": "Completion, resource handoff and teardown have one authority."
@@ -84,6 +91,23 @@
     "confidence": "Exhaustive caller-side rules within a two-poll scenario",
     "missing": "Producer returns a live handle; resume preserves storage; real frame primitives, host readiness glue, concurrency and generated finalizers.",
     "summary": "Readiness permits resume; completion destroys and clears the frame owner."
+  },
+  {
+    "id": "actor_execution",
+    "subsystem": "Actor execution and waits",
+    "suite": "runtime",
+    "rules": [
+      "A parked frame is resumed or destroyed by one worker, and a crash reclaims it once.",
+      "A walk reads one wait registration whole, its targets and whether it can block, or none.",
+      "A wait is pending only between its confirmation and its wake, replacement or end, and, under one owning turn, an operation on a replaced wait leaves its successor alone.",
+      "A wake between a walk's read and its claim refutes the read, even after a re-pend.",
+      "A cycle claim and a wake on one wait have exactly one winner.",
+      "Two actors closing a cycle at once cannot both miss it."
+    ],
+    "basis": "Kani and Loom on the production executor over a hosted actor and frame; Loom on the production wait slot",
+    "confidence": "Bounded per-slot and per-frame evidence",
+    "missing": "The real actor record behind the executor, the wait graph's walk and fault decision, the scheduler and run state, actor lifetime and identity reuse, and the wait slot's seqlock fences and publication order, which Loom cannot distinguish.",
+    "summary": "One worker owns a frame; wait registrations are read whole and claimed once."
   },
   {
     "id": "llvm",

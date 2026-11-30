@@ -109,13 +109,13 @@ fn core_waker_retains_clones_and_releases_exactly_once() {
 #[kani::proof]
 fn core_cancellation_preserves_the_first_nonzero_reason() {
     use crate::cancel_state::request;
+    use crate::cancel_state::HewCancellationState;
     use crate::runtime_sync::AtomicI32;
     use std::sync::atomic::Ordering;
     let old_state: i32 = kani::any();
     let old_reason: i32 = kani::any();
     let first: i32 = kani::any();
     let second: i32 = kani::any();
-    kani::assume((0..=4).contains(&old_state));
     let state = AtomicI32::new(old_state);
     let reason = AtomicI32::new(old_reason);
     let won = request(&state, &reason, first);
@@ -126,9 +126,10 @@ fn core_cancellation_preserves_the_first_nonzero_reason() {
     } else {
         first
     };
+    let active = HewCancellationState::Active as i32;
     assert_eq!(
         won,
-        old_state == 0,
+        old_state == active,
         "protocol: cancellation publication admitted the wrong owner"
     );
     assert_eq!(
@@ -147,7 +148,11 @@ fn core_cancellation_preserves_the_first_nonzero_reason() {
     );
     assert_eq!(
         state.load(Ordering::Acquire),
-        if old_state == 0 { 1 } else { old_state },
+        if old_state == active {
+            HewCancellationState::CancelRequested as i32
+        } else {
+            old_state
+        },
         "protocol: cancellation reversed an existing state"
     );
 }
@@ -162,20 +167,21 @@ fn core_await_settlement_authorizes_cleanup_once() {
     let raw_cancel: i32 = kani::any();
     let complete: bool = kani::any();
     let wake_actor: bool = kani::any();
-    kani::assume((0..=3).contains(&previous));
+    let pending = AwaitCancelStatus::Pending as i32;
     let state = AtomicI32::new(previous);
     let status = if complete {
         AwaitCancelStatus::Completed
     } else {
         cancellation_status(raw_cancel)
     };
+    // A cancellation input names a timeout by the timed-out status itself.
     let expected = if complete {
-        1
-    } else if raw_cancel == 3 {
-        3
+        AwaitCancelStatus::Completed
+    } else if raw_cancel == AwaitCancelStatus::TimedOut as i32 {
+        AwaitCancelStatus::TimedOut
     } else {
-        2
-    };
+        AwaitCancelStatus::Cancelled
+    } as i32;
     assert_eq!(
         status as i32, expected,
         "protocol: cancellation input selected an invalid terminal outcome"
@@ -183,7 +189,7 @@ fn core_await_settlement_authorizes_cleanup_once() {
     let result = settle(&state, status, wake_actor);
     assert_eq!(
         result.is_some(),
-        previous == 0,
+        previous == pending,
         "protocol: await admitted a second terminal owner"
     );
     if let Some(effects) = result {
@@ -199,7 +205,11 @@ fn core_await_settlement_authorizes_cleanup_once() {
     }
     assert_eq!(
         state.load(Ordering::Acquire),
-        if previous == 0 { expected } else { previous },
+        if previous == pending {
+            expected
+        } else {
+            previous
+        },
         "protocol: losing settlement changed the terminal outcome"
     );
     assert!(
@@ -301,7 +311,14 @@ fn core_timer_removal_and_collection_have_one_payload_owner() {
         None
     };
     let mut collected = Vec::new();
-    collect_expired_entries_at(&raw mut head, crate::timer_deadline::Deadline { millis: now, fraction_ns: now_fraction }, &mut collected);
+    collect_expired_entries_at(
+        &raw mut head,
+        crate::timer_deadline::Deadline {
+            millis: now,
+            fraction_ns: now_fraction,
+        },
+        &mut collected,
+    );
     let after_collection = remove_entry_from_list(&mut head, node, generation);
     if removed.is_none() {
         removed = after_collection;
@@ -314,7 +331,9 @@ fn core_timer_removal_and_collection_have_one_payload_owner() {
     let fired = fire_expired_entries(collected);
     assert_eq!(
         fired,
-        i32::from(!remove_first && (deadline < now || (deadline == now && fraction <= now_fraction))),
+        i32::from(
+            !remove_first && (deadline < now || (deadline == now && fraction <= now_fraction))
+        ),
         "protocol: timer fired early or after removal"
     );
     assert_eq!(
@@ -355,13 +374,15 @@ fn read_slot_teardown_preserves_terminal_status_and_retained_lifetime() {
     use crate::read_slot::*;
     let cancel_first: bool = kani::any();
     let raw_reason: i32 = kani::any();
-    let choice: u8 = kani::any();
-    let status = match choice {
-        0 => ReadStatus::Data,
-        1 => ReadStatus::Eof,
-        _ => ReadStatus::Error,
-    };
-    let cancelled = if raw_reason == 3 { 5 } else { 4 };
+    // A deposit publishes any status but the one that means no deposit.
+    let status: ReadStatus = kani::any();
+    kani::assume(status != ReadStatus::Pending);
+    // A cancellation reason names a timeout by the await timed-out code.
+    let cancelled = if raw_reason == crate::await_state::AwaitCancelStatus::TimedOut as i32 {
+        ReadStatus::TimedOut
+    } else {
+        ReadStatus::Cancelled
+    } as i32;
     unsafe {
         let slot = hew_read_slot_new();
         read_slot_retain(slot); // queued registration's independent lifetime

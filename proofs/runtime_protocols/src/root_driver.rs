@@ -4,6 +4,7 @@
 //! frame really is allocated/deallocated in Kani's memory model. Completion
 //! and the public outcome vary independently, including malformed producer
 //! combinations: abort is allowed only when the independent table says so.
+//! The boundary compiles without Kani, so the host check builds `poll.rs`.
 use crate::coro_state::CoroStatus;
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
@@ -131,6 +132,7 @@ fn after_resume(status: u8, done: bool) -> Expected {
     }
 }
 
+#[cfg(kani)]
 fn expected_abort() -> ! {
     unsafe {
         assert!(
@@ -146,12 +148,14 @@ fn expected_abort() -> ! {
     loop {}
 }
 
+#[cfg(kani)]
 fn unexpected_panic(_: std::fmt::Arguments<'_>) -> ! {
     assert!(false, "root: unexpected panic");
     kani::assume(false);
     loop {}
 }
 
+#[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(3)]
 #[kani::stub(std::process::abort, expected_abort)]

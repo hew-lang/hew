@@ -290,57 +290,11 @@ fn retirement_wakes_observers_once_without_reporting_again() {
 /// span; the margin covers the buried entries still held at the cap.
 const SOAK_GROWTH_BOUND_BYTES: u64 = 1024 * 1024;
 
-/// Counts the bytes currently allocated through the global allocator, so the
-/// soak measures what the cluster retains rather than where the system
-/// allocator happens to place and release pages.
-struct LiveBytesAllocator;
-
-static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
-
-// SAFETY: every call is forwarded unchanged to the system allocator; the
-// counter only observes sizes.
-unsafe impl std::alloc::GlobalAlloc for LiveBytesAllocator {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // SAFETY: caller upholds the `GlobalAlloc` contract.
-        let ptr = unsafe { std::alloc::System.alloc(layout) };
-        if !ptr.is_null() {
-            LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        ptr
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // SAFETY: caller upholds the `GlobalAlloc` contract.
-        let ptr = unsafe { std::alloc::System.alloc_zeroed(layout) };
-        if !ptr.is_null() {
-            LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
-        // SAFETY: caller upholds the `GlobalAlloc` contract.
-        unsafe { std::alloc::System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: caller upholds the `GlobalAlloc` contract.
-        let new = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };
-        if !new.is_null() {
-            LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
-            LIVE_BYTES.fetch_add(new_size, Ordering::Relaxed);
-        }
-        new
-    }
-}
-
-#[global_allocator]
-static TEST_ALLOCATOR: LiveBytesAllocator = LiveBytesAllocator;
-
-/// Bytes currently allocated by this process.
+/// Bytes currently allocated by this process, as the test binary's allocator
+/// counts them, so the soak measures what the cluster retains rather than
+/// where the system allocator places and releases pages.
 fn live_bytes() -> u64 {
-    LIVE_BYTES.load(Ordering::Relaxed) as u64
+    crate::util::test_allocator::live_bytes()
 }
 
 /// Three clusters churning 2000 node ids through join, burial and departure
@@ -351,29 +305,14 @@ fn live_bytes() -> u64 {
 /// libtest cases would otherwise move it.
 #[test]
 fn soak_three_clusters_with_2000_departing_ids_stays_flat() {
-    const CHILD: &str = "HEW_CLUSTER_RETENTION_SOAK_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(
-            std::env::current_exe().expect("runtime test binary"),
-        )
-        .args([
-            "cluster::tests::retention::soak_three_clusters_with_2000_departing_ids_stays_flat",
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CHILD, "1")
-        .output()
-        .expect("isolated retention soak");
-        assert!(
-            output.status.success(),
-            "retention soak failed:\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
+    crate::run_in_isolated_test_process(
+        "cluster::tests::retention::soak_three_clusters_with_2000_departing_ids_stays_flat",
+        "HEW_CLUSTER_RETENTION_SOAK_CHILD",
+        soak_three_clusters,
+    );
+}
 
+fn soak_three_clusters() {
     let live = live_bytes;
     let clusters = (1..=3)
         .map(|local| HewCluster::new(make_config(local)))

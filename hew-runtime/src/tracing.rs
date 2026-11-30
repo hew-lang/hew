@@ -2065,26 +2065,19 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn dormant_session_reset_does_not_initialize_trace_storage() {
-        const CHILD: &str = "HEW_TEST_DORMANT_TRACE_RESET";
-        if std::env::var_os(CHILD).is_some() {
-            register_trace_reset_hook();
-            crate::session::session_reset();
-            assert_eq!(hew_trace_is_enabled(), 0);
-            assert!(TRACE_EVENTS.access(|store| store.is_none()));
-            return;
-        }
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "tracing::tests::dormant_session_reset_does_not_initialize_trace_storage",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .status()
-            .expect("fresh runtime test process");
-        assert!(
-            status.success(),
-            "dormant reset must not construct trace storage"
+        // Trace storage is process-wide, so the reset runs in a fresh process.
+        crate::run_in_isolated_test_process(
+            "tracing::tests::dormant_session_reset_does_not_initialize_trace_storage",
+            "HEW_TEST_DORMANT_TRACE_RESET",
+            || {
+                register_trace_reset_hook();
+                crate::session::session_reset();
+                assert_eq!(hew_trace_is_enabled(), 0);
+                assert!(
+                    TRACE_EVENTS.access(|store| store.is_none()),
+                    "dormant reset must not construct trace storage"
+                );
+            },
         );
     }
 

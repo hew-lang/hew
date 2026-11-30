@@ -15,6 +15,8 @@ pub mod actor;
 pub mod frame;
 pub mod materialize;
 pub mod transfer;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod transfer_histories;
 pub mod visit;
 mod walk;
 

@@ -1554,10 +1554,10 @@ mod hew_lib_bootstrap_tests {
             .env("CARGO_TARGET_DIR", "coverage-target")
             .output()
             .expect("run target-authority child from alternate working directory");
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success(),
-            "alternate-CWD target-authority child failed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "alternate-CWD target-authority child failed\nstdout:\n{stdout}\nstderr:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }

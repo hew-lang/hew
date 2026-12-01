@@ -1688,31 +1688,12 @@ mod tests {
 
     #[test]
     fn interactive_termination_cleans_descendants_and_preserves_exit() {
-        // A separate test process owns the process-global signal handlers.
-        // Its descendant ignores TERM and retains stdout after the shell exits.
-        struct Fixture {
-            wrapper: Child,
-            directory: tempfile::TempDir,
-        }
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                if let Ok(pid) = std::fs::read_to_string(self.directory.path().join("leader")) {
-                    if let Ok(pid) = pid.trim().parse::<i32>() {
-                        // SAFETY: the shell published its own isolated group ID.
-                        unsafe { libc::killpg(pid, libc::SIGKILL) };
-                    }
-                }
-                let _ = self.wrapper.kill();
-                let _ = self.wrapper.wait();
-            }
-        }
+        const TEST: &str =
+            "process::tests::interactive_termination_cleans_descendants_and_preserves_exit";
         const FIXTURE: &str = "HEW_INTERACTIVE_PROCESS_FIXTURE";
         if let Some(directory) = std::env::var_os(FIXTURE) {
-            let mut command = Command::new("sh");
-            command.current_dir(directory).args([
-                "-c",
-                "trap 'exit 37' TERM; echo $$ > leader; (trap '' TERM; touch ready; exec sleep 60) & wait",
-            ]);
+            let mut command = logging_program("trap 'exit 37' TERM;");
+            command.current_dir(directory);
             let outcome =
                 run_command_interactive(&mut command, None, false).expect("interactive shell");
             assert!(
@@ -1721,57 +1702,10 @@ mod tests {
             return;
         }
 
-        let directory = tempfile::tempdir().unwrap();
-        let wrapper = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "process::tests::interactive_termination_cleans_descendants_and_preserves_exit",
-                "--nocapture",
-            ])
-            .env(FIXTURE, directory.path())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn signal-owning fixture");
-        let mut fixture = Fixture { wrapper, directory };
-        let stdout = fixture.wrapper.stdout.take().unwrap();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let result = BufReader::new(stdout).read_to_end(&mut bytes);
-            let _ = sender.send((result, bytes));
-        });
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !fixture.directory.path().join("ready").exists() {
-            assert!(Instant::now() < deadline, "descendant did not start");
-            assert!(
-                fixture.wrapper.try_wait().unwrap().is_none(),
-                "fixture exited before startup"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // SAFETY: the wrapper is an unreaped process owned by this test.
-        let signal_result =
-            unsafe { libc::kill(fixture.wrapper.id().cast_signed(), libc::SIGTERM) };
-        assert_eq!(signal_result, 0);
-        let status = loop {
-            if let Some(status) = fixture.wrapper.try_wait().unwrap() {
-                break status;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "interactive fixture did not exit"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        assert!(status.success(), "signal-owning fixture failed: {status}");
-        let (result, bytes) = receiver
-            .recv_timeout(Duration::from_secs(3))
-            .expect("descendant retained stdout after wrapper exited");
-        result.expect("read fixture output through EOF");
-        assert!(
-            !bytes.is_empty(),
-            "fixture test harness should report its result"
-        );
+        let mut wrapper = Wrapper::start(TEST, FIXTURE);
+        wrapper.await_log("ready");
+        wrapper.signal(libc::SIGTERM);
+        assert!(wrapper.finish().success());
     }
 
     /// A run of this test binary that executes one fixture test with `env`
@@ -1779,6 +1713,8 @@ mod tests {
     struct Wrapper {
         process: Child,
         directory: tempfile::TempDir,
+        stdout_eof: std::sync::mpsc::Receiver<std::io::Result<u64>>,
+        cleaned: bool,
     }
 
     impl Wrapper {
@@ -1787,14 +1723,24 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             // Its own group is never a terminal's foreground, wherever the
             // tests run.
-            let process = Command::new(std::env::current_exe().unwrap())
+            let mut process = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", test, "--nocapture"])
                 .env(fixture, directory.path())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .process_group(0)
                 .spawn()
                 .expect("spawn signal-owning fixture");
-            Self { process, directory }
+            let mut stdout = process.stdout.take().unwrap();
+            let (sender, stdout_eof) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(std::io::copy(&mut stdout, &mut std::io::sink()));
+            });
+            Self {
+                process,
+                directory,
+                stdout_eof,
+                cleaned: false,
+            }
         }
 
         fn path(&self, name: &str) -> std::path::PathBuf {
@@ -1828,32 +1774,27 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
                 if let Some(status) = self.process.try_wait().unwrap() {
+                    // Each fixture process inherits this pipe. A live sleeper
+                    // holds it open; a zombie has already released its files
+                    // but can still make killpg(group, 0) succeed.
+                    self.stdout_eof
+                        .recv_timeout(Duration::from_secs(3))
+                        .expect("a descendant retained stdout after the wrapper exited")
+                        .expect("read fixture stdout through EOF");
+                    self.cleaned = true;
                     return status;
                 }
                 assert!(Instant::now() < deadline, "fixture did not exit");
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-
-        /// The program's leader is gone, so its whole group was reaped.
-        fn assert_program_gone(&self) {
-            let leader: i32 = std::fs::read_to_string(self.path("leader"))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            // SAFETY: signal zero only queries the published group.
-            let liveness = unsafe { libc::killpg(leader, 0) };
-            assert_eq!(liveness, -1, "program group survived");
-            assert_eq!(
-                std::io::Error::last_os_error().raw_os_error(),
-                Some(libc::ESRCH)
-            );
-        }
     }
 
     impl Drop for Wrapper {
         fn drop(&mut self) {
+            if self.cleaned {
+                return;
+            }
             if let Ok(pid) = std::fs::read_to_string(self.path("leader")) {
                 if let Ok(pid) = pid.trim().parse::<i32>() {
                     // SAFETY: the shell published its own isolated group ID.
@@ -1872,8 +1813,9 @@ mod tests {
         command.args([
             "-c",
             &format!(
-                "{traps} echo $$ > leader; echo ready >> log; \
-                 while :; do sleep 60 & wait $!; done"
+                "{traps} echo $$ > leader; \
+                 (trap '' INT TERM QUIT; echo ready >> log; exec sleep 60) & sleeper=$!; \
+                 while kill -0 $sleeper 2>/dev/null; do wait $sleeper; done"
             ),
         ]);
         command
@@ -1911,7 +1853,6 @@ mod tests {
         assert!(status.success(), "fixture failed: {status}");
         let log = std::fs::read_to_string(wrapper.path("log")).unwrap();
         assert_eq!(log, "ready\nterm1\nterm2\n");
-        wrapper.assert_program_gone();
     }
 
     #[test]
@@ -1942,7 +1883,6 @@ mod tests {
         wrapper.signal(libc::SIGINT);
         let status = wrapper.finish();
         assert!(status.success(), "fixture failed: {status}");
-        wrapper.assert_program_gone();
     }
 
     #[test]
@@ -1970,7 +1910,6 @@ mod tests {
         wrapper.signal(libc::SIGTERM);
         let status = wrapper.finish();
         assert!(status.success(), "fixture failed: {status}");
-        wrapper.assert_program_gone();
     }
 
     /// The report fixture: SIGQUIT arrives blocked from before exec, so it
@@ -2115,7 +2054,6 @@ mod tests {
         wrapper.signal(libc::SIGINT);
         let status = wrapper.finish();
         assert!(status.success(), "fixture failed: {status}");
-        wrapper.assert_program_gone();
     }
 
     #[test]

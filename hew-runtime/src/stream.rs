@@ -143,6 +143,11 @@ trait StreamBacking: Send + std::fmt::Debug {
     fn managed_supported(&self) -> bool {
         true
     }
+    /// A machine store grants read access while keeping its sole owning
+    /// receiver. Releasing a granted view only releases its reference.
+    fn watch_state(&self) -> Option<&Arc<crate::channel_core::ChannelCore>> {
+        None
+    }
 
     /// How a native receive reaches this backing's reactor handle, if it has
     /// one; see [`NativeRead`].
@@ -217,12 +222,6 @@ pub struct HewStream {
     /// Whether `close()` has already been called on the backing.
     closed: bool,
     remaining: Option<usize>,
-    /// A shutdown request ended the selection that chose this stream. Its
-    /// receive is the end of the same wait, so it ends instead of parking.
-    end_next_receive: bool,
-    /// A shutdown request ended the last receive, so it says nothing about
-    /// where the data ends.
-    ended: bool,
     /// The suspending channel core (NEW-7) when this stream is the read half of
     /// an in-memory pipe; `None` for every other backing. Shared by `Arc` with
     /// the paired sink so `await stream.recv()` can park + be woken by the
@@ -240,17 +239,11 @@ impl HewStream {
             .or_else(|| self.inner.typed_core())
     }
 
-    /// End this stream's next receive, unless an item is there for it.
-    pub(crate) fn end_next_receive(&mut self) {
-        self.end_next_receive = true;
-    }
-
     pub(crate) fn exhausted(&self) -> bool {
         self.closed || self.remaining == Some(0)
     }
 
     fn received(&mut self) {
-        self.end_next_receive = false;
         if let Some(remaining) = &mut self.remaining {
             *remaining = remaining.saturating_sub(1);
         }
@@ -430,6 +423,37 @@ impl StreamBacking for ChannelStream {
     }
 }
 
+#[derive(Debug)]
+struct WatchStateReader(Arc<crate::channel_core::ChannelCore>);
+
+impl StreamBacking for WatchStateReader {
+    fn watch_state(&self) -> Option<&Arc<crate::channel_core::ChannelCore>> {
+        Some(&self.0)
+    }
+    fn close(&mut self) {}
+    fn is_closed(&self) -> bool {
+        false
+    }
+    fn next(&mut self) -> Option<Item> {
+        None
+    }
+}
+
+/// Grant access to a machine store's state token. Only the original typed
+/// reader grants a view; the original receiver retains ownership of the queue.
+///
+/// # Safety
+/// `source` is null or a live borrowed stream.
+#[no_mangle]
+pub unsafe extern "C" fn hew_watch_state_reader(source: *const HewStream) -> *mut HewStream {
+    // SAFETY: the caller lends the original receiver until the core is retained.
+    let core = unsafe { source.as_ref() }.and_then(HewStream::pipe_core);
+    core.filter(|core| core.is_typed())
+        .map_or(ptr::null_mut(), |core| {
+            into_stream_ptr(WatchStateReader(Arc::clone(core)))
+        })
+}
+
 impl StreamBacking for VecStream {
     // The foreign byte-image helper has no compiler-authored element receipt.
     fn managed_supported(&self) -> bool {
@@ -479,6 +503,11 @@ impl FileReadStream {
     }
 }
 
+/// Give a newly opened file its source-level byte stream owner.
+pub(crate) fn opened_file_stream(file: fs::File) -> *mut HewStream {
+    into_stream_ptr(FileReadStream::new(file))
+}
+
 /// A file stream over an open file, for tests of its waits.
 #[cfg(test)]
 pub(crate) fn file_stream(file: fs::File, chunk_size: usize) -> *mut HewStream {
@@ -488,7 +517,7 @@ pub(crate) fn file_stream(file: fs::File, chunk_size: usize) -> *mut HewStream {
 }
 
 /// A file stream's own duplicate of its descriptor, on the reactor. A receive
-/// waits here, where a shutdown request or a cancellation can end it, and
+/// waits here, where its caller may cancel it, and
 /// holds a pool thread only for a read that does not wait.
 #[cfg(unix)]
 #[derive(Debug)]
@@ -622,8 +651,6 @@ fn into_boxed_stream_ptr(backing: Box<dyn StreamBacking>) -> *mut HewStream {
         inner: backing,
         closed: false,
         remaining: None,
-        end_next_receive: false,
-        ended: false,
         channel: None,
     }))
 }
@@ -1151,22 +1178,14 @@ mod native_backings {
         pipe.pipe = None;
     }
 
-    /// Give the parent's read end of a child pipe a `Stream<bytes>` owner. A
-    /// shutdown request leaves the waits of a `capture` alone: it is read to
-    /// its end.
-    pub(crate) fn child_pipe_stream(pipe: fs::File, capture: bool) -> *mut HewStreamPair {
+    /// Give the parent's read end of a child pipe a `Stream<bytes>` owner.
+    pub(crate) fn child_pipe_stream(pipe: fs::File) -> *mut HewStreamPair {
         #[cfg(unix)]
-        let object = crate::reactor::IoObject::Pipe(pipe);
+        let stream = into_stream_ptr(ReactorPipe::new(crate::reactor::IoObject::Pipe(pipe)));
         #[cfg(windows)]
-        let object =
-            crate::reactor::IoObject::Pipe(crate::process::windows_pipe::WindowsPipe::new(pipe));
-        let stream = into_stream_ptr(if capture {
-            ReactorPipe {
-                handle: crate::reactor::register_outliving_close(object),
-            }
-        } else {
-            ReactorPipe::new(object)
-        });
+        let stream = into_stream_ptr(ReactorPipe::new(crate::reactor::IoObject::Pipe(
+            crate::process::windows_pipe::WindowsPipe::new(pipe),
+        )));
         Box::into_raw(Box::new(HewStreamPair {
             // ALLOCATOR-PAIRING: GlobalAlloc
             sink: ptr::null_mut(),
@@ -1501,7 +1520,7 @@ mod native_backings {
                 RegisterWaitForSingleObject, INFINITE, WT_EXECUTEONLYONCE,
             };
             let notice = Arc::new(ExitNotice {
-                core: Arc::new(crate::channel_core::ChannelCore::outliving_close(1)),
+                core: Arc::new(crate::channel_core::ChannelCore::new(1)),
                 awaited: std::sync::atomic::AtomicBool::new(true),
             });
             CHILD_EXITS_AWAITED.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -1810,8 +1829,12 @@ pub unsafe extern "C" fn hew_stream_from_file_read(path: *const HewString) -> *m
         set_last_error("path contains interior NUL".into());
         return ptr::null_mut();
     }
-    match crate::file_wait::open(std::path::Path::new(path_str)) {
-        Ok(f) => into_stream_ptr(FileReadStream::new(f)),
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let opened = crate::file_wait::open(std::path::Path::new(path_str));
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let opened = fs::File::open(path_str);
+    match opened {
+        Ok(file) => opened_file_stream(file),
         Err(e) => {
             set_last_error_with_errno_and_kind(
                 format!("{e}"),
@@ -2227,8 +2250,7 @@ pub unsafe extern "C" fn hew_sink_release_begin(
         unsafe { sender::abandon_pending(sink) };
     }
     #[cfg(not(target_arch = "wasm32"))]
-    // SAFETY: the caller owns the sink, or it is null.
-    if abandoned || unsafe { sink.as_ref() }.is_some_and(HewSink::is_forwarding) {
+    if abandoned {
         // SAFETY: cleanup retains the endpoint after its active producer drains.
         unsafe { leave_unfinished(sink) };
     }
@@ -2250,32 +2272,6 @@ pub unsafe extern "C" fn hew_sink_release_begin(
         (None, Vec::new())
     };
     HewReleaseCursor::envelopes(discarded, layout, ReleaseItem::Sink { sink })
-}
-
-/// Whether a shutdown request ended the stream's last receive, which answered
-/// as at end of data.
-///
-/// # Safety
-///
-/// `stream` is null or a live stream.
-#[no_mangle]
-pub unsafe extern "C" fn hew_stream_ended(stream: *const HewStream) -> bool {
-    // SAFETY: the caller lends the stream.
-    unsafe { stream.as_ref() }.is_some_and(|stream| stream.ended)
-}
-
-/// Give `sink` to a forwarder: a shutdown request leaves its sends alone, and
-/// it finishes the sink once it delivered everything.
-///
-/// # Safety
-///
-/// `sink` is null or a live sink.
-#[no_mangle]
-pub unsafe extern "C" fn hew_sink_forward(sink: *const HewSink) {
-    // SAFETY: the caller lends the sink.
-    if let Some(sink) = unsafe { sink.as_ref() } {
-        sink.start_forwarding();
-    }
 }
 
 /// The core of a sink whose content a native library delivers.

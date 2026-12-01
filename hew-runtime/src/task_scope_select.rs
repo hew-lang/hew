@@ -43,16 +43,13 @@ enum SelectSource {
         ready_order: Option<u64>,
         waker: Arc<OwnedWaker>,
         readable: *const HewAsyncIo,
-        /// No shutdown request had taken effect when this wait began.
-        ends_at_close: bool,
-        /// A shutdown request ended this source's wait.
-        ended: bool,
     },
 }
 
 /// Independently retained observations of the source handles and optional timer.
 #[derive(Debug)]
 pub struct HewCheckedTaskSelect {
+    join: Option<crate::program_end::TaskJoin>,
     sources: Vec<SelectSource>,
     timer: *mut HewCoroSleep,
     waker: *const HewWaker,
@@ -64,41 +61,6 @@ pub struct HewCheckedTaskSelect {
     /// status so the selecting actor traps with this message on its own turn,
     /// instead of the process aborting under a program the checker admits.
     refusal: Option<String>,
-}
-
-impl HewCheckedTaskSelect {
-    /// The winning source's arm index. A shutdown request that ended the
-    /// selection ends this source's receive, the end of the same wait, and no
-    /// other: what the losing streams carry is still theirs.
-    fn chosen(&mut self, index: usize) -> i64 {
-        if let SelectSource::Stream {
-            stream,
-            ended: true,
-            ..
-        } = &self.sources[index]
-        {
-            // SAFETY: the selection borrows this live stream, and its owner
-            // receives from it only after this poll.
-            unsafe { (**stream).end_next_receive() };
-        }
-        i64::try_from(index).unwrap_or(-2)
-    }
-}
-
-/// Whether a shutdown request ended a source's readiness watch.
-///
-/// # Safety
-/// `watch` is a live watch the selection owns.
-#[cfg(not(target_arch = "wasm32"))]
-unsafe fn watch_ended(watch: *const HewAsyncIo) -> bool {
-    // SAFETY: the caller owns the live watch.
-    unsafe { &*watch }.ended_by_shutdown()
-}
-
-/// wasm32 has no reactor, so no watch of it.
-#[cfg(target_arch = "wasm32")]
-unsafe fn watch_ended(_watch: *const HewAsyncIo) -> bool {
-    false
 }
 
 impl Drop for HewCheckedTaskSelect {
@@ -127,6 +89,7 @@ pub unsafe extern "C" fn hew_checked_task_select_new(
     waker: *const HewWaker,
 ) -> *mut HewCheckedTaskSelect {
     Box::into_raw(Box::new(HewCheckedTaskSelect {
+        join: None,
         sources: Vec::new(),
         timer: ptr::null_mut(),
         waker,
@@ -239,8 +202,6 @@ pub unsafe extern "C" fn hew_checked_task_select_add_stream(
         // SAFETY: the caller's retained waker descriptor is live.
         waker: Arc::new(unsafe { OwnedWaker::retain(&*selection.waker) }),
         readable,
-        ends_at_close: !crate::program_end::request_took_effect(),
-        ended: false,
     });
 }
 
@@ -362,8 +323,6 @@ unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> 
                 ready_order,
                 waker,
                 readable,
-                ends_at_close,
-                ended,
             } => {
                 if let Some(order) = *ready_order {
                     order
@@ -374,11 +333,7 @@ unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> 
                     // SAFETY: the stream is borrowed for the selection and
                     // the waker descriptor is live per the caller's contract.
                     let ready = match unsafe { (**stream).pipe_core() } {
-                        Some(core) if core.poll_recv_ready(waker) != 0 => true,
-                        Some(core) => {
-                            *ended = *ends_at_close && core.receive_ended();
-                            *ended
-                        }
+                        Some(core) => core.poll_recv_ready(waker) != 0,
                         None if readable.is_null() => {
                             if selection.invocation.is_null()
                                 && matches!(
@@ -397,8 +352,6 @@ unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> 
                         None => {
                             // SAFETY: the selection owns this live watch.
                             let status = unsafe { hew_async_io_status(*readable) };
-                            // SAFETY: as above.
-                            *ended = unsafe { watch_ended(*readable) };
                             status != AsyncIoStatus::Pending as i32
                         }
                     };
@@ -414,13 +367,13 @@ unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> 
             }
         };
         if !first_completion {
-            return selection.chosen(index);
+            return i64::try_from(index).unwrap_or(-2);
         }
         let candidate = (order, index);
         first = Some(first.map_or(candidate, |previous| std::cmp::min(previous, candidate)));
     }
     if let Some((_, index)) = first {
-        return selection.chosen(index);
+        return i64::try_from(index).unwrap_or(-2);
     }
     if !selection.timer.is_null() {
         // SAFETY: the selection owns its timer until detached.
@@ -431,6 +384,21 @@ unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> 
         if status != CoroStatus::Pending as i32 {
             return -2;
         }
+    }
+    if selection.join.is_none()
+        && selection.timer.is_null()
+        && selection
+            .sources
+            .iter()
+            .all(|source| matches!(source, SelectSource::Task(_)))
+    {
+        selection.join =
+            crate::program_end::TaskJoin::new(selection.sources.iter().filter_map(|source| {
+                match source {
+                    SelectSource::Task(wait) => Some(wait.task),
+                    _ => None,
+                }
+            }));
     }
     // SAFETY: all alternatives are still pending after the matching prepare.
     if unsafe { hew_actor_wait_edge_pending(selection.wait) } != 0 {

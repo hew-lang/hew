@@ -1,19 +1,12 @@
 import { type VmValue } from "../values.js";
 import { HeapExceeded } from "./managed-budget.js";
 
-/// The resume edge of a parked send that a shutdown request ended.
-export const SEND_CANCELLED = 3;
-
 interface PendingSend {
   value: VmValue;
-  /// Whether a shutdown request ends this wait. A producer turn's yield has
-  /// no outcome to report it through.
-  cancellable: boolean;
   complete(status: number): void;
 }
 
 interface PendingRead {
-  half: Half;
   complete(
     value: VmValue | null,
     fault: string | null,
@@ -41,9 +34,6 @@ interface Pipe {
   fault: string | null;
   sending: PendingSend[];
   reading: PendingRead[];
-  /// A shutdown request ended the selection that parked on this pipe. Its
-  /// receive is the end of the same wait, so it ends instead of parking.
-  endNextReceive: boolean;
   observers: Set<() => void>;
 }
 
@@ -52,17 +42,24 @@ interface Half {
   kind: "sink" | "stream";
   open: boolean;
   retiring?: Array<() => void>;
-  /// A forwarder owns this sink: a shutdown request leaves its sends alone.
-  forwarding?: boolean;
-  /// A shutdown request ended this stream's last receive.
-  ended?: boolean;
+  watchView?: boolean;
+}
+
+// Borrowing copies the immutable handle with its endpoint. Keeping that
+// endpoint on the value lets an idle VM release every retired watch view.
+const endpoint = Symbol("pipe endpoint");
+type PipeHandle = Extract<VmValue, { kind: "stream" | "sink" }> & {
+  [endpoint]: Half;
+};
+
+function isPipeHandle(value: VmValue): value is PipeHandle {
+  return endpoint in value;
 }
 
 /// The VM's one bounded pipe substrate. Selection observes readiness; only
 /// the winning receive removes an item. Values transfer without a snapshot.
 export class Pipes {
   private readonly pairs = new Map<string, Pipe>();
-  private readonly halves = new Map<string, Half>();
   private next = 0;
   private managedReceivers = 0;
 
@@ -79,7 +76,6 @@ export class Pipes {
       fault: null,
       sending: [],
       reading: [],
-      endNextReceive: false,
       observers: new Set(),
     });
     return { kind: "channel", id };
@@ -98,17 +94,18 @@ export class Pipes {
 
   private half(pipe: Pipe, kind: "sink" | "stream", open = true): VmValue {
     const id = `pipe-half:${++this.next}`;
-    this.halves.set(id, { pipe, kind, open });
+    const value: PipeHandle = {
+      kind,
+      channelId: id,
+      [endpoint]: { pipe, kind, open },
+    };
     if (kind === "sink" && open) pipe.sinks += 1;
-    return { kind, channelId: id };
+    return value;
   }
 
   private get(value: VmValue): Half {
-    if (value.kind !== "sink" && value.kind !== "stream")
-      throw new Error("expected a pipe half");
-    const half = this.halves.get(value.channelId);
-    if (!half) throw new Error("pipe half does not exist");
-    return half;
+    if (!isPipeHandle(value)) throw new Error("expected a pipe half");
+    return value[endpoint];
   }
 
   cloneSink(value: VmValue): VmValue {
@@ -118,20 +115,44 @@ export class Pipes {
     return this.half(half.pipe, "sink", half.open);
   }
 
+  watchStateReader(value: VmValue): VmValue {
+    const source = this.get(value);
+    if (source.kind !== "stream" || source.watchView || !source.open)
+      throw new Error("machine state requires its original stream");
+    const view = this.half(source.pipe, "stream");
+    this.get(view).watchView = true;
+    return view;
+  }
+
+  /** Claim before removing the token. A budget refusal leaves the original
+   * queue, including its managed receipt, unchanged. */
+  claimWatchState(
+    value: VmValue,
+    park: boolean,
+    claim: (item: VmValue | null) => void,
+  ): boolean {
+    if (!isPipeHandle(value) || !value[endpoint].watchView) return false;
+    const half = value[endpoint];
+    const item = half.pipe.queue[0];
+    if (
+      !item &&
+      park &&
+      half.pipe.readerOpen &&
+      half.pipe.sinks > 0 &&
+      !half.pipe.fault
+    )
+      return false;
+    claim(item?.value ?? null);
+    if (item) {
+      half.pipe.queue.shift();
+      item.release?.();
+      this.flush(half.pipe);
+    }
+    return true;
+  }
+
   isClosed(value: VmValue): boolean {
     return !this.get(value).open;
-  }
-
-  startForwarding(value: VmValue): void {
-    this.get(value).forwarding = true;
-  }
-
-  isForwarding(value: VmValue): boolean {
-    return this.get(value).forwarding === true;
-  }
-
-  ended(value: VmValue): boolean {
-    return this.get(value).ended === true;
   }
 
   close(value: VmValue, fault: string | null = null): VmValue[] {
@@ -139,6 +160,7 @@ export class Pipes {
     if (!half.open) return [];
     const discarded: VmValue[] = [];
     half.open = false;
+    if (half.watchView) return [];
     if (half.kind === "sink") {
       half.pipe.sinks -= 1;
       half.pipe.fault ??= fault;
@@ -156,18 +178,19 @@ export class Pipes {
   }
 
   finishClose(value: VmValue): void {
-    if (value.kind !== "stream" && value.kind !== "sink") return;
-    for (const release of this.halves
-      .get(value.channelId)
-      ?.retiring?.splice(0) ?? [])
-      release();
+    if (!isPipeHandle(value)) return;
+    for (const release of value[endpoint].retiring?.splice(0) ?? []) release();
   }
 
   /** Called only after ownership acquisition succeeds. The receiving half
    * carries queued envelopes; producer aliases never acquire them. */
   bind(value: VmValue, receiver?: Receiver): void {
     const half = this.get(value);
-    if (half.kind !== "stream" || half.pipe.receiver?.owner === receiver?.owner)
+    if (
+      half.watchView ||
+      half.kind !== "stream" ||
+      half.pipe.receiver?.owner === receiver?.owner
+    )
       return;
     this.managedReceivers += Number(!!receiver) - Number(!!half.pipe.receiver);
     half.pipe.receiver = receiver;
@@ -220,7 +243,6 @@ export class Pipes {
     value: VmValue,
     item: VmValue,
     park: boolean,
-    cancellable: boolean,
     complete: (status: number) => void,
   ): () => void {
     const half = this.get(value);
@@ -248,7 +270,7 @@ export class Pipes {
     } else if (!park) {
       complete(2);
     } else {
-      const pending = { value: item, cancellable, complete };
+      const pending = { value: item, complete };
       pipe.sending.push(pending);
       this.notify(pipe);
       return () => {
@@ -267,9 +289,6 @@ export class Pipes {
   ): () => void {
     const half = this.get(value);
     const pipe = half.pipe;
-    const ended = pipe.endNextReceive;
-    pipe.endNextReceive = false;
-    half.ended = false;
     if (pipe.queue.length > 0) {
       const envelope = pipe.queue.shift()!;
       complete(envelope.value, null, envelope.release);
@@ -288,14 +307,11 @@ export class Pipes {
       pipe.fault !== null ||
       pipe.sinks === 0 ||
       !pipe.readerOpen ||
-      ended ||
       !park
     ) {
-      half.ended =
-        ended && pipe.fault === null && pipe.sinks > 0 && pipe.readerOpen;
       complete(null, pipe.fault);
     } else {
-      const pending = { half, complete };
+      const pending = { complete };
       pipe.reading.push(pending);
       return () => {
         const index = pipe.reading.indexOf(pending);
@@ -304,25 +320,6 @@ export class Pipes {
     }
     this.notify(pipe);
     return () => {};
-  }
-
-  endNextReceive(value: VmValue): void {
-    this.get(value).pipe.endNextReceive = true;
-  }
-
-  /// End the waits parked when a shutdown request takes effect: a receive
-  /// without an item, a cancellable send as cancelled.
-  endParked(): void {
-    const pipes = new Set([...this.halves.values()].map((half) => half.pipe));
-    for (const pipe of pipes) {
-      for (const reader of pipe.reading.splice(0)) {
-        reader.half.ended = true;
-        reader.complete(null, null);
-      }
-      const ended = pipe.sending.filter((sender) => sender.cancellable);
-      pipe.sending = pipe.sending.filter((sender) => !sender.cancellable);
-      for (const sender of ended) sender.complete(SEND_CANCELLED);
-    }
   }
 
   private flush(pipe: Pipe): void {
@@ -367,8 +364,11 @@ export class Pipes {
   } {
     const half = this.get(value);
     return {
-      identity: half.kind === "stream" ? half.pipe : half,
-      queued: half.open && half.kind === "stream" ? half.pipe.queue : [],
+      identity: !half.watchView && half.kind === "stream" ? half.pipe : half,
+      queued:
+        !half.watchView && half.open && half.kind === "stream"
+          ? half.pipe.queue
+          : [],
     };
   }
 }

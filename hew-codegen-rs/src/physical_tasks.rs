@@ -734,56 +734,42 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(complete);
-        let child_fault_slot = self
-            .builder
-            .build_alloca(pointer, "scope.child.fault")
-            .llvm_ctx("allocate drained fault slot")?;
-        self.builder
-            .build_store(child_fault_slot, pointer.const_null())
-            .llvm_ctx("initialize drained fault slot")?;
         let take = get_or_declare_external(
             self.llvm,
-            "hew_checked_scope_wait_take_fault",
+            "hew_checked_scope_wait_join_fault",
             self.ctx.i32_type().fn_type(&[pointer.into(); 2], false),
         )?;
-        let child_status = suspend::call_value(
+        // The scope orders its body fault, child failures and cleanup faults
+        // together. It knows whether a child triggered the body's cancellation.
+        let fault_status = suspend::call_value(
             &self.builder,
             take,
-            &[wait.into(), child_fault_slot.into()],
-            "scope.child.status",
+            &[wait.into(), self.active_fault.into()],
+            "scope.fault.status",
         )?;
         frame.clear_operation(self.ctx, &self.builder)?;
         self.free_handle("hew_checked_scope_wait_free", wait)?;
-        let primary = self
+        let combined = self
             .builder
-            .build_load(pointer, self.active_fault, "scope.primary")
-            .llvm_ctx("load primary fault")?
+            .build_load(pointer, self.active_fault, "scope.fault")
+            .llvm_ctx("load drained scope fault")?
             .into_pointer_value();
-        let child_fault = self
+        let present = self
             .builder
-            .build_load(pointer, child_fault_slot, "scope.child")
-            .llvm_ctx("load child fault")?;
-        let primary_status = self
+            .build_is_not_null(combined, "scope.failed")
+            .llvm_ctx("test drained fault")?;
+        let prior_status = self
             .builder
             .build_load(
                 self.ctx.i32_type(),
                 self.active_status,
-                "scope.primary.status",
+                "scope.prior.status",
             )
-            .llvm_ctx("load primary status")?;
-        let present = self
-            .builder
-            .build_is_not_null(primary, "scope.primary.present")
-            .llvm_ctx("test primary fault")?;
+            .llvm_ctx("load body status")?;
         let status = self
             .builder
-            .build_select(present, primary_status, child_status, "scope.status")
-            .llvm_ctx("preserve first fault status")?;
-        let combined =
-            self.task_pointer_call("hew_fault_combine", &[primary.into(), child_fault.into()])?;
-        self.builder
-            .build_store(self.active_fault, combined)
-            .llvm_ctx("store combined scope fault")?;
+            .build_select(present, fault_status, prior_status, "scope.status")
+            .llvm_ctx("preserve status without an owned fault")?;
         self.builder
             .build_store(self.active_status, status)
             .llvm_ctx("store combined scope status")?;
@@ -796,12 +782,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let cancelled = self.ctx.append_basic_block(self.value, "scope.cancelled");
         let failure = self.ctx.append_basic_block(self.value, "scope.failed");
         let success = self.ctx.append_basic_block(self.value, "scope.success");
-        let failed = self
-            .builder
-            .build_is_not_null(combined, "scope.failed")
-            .llvm_ctx("test drained fault")?;
         self.builder
-            .build_conditional_branch(failed, failure, check_cancel)
+            .build_conditional_branch(present, failure, check_cancel)
             .llvm_ctx("dispatch drained fault")?;
         self.builder.position_at_end(check_cancel);
         self.builder

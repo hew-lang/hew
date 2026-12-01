@@ -313,17 +313,15 @@ labelled arguments the call wrote, in `within`, `code` order, as its `detail`
 records. The first request closes admission:
 
 - root calls are refused with `LocalShutdown` or `NodeNotRunning`, and a root
-  stream call, which has no outcome, faults; a `spawn` is not refused;
-- periodic handlers, pending one-shot timers and armed restart backoffs are
-  cancelled, and a cancelled backoff leaves its fault unrecovered; a timer that
-  an accepted turn arms later is cancelled as it is armed;
-- every pipe wait already parked ends. A `StreamNext` takes `None`. A
-  `StreamSend` takes its fourth resume edge, which only a parking send that
-  reports its outcome has, so a producer turn's yield is unaffected. A `Select`
-  over a pipe takes that source, whose receive then takes `None`.
+  stream call faults. Main may spawn an actor and give it its first handler turn;
+- periodic handlers and one-shot timers that are not yet due are cancelled;
+- `NativeIo(WaitForShutdown)` resumes every observer. Later observations
+  return immediately. A turn parked solely on this operation permits Close
+  once the entry has returned and other accepted work has finished.
 
-A wait that begins after the request runs as before. Accepted work then
-finishes, and supervisors restart children within their budgets. A `within`
+Accepted work continues through Close. Pipes and streams keep reading and
+writing until their producer or consumer closes. Supervisors honour armed
+restart backoffs and recover crashes within their budgets. A `within`
 deadline is checked between scheduler steps: at its instant, due timers fire
 and the cut then comes before any ready frame. With work remaining, the VM
 writes the cut report, cancels the entry at its next suspension or safepoint,

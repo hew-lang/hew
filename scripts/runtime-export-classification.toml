@@ -609,7 +609,6 @@ stable = [
   "hew_sink_detach_await",
   "hew_sink_finish",
   "hew_sink_flush",
-  "hew_sink_forward",
   "hew_sink_is_valid",
   "hew_sink_write",
   "hew_sink_write_bytes",
@@ -623,7 +622,6 @@ stable = [
   "hew_stream_collect_string",
   "hew_stream_count",
   "hew_stream_detach_await",
-  "hew_stream_ended",
   "hew_stream_from_bytes",
   "hew_stream_from_file_read",
   "hew_stream_has_error",
@@ -1505,6 +1503,16 @@ non-declarable = [
   "hew_async_io_take_offload",
   "hew_async_offload",
   "hew_async_stdin_read_line",
+  "hew_async_wait_for_shutdown",
+  "hew_watch_state_reader",
+  "hew_async_dir_read_open_file",
+  "hew_async_dir_write_open_file",
+  "hew_async_file_open_read",
+  "hew_async_file_open_write",
+  "hew_async_stream_open_file",
+  "hew_async_take_read_file",
+  "hew_async_take_write_file",
+  "hew_async_take_file_stream",
   "hew_async_file_read",
   "hew_async_file_write",
   "hew_async_sink_finish",
@@ -1527,6 +1535,7 @@ non-declarable = [
   "hew_checked_scope_wait_free",
   "hew_checked_scope_wait_new",
   "hew_checked_scope_wait_status",
+  "hew_checked_scope_wait_join_fault",
   "hew_checked_scope_wait_take_fault",
   "hew_checked_task_select_free",
   "hew_checked_task_select_new",
@@ -3493,13 +3502,6 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_sink_forward"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
 symbol = "hew_sink_flush"
 result = "none"
 params = ["borrow"]
@@ -3619,13 +3621,6 @@ params = ["borrow"]
 release-symbol = "hew_stream_close"
 discharge-depth = "shallow"
 result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_stream_ended"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_stream_is_valid"

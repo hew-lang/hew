@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1811u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1820u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1820] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -916,6 +916,35 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
      "u8)\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_async_dir_read_open_file",
+     "{\"native\": \"fn hew_async_dir_read_open_file( *const HewReadDir, "
+     "*const HewString, *const HewWaker, ) -> *const HewAsyncIo\", "
+     "\"wasm32-wasip1\": \"fn hew_async_dir_read_open_file( *const HewReadDir, "
+     "*const HewString, *const HewWaker, ) -> *const HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_async_dir_write_open_file",
+     "{\"native\": \"fn hew_async_dir_write_open_file( *const HewWriteDir, "
+     "*const HewString, *const HewWaker, ) -> *const HewAsyncIo\", "
+     "\"wasm32-wasip1\": \"fn hew_async_dir_write_open_file( *const "
+     "HewWriteDir, *const HewString, *const HewWaker, ) -> *const "
+     "HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_async_file_open_read",
+     "{\"native\": \"fn hew_async_file_open_read( *const HewString, *const "
+     "HewWaker, ) -> *const HewAsyncIo\", \"wasm32-wasip1\": \"fn "
+     "hew_async_file_open_read( *const HewString, *const HewWaker, ) -> *const "
+     "HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_async_file_open_write",
+     "{\"native\": \"fn hew_async_file_open_write( *const HewString, *const "
+     "HewWaker, ) -> *const HewAsyncIo\", \"wasm32-wasip1\": \"fn "
+     "hew_async_file_open_write( *const HewString, *const HewWaker, ) -> "
+     "*const HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_async_file_read",
      "{\"native\": \"fn hew_async_file_read( *const HewReadFile, *const "
      "HewWaker, ) -> *const HewAsyncIo\", \"wasm32-wasip1\": \"fn "
@@ -1175,6 +1204,34 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
      "HewWaker) -> *const HewAsyncIo\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_async_stream_open_file",
+     "{\"native\": \"fn hew_async_stream_open_file( *const HewString, *const "
+     "HewWaker, ) -> *const HewAsyncIo\", \"wasm32-wasip1\": \"fn "
+     "hew_async_stream_open_file( *const HewString, *const HewWaker, ) -> "
+     "*const HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_async_take_file_stream",
+     "{\"native\": \"fn hew_async_take_file_stream( *const HewAsyncIo, *mut "
+     "*mut HewStream, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_async_take_file_stream( *const HewAsyncIo, *mut *mut HewStream, ) -> "
+     "i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_async_take_read_file",
+     "{\"native\": \"fn hew_async_take_read_file( *const HewAsyncIo, *mut *mut "
+     "HewReadFile, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_async_take_read_file( *const HewAsyncIo, *mut *mut HewReadFile, ) -> "
+     "i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_async_take_write_file",
+     "{\"native\": \"fn hew_async_take_write_file( *const HewAsyncIo, *mut "
+     "*mut HewWriteFile, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_async_take_write_file( *const HewAsyncIo, *mut *mut HewWriteFile, ) "
+     "-> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_async_tcp_accept",
      "{\"native\": \"fn hew_async_tcp_accept( i32, *const HewWaker, ) -> "
      "*const HewAsyncIo\"}",
@@ -1229,6 +1286,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
      "{\"native\": \"fn hew_async_tls_write( *const HewTlsStream, *const "
      "BytesTriple, *const HewWaker, ) -> *const HewAsyncIo\"}",
      "native", "non-declarable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_async_wait_for_shutdown",
+     "{\"native\": \"fn hew_async_wait_for_shutdown( *const HewWaker) -> "
+     "*const HewAsyncIo\", \"wasm32-wasip1\": \"fn "
+     "hew_async_wait_for_shutdown( *const HewWaker) -> *const HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_async_ws_connect",
      "{\"native\": \"fn hew_async_ws_connect( *const HewString, *const "
@@ -1893,6 +1956,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
      "{\"native\": \"fn hew_checked_scope_wait_free( *mut "
      "HewCheckedScopeWait)\", \"wasm32-wasip1\": \"fn "
      "hew_checked_scope_wait_free( *mut HewCheckedScopeWait)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_checked_scope_wait_join_fault",
+     "{\"native\": \"fn hew_checked_scope_wait_join_fault( *const "
+     "HewCheckedScopeWait, *mut *mut HewFault, ) -> i32\", \"wasm32-wasip1\": "
+     "\"fn hew_checked_scope_wait_join_fault( *const HewCheckedScopeWait, *mut "
+     "*mut HewFault, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_checked_scope_wait_new",
@@ -7348,8 +7418,8 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_shutdown_request",
-     "{\"native\": \"fn hew_shutdown_request( i64, i32, bool)\", "
-     "\"wasm32-wasip1\": \"fn hew_shutdown_request( i64, i32, bool)\"}",
+     "{\"native\": \"fn hew_shutdown_request( i64, i64, bool)\", "
+     "\"wasm32-wasip1\": \"fn hew_shutdown_request( i64, i64, bool)\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_shutdown_signal_stream",
@@ -7440,11 +7510,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
     {"hew_sink_flush",
      "{\"native\": \"fn hew_sink_flush( *mut HewSink)\", \"wasm32-wasip1\": "
      "\"fn hew_sink_flush( *mut HewSink)\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_sink_forward",
-     "{\"native\": \"fn hew_sink_forward( *const HewSink)\", "
-     "\"wasm32-wasip1\": \"fn hew_sink_forward( *const HewSink)\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_sink_from_encoder",
@@ -7566,11 +7631,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
      "{\"native\": \"fn hew_stream_detach_await( *mut HewStream, *mut "
      "HewReadSlot, )\", \"wasm32-wasip1\": \"fn hew_stream_detach_await( *mut "
      "HewStream, *mut HewReadSlot, )\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_stream_ended",
-     "{\"native\": \"fn hew_stream_ended( *const HewStream) -> bool\", "
-     "\"wasm32-wasip1\": \"fn hew_stream_ended( *const HewStream) -> bool\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_stream_from_bytes",
@@ -9794,6 +9854,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1811] = {
      "!\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_watch_state_reader",
+     "{\"native\": \"fn hew_watch_state_reader( *const HewStream) -> *mut "
+     "HewStream\", \"wasm32-wasip1\": \"fn hew_watch_state_reader( *const "
+     "HewStream) -> *mut HewStream\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_weak_clone_rc",
      "{\"native\": \"fn hew_weak_clone_rc( *mut u8) -> *mut u8\", "
      "\"wasm32-wasip1\": \"fn hew_weak_clone_rc( *mut u8) -> *mut u8\"}",

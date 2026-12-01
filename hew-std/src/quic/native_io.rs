@@ -47,21 +47,21 @@ impl<T: Answer> Drop for Outcome<T> {
     }
 }
 
-/// A call's result, and what a request that a shutdown request ended answers.
+/// A call's result and the value its ABI uses to report a failure.
 trait Answer: Sized + 'static {
-    fn ended() -> Self;
+    fn failure() -> Self;
     /// Release a result its caller gave up on.
     fn discard(self) {}
 }
 
 impl Answer for c_int {
-    fn ended() -> Self {
-        HEW_QUIC_ERR_CANCELLED
+    fn failure() -> Self {
+        EVENT_ERROR
     }
 }
 
 impl Answer for BytesTriple {
-    fn ended() -> Self {
+    fn failure() -> Self {
         empty_bytes_triple()
     }
     fn discard(self) {
@@ -71,7 +71,7 @@ impl Answer for BytesTriple {
 }
 
 impl Answer for *mut HewQuicEvent {
-    fn ended() -> Self {
+    fn failure() -> Self {
         event_ptr(EVENT_ERROR)
     }
     fn discard(self) {
@@ -81,7 +81,7 @@ impl Answer for *mut HewQuicEvent {
 }
 
 impl Answer for *mut HewQuicConn {
-    fn ended() -> Self {
+    fn failure() -> Self {
         std::ptr::null_mut()
     }
     fn discard(self) {
@@ -91,7 +91,7 @@ impl Answer for *mut HewQuicConn {
 }
 
 impl Answer for *mut HewQuicStream {
-    fn ended() -> Self {
+    fn failure() -> Self {
         std::ptr::null_mut()
     }
     fn discard(self) {
@@ -139,14 +139,18 @@ unsafe fn take<T: Answer>(operation: *const HewAsyncIo, out: *mut T) -> i32 {
         if status != AsyncIoStatus::Error as i32 {
             return 0;
         }
-        // Nothing but a shutdown request fails one of these before its call
-        // answers.
-        let _ = hew_runtime::stream_error::take_last_errno();
+        let errno = hew_runtime::stream_error::take_last_errno();
         if let Some(detail) = hew_runtime::stream_error::take_last_error() {
             set_constructor_last_error(detail);
         }
-        out.write(T::ended());
-        set_last_wait_status(HEW_QUIC_ERR_CANCELLED);
+        out.write(T::failure());
+        set_last_wait_status(
+            if errno == hew_runtime::async_io::library::CANCELLED_ERRNO {
+                HEW_QUIC_ERR_CANCELLED
+            } else {
+                EVENT_ERROR
+            },
+        );
         1
     }
 }

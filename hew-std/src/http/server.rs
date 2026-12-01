@@ -10,8 +10,9 @@
 //! Use [`hew_http_server_set_request_timeout_ms`] to tune that deadline.
 
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
-use super::runtime::{record_failure, runtime};
+use super::runtime::record_failure;
 use crate::bind_addr::normalize_bind_addr;
+use crate::network_runtime::runtime;
 use bytes::Bytes;
 use connection::{plain_response, Body, Content, Outgoing, Wire};
 use hew_cabi::sink::{set_last_error, HewSink};
@@ -92,7 +93,7 @@ pub struct HewHttpServer {
     address: SocketAddr,
     /// Dropped with the server: connections finish the response in progress
     /// and leave.
-    open: Option<watch::Sender<()>>,
+    open: Option<library::CloseObserver>,
     /// Answers once the listener is closed.
     listener: mpsc::Receiver<()>,
 }
@@ -232,7 +233,7 @@ impl Queue {
     fn admit(self: &Arc<Self>, arrival: Arrival, first: bool) {
         let accept = {
             let mut state = self.state();
-            if state.closed {
+            if state.closed || library::listeners_closed() {
                 return;
             }
             state.accepts.retain(LibraryOperation::is_pending);
@@ -251,6 +252,14 @@ impl Queue {
     fn accept(self: &Arc<Self>, accept: &LibraryOperation<Accepted>) {
         let arrival = {
             let mut state = self.state();
+            if state.closed {
+                drop(state);
+                accept.complete(Accepted {
+                    arrival: None,
+                    queue: Arc::clone(self),
+                });
+                return;
+            }
             let arrival = state.arrived.pop_front();
             if arrival.is_none() {
                 state.accepts.push_back(accept.clone());
@@ -265,17 +274,14 @@ impl Queue {
             return;
         }
         let queue = Arc::downgrade(self);
-        accept.on_interrupt(move |accept| {
-            if accept.ended_by_request() {
-                accept.end_by_shutdown();
-            }
+        accept.on_interrupt(move |_| {
             if let Some(queue) = queue.upgrade() {
                 queue.state().accepts.retain(LibraryOperation::is_pending);
             }
         });
     }
 
-    fn close(&self) {
+    fn close(self: &Arc<Self>) {
         let state = {
             let mut state = self.state();
             std::mem::replace(
@@ -286,11 +292,16 @@ impl Queue {
                 },
             )
         };
-        drop(state);
+        for accept in state.accepts {
+            accept.complete(Accepted {
+                arrival: None,
+                queue: Arc::clone(self),
+            });
+        }
     }
 
     fn is_closed(&self) -> bool {
-        self.state().closed
+        self.state().closed || library::listeners_closed()
     }
 }
 
@@ -318,8 +329,9 @@ async fn listen(
 ) {
     loop {
         let accepted = tokio::select! {
-            accepted = listener.accept() => accepted,
+            biased;
             _ = open.changed() => return,
+            accepted = listener.accept() => accepted,
         };
         match accepted {
             Ok((stream, _)) => {
@@ -403,10 +415,16 @@ async fn read_body(
     inner: Arc<Inner>,
     limit: usize,
     timeout: Duration,
-    interrupted: Arc<Notify>,
     operation: LibraryOperation<ReadBody>,
 ) {
-    let mut slot = inner.exchange.lock().await;
+    let interrupted = Arc::new(Notify::new());
+    let notify = Arc::clone(&interrupted);
+    operation.on_interrupt(move |_| notify.notify_one());
+    let mut slot = tokio::select! {
+        biased;
+        () = interrupted.notified() => return,
+        slot = inner.exchange.lock() => slot,
+    };
     let Some(exchange) = slot.as_mut() else {
         drop(slot);
         operation.complete(ReadBody(Err(
@@ -468,11 +486,7 @@ async fn send_response(
     outgoing: Outgoing,
 ) {
     let Some(exchange) = inner.exchange.lock().await.take() else {
-        if let Outgoing::Whole(operation) = outgoing {
-            operation.complete(Responded(Err(
-                "http.respond: request already responded to".to_owned()
-            )));
-        }
+        outgoing.complete(Err("http.respond: request already responded to".to_owned()));
         return;
     };
     let (status, content_type) = head;
@@ -589,10 +603,14 @@ fn bind(addr: &str) -> io::Result<HewHttpServer> {
     let (open, opened) = watch::channel(());
     let (closing, closed) = mpsc::channel();
     runtime.spawn(listen(closing, listener, Arc::clone(&queue), opened));
+    let accepting = Arc::clone(&queue);
     Ok(HewHttpServer {
         queue,
         address,
-        open: Some(open),
+        open: Some(library::CloseObserver::new(move || {
+            accepting.close();
+            open.send_replace(());
+        })),
         listener: closed,
     })
 }
@@ -673,7 +691,10 @@ pub unsafe extern "C" fn hew_async_http_take_request(
                         format!("http.accept: {error}"),
                     );
                 }
-                None => unreachable!("an accept answers with an arrival"),
+                None => set_listen_error(
+                    i64::from(library::CANCELLED_ERRNO),
+                    library::refusal_message("http.accept"),
+                ),
             }
             return 1;
         }
@@ -788,8 +809,7 @@ pub unsafe extern "C" fn hew_http_request_path(req: *const HewHttpRequest) -> *m
     }
 }
 
-/// Read the request body to its end. A shutdown request ends the wait; a later
-/// read continues where that one was.
+/// Read the request body to its end.
 ///
 /// # Safety
 ///
@@ -817,15 +837,7 @@ pub unsafe extern "C" fn hew_async_http_request_body(
                 )));
                 return;
             };
-            let interrupted = Arc::new(Notify::new());
-            let notify = Arc::clone(&interrupted);
-            operation.on_interrupt(move |operation| {
-                if operation.ended_by_request() {
-                    operation.end_by_shutdown();
-                }
-                notify.notify_one();
-            });
-            runtime.spawn(read_body(inner, limit, timeout, interrupted, operation));
+            runtime.spawn(read_body(inner, limit, timeout, operation));
         })
     }
 }
@@ -899,8 +911,7 @@ pub unsafe extern "C" fn hew_http_request_header(
 }
 
 /// Send a whole HTTP response and wait until the client's connection has taken
-/// it, or is gone. A shutdown request that finds the client not taking it ends
-/// the wait; the response goes on without it.
+/// it, or is gone.
 ///
 /// The `Content-Length` header is derived from `body` automatically; callers
 /// must not pass it separately. Takes the response out of the request.
@@ -938,17 +949,11 @@ pub unsafe extern "C" fn hew_async_http_respond(
                 Ok(prepared) => prepared,
                 Err(detail) => return operation.complete(Responded(Err(detail))),
             };
-            let wire = Arc::clone(&inner.wire);
-            operation.on_interrupt(move |operation| {
-                if operation.ended_by_request() && wire.is_blocked() {
-                    operation.end_by_shutdown();
-                }
-            });
             runtime.spawn(send_response(
                 inner,
                 head,
                 Content::Whole(body),
-                Outgoing::Whole(operation),
+                Outgoing::whole(&operation),
             ));
         })
     }
@@ -990,7 +995,7 @@ pub unsafe extern "C" fn hew_async_http_take_respond(
 /// needed. Each `sink.write()` sends a chunk to the client immediately.
 /// Finishing or closing the sink ends the body and waits until the client's
 /// connection has taken it, or is gone. A sink released by a crash or a
-/// cancelled turn, or whose last send a shutdown request ended, leaves the
+/// cancelled turn leaves the
 /// body unfinished: the connection closes without the body's end.
 ///
 /// Returns a `*mut HewSink`, or null on error.

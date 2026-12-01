@@ -90,8 +90,6 @@ export interface ShimHost {
   generatorStream?(generator: VmValue): VmValue;
   encoderSink?(sink: VmValue, encoder: VmValue): VmValue;
   cloneSink?(sink: VmValue): VmValue;
-  forwardSink?(sink: VmValue): void;
-  streamEnded?(stream: VmValue): boolean;
   releaseValue?(value: VmValue): void;
   /// Write to the program's standard output.
   writeStdout(text: string): void;
@@ -464,6 +462,7 @@ function executableSuspension(term: SuspendTerm): term is ExecutableSuspension {
 type NativeIoTerm = Extract<SuspendTerm, { kind: "NativeIo" }>;
 const NATIVE_IO_ROUTES = {
   StdinReadLine: "StdinReadLine",
+  WaitForShutdown: "WaitForShutdown",
   SinkFinish: "SinkFinish",
   TcpRead: refused("NativeIo::TcpRead", true),
   TcpWrite: refused("NativeIo::TcpWrite", true),
@@ -496,6 +495,11 @@ const NATIVE_IO_ROUTES = {
   SmtpSendHtml: refused("NativeIo::SmtpSendHtml", true),
   SmtpSendOnce: refused("NativeIo::SmtpSendOnce", true),
   SmtpSendHtmlOnce: refused("NativeIo::SmtpSendHtmlOnce", true),
+  DirectoryOpenReadFile: "DirectoryOpenReadFile",
+  DirectoryOpenWriteFile: "DirectoryOpenWriteFile",
+  FileOpenRead: refused("NativeIo::FileOpenRead", true),
+  FileOpenWrite: refused("NativeIo::FileOpenWrite", true),
+  StreamOpenFile: refused("NativeIo::StreamOpenFile", true),
   FileRead: "FileRead",
   FileWrite: "FileWrite",
 } as const satisfies {
@@ -600,16 +604,12 @@ const UNIT_FAMILIES = {
     return { kind: "record", typeId: "", fields };
   },
   StreamPairSink: (host, args) => host.pipes!.extract(arg(args, 0), "sink"),
+  WatchStateReader: (host, args) => host.pipes!.watchStateReader(arg(args, 0)),
   StreamPairStream: (host, args) => host.pipes!.extract(arg(args, 0), "stream"),
   StreamFromGenerator: (host, args) => host.generatorStream!(arg(args, 0)),
   SinkFromEncoder: (host, args) =>
     host.encoderSink!(arg(args, 0), arg(args, 1)),
   SinkClone: (host, args) => host.cloneSink!(arg(args, 0)),
-  SinkForward: (host, args) => {
-    host.forwardSink!(arg(args, 0));
-    return UNIT;
-  },
-  StreamEnded: (host, args) => bool(host.streamEnded!(arg(args, 0))),
   SinkClose: resumable({ handler: "close" }),
   StreamClose: resumable({ handler: "close" }),
   StringConcat: (_host, args) => str(`${text(args, 0)}${text(args, 1)}`),

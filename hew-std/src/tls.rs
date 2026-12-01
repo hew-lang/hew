@@ -28,8 +28,6 @@ const TLS_STATUS_SUCCESS: c_int = 0;
 const TLS_STATUS_RETRYABLE: c_int = 1;
 const TLS_STATUS_TLS_ERROR: c_int = 2;
 const TLS_STATUS_IO_ERROR: c_int = 3;
-/// A shutdown request refused the operation, or ended it while it waited.
-const TLS_STATUS_CANCELLED: c_int = 4;
 
 // ── Opaque handle ─────────────────────────────────────────────────────────────
 

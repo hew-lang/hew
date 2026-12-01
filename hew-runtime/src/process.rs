@@ -440,9 +440,8 @@ fn file(handle: impl Into<std::os::windows::io::OwnedHandle>) -> std::fs::File {
 }
 
 /// Take the parent's end of the child's stdin (0), stdout (1) or stderr (2)
-/// pipe as a stream pair holding only that half, or the captured stdout (3) or
-/// stderr (4), which a shutdown request does not cut short. Returns null when
-/// the stream was not piped or was already taken.
+/// pipe as a stream pair holding only that half. Returns null when the stream
+/// was not piped or was already taken.
 ///
 /// # Safety
 ///
@@ -457,17 +456,11 @@ pub unsafe extern "C" fn hew_process_take_pipe(
     }
     // SAFETY: proc is a live HewProcess per caller contract.
     let mut state = unsafe { &*proc }.state.lock_or_recover();
-    let (which, capture) = match which {
-        3 | 4 => (which - 2, true),
-        _ => (which, false),
-    };
     #[cfg(windows)]
     if which == 1 || which == 2 {
         return state.output[usize::from(which == 2)]
             .take()
-            .map_or(std::ptr::null_mut(), |pipe| {
-                crate::stream::child_pipe_stream(pipe, capture)
-            });
+            .map_or(std::ptr::null_mut(), crate::stream::child_pipe_stream);
     }
     let child = &mut state.child;
     let pair = match which {
@@ -478,11 +471,11 @@ pub unsafe extern "C" fn hew_process_take_pipe(
         1 => child
             .stdout
             .take()
-            .map(|pipe| crate::stream::child_pipe_stream(file(pipe), capture)),
+            .map(|pipe| crate::stream::child_pipe_stream(file(pipe))),
         2 => child
             .stderr
             .take()
-            .map(|pipe| crate::stream::child_pipe_stream(file(pipe), capture)),
+            .map(|pipe| crate::stream::child_pipe_stream(file(pipe))),
         _ => None,
     };
     pair.unwrap_or(std::ptr::null_mut())

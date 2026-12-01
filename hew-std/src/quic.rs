@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-use hew_runtime::async_io::library::{self, LibraryWait, SocketCancellation};
+use hew_runtime::async_io::library::{self, SocketCancellation};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig};
 
 type BytesTriple = hew_runtime::bytes::BytesTriple;
@@ -70,10 +70,10 @@ impl EventQueue {
         true
     }
 
-    /// The next event, or none when a shutdown request ended the wait for it.
+    /// The next event, or none when the caller cancels the wait.
     fn pop_blocking(self: &Arc<Self>) -> Option<i32> {
         let events = Arc::clone(self);
-        let wait = Wait::begin(move || {
+        let cancellation = on_cancel(move || {
             // Taking the lock orders this wake after a waiter's last look.
             drop(
                 events
@@ -91,7 +91,10 @@ impl EventQueue {
             if let Some(kind) = queue.pop_front() {
                 return Some(kind);
             }
-            if wait.ended() {
+            if cancellation
+                .as_ref()
+                .is_some_and(|request| request.is_cancelled())
+            {
                 return None;
             }
             queue = self
@@ -311,10 +314,10 @@ fn resolve_connect_addr(addr: &str) -> Result<SocketAddr, String> {
 /// attempt and has no transport error to report. Kept distinct from `-1`,
 /// which is a real failure with a reason in the handle's `last_error`.
 pub const HEW_QUIC_ERR_ABSENT_HANDLE: c_int = -3;
-/// A shutdown request refused the wait, or ended it.
+/// The caller cancelled the operation or the endpoint closed admission.
 pub const HEW_QUIC_ERR_CANCELLED: c_int = -4;
 
-const CANCELLED: &str = "the runtime is shutting down";
+const CANCELLED: &str = "QUIC operation cancelled";
 
 std::thread_local! {
     /// The native request this thread runs a call for.
@@ -322,45 +325,26 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// A wait on the peer. A shutdown request that finds it parked ends it, and so
-/// does the caller of the native request it is made for, by giving up.
-enum Wait {
-    Requested(Arc<SocketCancellation>),
-    Direct(LibraryWait),
+/// Install the wake for a native job whose caller may give up.
+fn on_cancel(wake: impl Fn() + Send + Sync + 'static) -> Option<Arc<SocketCancellation>> {
+    let cancellation = REQUEST.with(|request| request.borrow().clone());
+    if let Some(request) = &cancellation {
+        request.on_interrupt(wake);
+    }
+    cancellation
 }
 
-impl Wait {
-    fn begin(wake: impl Fn() + Send + Sync + 'static) -> Self {
-        match REQUEST.with(|request| request.borrow().clone()) {
-            Some(cancellation) => {
-                cancellation.on_interrupt(wake);
-                Self::Requested(cancellation)
-            }
-            None => Self::Direct(LibraryWait::begin(wake)),
-        }
-    }
-
-    fn ended(&self) -> bool {
-        match self {
-            Self::Requested(cancellation) => {
-                cancellation.is_cancelled() || cancellation.wait_ended()
-            }
-            Self::Direct(wait) => wait.ended(),
-        }
-    }
-}
-
-/// Drive `operation`, which waits for the peer. Returns none once the wait was
-/// ended.
 fn wait_for<T>(rt: &Runtime, operation: impl std::future::Future<Output = T>) -> Option<T> {
-    let ended = Arc::new(tokio::sync::Notify::new());
-    let end = Arc::clone(&ended);
-    let _wait = Wait::begin(move || end.notify_one());
+    let cancelled = Arc::new(tokio::sync::Notify::new());
+    let notify = Arc::clone(&cancelled);
+    if on_cancel(move || notify.notify_one()).is_none() {
+        return Some(rt.block_on(operation));
+    }
     rt.block_on(async {
         tokio::select! {
             biased;
+            () = cancelled.notified() => None,
             output = operation => Some(output),
-            () = ended.notified() => None,
         }
     })
 }
@@ -838,16 +822,20 @@ pub unsafe extern "C" fn hew_quic_endpoint_accept(ep: *mut HewQuicEndpoint) -> *
     let endpoint = unsafe { &*ep };
 
     set_last_wait_status(0);
-    let conn_result = if library::listeners_closed() {
-        None
-    } else {
-        wait_for(&endpoint.rt, async {
-            let Some(incoming) = endpoint.endpoint.accept().await else {
-                return Err("endpoint closed".to_owned());
-            };
-            incoming.await.map_err(|err| err.to_string())
-        })
-    };
+    let closed = Arc::new(tokio::sync::Notify::new());
+    let wake = Arc::clone(&closed);
+    let _admission = library::CloseObserver::new(move || wake.notify_one());
+    let conn_result = wait_for(&endpoint.rt, async {
+        tokio::select! {
+            biased;
+            () = closed.notified() => None,
+            result = async {
+                let incoming = endpoint.endpoint.accept().await.ok_or("endpoint closed")?;
+                incoming.await.map_err(|err| err.to_string())
+            } => Some(result),
+        }
+    })
+    .flatten();
     let Some(conn_result) = conn_result else {
         set_last_wait_status(HEW_QUIC_ERR_CANCELLED);
         update_endpoint(endpoint, |state| {
@@ -1490,8 +1478,8 @@ pub extern "C" fn hew_quic_stream_last_recv_timed_out() -> i32 {
 /// thread.
 ///
 /// `0` means data or EOF, `-1` means transport failure, `-2` means timeout,
-/// `-3` means the stream was never opened, and `-4` means a shutdown request
-/// refused or ended the wait.
+/// `-3` means the stream was never opened. `-4` records caller cancellation
+/// or the refusal of a connect or accept after admission closed.
 #[no_mangle]
 pub extern "C" fn hew_quic_stream_last_recv_status() -> c_int {
     LAST_WAIT_STATUS.with(std::cell::Cell::get)
@@ -1770,51 +1758,6 @@ mod tests {
         "could not resolve bind address ``: parse failure: missing port separator";
 
     use hew_runtime::bytes::hew_bytes_drop;
-
-    /// A shutdown request ends a wait for the peer that is parked when it takes
-    /// effect, and an endpoint then admits no connection.
-    #[test]
-    fn a_shutdown_request_ends_the_parked_wait_alone() {
-        crate::net_error_slot_test_support::run_in_isolated_test_process(
-            "quic::tests::a_shutdown_request_ends_the_parked_wait_alone",
-            &[],
-            || {
-                extern "C" {
-                    fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
-                }
-                let rt = Runtime::new().expect("test runtime");
-                let (polled, first_poll) = std::sync::mpsc::channel();
-                let parked = std::thread::scope(|scope| {
-                    let waiter = scope.spawn(|| {
-                        wait_for(&rt, async move {
-                            polled.send(()).expect("the test waits");
-                            std::future::pending::<()>().await;
-                        })
-                    });
-                    first_poll.recv().expect("the wait begins");
-                    // SAFETY: the request has no preconditions.
-                    unsafe { hew_shutdown_request(-1, 0, false) };
-                    waiter.join().expect("the wait ends")
-                });
-                assert_eq!(parked, None);
-                let later = wait_for(&rt, async {
-                    tokio::task::yield_now().await;
-                    7
-                });
-                assert_eq!(later, Some(7), "one that begins later runs as before");
-
-                let address = crate::test_string::ManagedString::new("127.0.0.1:0");
-                // SAFETY: the endpoint is closed exactly once.
-                unsafe {
-                    let endpoint = hew_quic_new_server(address.as_ptr());
-                    assert!(!endpoint.is_null());
-                    assert!(hew_quic_endpoint_accept(endpoint).is_null());
-                    assert_eq!(hew_quic_stream_last_recv_status(), HEW_QUIC_ERR_CANCELLED);
-                    hew_quic_endpoint_close(endpoint);
-                }
-            },
-        );
-    }
 
     #[test]
     fn timed_receive_absent_stream_is_distinct_from_timeout() {
@@ -2906,14 +2849,14 @@ mod tests {
     }
 
     /// Giving a request up ends the call it made, which then no longer uses
-    /// its endpoint; a shutdown request ends the call with its answer.
+    /// its endpoint. Close ends the accept while the event wait still delivers.
     #[test]
-    fn a_wait_ends_with_its_caller_or_a_shutdown_request() {
+    fn close_ends_accept_and_preserves_event_delivery() {
         extern "C" {
-            fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
+            fn hew_shutdown_request(within_ns: i64, code: i64, has_code: bool);
         }
         crate::net_error_slot_test_support::run_in_isolated_test_process(
-            "quic::tests::a_wait_ends_with_its_caller_or_a_shutdown_request",
+            "quic::tests::close_ends_accept_and_preserves_event_delivery",
             &[],
             || {
                 use crate::test_operation::Pending;
@@ -2945,9 +2888,10 @@ mod tests {
                     );
                     assert!(connection.is_null());
                     assert_eq!(hew_quic_stream_last_recv_status(), HEW_QUIC_ERR_CANCELLED);
+                    (*endpoint).events.push(EVENT_CONNECTED);
                     let event =
                         event.take(std::ptr::null_mut(), native_io::hew_async_quic_take_event);
-                    assert_eq!(hew_quic_event_kind(event), EVENT_ERROR);
+                    assert_eq!(hew_quic_event_kind(event), EVENT_CONNECTED);
                     hew_quic_event_free(event);
                     accept.drain();
                     hew_quic_endpoint_close(endpoint);

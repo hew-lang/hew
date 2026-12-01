@@ -16,6 +16,8 @@ pub enum IoHandleKind {
     TlsStream,
     ReadFile,
     WriteFile,
+    ReadDir,
+    WriteDir,
     WebSocketServer,
     WebSocketConnection,
     HttpServer,
@@ -36,6 +38,8 @@ impl IoHandleKind {
             Self::TlsStream => "std.net.tls.TlsStream",
             Self::ReadFile => "std.fs.ReadFile",
             Self::WriteFile => "std.fs.WriteFile",
+            Self::ReadDir => "std.fs.ReadDir",
+            Self::WriteDir => "std.fs.WriteDir",
             Self::WebSocketServer => "std.net.websocket.Server",
             Self::WebSocketConnection => "std.net.websocket.Conn",
             Self::HttpServer => "std.net.http.server.Server",
@@ -58,6 +62,8 @@ impl IoHandleKind {
             Self::TlsStream,
             Self::ReadFile,
             Self::WriteFile,
+            Self::ReadDir,
+            Self::WriteDir,
             Self::WebSocketServer,
             Self::WebSocketConnection,
             Self::HttpServer,
@@ -121,10 +127,16 @@ pub enum AsyncIoOp {
     TcpConnect,
     TcpConnectTimeout,
     StdinReadLine,
+    WaitForShutdown,
     SinkFinish,
     TlsConnect,
     TlsRead,
     TlsWrite,
+    FileOpenRead,
+    FileOpenWrite,
+    DirectoryOpenReadFile,
+    DirectoryOpenWriteFile,
+    StreamOpenFile,
     FileRead,
     FileWrite,
     WebSocketAccept,
@@ -156,9 +168,13 @@ impl AsyncIoOp {
     #[must_use]
     pub const fn authority(self) -> crate::runtime_call::RuntimeAuthority {
         match self {
-            Self::StdinReadLine
+            Self::WaitForShutdown
+            | Self::StdinReadLine
             | Self::TcpConnect
             | Self::TcpConnectTimeout
+            | Self::FileOpenRead
+            | Self::FileOpenWrite
+            | Self::StreamOpenFile
             | Self::TlsConnect
             | Self::WebSocketConnect
             | Self::HttpSend
@@ -172,6 +188,8 @@ impl AsyncIoOp {
             | Self::SinkFinish
             | Self::TlsRead
             | Self::TlsWrite
+            | Self::DirectoryOpenReadFile
+            | Self::DirectoryOpenWriteFile
             | Self::FileRead
             | Self::FileWrite
             | Self::WebSocketAccept
@@ -200,6 +218,12 @@ impl AsyncIoOp {
             Self::TcpConnect
             | Self::TcpConnectTimeout
             | Self::StdinReadLine
+            | Self::WaitForShutdown
+            | Self::DirectoryOpenReadFile
+            | Self::DirectoryOpenWriteFile
+            | Self::FileOpenRead
+            | Self::FileOpenWrite
+            | Self::StreamOpenFile
             | Self::TlsConnect
             | Self::TlsRead
             | Self::TlsWrite
@@ -240,6 +264,11 @@ impl AsyncIoOp {
             Self::TlsConnect => "hew_tls_connect",
             Self::TlsRead => "hew_tls_read_result",
             Self::TlsWrite => "hew_tls_write_result",
+            Self::DirectoryOpenReadFile => "hew_dir_read_open_file",
+            Self::DirectoryOpenWriteFile => "hew_dir_write_open_file",
+            Self::FileOpenRead => "hew_file_open_read",
+            Self::FileOpenWrite => "hew_file_open_write",
+            Self::StreamOpenFile => "hew_stream_from_file_read",
             Self::FileRead => "hew_file_read_remaining",
             Self::FileWrite => "hew_file_write_handle",
             Self::SinkFinish => "hew_sink_finish",
@@ -248,6 +277,7 @@ impl AsyncIoOp {
             Self::TcpAccept => "hew_tcp_accept",
             Self::TcpConnect => "hew_tcp_connect",
             Self::TcpConnectTimeout => "hew_tcp_connect_timeout",
+            Self::WaitForShutdown => "hew_wait_for_shutdown",
             Self::StdinReadLine => "hew_stdin_read_line",
             Self::WebSocketAccept => "hew_ws_server_accept",
             Self::WebSocketSendText => "hew_ws_send_text",
@@ -283,6 +313,11 @@ impl AsyncIoOp {
             Self::TlsConnect => "hew_async_tls_connect",
             Self::TlsRead => "hew_async_tls_read",
             Self::TlsWrite => "hew_async_tls_write",
+            Self::DirectoryOpenReadFile => "hew_async_dir_read_open_file",
+            Self::DirectoryOpenWriteFile => "hew_async_dir_write_open_file",
+            Self::FileOpenRead => "hew_async_file_open_read",
+            Self::FileOpenWrite => "hew_async_file_open_write",
+            Self::StreamOpenFile => "hew_async_stream_open_file",
             Self::FileRead => "hew_async_file_read",
             Self::FileWrite => "hew_async_file_write",
             Self::SinkFinish => "hew_async_sink_finish",
@@ -291,6 +326,7 @@ impl AsyncIoOp {
             Self::TcpAccept => "hew_async_tcp_accept",
             Self::TcpConnect => "hew_async_tcp_connect",
             Self::TcpConnectTimeout => "hew_async_tcp_connect_timeout",
+            Self::WaitForShutdown => "hew_async_wait_for_shutdown",
             Self::StdinReadLine => "hew_async_stdin_read_line",
             Self::WebSocketAccept => "hew_async_ws_server_accept",
             Self::WebSocketSendText => "hew_async_ws_send_text",
@@ -325,8 +361,15 @@ impl AsyncIoOp {
             Self::TcpAccept | Self::TcpConnect | Self::TcpConnectTimeout => {
                 AsyncIoResume::Connection
             }
+            Self::FileOpenRead | Self::DirectoryOpenReadFile => {
+                AsyncIoResume::Library("hew_async_take_read_file")
+            }
+            Self::FileOpenWrite | Self::DirectoryOpenWriteFile => {
+                AsyncIoResume::Library("hew_async_take_write_file")
+            }
+            Self::StreamOpenFile => AsyncIoResume::Library("hew_async_take_file_stream"),
             Self::TcpWrite | Self::FileWrite => AsyncIoResume::WriteCount,
-            Self::SinkFinish => AsyncIoResume::Unit,
+            Self::WaitForShutdown | Self::SinkFinish => AsyncIoResume::Unit,
             Self::TlsConnect => AsyncIoResume::Library("hew_async_tls_take_connect"),
             Self::TlsRead => AsyncIoResume::Library("hew_async_tls_take_read"),
             Self::TlsWrite => AsyncIoResume::Library("hew_async_tls_take_write"),
@@ -520,6 +563,40 @@ impl AsyncIoOp {
                 BitCopy(I32),
                 &[],
             ),
+            Self::DirectoryOpenReadFile => runtime_semantic_contract(
+                &[
+                    RuntimeArgumentContract {
+                        ty: IoHandle(IoHandleKind::ReadDir),
+                        effect: RuntimeArgumentEffect::Borrow,
+                    },
+                    PATH,
+                ],
+                FreshOwned(READ_FILE.ty),
+                &[],
+            ),
+            Self::DirectoryOpenWriteFile => runtime_semantic_contract(
+                &[
+                    RuntimeArgumentContract {
+                        ty: IoHandle(IoHandleKind::WriteDir),
+                        effect: RuntimeArgumentEffect::Borrow,
+                    },
+                    PATH,
+                ],
+                FreshOwned(WRITE_FILE.ty),
+                &[],
+            ),
+            Self::FileOpenRead => runtime_semantic_contract(&[PATH], FreshOwned(READ_FILE.ty), &[]),
+            Self::FileOpenWrite => {
+                runtime_semantic_contract(&[PATH], FreshOwned(WRITE_FILE.ty), &[])
+            }
+            Self::StreamOpenFile => runtime_semantic_contract(
+                &[PATH],
+                FreshOwned(RuntimeValueKind::Applied(
+                    crate::BuiltinType::Stream,
+                    &[Bytes],
+                )),
+                &[],
+            ),
             Self::FileRead => runtime_semantic_contract(&[READ_FILE], FreshOwned(Bytes), &[]),
             Self::FileWrite => runtime_semantic_contract(&[WRITE_FILE, DATA], BitCopy(I32), &[]),
             Self::TlsConnect => runtime_semantic_contract(
@@ -546,6 +623,7 @@ impl AsyncIoOp {
                 &[],
             ),
             Self::TcpRead => runtime_semantic_contract(&[CONNECTION], FreshOwned(Bytes), &[]),
+            Self::WaitForShutdown => runtime_semantic_contract(&[], RuntimeResultEffect::Unit, &[]),
             Self::StdinReadLine => runtime_semantic_contract(&[], FreshOwned(Bytes), &[]),
             Self::TcpConnect => runtime_semantic_contract(
                 &[PATH],
@@ -593,10 +671,16 @@ impl RuntimeCallFamily {
             | AsyncIoOp::TcpAccept
             | AsyncIoOp::TcpConnect
             | AsyncIoOp::TcpConnectTimeout => "std.net",
+            AsyncIoOp::WaitForShutdown => "std.os",
             AsyncIoOp::StdinReadLine => "std.io",
-            AsyncIoOp::SinkFinish => "std.stream",
+            AsyncIoOp::StreamOpenFile | AsyncIoOp::SinkFinish => "std.stream",
             AsyncIoOp::TlsConnect | AsyncIoOp::TlsRead | AsyncIoOp::TlsWrite => "std.net.tls",
-            AsyncIoOp::FileRead | AsyncIoOp::FileWrite => "std.fs",
+            AsyncIoOp::DirectoryOpenReadFile
+            | AsyncIoOp::DirectoryOpenWriteFile
+            | AsyncIoOp::FileOpenRead
+            | AsyncIoOp::FileOpenWrite
+            | AsyncIoOp::FileRead
+            | AsyncIoOp::FileWrite => "std.fs",
             AsyncIoOp::WebSocketAccept
             | AsyncIoOp::WebSocketSendText
             | AsyncIoOp::WebSocketSendBinary
@@ -647,6 +731,42 @@ mod tests {
         let connection = handle("std.net.Connection");
         let listener = handle("std.net.Listener");
         for (op, module, params, result) in [
+            (
+                AsyncIoOp::WaitForShutdown,
+                "std.os",
+                vec![],
+                ResolvedTy::Unit,
+            ),
+            (
+                AsyncIoOp::DirectoryOpenReadFile,
+                "std.fs",
+                vec![handle("std.fs.ReadDir"), ResolvedTy::String],
+                handle("std.fs.ReadFile"),
+            ),
+            (
+                AsyncIoOp::DirectoryOpenWriteFile,
+                "std.fs",
+                vec![handle("std.fs.WriteDir"), ResolvedTy::String],
+                handle("std.fs.WriteFile"),
+            ),
+            (
+                AsyncIoOp::FileOpenRead,
+                "std.fs",
+                vec![ResolvedTy::String],
+                handle("std.fs.ReadFile"),
+            ),
+            (
+                AsyncIoOp::FileOpenWrite,
+                "std.fs",
+                vec![ResolvedTy::String],
+                handle("std.fs.WriteFile"),
+            ),
+            (
+                AsyncIoOp::StreamOpenFile,
+                "std.stream",
+                vec![ResolvedTy::String],
+                ResolvedTy::named_builtin(crate::BuiltinType::Stream, vec![ResolvedTy::Bytes]),
+            ),
             (
                 AsyncIoOp::TcpRead,
                 "std.net",
@@ -724,7 +844,7 @@ mod tests {
                 &declaration,
                 op.c_symbol(),
                 &params,
-                &ResolvedTy::Unit,
+                &ResolvedTy::Bool,
                 &borrowed
             ));
             assert!(

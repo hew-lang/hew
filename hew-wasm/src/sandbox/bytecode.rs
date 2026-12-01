@@ -199,6 +199,9 @@ pub struct SemaphoreAcquireDetail {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct NativeIoDetail {
+    /// Exact owning slot for a capability-relative file acquisition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_resource: Option<u32>,
     pub operation: hew_types::runtime_call::AsyncIoOp,
 }
 

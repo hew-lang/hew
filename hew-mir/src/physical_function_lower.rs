@@ -1224,16 +1224,10 @@ impl FunctionLowerer<'_> {
                 unwind,
             } => {
                 let transfers = self.argument_transfers(inputs)?;
-                let (normal, closed, refused, ended) = match (park, resumes.as_slice()) {
-                    (_, [normal, closed, refused]) => (normal, closed, refused, None),
-                    (true, [normal, closed, refused, ended]) => {
-                        (normal, closed, refused, Some(ended))
-                    }
-                    _ => {
-                        return Err(PhysicalError::new(
-                            "stream send lacks its accepted, closed and refused resumes",
-                        ))
-                    }
+                let [normal, closed, refused] = resumes.as_slice() else {
+                    return Err(PhysicalError::new(
+                        "stream send lacks its accepted, closed and refused resumes",
+                    ));
                 };
                 let committed = match (park, result) {
                     (true, CallResult::Value(committed)) => Some(self.value(committed.id)?),
@@ -1257,9 +1251,6 @@ impl FunctionLowerer<'_> {
                     closed: self.lower_edge(closed)?,
                     refused: self.lower_edge(refused)?,
                     committed,
-                    ended: ended
-                        .map(|edge| self.lower_edge(edge).map(Box::new))
-                        .transpose()?,
                     cancel: self.lower_edge(cancel)?,
                     unwind: self.lower_edge(unwind)?,
                 })

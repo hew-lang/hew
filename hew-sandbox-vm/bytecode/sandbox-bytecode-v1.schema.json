@@ -657,10 +657,16 @@
         "TcpConnect",
         "TcpConnectTimeout",
         "StdinReadLine",
+        "WaitForShutdown",
         "SinkFinish",
         "TlsConnect",
         "TlsRead",
         "TlsWrite",
+        "FileOpenRead",
+        "FileOpenWrite",
+        "DirectoryOpenReadFile",
+        "DirectoryOpenWriteFile",
+        "StreamOpenFile",
         "FileRead",
         "FileWrite",
         "WebSocketAccept",
@@ -1073,7 +1079,6 @@
         "IsValid",
         "Collect",
         "Close",
-        "StreamOpen",
         "StreamIsValid",
         "HasError",
         "LastErrorKind",
@@ -1713,6 +1718,13 @@
       "properties": {
         "operation": {
           "$ref": "#/$defs/AsyncIoOp"
+        },
+        "result_resource": {
+          "description": "Exact owning slot for a capability-relative file acquisition.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
         }
       },
       "required": ["operation"],
@@ -5109,6 +5121,16 @@
               "type": "null"
             },
             "family": {
+              "const": "WatchStateReader"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
               "const": "StreamSendLayout"
             }
           }
@@ -6269,26 +6291,6 @@
             },
             "family": {
               "const": "ReplyPayloadFree"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "SinkForward"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "StreamEnded"
             }
           }
         },

@@ -582,3 +582,32 @@ fn utf8_module_with_another_floors_source_path_is_rejected() {
     );
     assert!(output.intrinsic_declarations.is_empty());
 }
+
+#[test]
+fn watch_state_views_require_the_private_read_owner_declaration() {
+    let module = ["std".to_owned(), "machine".to_owned(), "watch".to_owned()];
+    for (declaration, accepted) in [
+        ("fn state_reader<T>(source: Stream<T>) -> Stream<T>;", true),
+        (
+            "pub fn state_reader<T>(source: Stream<T>) -> Stream<T>;",
+            false,
+        ),
+        ("fn state_reader<T>(source: Sink<T>) -> Stream<T>;", false),
+        (
+            "fn state_reader<T>(source: Stream<T>) -> Stream<i64>;",
+            false,
+        ),
+    ] {
+        let source = format!(r#"#[intrinsic("machine.watch.state_reader")] {declaration}"#);
+        let output = check_source_in_canonical_std_module(&source, &module);
+        assert_eq!(
+            output
+                .intrinsic_declarations
+                .values()
+                .any(|key| key == "machine.watch.state_reader"),
+            accepted,
+            "{declaration}: {:?}",
+            output.errors
+        );
+    }
+}

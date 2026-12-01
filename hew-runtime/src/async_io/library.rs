@@ -11,129 +11,7 @@ use crate::shutdown::HostSource;
 use crate::util::MutexExt;
 use crate::wake::HewWaker;
 
-/// A wait a native library makes. The shutdown request that takes effect while
-/// it is parked ends it; a wait that begins later runs as before.
-#[derive(Default)]
-pub struct LibraryWait(Option<Arc<ParkedWait>>);
-
-struct ParkedWait {
-    ended: AtomicBool,
-    /// The process root made it, not an actor or task.
-    root: bool,
-    wake: Box<dyn Fn() + Send + Sync>,
-}
-
-impl std::fmt::Debug for LibraryWait {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("LibraryWait").field(&self.ended()).finish()
-    }
-}
-
-static PARKED_WAITS: Mutex<Vec<Arc<ParkedWait>>> = Mutex::new(Vec::new());
-
-std::thread_local! {
-    /// What submitted the job this pool thread runs.
-    static SUBMITTER: std::cell::Cell<Option<Submitter>> = const { std::cell::Cell::new(None) };
-}
-
-/// The code that waits for a pool job. A wait the job makes is its wait, and
-/// began when it submitted the job.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Submitter {
-    root: bool,
-    after_close: bool,
-}
-
-impl Submitter {
-    /// The running code, or what the running job answers to.
-    pub(crate) fn current() -> Self {
-        SUBMITTER.get().unwrap_or_else(|| Self {
-            root: crate::coro_root::current_context_is_process_root(),
-            after_close: crate::program_end::request_took_effect(),
-        })
-    }
-
-    /// Run a pool job that it submitted.
-    pub(crate) fn run<R>(self, job: impl FnOnce() -> R) -> R {
-        struct Restore(Option<Submitter>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                SUBMITTER.set(self.0);
-            }
-        }
-        let _restore = Restore(SUBMITTER.replace(Some(self)));
-        job()
-    }
-}
-
-impl LibraryWait {
-    /// Begin a wait on behalf of the running code. `wake` makes the wait look at
-    /// [`Self::ended`] again; it must not block.
-    #[must_use]
-    pub fn begin(wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let mut parked = PARKED_WAITS.lock_or_recover();
-        let submitter = Submitter::current();
-        if submitter.after_close {
-            return Self(None);
-        }
-        // A request may take effect before the submitter's job runs.
-        let ended = crate::program_end::request_took_effect();
-        let wait = Arc::new(ParkedWait {
-            ended: AtomicBool::new(ended),
-            root: submitter.root,
-            wake: Box::new(wake),
-        });
-        if !ended {
-            parked.push(Arc::clone(&wait));
-        }
-        drop(parked);
-        if ended {
-            (wait.wake)();
-        }
-        Self(Some(wait))
-    }
-
-    /// Whether a shutdown request had taken effect when it began.
-    #[must_use]
-    pub fn began_after_close(&self) -> bool {
-        self.0.is_none()
-    }
-
-    /// Whether a shutdown request ended this wait.
-    #[must_use]
-    pub fn ended(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|wait| wait.ended.load(Ordering::Acquire))
-    }
-}
-
-impl Drop for LibraryWait {
-    fn drop(&mut self) {
-        if let Some(wait) = &self.0 {
-            PARKED_WAITS
-                .lock_or_recover()
-                .retain(|parked| !Arc::ptr_eq(parked, wait));
-        }
-    }
-}
-
-/// Whether a library wait is parked.
-#[cfg(test)]
-pub(crate) fn has_parked_waits() -> bool {
-    !PARKED_WAITS.lock_or_recover().is_empty()
-}
-
-/// End every library wait parked when a shutdown request takes effect. Returns
-/// whether the process root was parked on one.
-pub(crate) fn end_parked_waits() -> bool {
-    let parked = std::mem::take(&mut *PARKED_WAITS.lock_or_recover());
-    for wait in &parked {
-        wait.ended.store(true, Ordering::Release);
-        (wait.wake)();
-    }
-    parked.iter().any(|wait| wait.root)
-}
+pub use crate::program_end::CloseObserver;
 
 /// Whether a shutdown request refuses new work to the running code: a
 /// connection or listener the process root would start.
@@ -148,7 +26,7 @@ pub fn listeners_closed() -> bool {
     crate::reactor::listener_admission_closed()
 }
 
-/// The errno of an operation a shutdown request refused or ended.
+/// The errno for refused admission or a listener that closed its pending accept.
 pub const CANCELLED_ERRNO: i32 = crate::stream_error::CANCELLED_ERRNO;
 
 /// The message of an operation a shutdown request refused.
@@ -163,15 +41,8 @@ pub fn refusal_message(operation: &str) -> String {
 pub struct SocketCancellation {
     cancelled: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
-    /// The published socket belongs to a send, which waits while its peer has
-    /// not taken what was sent.
-    sends: AtomicBool,
     listener: bool,
-    /// The operation's own wait, for as long as its job runs.
-    wait: Mutex<LibraryWait>,
-    /// The job stopped waiting because a shutdown request ended the wait.
-    stopped_waiting: AtomicBool,
-    /// Runs when the caller gives up or a shutdown request takes effect.
+    /// Runs on caller cancellation. A listener also interrupts at Close.
     interrupt: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -204,73 +75,33 @@ impl SocketCancellation {
         Ok(())
     }
 
-    /// Publish the connection a send writes to. A shutdown request interrupts
-    /// it there if the send waits for the peer.
-    ///
-    /// # Errors
-    /// Returns an error if cloning fails or cancellation already won.
-    pub fn bind_send(&self, socket: &TcpStream) -> std::io::Result<()> {
-        self.sends.store(true, Ordering::Release);
-        self.bind(socket)
-    }
-
     /// Whether the owning native request has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
-            || self.stopped_waiting.load(Ordering::Acquire)
             || (self.listener && crate::reactor::listener_admission_closed())
     }
 
-    /// Whether a shutdown request ended this operation's wait. A job asks
-    /// where it would block, so one that can still progress completes; an
-    /// answer of true is final.
-    #[must_use]
-    pub fn wait_ended(&self) -> bool {
-        let ended = self.wait.lock_or_recover().ended();
-        if ended {
-            self.stopped_waiting.store(true, Ordering::Release);
-        }
-        ended
-    }
-
-    /// A shutdown request ended the wait: interrupt a send that its peer holds
-    /// up, which cannot look for itself.
-    fn interrupt_parked_send(&self) {
-        if !self.sends.load(Ordering::Acquire) {
-            return;
-        }
-        let socket = self.socket.lock_or_recover();
-        if let Some(socket) = socket.as_ref() {
-            if !crate::reactor::socket_writable(socket) {
-                self.stopped_waiting.store(true, Ordering::Release);
-                let _ = socket.shutdown(Shutdown::Both);
-            }
-        }
-    }
-
-    /// Run `interrupt` when the caller gives up or a shutdown request takes
-    /// effect, at once if either has happened. It must not block.
+    /// Run `interrupt` on caller cancellation. Listener operations also
+    /// interrupt at Close. Run immediately if already interrupted. The callback
+    /// must not block.
     pub fn on_interrupt(&self, interrupt: impl Fn() + Send + Sync + 'static) {
         let interrupt: Arc<dyn Fn() + Send + Sync> = Arc::new(interrupt);
         *self.interrupt.lock_or_recover() = Some(Arc::clone(&interrupt));
-        if self.is_cancelled() || self.wait.lock_or_recover().ended() {
+        if self.is_cancelled() {
             interrupt();
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_interrupt(&self) -> bool {
+        self.interrupt.lock_or_recover().is_some()
     }
 
     fn interrupt(&self) {
         let interrupt = self.interrupt.lock_or_recover().clone();
         if let Some(interrupt) = interrupt {
             interrupt();
-        }
-    }
-
-    fn describe(&self) -> &'static str {
-        if self.listener {
-            "native listener"
-        } else {
-            "native socket"
         }
     }
 
@@ -309,9 +140,7 @@ impl Drop for OperationOwner {
 impl OperationOwner {
     /// Neither its wait nor what interrupts it outlives the operation.
     fn release(&self) {
-        let wait = std::mem::take(&mut *self.cancel.wait.lock_or_recover());
-        let interrupt = self.cancel.interrupt.lock_or_recover().take();
-        drop((wait, interrupt));
+        self.cancel.interrupt.lock_or_recover().take();
     }
 }
 
@@ -340,29 +169,15 @@ impl<T: Any + Send> LibraryOperation<T> {
         owner.release();
     }
 
-    /// Report that a shutdown request ended the wait.
-    pub fn end_by_shutdown(&self) {
-        let owner = &self.shared;
-        owner
-            .operation
-            .complete(Err(IoFailure::ended_by_shutdown(owner.cancel.describe())));
-        owner.release();
-    }
-
     /// Whether nothing has ended the operation yet.
     #[must_use]
     pub fn is_pending(&self) -> bool {
         self.shared.operation.is_pending()
     }
 
-    /// Whether a shutdown request took effect while the operation was pending.
-    #[must_use]
-    pub fn ended_by_request(&self) -> bool {
-        self.shared.cancel.wait.lock_or_recover().ended()
-    }
-
-    /// Run `interrupt` when the caller gives up or a shutdown request takes
-    /// effect, at once if either has happened. It must not block.
+    /// Run `interrupt` on caller cancellation. Listener operations also
+    /// interrupt at Close. Run immediately if already interrupted. The callback
+    /// must not block.
     pub fn on_interrupt(&self, interrupt: impl Fn(&Self) + Send + Sync + 'static) {
         let shared = Arc::downgrade(&self.shared);
         self.shared.cancel.on_interrupt(move || {
@@ -402,7 +217,7 @@ pub unsafe fn start_operation<T: Any + Send>(
 }
 
 /// Submit blocking work that answers a wait to the shared pool. The wait is
-/// over once its caller gives up or a shutdown request ends it: `run` may see
+/// over once its caller gives up: `run` may see
 /// that its operation is no longer pending, and what it returns is dropped.
 ///
 /// # Safety
@@ -419,11 +234,6 @@ where
     // SAFETY: this forwards the caller's borrowed waker and owned inputs.
     unsafe {
         start_operation(waker, kind, |operation: LibraryOperation<T>| {
-            operation.on_interrupt(|operation| {
-                if operation.ended_by_request() {
-                    operation.end_by_shutdown();
-                }
-            });
             let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
                 return;
             };
@@ -492,12 +302,10 @@ where
             IoFailure::invalid("native socket operation panicked")
         });
     crate::blocking_pool::job_finishing();
-    if cancel.is_cancelled() {
-        operation.complete(Err(IoFailure::ended_by_shutdown(cancel.describe())));
+    if cancel.listener && listeners_closed() {
+        operation.complete(Err(IoFailure::shutting_down("accept")));
     }
     operation.complete(result);
-    // The wait is over once its caller is woken.
-    drop(std::mem::take(&mut *cancel.wait.lock_or_recover()));
 }
 
 /// Submit an operation on a socket its caller holds to the shared pool.
@@ -558,14 +366,11 @@ where
 /// What a shutdown request does to a native operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationKind {
-    /// Works on a connection its caller holds; a request ends its wait.
+    /// Works on a connection its caller holds.
     Socket,
     /// Opens a connection; a request refuses it to the process root and lets
     /// one that started finish.
     Connect,
-    /// Opens a connection and waits on it; a request refuses it to the process
-    /// root and ends its wait.
-    Exchange,
     /// Admits connections; a request ends its wait and refuses later ones.
     Listener,
 }
@@ -589,27 +394,28 @@ unsafe fn begin(
         .expect("unpublished socket operation")
         .native
         .socket_cancel = Some(Arc::clone(&cancel));
-    if cancel.is_cancelled() {
-        operation.complete(Err(IoFailure::ended_by_shutdown(cancel.describe())));
+    if kind == OperationKind::Listener && (listeners_closed() || refuses_new_work()) {
+        operation.complete(Err(IoFailure::shutting_down("accept")));
         return (operation, None);
     }
-    if matches!(kind, OperationKind::Connect | OperationKind::Exchange) && refuses_new_work() {
+    if kind == OperationKind::Connect && refuses_new_work() {
         operation.complete(Err(IoFailure::shutting_down("native socket connection")));
         return (operation, None);
     }
-    if kind != OperationKind::Connect {
-        let parked = Arc::downgrade(&cancel);
-        let wait = LibraryWait::begin(move || {
-            if let Some(cancel) = parked.upgrade() {
-                cancel.interrupt_parked_send();
-                cancel.interrupt();
+    if kind == OperationKind::Listener {
+        let weak = Arc::downgrade(&operation);
+        let observer = CloseObserver::new(move || {
+            if let Some(operation) = weak.upgrade() {
+                operation.complete(Err(IoFailure::shutting_down("accept")));
+                if let Some(cancel) = &operation.native.socket_cancel {
+                    cancel.interrupt();
+                }
             }
         });
-        if kind == OperationKind::Listener && wait.began_after_close() {
-            operation.complete(Err(IoFailure::ended_by_shutdown(cancel.describe())));
+        operation.cleanup.lock_or_recover().close_observer = Some(observer);
+        if !operation.is_pending() {
             return (operation, None);
         }
-        *cancel.wait.lock_or_recover() = wait;
     }
     (operation, Some(cancel))
 }

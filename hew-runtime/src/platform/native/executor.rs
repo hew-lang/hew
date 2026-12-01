@@ -340,8 +340,8 @@ pub(crate) fn publish_shutdown_phase(phase: crate::program_end::Phase) {
 }
 
 #[inline]
-pub(crate) fn close_admission_for_shutdown() -> bool {
-    crate::shutdown::close_admission()
+pub(crate) fn close_admission_for_shutdown() {
+    crate::shutdown::close_admission();
 }
 
 #[inline]

@@ -520,20 +520,19 @@ impl ImportedActorRegistry {
 }
 
 unsafe extern "C" fn run_offload_job(context: *mut std::ffi::c_void) {
-    use crate::async_io::library::Submitter;
     use crate::async_io::offload::OffloadEnv;
     use crate::async_io::{IoProducer, IoValue};
 
     // SAFETY: a successful submit transfers this unique Box to one callback.
-    let (operation, mut env, submitter) =
-        *unsafe { Box::from_raw(context.cast::<(IoProducer, OffloadEnv, Submitter)>()) };
+    let (operation, mut env) =
+        *unsafe { Box::from_raw(context.cast::<(IoProducer, OffloadEnv)>()) };
     if !operation.is_pending() {
         return;
     }
     if let Some(detach) = crate::blocking_pool::Detach::current() {
         operation.produced_by(detach);
     }
-    submitter.run(|| env.run());
+    env.run();
     crate::blocking_pool::job_finishing();
     operation.complete(Ok(IoValue::Offload(env)));
 }
@@ -546,11 +545,7 @@ pub(crate) fn try_submit_offload_job(
     let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
         return Err(Some(env));
     };
-    let job = Box::new((
-        crate::async_io::IoProducer::new(Arc::clone(operation)),
-        env,
-        crate::async_io::library::Submitter::current(),
-    ));
+    let job = Box::new((crate::async_io::IoProducer::new(Arc::clone(operation)), env));
     // SAFETY: the pool is installed; the job is owned until its callback.
     match unsafe { crate::blocking_pool::submit_abandonable_owned(pool, run_offload_job, job) } {
         Ok(()) => Ok(()),
@@ -701,14 +696,6 @@ impl StreamAsyncIo {
     }
 
     /// # Safety
-    /// Caller owns a live operation reference.
-    #[inline]
-    pub(crate) unsafe fn ended_by_shutdown(&self) -> bool {
-        // SAFETY: the caller keeps the request live.
-        unsafe { self.0.as_ref() }.is_some_and(crate::async_io::HewAsyncIo::ended_by_shutdown)
-    }
-
-    /// # Safety
     /// Caller owns a live exclusive write operation reference.
     #[inline]
     pub(crate) unsafe fn poll_write(&self) -> i32 {
@@ -720,7 +707,6 @@ impl StreamAsyncIo {
             _ => match unsafe { crate::async_io::write_failure(self.0) } {
                 crate::async_io::WriteFailure::Closed => 2,
                 crate::async_io::WriteFailure::TimedOut(_) => 4,
-                crate::async_io::WriteFailure::Ended => 5,
                 crate::async_io::WriteFailure::Other => 3,
             },
         }
@@ -1098,7 +1084,6 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
     data: *mut c_void,
     layout: HewValueLayout,
     parent: *const crate::coro_state::HewCoroState,
-    forwarding: bool,
 ) -> Option<Result<(StreamAsyncIo, StreamIoFields), i32>> {
     // SAFETY: the sender gate retains the exclusive endpoint loan.
     if unsafe { (*sink).is_closed() || !(*sink).channel_core_ptr().is_null() } {
@@ -1133,12 +1118,10 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
         // SAFETY: the sender gate retains the live sink and serializes pending-content access.
         let io = if let Some(connection) = unsafe { (*sink).native_connection() } {
             // SAFETY: the operation retains the endpoint loan and borrowed waker until producer quiescence.
-            unsafe {
-                crate::async_io::start_tcp_stream_write(connection, content, forwarding, waker)
-            }
+            unsafe { crate::async_io::start_tcp_stream_write(connection, content, waker) }
         } else {
             // SAFETY: the operation retains the endpoint loan and borrowed waker until producer quiescence.
-            unsafe { crate::async_io::start_sink_write(sink, content, forwarding, waker) }
+            unsafe { crate::async_io::start_sink_write(sink, content, waker) }
         };
         Ok((
             StreamAsyncIo(io),

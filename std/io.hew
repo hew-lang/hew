@@ -24,8 +24,6 @@ import std.stream;
 pub enum IoError {
     Read(string);
     Write(string);
-    /// A shutdown request ended the read while it waited.
-    Cancelled;
 }
 
 impl Display for IoError {
@@ -33,7 +31,6 @@ impl Display for IoError {
         match self {
             .Read(message) => f"Read: {message}",
             .Write(message) => f"Write: {message}",
-            .Cancelled => "Cancelled: the program is shutting down",
         }
     }
 }
@@ -45,8 +42,7 @@ impl Error for IoError {}
 /// The call waits without holding a scheduler thread, so other tasks keep
 /// running while input is silent. The trailing `\n` or `\r\n` is removed and
 /// invalid UTF-8 becomes U+FFFD. Returns `None` at end of input; a final line
-/// without a newline is still returned first. Read failures return `IoError.Read`,
-/// and a read that waits when a shutdown request takes effect `IoError.Cancelled`.
+/// without a newline is still returned first. Read failures return `IoError.Read`.
 ///
 /// Concurrent reads take lines in the order they started, each line going to
 /// exactly one of them. A read that a deadline or an enclosing scope cancels
@@ -97,7 +93,8 @@ pub fn write_err(s: string) fails IoError {
 
 /// Read standard input to its end.
 ///
-/// Waits and fails like `read_line`. Invalid UTF-8 becomes U+FFFD.
+/// Waits like `read_line`, and returns `IoError.Read` on failure. Invalid UTF-8 becomes
+/// U+FFFD.
 pub fn read_all() -> string fails IoError {
     var all = next_line()?;
     var reading = !all.is_empty();
@@ -109,27 +106,16 @@ pub fn read_all() -> string fails IoError {
     utf8.decode_lossy(all)
 }
 
-// The stream error kind of a wait a shutdown request ended.
-const ERROR_KIND_CANCELLED: i32 = 7;
-
 /// One raw line with its newline; empty only at end of input. A failed read
-/// leaves its kind and message in the stream error slot, which a success
-/// clears.
+/// leaves its message in the stream error slot, which a success clears.
 fn next_line() -> bytes fails IoError {
     let line = unsafe {
         hew_stdin_read_line()
     };
     if line.is_empty() {
-        // Reading the message clears the kind.
-        let kind = unsafe {
-            hew_stream_last_error_kind()
-        };
         let failure = unsafe {
             hew_stream_last_error()
         };
-        if kind == ERROR_KIND_CANCELLED {
-            return error IoError.Cancelled;
-        }
         if failure != "" {
             return error IoError.Read(failure);
         }
@@ -167,8 +153,7 @@ impl Error for WatchError {}
 /// `()`; it reads nothing, so the program then reads the descriptor itself.
 /// Readiness is level-triggered: a receive returns at once while unread data
 /// remains, and `try_recv` yields `()` exactly when a receive would not wait.
-/// The stream is a `select` source and never ends on its own; a shutdown
-/// request ends a receive that is parked on it. Keep `fd` open
+/// The stream is a `select` source and never ends on its own. Keep `fd` open
 /// until this call returns. The watch then owns a close-on-exec duplicate,
 /// so you can close the stream and `fd` independently. Several watches on
 /// one descriptor, including standard input alongside `read_line`, can

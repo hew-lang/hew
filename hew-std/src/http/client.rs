@@ -8,7 +8,8 @@
 // Hew has a browser/WASM networking bridge.
 
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
-use super::runtime::{record_failure, runtime};
+use super::runtime::record_failure;
+use crate::network_runtime::runtime;
 use hew_cabi::{
     cabi::{free_cstring, str_to_malloc},
     string::{
@@ -520,7 +521,7 @@ unsafe fn outbound_from_hew(
 }
 
 /// Send a request and wait for its whole response. The request is dropped when
-/// its caller gives up, and a shutdown request ends the wait.
+/// its caller gives up.
 ///
 /// # Safety
 ///
@@ -540,19 +541,14 @@ pub unsafe extern "C" fn hew_async_http_send(
         .and_then(|outbound| Ok((outbound, runtime().map_err(|error| error.to_string())?)));
     // SAFETY: the caller lends the descriptor; the operation owns the request.
     unsafe {
-        start_operation(waker, OperationKind::Exchange, |operation| {
+        start_operation(waker, OperationKind::Connect, |operation| {
             let (outbound, runtime) = match outbound {
                 Ok(outbound) => outbound,
                 Err(error) => return operation.complete(Err::<Reply, _>(error)),
             };
             let interrupted = Arc::new(Notify::new());
             let notify = Arc::clone(&interrupted);
-            operation.on_interrupt(move |operation| {
-                if operation.ended_by_request() {
-                    operation.end_by_shutdown();
-                }
-                notify.notify_one();
-            });
+            operation.on_interrupt(move |_| notify.notify_one());
             runtime.spawn(async move {
                 tokio::select! {
                     biased;

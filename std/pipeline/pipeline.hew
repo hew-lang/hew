@@ -2,8 +2,7 @@
 //!
 //! Adapters own their source and start work when iterated. Closing an adapter,
 //! leaving its loop early, or cancelling its consumer cancels and joins its
-//! child tasks before releasing the source and buffered values. A shutdown
-//! request cuts no adapter short: it finishes what its source still yields.
+//! child tasks before releasing the source and buffered values.
 
 import std.stream;
 import std.semaphore;
@@ -30,26 +29,9 @@ type Completed<T> {
     lease: semaphore.Lease;
 }
 
-type Ahead<T> {
-    value: T;
-    lease: semaphore.Lease;
-}
-
-// A shutdown request ends the stream waits it finds parked, which here would
-// lose accepted work. Every pipe below has room for all its permits admit, so
-// no send parks, and the receive that follows an ended one runs as before. At
-// the end of the pipe it answers `None` again.
-fn next_item<T>(input: Stream<T>) -> Option<T> {
-    match input.recv() {
-        .Some(item) => .Some(item),
-        .None => input.recv(),
-    }
-}
-
-fn produce<I, T>(consume source: I, consume output: Sink<Ahead<T>>, consume room: semaphore.Semaphore) where I: Iterator<Item = T> {
+fn produce<I, T>(consume source: I, consume output: Sink<T>) where I: Iterator<Item = T> {
     for value in source {
-        let lease = room.lease();
-        if output.send(Ahead { value, lease }).is_err() {
+        if output.send(value).is_err() {
             return;
         }
     }
@@ -63,15 +45,9 @@ fn produce<I, T>(consume source: I, consume output: Sink<Ahead<T>>, consume room
 pub gen fn prefetch<I, T>(consume source: I, capacity: i64 = 8) -> T where I: Iterator<Item = T> + Send, T: Send {
     assert(capacity > 0);
     scope {
-        let (output, input): (Sink<Ahead<T>>, Stream<Ahead<T>>) = stream.pipe(capacity).expect("pipeline capacity");
-        let producer = fork produce(source, output, semaphore.new(capacity).expect("valid permit count"));
-        loop {
-            let ahead = match next_item(input) {
-                .Some(ahead) => ahead,
-                .None => break,
-            };
-            let Ahead { value, lease } = ahead;
-            lease.close();
+        let (output, input): (Sink<T>, Stream<T>) = stream.pipe(capacity).expect("pipeline capacity");
+        let producer = fork produce(source, output);
+        for value in input {
             yield value;
         }
         await producer;
@@ -83,7 +59,7 @@ fn dispatch<I, T, U>(consume source: I, consume inboxes: Vec<Inbox<T>>, consume 
         var index = 0;
         for value in source {
             let lease = permits.lease();
-            let worker = match next_item(ready) {
+            let worker = match ready.recv() {
                 .Some(worker) => worker,
                 .None => return,
             };
@@ -103,7 +79,7 @@ fn work<T, U>(id: i64, consume input: Stream<Job<T>>, consume output: Sink<Resul
             if ready.send(id).is_err() {
                 return;
             }
-            let job = match next_item(input) {
+            let job = match input.recv() {
                 .Some(job) => job,
                 .None => return,
             };
@@ -132,9 +108,7 @@ fn work<T, U>(id: i64, consume input: Stream<Job<T>>, consume output: Sink<Resul
 pub gen fn map<I, T, U>(consume source: I, transform: fn[clone, suspends](consume T) -> U, concurrency: i64 = 4, order: Order = .Input) -> U where I: Iterator<Item = T> + Send, T: Send, U: Send {
     assert(concurrency > 0);
     scope {
-        // Room for every admitted result, and a failure of each worker and of
-        // the dispatcher.
-        let (output, input): (Sink<Result<Completed<U>, ScopeFailure>>, Stream<Result<Completed<U>, ScopeFailure>>) = stream.pipe(2 * concurrency + 1).expect("pipeline concurrency");
+        let (output, input): (Sink<Result<Completed<U>, ScopeFailure>>, Stream<Result<Completed<U>, ScopeFailure>>) = stream.pipe(concurrency).expect("pipeline concurrency");
         let (ready_sink, ready): (Sink<i64>, Stream<i64>) = stream.pipe(concurrency).expect("pipeline workers");
         var inboxes: Vec<Inbox<T>> = [];
         var workers = [];
@@ -147,11 +121,10 @@ pub gen fn map<I, T, U>(consume source: I, transform: fn[clone, suspends](consum
         ready_sink.close();
         var next = 0;
         var waiting: HashMap<i64, Completed<U>> = HashMap.new();
-        loop {
-            let completed = match next_item(input) {
-                .Some(.Ok(value)) => value,
-                .Some(.Err(failure)) => panic(f"{failure}"),
-                .None => break,
+        for event in input {
+            let completed = match event {
+                .Ok(value) => value,
+                .Err(failure) => panic(f"{failure}"),
             };
             match order {
                 .Completion => {

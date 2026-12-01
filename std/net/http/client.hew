@@ -49,7 +49,7 @@ pub enum HttpError {
     Request(string);
     Body(string);
     Header(string);
-    /// A shutdown request ended or refused the operation.
+    /// The program closed admission before the request began.
     Cancelled;
 }
 
@@ -168,8 +168,7 @@ fn content_type_headers(content_type: string) -> Vec<(string, string)> {
 // ── Module-level functions ────────────────────────────────────────────
 /// Perform an HTTP request and return a `Response` handle.
 ///
-/// A shutdown request that finds the response still awaited ends the request
-/// with `Cancelled`.
+/// Once admitted, a request waits for its response across shutdown.
 ///
 /// Each header entry is a `(name, value)` pair, e.g. `("Accept", "application/json")`.
 ///

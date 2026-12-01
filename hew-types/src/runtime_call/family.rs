@@ -282,9 +282,6 @@ pub enum RuntimeCallFamily {
     // the Stream note below); `try_send` is its non-parking peer.
     SinkClone,
     SinkClose,
-    /// `stream.forward` took the sink over: a shutdown request leaves its
-    /// sends alone.
-    SinkForward,
 
     // --- Stream<T> ---------------------------------------------------------
     // recv/try_recv/send/try_send ride the element-layout-witness `*_layout`
@@ -296,8 +293,6 @@ pub enum RuntimeCallFamily {
     // `true` for `StreamClose`/`SinkClose` to mirror
     // `runtime_symbol_consumes_receiver`.
     StreamClose,
-    /// Whether a shutdown request ended the stream's last receive.
-    StreamEnded,
     StreamPipe,
     StreamFromGenerator,
     SinkFromEncoder,
@@ -306,6 +301,7 @@ pub enum RuntimeCallFamily {
     /// source intrinsics `std.stream.pair_sink` / `pair_stream`.
     StreamPairSink,
     StreamPairStream,
+    WatchStateReader,
     StreamSendLayout,
     StreamTake,
     StreamTryNextLayout,
@@ -1121,8 +1117,7 @@ impl RuntimeCallFamily {
             Self::StreamPipe => Some("std.stream.pipe_halves"),
             Self::StreamPairSink => Some("std.stream.pair_sink"),
             Self::StreamPairStream => Some("std.stream.pair_stream"),
-            Self::StreamEnded => Some("std.stream.ended"),
-            Self::SinkForward => Some("std.stream.forwarding"),
+            Self::WatchStateReader => Some("std.machine.watch.state_reader"),
             Self::StreamFromGenerator => Some("std.stream.from_generator"),
             Self::SinkFromEncoder => Some("std.stream.from_encoder"),
             Self::BytesDecodeUtf8 => Some("std.encoding.utf8.decode"),
@@ -1138,8 +1133,7 @@ impl RuntimeCallFamily {
             Self::StreamPipe
             | Self::StreamPairSink
             | Self::StreamPairStream
-            | Self::StreamEnded
-            | Self::SinkForward
+            | Self::WatchStateReader
             | Self::StreamFromGenerator
             | Self::SinkFromEncoder => &["T"],
             _ => &[],
@@ -1156,11 +1150,10 @@ impl RuntimeCallFamily {
             "hew_location_node_id" => Some(Self::LocationNodeId),
             "hew_location_incarnation" => Some(Self::LocationIncarnation),
             "hew_location_display" => Some(Self::LocationDisplay),
+            "machine.watch.state_reader" => Some(Self::WatchStateReader),
             "stream.pipe" => Some(Self::StreamPipe),
             "stream.pair_sink" => Some(Self::StreamPairSink),
             "stream.pair_stream" => Some(Self::StreamPairStream),
-            "stream.ended" => Some(Self::StreamEnded),
-            "stream.forwarding" => Some(Self::SinkForward),
             "stream.from_generator" => Some(Self::StreamFromGenerator),
             "stream.from_encoder" => Some(Self::SinkFromEncoder),
             "println_i32" => Some(Self::Print {

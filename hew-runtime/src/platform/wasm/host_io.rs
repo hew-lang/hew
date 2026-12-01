@@ -332,13 +332,6 @@ impl StreamAsyncIo {
     /// # Safety
     /// Uninhabited on `wasm32`.
     #[inline]
-    pub(crate) unsafe fn ended_by_shutdown(&self) -> bool {
-        match *self {}
-    }
-
-    /// # Safety
-    /// Uninhabited on `wasm32`.
-    #[inline]
     pub(crate) unsafe fn failure_message(&self) -> Option<String> {
         match *self {}
     }
@@ -489,7 +482,6 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
     _data: *mut c_void,
     _layout: HewValueLayout,
     _parent: *const crate::coro_state::HewCoroState,
-    _forwarding: bool,
 ) -> Option<Result<(StreamAsyncIo, StreamIoFields), i32>> {
     None
 }

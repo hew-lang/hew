@@ -235,7 +235,6 @@ pub(crate) fn terminator_successors(
             closed,
             refused,
             committed,
-            ended,
             cancel,
             unwind,
             ..
@@ -270,9 +269,6 @@ pub(crate) fn terminator_successors(
                 apply_edge(function, borrows, closed, state.clone(), block)?,
                 apply_edge(function, borrows, refused, refusal, block)?,
             ];
-            if let Some(ended) = ended {
-                successors.push(apply_edge(function, borrows, ended, state.clone(), block)?);
-            }
             state.fault = FaultState::Active;
             let mut cancelled = state.clone();
             cancelled.exit = defer::CANCEL;
@@ -1183,7 +1179,6 @@ pub(crate) fn verify_terminator(
             value,
             element,
             committed,
-            ended,
             ..
         } => {
             let (ArgumentTransfer::Borrow(sink), ArgumentTransfer::Move(value)) = (sink, value)
@@ -1199,11 +1194,6 @@ pub(crate) fn verify_terminator(
             {
                 return Err(PhysicalError::new(
                     "a parking stream send stores its committed count in one i64 slot",
-                ));
-            }
-            if ended.is_some() && !park {
-                return Err(PhysicalError::new(
-                    "a nonparking stream send has no wait for a shutdown request to end",
                 ));
             }
             if hew_sir::sink_element(&slot(*sink)?.ty) != Some(&element.ty)

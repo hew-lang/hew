@@ -171,8 +171,6 @@ pub(super) struct SharedWrite {
     child: *mut super::native::HewNativeStream,
     claimed: bool,
     observed: bool,
-    /// It found the sink taken and waits for its turn.
-    waiting: bool,
     input: Option<(*mut c_void, std::alloc::Layout, bool)>,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
     input_slot_bytes: u64,
@@ -180,7 +178,6 @@ pub(super) struct SharedWrite {
     source: *mut HewSink,
     parent: *const crate::coro_state::HewCoroState,
     park: bool,
-    forwarding: bool,
     invocation: crate::callable::BorrowedInvocation,
     argument: *mut c_void,
     encoded: std::mem::MaybeUninit<crate::bytes::BytesTriple>,
@@ -244,7 +241,6 @@ impl SharedWrite {
         source: *mut HewSink,
         parent: *const crate::coro_state::HewCoroState,
         park: bool,
-        forwarding: bool,
         data: *const c_void,
         layout: &HewValueLayout,
     ) -> Result<Self, i32> {
@@ -290,13 +286,11 @@ impl SharedWrite {
             child: std::ptr::null_mut(),
             claimed: false,
             observed: false,
-            waiting: false,
             input: Some((slot, allocation, true)),
             fault: std::ptr::null_mut(),
             source,
             parent,
             park,
-            forwarding,
             invocation: crate::callable::BorrowedInvocation::new(),
             argument: slot,
             encoded: std::mem::MaybeUninit::uninit(),
@@ -335,7 +329,6 @@ impl SharedWrite {
                 return if admission == 2 {
                     2
                 } else if self.park {
-                    self.waiting = true;
                     0
                 } else {
                     4
@@ -376,7 +369,6 @@ impl SharedWrite {
                     item_layout,
                     self.parent,
                     self.park,
-                    self.forwarding,
                 )
             };
             self.child = match child {
@@ -407,18 +399,6 @@ impl SharedWrite {
             4
         } else {
             status
-        }
-    }
-
-    /// Whether a shutdown request ended this write while it waited for its
-    /// turn at the sink. Once admitted, the write it drives ends instead.
-    pub(super) fn ended_at_gate(&self) -> bool {
-        self.waiting && !self.claimed && crate::program_end::request_took_effect() && {
-            // SAFETY: the installed owner pins its underlying sink.
-            let core = unsafe { (*self.owner.sink).channel_core_ptr() };
-            // SAFETY: a sink retains the queue it writes to.
-            !unsafe { core.cast::<crate::channel_core::ChannelCore>().as_ref() }
-                .is_some_and(crate::channel_core::ChannelCore::carries_a_turns_yields)
         }
     }
 

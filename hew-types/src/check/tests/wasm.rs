@@ -730,6 +730,40 @@ fn main() {
     }
 
     #[test]
+    fn wasm_admits_shutdown_observation_and_refuses_signal_subscriptions() {
+        for (imports, observer, subscription) in [
+            (
+                "import std.os;",
+                "os.wait_for_shutdown",
+                "os.shutdown_signal",
+            ),
+            (
+                "import std.os as system;",
+                "system.wait_for_shutdown",
+                "system.shutdown_signal",
+            ),
+            (
+                "import std.os.{wait_for_shutdown as closing, shutdown_signal as signals};",
+                "closing",
+                "signals",
+            ),
+        ] {
+            let allowed = check_wasm_with_registry(&format!(
+                "{imports} fn main() {{ shutdown(); {observer}(); }}"
+            ));
+            assert!(allowed.errors.is_empty(), "{imports}: {:?}", allowed.errors);
+            let refused = check_wasm_with_registry(&format!(
+                "{imports} fn main() {{ let _ = {subscription}(); }}"
+            ));
+            assert!(
+                platform_error_contains(&refused, "Termination signal"),
+                "{imports}: {:?}",
+                refused.errors
+            );
+        }
+    }
+
+    #[test]
     fn wasm_rejects_aliased_websocket_module_calls_and_values() {
         let source = concat!(
             "import std.net.websocket as ws;\n",

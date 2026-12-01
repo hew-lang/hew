@@ -287,7 +287,7 @@ pub enum SendError {
     StaleRef;
     /// The local node is shutting down before the send can complete.
     LocalShutdown;
-    /// The caller, or a shutdown request, cancelled the send before it
+    /// The caller cancelled the send before it
     /// completed.
     Cancelled;
     /// The peer rejected the send because protocol or schema versions differ.
@@ -1455,7 +1455,7 @@ pub fn exit(code: i64) {}
 /// New outside work is refused, accepted work finishes, and then the program
 /// stops in order and exits. Both labelled arguments are optional:
 /// `within: duration` bounds the remaining work, which is cancelled and
-/// reported when the deadline arrives (exit status 1); `code: i32` sets the
+/// reported when the deadline arrives (exit status 1); `code: i64` sets the
 /// exit status unless `main` returns a non-zero one. Repeated requests keep
 /// the earliest deadline and the first non-zero code.
 ///
@@ -1466,7 +1466,7 @@ pub fn exit(code: i64) {}
 ///     shutdown(within: 25s, code: 2);
 /// }
 /// ```
-pub fn shutdown(within: duration, code: i32) {}
+pub fn shutdown(within: duration, code: i64) {}
 
 /// Terminate the program with an error message.
 ///

@@ -175,11 +175,7 @@ fn hew_exit_impl(code: i64, terminate: impl FnOnce(i32)) {
     crate::scheduler::quiesce_before_exit_status_read();
 
     let code = resolve_exit_code(code);
-    let Ok(code) = i32::try_from(code) else {
-        eprintln!("hew_exit: exit code {code} is outside the supported i32 range");
-        std::process::abort();
-    };
-    let code = crate::exit_status::to_process_exit_byte(i64::from(code));
+    let code = crate::exit_status::to_process_exit_byte(code);
 
     crate::output::flush();
 
@@ -641,6 +637,7 @@ pub mod file_io;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod file_resources;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+#[cfg(unix)]
 mod file_wait;
 
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]

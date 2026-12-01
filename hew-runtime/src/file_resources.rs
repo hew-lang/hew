@@ -4,8 +4,8 @@
 //! OS descriptor has only the requested access mode. Each returned box has one
 //! consuming release; the runtime retains no second handle or registry entry.
 
-use std::fs::File;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::sync::Mutex;
 
 use hew_cabi::string::HewString;
@@ -27,11 +27,14 @@ impl HewReadFile {
         Self(Mutex::new(file))
     }
 
-    pub(crate) fn read_remaining(&self) -> io::Result<Vec<u8>> {
-        let mut file = self
-            .0
+    pub(crate) fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, File>> {
+        self.0
             .lock()
-            .map_err(|_| io::Error::other("file resource lock poisoned"))?;
+            .map_err(|_| io::Error::other("file resource lock poisoned"))
+    }
+
+    pub(crate) fn read_remaining(&self) -> io::Result<Vec<u8>> {
+        let mut file = self.lock()?;
         #[cfg(target_os = "wasi")]
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(
@@ -39,7 +42,9 @@ impl HewReadFile {
                 "WASI file resources require a regular file",
             ));
         }
-        crate::file_wait::read_to_end(&mut file)
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        Ok(data)
     }
 
     /// [`Self::read_remaining`], for a caller that can give up.
@@ -48,10 +53,7 @@ impl HewReadFile {
         &self,
         caller: &crate::async_io::library::SocketCancellation,
     ) -> io::Result<Vec<u8>> {
-        let mut file = self
-            .0
-            .lock()
-            .map_err(|_| io::Error::other("file resource lock poisoned"))?;
+        let mut file = self.lock()?;
         crate::file_wait::read_to_end_for(&mut file, caller)
     }
 }
@@ -61,11 +63,14 @@ impl HewWriteFile {
         Self(Mutex::new(file))
     }
 
-    pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut file = self
-            .0
+    pub(crate) fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, File>> {
+        self.0
             .lock()
-            .map_err(|_| io::Error::other("file resource lock poisoned"))?;
+            .map_err(|_| io::Error::other("file resource lock poisoned"))
+    }
+
+    pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut file = self.lock()?;
         #[cfg(target_os = "wasi")]
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(
@@ -73,7 +78,7 @@ impl HewWriteFile {
                 "WASI file resources require a regular file",
             ));
         }
-        crate::file_wait::write_all(&mut file, bytes)
+        file.write_all(bytes)
     }
 
     /// [`Self::write`], for a caller that can give up.
@@ -83,10 +88,7 @@ impl HewWriteFile {
         bytes: &[u8],
         caller: &crate::async_io::library::SocketCancellation,
     ) -> io::Result<()> {
-        let mut file = self
-            .0
-            .lock()
-            .map_err(|_| io::Error::other("file resource lock poisoned"))?;
+        let mut file = self.lock()?;
         crate::file_wait::write_all_for(&mut file, bytes, caller)
     }
 }
@@ -101,7 +103,11 @@ pub unsafe extern "C" fn hew_file_open_read(path: *const HewString) -> *mut HewR
     let Some(path) = (unsafe { file_path(path, "open read file", Access::Read) }) else {
         return std::ptr::null_mut();
     };
-    match crate::file_wait::open(&path) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let opened = crate::file_wait::open(&path);
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let opened = File::open(path);
+    match opened {
         Ok(file) => {
             clear_file_io_error();
             Box::into_raw(Box::new(HewReadFile::new(file)))
@@ -123,7 +129,12 @@ pub unsafe extern "C" fn hew_file_open_write(path: *const HewString) -> *mut Hew
     let Some(path) = (unsafe { file_path(path, "open write file", Access::Write) }) else {
         return std::ptr::null_mut();
     };
-    match crate::file_wait::open_with(&path, &crate::file_io::replacing()) {
+    match OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+    {
         Ok(file) => {
             clear_file_io_error();
             Box::into_raw(Box::new(HewWriteFile::new(file)))

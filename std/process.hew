@@ -222,7 +222,7 @@ impl Child {
     /// closes the pipe, so the child reads end of input.
     pub fn stdin(self) -> Result<stream.Sink<bytes>, ProcessError> {
         unsafe {
-            let pair = hew_process_take_pipe(self.handle, STDIN_PIPE);
+            let pair = hew_process_take_pipe(self.handle, 0);
             if !hew_stream_pair_is_valid(pair) {
                 return .Err(ProcessError.NotPiped);
             }
@@ -234,12 +234,12 @@ impl Child {
 
     /// Take the read end of the child's stdout pipe.
     pub fn stdout(self) -> Result<stream.Stream<bytes>, ProcessError> {
-        take_output(self.handle, STDOUT_PIPE)
+        take_output(self.handle, 1)
     }
 
     /// Take the read end of the child's stderr pipe.
     pub fn stderr(self) -> Result<stream.Stream<bytes>, ProcessError> {
-        take_output(self.handle, STDERR_PIPE)
+        take_output(self.handle, 2)
     }
 
     /// Wait for the child to exit and reap it. The task suspends and holds
@@ -342,18 +342,6 @@ impl Display for ProcessError {
 
 impl Error for ProcessError {}
 
-const STDIN_PIPE: i32 = 0;
-
-const STDOUT_PIPE: i32 = 1;
-
-const STDERR_PIPE: i32 = 2;
-
-// A capture reads the child to its end: a shutdown request ends the waits of
-// the program's own streams, not this one's.
-const CAPTURED_STDOUT: i32 = 3;
-
-const CAPTURED_STDERR: i32 = 4;
-
 fn take_output(handle: ChildHandle, which: i32) -> Result<stream.Stream<bytes>, ProcessError> {
     unsafe {
         let pair = hew_process_take_pipe(handle, which);
@@ -393,8 +381,8 @@ fn last_process_error(default_message: string) -> ProcessError {
 }
 
 fn drain_output(consume child: Child, max_output_bytes: Option<i64>) -> CommandOutput fails ProcessError {
-    let stdout_stream = take_output(child.handle, CAPTURED_STDOUT)?;
-    let stderr_stream = take_output(child.handle, CAPTURED_STDERR)?;
+    let stdout_stream = child.stdout()?;
+    let stderr_stream = child.stderr()?;
     var stdout = bytes.new();
     var stderr = bytes.new();
     var stdout_open = true;

@@ -52,17 +52,6 @@ impl TlsTcp {
         Ok(())
     }
 
-    /// The operation would block: a shutdown request that took effect while
-    /// it waits ends it.
-    fn blocked(&self) -> io::Result<()> {
-        match &self.cancellation {
-            Some(cancellation) if cancellation.wait_ended() => {
-                Err(io::ErrorKind::WouldBlock.into())
-            }
-            _ => Ok(()),
-        }
-    }
-
     fn wait(&self, deadline: Option<Instant>) -> io::Result<Duration> {
         if self
             .cancellation
@@ -93,7 +82,7 @@ impl TlsTcp {
         loop {
             let _ = self.wait(deadline)?;
             match operation(&mut self.socket) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => self.blocked()?,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 result => return result,
             }
             let timeout = if self.cancellation.is_none() && deadline.is_none() {
@@ -144,10 +133,7 @@ impl Read for TlsTcp {
                         if matches!(
                             error.kind(),
                             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        self.blocked()?;
-                    }
+                        ) => {}
                     result => return result,
                 }
             }
@@ -176,10 +162,7 @@ impl Write for TlsTcp {
                         if matches!(
                             error.kind(),
                             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        self.blocked()?;
-                    }
+                        ) => {}
                     result => return result,
                 }
             }

@@ -8,10 +8,9 @@
 //! # Read, write, and close
 //!
 //! - `input.recv()` returns `Option<T>`: `Some(item)` is data, `None` means
-//!   every sink finished. A receive that a shutdown request cancels while it
-//!   is parked also returns `None` (spec §5.9.3). A transport failure traps
-//!   the reading actor with a typed I/O fault; the loop never sees an error
-//!   value. A zero-length `bytes` or empty `string` is a valid item.
+//!   every sink finished. A transport failure traps the reading actor with a
+//!   typed I/O fault; the loop never sees an error value. A zero-length
+//!   `bytes` or empty `string` is a valid item.
 //! - `sink.send(item)` waits for capacity and returns `Result<(), SendError>`:
 //!   `Err(SendError.Closed)` once the reader is gone or the sink finished.
 //!   `try_send` never waits and adds `Err(SendError.Full)`.
@@ -107,11 +106,7 @@ pub fn open(path: string) -> Result<Stream<bytes>, string> {
 /// Drain `from` into `to`, then finish `to` and release both halves.
 ///
 /// This is the streaming equivalent of `io.Copy`: it reads until EOF and
-/// writes each item downstream, waiting on the destination's capacity. It
-/// stops early once `to` takes no more. A shutdown request that finds it
-/// waiting for `from` ends it: it delivers what it has read, then releases
-/// `to` without finishing it, so that the client of an HTTP response sees an
-/// incomplete one.
+/// writes each item downstream, waiting on the destination's capacity.
 ///
 /// # Examples
 ///
@@ -140,32 +135,12 @@ pub fn open(path: string) -> Result<Stream<bytes>, string> {
 /// }
 /// ```
 pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
-    forwarding(to);
-    loop {
-        match from.recv() {
-            .Some(item) => {
-                if to.send(item).is_err() {
-                    return;
-                }
-            }
-            .None => break,
+    for item in from {
+        if to.send(item).is_err() {
+            return;
         }
     }
-    if !ended(from) {
-        to.finish();
-    }
-}
-
-// A forwarder has no outcome to report an ended send through, so a shutdown
-// request leaves its sends alone.
-#[intrinsic("stream.forwarding")]
-fn forwarding<T>(to: Sink<T>) {}
-
-// Whether a shutdown request ended the last receive, which answered as at end
-// of data.
-#[intrinsic("stream.ended")]
-fn ended<T>(from: Stream<T>) -> bool {
-    false
+    to.finish();
 }
 
 // ── Codecs ────────────────────────────────────────────────────────────
@@ -282,9 +257,7 @@ impl Stream<string> {
 impl Stream<bytes> {
     /// Yield newline-free UTF-8 lines, normalizing CRLF and flushing a final
     /// unterminated line at EOF. Lines longer than one MiB are split into
-    /// bounded pieces at UTF-8 scalar boundaries. Closing the adapter closes
-    /// its source cooperatively. A shutdown request can end the source inside a
-    /// character, which the final line then goes without.
+    /// bounded pieces at UTF-8 scalar boundaries. Closing the adapter closes its source cooperatively.
     pub fn lines(consume self) -> Stream<string> {
         from_generator(normalized_lines(self))
     }
@@ -305,19 +278,6 @@ impl Stream<bytes> {
 fn line_text(content: bytes) -> string {
     match utf8.decode(content) {
         .Ok(text) => text,
-        .Err(_) => panic("stream line contains invalid UTF-8"),
-    }
-}
-
-// The text before a character that `content` ends inside, and how many bytes
-// it took.
-fn whole_text(content: bytes) -> (string, i64) {
-    match utf8.decode(content) {
-        .Ok(text) => (text, content.len()),
-        .Err(error) if error.error_len.is_none() => {
-            let valid_end = error.valid_up_to;
-            (line_text(content[0..valid_end]), valid_end)
-        }
         .Err(_) => panic("stream line contains invalid UTF-8"),
     }
 }
@@ -361,7 +321,14 @@ gen fn normalized_lines(consume input: Stream<bytes>) -> string {
         }
         let pending_cr = !done && buffer.len() == limit && buffer[limit - 1] == 13;
         if buffer.len() >= limit && !pending_cr {
-            let (line, consumed) = whole_text(buffer[0..limit]);
+            let (line, consumed) = match utf8.decode(buffer[0..limit]) {
+                .Ok(text) => (text, limit),
+                .Err(error) if error.error_len.is_none() => {
+                    let valid_end = error.valid_up_to;
+                    (line_text(buffer[0..valid_end]), valid_end)
+                }
+                .Err(_) => panic("stream line contains invalid UTF-8"),
+            };
             buffer = buffer[consumed..buffer.len()];
             skip_delimiter = consumed == limit;
             scanned = 0;
@@ -369,17 +336,8 @@ gen fn normalized_lines(consume input: Stream<bytes>) -> string {
             continue;
         }
         if done {
-            if buffer.is_empty() {
-                return;
-            }
-            let line = if ended(input) {
-                let (whole, _) = whole_text(buffer);
-                whole
-            } else {
-                line_text(buffer)
-            };
-            if !line.is_empty() {
-                yield line;
+            if !buffer.is_empty() {
+                yield line_text(buffer);
             }
             return;
         }

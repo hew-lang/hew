@@ -262,11 +262,6 @@ impl TypedWrite {
         }
     }
 
-    /// Whether a shutdown request ended this send, which waits for room.
-    pub(crate) fn ended(&self) -> bool {
-        !self.reserved && self.core.send_ended()
-    }
-
     /// Quiesce the child protocol before the parent's input graph is visited.
     /// # Safety
     /// The operation retains this receipt and its input through the walk.
@@ -431,12 +426,140 @@ impl Drop for TypedWrite {
 // SAFETY: the enclosing invocation serializes polling and pins the borrowed slot.
 unsafe impl Send for TypedWrite {}
 
+/// A granted machine-state view reserves the queue head until its caller takes
+/// the state. A losing or cancelled receive drops the transfer without ever
+/// removing the token. The original receiver remains the heap authority.
+struct WatchRead {
+    core: Arc<ChannelCore>,
+    transfer: Option<transfer::ValueTransfer>,
+    layout: HewValueLayout,
+    failure: Option<i32>,
+}
+
+impl WatchRead {
+    fn poll(&mut self, waker: &Arc<OwnedWaker>) -> i32 {
+        if self.transfer.is_none() {
+            let mut inner = self.core.locked();
+            if inner.stream_closed
+                || inner.sink_fault
+                || (inner.sink_closed && inner.queue.is_empty())
+            {
+                return 2;
+            }
+            let state = inner.typed.as_ref().expect("typed state pipe");
+            if state.active || state.frozen.is_some() || inner.queue.is_empty() {
+                inner.native_consumer = Some(NativeRegistration::Observe(
+                    Arc::<OwnedWaker>::downgrade(waker),
+                ));
+                return 0;
+            }
+            let Some(QueueItem::Typed(slot)) = inner.queue.front() else {
+                unreachable!()
+            };
+            assert_eq!(slot.layout.managed, self.layout.managed);
+            let pointer = slot.as_ptr();
+            let source = state.owner.clone();
+            inner.typed.as_mut().expect("typed state").active = true;
+            drop(inner);
+            // SAFETY: the active gate pins the source slot until take or cancel.
+            let mut transfer = unsafe {
+                transfer::ValueTransfer::begin(
+                    source,
+                    current_owner(),
+                    &raw const self.layout,
+                    pointer,
+                )
+            };
+            transfer.set_destination_binding(transfer::current_binding());
+            transfer.set_waker((**waker).clone());
+            self.transfer = Some(transfer);
+        }
+        // SAFETY: the gate still retains the queue head.
+        match unsafe {
+            self.transfer
+                .as_mut()
+                .expect("reserved state")
+                .poll_prepare()
+        } {
+            Ok(ready) => i32::from(ready),
+            Err(error) => {
+                self.failure = Some(if error == hew_cabi::managed::HEAP_EXCEEDED {
+                    crate::internal::types::HEW_TRAP_HEAP_EXCEEDED
+                } else {
+                    crate::internal::types::HEW_TRAP_USER_PANIC
+                });
+                self.cancel();
+                3
+            }
+        }
+    }
+
+    fn cancel(&mut self) {
+        if let Some(transfer) = self.transfer.take() {
+            drop(transfer);
+            self.core.finish_typed_activity();
+        }
+    }
+
+    /// # Safety
+    /// Caller won admission and supplies writable storage for the state.
+    unsafe fn take(&mut self, out: *mut c_void) -> bool {
+        let Some(transfer) = self.transfer.take() else {
+            return false;
+        };
+        // SAFETY: poll acquired the destination with the source slot pinned.
+        unsafe { transfer.commit() }.expect("prepared state transfer");
+        let (slot, owner, old, width) = {
+            let mut inner = self.core.locked();
+            let state = inner.typed.as_ref().expect("typed state");
+            let (owner, width) = (state.owner.clone(), state.width);
+            let old =
+                ChannelCore::typed_bytes(inner.queue.len(), width).expect("retained state size");
+            let Some(QueueItem::Typed(slot)) = inner.queue.pop_front() else {
+                unreachable!()
+            };
+            (slot, owner, old, width)
+        };
+        if let Some(owner) = owner {
+            let identity = Arc::as_ptr(&self.core) as usize;
+            owner
+                .prepare_backing_change(
+                    Some(ManagedStorage {
+                        identity,
+                        bytes: old,
+                    }),
+                    old - width,
+                    true,
+                )
+                .expect("refund the claimed state slot")
+                .commit(identity);
+        }
+        // SAFETY: transfer moved the initialized image into the caller's account.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                slot.as_ptr().cast::<u8>(),
+                out.cast(),
+                self.layout.size,
+            );
+        }
+        self.core.finish_typed_activity();
+        true
+    }
+}
+
+impl Drop for WatchRead {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 /// An acquired read owns one shallow slot independently of the receiving queue.
 pub(crate) struct TypedRead {
     core: Arc<ChannelCore>,
     waker: Option<Arc<OwnedWaker>>,
     slot: Option<Slot>,
     owner: Option<ValueOwner>,
+    watch: Option<Box<WatchRead>>,
 }
 impl TypedRead {
     #[expect(
@@ -456,13 +579,34 @@ impl TypedRead {
             waker,
             slot: None,
             owner: None,
+            watch: None,
         })
     }
-    pub(crate) fn core(&self) -> &Arc<ChannelCore> {
-        &self.core
+    #[expect(
+        clippy::unnecessary_box_returns,
+        reason = "The reserved transfer points into this receipt until take or cancellation."
+    )]
+    pub(crate) fn watch(
+        core: Arc<ChannelCore>,
+        layout: HewValueLayout,
+        waker: Arc<OwnedWaker>,
+    ) -> Box<Self> {
+        let mut read = Self::new(Arc::clone(&core), waker);
+        read.watch = Some(Box::new(WatchRead {
+            core,
+            layout,
+            transfer: None,
+            failure: None,
+        }));
+        read
     }
-
+    pub(crate) fn failure_code(&self) -> Option<i32> {
+        self.watch.as_ref().and_then(|watch| watch.failure)
+    }
     pub(crate) fn poll(&mut self) -> i32 {
+        if let Some(watch) = &mut self.watch {
+            return watch.poll(self.waker.as_ref().expect("live state observer"));
+        }
         if self.slot.is_some() {
             return 1;
         }
@@ -533,12 +677,19 @@ impl TypedRead {
     }
 
     pub(crate) fn cancel(&mut self) {
+        if let Some(watch) = &mut self.watch {
+            watch.cancel();
+        }
         self.waker = None;
     }
 
     /// # Safety
     /// Output is writable storage of the exact element descriptor.
     pub(crate) unsafe fn take(&mut self, out: *mut c_void) -> bool {
+        if let Some(watch) = &mut self.watch {
+            // SAFETY: forwarded from this successful take.
+            return unsafe { watch.take(out) };
+        }
         let Some(slot) = self.slot.take() else {
             return false;
         };
@@ -563,6 +714,13 @@ impl TypedRead {
     /// # Safety
     /// This receipt and its initialized value stay pinned for the walk.
     pub(crate) unsafe fn visit(&mut self, visitor: *const HewManagedStorageVisitor) -> i32 {
+        if let Some(watch) = &mut self.watch {
+            // SAFETY: the traversal retains this live visitor.
+            if unsafe { (*visitor).kind } == HewManagedWalkKind::PrepareTransfer {
+                watch.cancel();
+            }
+            return 0;
+        }
         let Some(slot) = &self.slot else {
             return 0;
         };
@@ -630,7 +788,7 @@ impl ChannelCore {
     /// Close admission, then await the one unpublished sender without holding
     /// the queue lock across provider abort, cleanup or scheduler notification.
     pub(crate) fn prepare_typed_close(&self, waker: Option<OwnedWaker>) -> bool {
-        let (ready, writers, actor_stream_cancellation, notify_foreign) = {
+        let (ready, writers, reader, actor_stream_cancellation, notify_foreign) = {
             let mut inner = self.locked();
             inner.stream_closed = true;
             let state = inner.typed.as_mut().expect("typed Pipe close");
@@ -643,6 +801,7 @@ impl ChannelCore {
             (
                 ready,
                 std::mem::take(&mut inner.native_producers),
+                inner.native_consumer.take(),
                 inner.actor_stream_cancellation.take(),
                 inner.foreign_waiters != 0,
             )
@@ -651,6 +810,9 @@ impl ChannelCore {
             cancellation.close_reader();
         }
         Self::wake_native(writers);
+        if let Some(waker) = reader.and_then(NativeRegistration::into_waker) {
+            waker.wake();
+        }
         if notify_foreign {
             self.cv.notify_all();
         }

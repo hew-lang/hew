@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { format, resolveConfig } from "prettier";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,23 +48,10 @@ const destination = path.join(
   root,
   "src/interpreter/v1/package-validator.generated.ts",
 );
-const formatted = spawnSync(
-  process.execPath,
-  [
-    path.join(root, "node_modules/prettier/bin/prettier.cjs"),
-    "--stdin-filepath",
-    destination,
-  ],
-  {
-    input: unformatted,
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
-  },
-);
-if (formatted.error) throw formatted.error;
-if (formatted.status !== 0)
-  throw new Error("prettier failed for package validator");
-const generated = formatted.stdout;
+const generated = await format(unformatted, {
+  ...(await resolveConfig(destination)),
+  filepath: destination,
+});
 if (process.argv[2] === "--write") fs.writeFileSync(destination, generated);
 else if (process.argv[2] === "--check") {
   if (fs.readFileSync(destination, "utf8") !== generated) {

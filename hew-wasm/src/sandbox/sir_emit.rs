@@ -2058,7 +2058,7 @@ impl<'m> Walker<'m> {
                 cancel,
                 unwind,
             } => {
-                let (name, detail) = suspend_shape(kind);
+                let (name, detail) = suspend_shape(kind, self.result_resource(result));
                 self.suspend_kind_id(name);
                 wire::TermKind::Suspend {
                     suspension: detail,
@@ -2540,7 +2540,10 @@ const fn trap_kind(kind: TrapKind) -> wire::TrapName {
     clippy::too_many_lines,
     reason = "exhaustive suspension-to-wire mapping has one authoritative match"
 )]
-fn suspend_shape(kind: &SuspendKind) -> (&'static str, wire::Suspension) {
+fn suspend_shape(
+    kind: &SuspendKind,
+    result_resource: Option<u32>,
+) -> (&'static str, wire::Suspension) {
     use wire::Suspension as S;
     match kind {
         SuspendKind::Sleep => ("Sleep", S::Sleep { detail: Some(None) }),
@@ -2576,6 +2579,13 @@ fn suspend_shape(kind: &SuspendKind) -> (&'static str, wire::Suspension) {
             "NativeIo",
             S::NativeIo {
                 detail: wire::NativeIoDetail {
+                    result_resource: match operation {
+                        hew_types::runtime_call::AsyncIoOp::DirectoryOpenReadFile
+                        | hew_types::runtime_call::AsyncIoOp::DirectoryOpenWriteFile => {
+                            result_resource
+                        }
+                        _ => None,
+                    },
                     operation: *operation,
                 },
             },

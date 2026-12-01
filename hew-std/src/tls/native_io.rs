@@ -11,7 +11,7 @@ use super::{
     bytes_view, clear_tls_last_error, connect_validated, empty_bytes_triple, get_tls_last_error,
     read_tls_shared, set_tls_last_error, write_tls_shared, BytesTriple, HewString,
     HewTlsReadResult, HewTlsStream, HewTlsWriteResult, LAST_CONNECT_FAILURE, TLS_CONNECT_OS,
-    TLS_STATUS_CANCELLED, TLS_STATUS_IO_ERROR,
+    TLS_STATUS_IO_ERROR,
 };
 use hew_cabi::string::string_as_str;
 
@@ -173,7 +173,7 @@ struct Untaken {
     /// It failed before its job could answer; otherwise it is still pending
     /// or was cancelled.
     failed: bool,
-    /// A shutdown request refused or ended it.
+    /// A shutdown request refused it.
     by_shutdown: bool,
 }
 
@@ -199,16 +199,6 @@ unsafe fn take(operation: *const HewAsyncIo) -> Result<Completion, Untaken> {
         failed,
         by_shutdown,
     })
-}
-
-impl Untaken {
-    fn status(&self) -> c_int {
-        if self.by_shutdown {
-            TLS_STATUS_CANCELLED
-        } else {
-            TLS_STATUS_IO_ERROR
-        }
-    }
 }
 
 /// Transfer a completed connection and restore its failure metadata.
@@ -270,7 +260,7 @@ pub unsafe extern "C" fn hew_async_tls_take_read(
             Err(untaken) if untaken.failed => {
                 *out = HewTlsReadResult {
                     data: empty_bytes_triple(),
-                    status: untaken.status(),
+                    status: TLS_STATUS_IO_ERROR,
                 };
             }
             Err(_) => return 0,
@@ -303,7 +293,7 @@ pub unsafe extern "C" fn hew_async_tls_take_write(
             Err(untaken) if untaken.failed => {
                 *out = HewTlsWriteResult {
                     written: -1,
-                    status: untaken.status(),
+                    status: TLS_STATUS_IO_ERROR,
                 };
             }
             Err(_) => return 0,

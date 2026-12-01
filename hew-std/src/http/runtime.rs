@@ -1,29 +1,6 @@
-//! The event loop HTTP connections run on.
-
-use std::io;
-use std::sync::Mutex;
+//! Report a failed HTTP operation on the caller.
 
 use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
-use tokio::runtime::{Builder, Runtime};
-
-static RUNTIME: Mutex<Option<&'static Runtime>> = Mutex::new(None);
-
-/// The process's HTTP event loop, started by its first use. Its threads never
-/// run the program's code and end with the process.
-pub(super) fn runtime() -> io::Result<&'static Runtime> {
-    let mut started = RUNTIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(runtime) = *started {
-        return Ok(runtime);
-    }
-    let runtime = Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("hew-http")
-        .enable_all()
-        .build()?;
-    Ok(started.insert(Box::leak(Box::new(runtime))))
-}
 
 /// Record why the runtime ended `operation` before it was answered, as this
 /// actor's HTTP error. Returns the reason, or `None` when it did not fail.

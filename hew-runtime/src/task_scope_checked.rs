@@ -127,6 +127,7 @@ struct TaskWake {
 /// One disarmable observation, retaining a source task handle until released.
 #[derive(Debug)]
 pub struct HewCheckedTaskWait {
+    _join: Option<crate::program_end::TaskJoin>,
     task: *mut HewTask,
     wake: Option<Arc<TaskWake>>,
     owns_account_edge: bool,
@@ -149,6 +150,7 @@ impl Drop for HewCheckedTaskWait {
 /// One scope drain retains every child through cooperative result disposal.
 #[derive(Debug)]
 pub struct HewCheckedScopeWait {
+    _join: Option<crate::program_end::TaskJoin>,
     scope: *mut HewTaskScope,
     tasks: Vec<HewCheckedTaskWait>,
     cancellation: ScopeCancellation,
@@ -205,7 +207,7 @@ unsafe fn checked<'a>(task: *mut HewTask) -> &'a Mutex<CheckedTaskState> {
 unsafe fn complete(task: *mut HewTask, status: i32, fault: *mut HewFault) {
     // SAFETY: the executor retains its task until after frame destruction.
     unsafe {
-        let waiters = {
+        let (waiters, failed_scope) = {
             let mut state = checked(task).lock_or_recover();
             if status == 0 && state.layout.is_null() {
                 std::process::abort();
@@ -215,8 +217,25 @@ unsafe fn complete(task: *mut HewTask, status: i32, fault: *mut HewFault) {
             state.status = status;
             state.completed = true;
             state.order = COMPLETION_ORDER.fetch_add(1, Ordering::Relaxed);
-            std::mem::take(&mut state.waiters)
+            let failed_scope = if status != 0
+                && !matches!(
+                    status,
+                    HEW_FAULT_CANCELLED | crate::fault::HEW_FAULT_RACE_LOST
+                )
+                && state.accounting == TaskAccounting::Scope
+            {
+                let token = (*(*task).scope).cancel_token;
+                super::hew_cancel_token_retain(token);
+                Some(token)
+            } else {
+                None
+            };
+            (std::mem::take(&mut state.waiters), failed_scope)
         };
+        if let Some(token) = failed_scope {
+            hew_cancel_token_cancel(token, crate::fault::CHILD_FAULT_CANCELS_SCOPE);
+            super::hew_cancel_token_release(token);
+        }
         for waiter in waiters.into_iter().filter_map(|waiter| waiter.upgrade()) {
             if waiter.armed.load(Ordering::Acquire) {
                 waiter.waker.wake();
@@ -844,6 +863,11 @@ impl HewCheckedTaskWait {
         };
         Self {
             task,
+            _join: if owns_account_edge && wake.is_some() {
+                crate::program_end::TaskJoin::new(std::iter::once(task))
+            } else {
+                None
+            },
             wake,
             owns_account_edge,
         }
@@ -993,6 +1017,7 @@ pub unsafe extern "C" fn hew_checked_scope_wait_new(
         }
     };
     Box::into_raw(Box::new(HewCheckedScopeWait {
+        _join: crate::program_end::TaskJoin::new(tasks.iter().map(|wait| wait.task)),
         scope,
         tasks,
         cancellation: ScopeCancellation::Ordinary,
@@ -1138,16 +1163,39 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
     READY
 }
 
-/// Transfer unobserved child faults in completion order after a complete drain.
-/// Result cleanup faults follow child faults without replacing their primary.
+/// Transfer unobserved child and cleanup faults after the scope drains.
 ///
 /// # Safety
-/// Wait remains live and fault is an empty, writable owning slot. A pending
-/// drain leaves both the slot and every child fault untouched.
+/// The caller retains the wait and supplies an empty writable output slot.
+/// A pending drain leaves the output untouched.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_checked_scope_wait_take_fault(
     wait: *const HewCheckedScopeWait,
     fault: *mut *mut HewFault,
+) -> i32 {
+    // SAFETY: forward the retained wait and output slot without reading it.
+    unsafe { collect_scope_fault(wait, fault, false) }
+}
+
+/// Join the body's optional fault with the faults of its children and cleanup.
+///
+/// # Safety
+/// The caller retains the wait. The fault slot owns an optional body fault.
+/// A complete drain consumes that owner, writes the combined owner and
+/// returns its status. A pending drain leaves every owner untouched.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn hew_checked_scope_wait_join_fault(
+    wait: *const HewCheckedScopeWait,
+    fault: *mut *mut HewFault,
+) -> i32 {
+    // SAFETY: the caller transfers its live body fault only once ready.
+    unsafe { collect_scope_fault(wait, fault, true) }
+}
+
+unsafe fn collect_scope_fault(
+    wait: *const HewCheckedScopeWait,
+    fault: *mut *mut HewFault,
+    join_body: bool,
 ) -> i32 {
     // SAFETY: caller retains this drain and its task references.
     let wait = unsafe { &*wait };
@@ -1157,6 +1205,11 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_take_fault(
     if unsafe { hew_checked_scope_wait_status(wait) } == PENDING {
         return PENDING;
     }
+    // SAFETY: the scope is retained by its drain. A fork requested this
+    // cancellation only if it won the token before another cause.
+    let fork_failed = !wait.subset
+        && unsafe { crate::cancel_token::cancel_token_reason((*wait.scope).cancel_token) }
+            == crate::fault::CHILD_FAULT_CANCELS_SCOPE;
     let mut failures = Vec::new();
     for task in &wait.tasks {
         // SAFETY: the drain retains the task.
@@ -1171,32 +1224,47 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_take_fault(
                 // SAFETY: this completed child transfers its optional fault owner.
                 owner = unsafe { crate::fault::finish_race_loser(owner) };
             }
+            if fork_failed {
+                // SAFETY: the child just transferred this owner to its drain.
+                owner = unsafe { crate::fault::without_marker(owner, HEW_FAULT_CANCELLED) };
+            }
             // The cancellation marker may have been removed or a secondary
             // cleanup fault promoted; the remaining fault owns its status.
-            // SAFETY: owner is null or the uniquely transferred live fault.
-            if let Some(fault) = unsafe { owner.as_ref() } {
-                failures.push((state.order, fault.code(), owner));
+            if !owner.is_null() {
+                failures.push((state.order, owner));
             }
         }
     }
     failures.sort_by_key(|failure| failure.0);
-    let mut status = 0;
+    let mut body = if join_body {
+        // SAFETY: the join entry transfers its body fault after readiness.
+        unsafe { fault.read() }
+    } else {
+        ptr::null_mut()
+    };
     let mut primary = ptr::null_mut();
-    for (_, code, owner) in failures {
-        if status == 0 {
-            status = code;
-        }
+    if fork_failed
+        && !failures.is_empty()
+        // SAFETY: the slot transferred this live optional owner.
+        && unsafe { body.as_ref() }.is_some_and(|f| f.code() == HEW_FAULT_CANCELLED)
+    {
+        // SAFETY: the body owns the synthetic cancellation and any defer failures.
+        body = unsafe { crate::fault::without_marker(body, HEW_FAULT_CANCELLED) };
+    } else {
+        std::mem::swap(&mut primary, &mut body);
+    }
+    for (_, owner) in failures {
         // SAFETY: each child transfers a distinct owned fault at most once.
         primary = unsafe { hew_fault_combine(primary, owner) };
     }
     let cleanup = std::mem::replace(&mut wait.close.lock_or_recover().fault, ptr::null_mut());
-    // SAFETY: the completed collector transfers one optional cleanup fault.
+    // SAFETY: body, primary and cleanup each transfer distinct optional owners.
     unsafe {
-        if status == 0 {
-            status = cleanup.as_ref().map_or(0, HewFault::code);
-        }
+        primary = hew_fault_combine(primary, body);
         primary = hew_fault_combine(primary, cleanup);
     }
+    // SAFETY: the combined owner remains live until it is returned below.
+    let status = unsafe { primary.as_ref() }.map_or(0, HewFault::code);
     // SAFETY: caller supplies an empty writable fault slot.
     unsafe { fault.write(primary) };
     status

@@ -7,7 +7,7 @@
 //! - **Close**, on the first shutdown request: process roots and external
 //!   producers lose admission (accepted actor turns keep their peer calls),
 //!   periodic and one-shot timers are cancelled, listeners stop admitting,
-//!   I/O waits already parked end, in `main` and in actors, and
+//!   close observers wake and
 //!   `os.shutdown_signal()` streams end.
 //! - **Stop**, once the program's work has ended: top-level supervisors stop
 //!   in reverse registration order, every remaining actor stops, including
@@ -162,7 +162,6 @@ pub(crate) fn refusal_message(operation: &str) -> String {
 /// Begin closing as a shutdown request does, before any wait is ended.
 #[cfg(test)]
 pub(crate) fn close_root_admission_for_test() {
-    crate::program_end::take_effect_for_test();
     rt_current().shutdown_ingress.close();
 }
 
@@ -268,36 +267,29 @@ pub(crate) fn registered_supervisors_snapshot() -> Vec<crate::lifetime::local_ha
 // Program end
 // ---------------------------------------------------------------------------
 
-/// Close admission for the first shutdown request. Returns whether that ended
-/// a wait `main` was parked on.
-pub(crate) fn close_admission() -> bool {
+/// Close outside admission and cancel future timer deliveries.
+pub(crate) fn close_admission() {
     if let Some(runtime) = rt_default() {
         runtime.shutdown_ingress.close();
     }
-    // Cancel everything future-dated and wait out any periodic callback
-    // already sending, so no tick lands after admission closed.
-    crate::timer_periodic::quiesce_periodic_timers();
-    // An accept completion that begins after this cannot deposit a new
-    // connection; a parked accept ends below with the other waits.
+    // Cancel periodic ticks and undue one-shots, and wait out any periodic
+    // callback already sending.
+    crate::timer_periodic::close_timer_admission();
+    // Close the accept gate before notifying pending listener operations.
     reactor::close_listener_admission();
-    let root_library_wait = crate::async_io::library::end_parked_waits();
-    let ended = reactor::end_parked_waits_for_shutdown();
     crate::shutdown_signal::end_subscriptions();
-    root_library_wait || ended.of_root != 0
 }
 
 /// Whether the program still has work: a queued, running or suspended turn, a
 /// live task, a producer between admission and its handoff, a pending one-shot
 /// timer, or an armed restart. Periodic timers and idle actors are not work.
-/// A shutdown request leaves the restarts armed before it to Stop, which
-/// cancels them.
 pub(crate) fn work_remains() -> bool {
     // Sample scheduler idleness on both sides of the reactor probe. A
     // readiness delivery can remove its registration and enqueue a resume
     // between observations; the second scheduler sample closes that window.
     !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
         || crate::timer_periodic::has_pending_one_shots()
-        || crate::exit_status::armed_restart_holds_work()
+        || crate::exit_status::has_armed_restarts()
 }
 
 /// Library threads that deliver to the program's actors.
@@ -334,6 +326,7 @@ pub(crate) fn host_can_wake() -> bool {
         || HOST_SOURCES.load(Ordering::Acquire) != 0
         || crate::blocking_pool::runtime_has_jobs()
         || crate::shutdown_signal::has_subscribers()
+        || crate::program_end::awaits_external_request()
         || child_exit_awaited()
         || rt_default().is_some_and(|runtime| runtime.node.is_active())
 }

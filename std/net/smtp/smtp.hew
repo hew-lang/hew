@@ -81,7 +81,7 @@ pub enum SmtpError {
     Connect(string);
     /// The server refused or broke off a message.
     Send(string);
-    /// A shutdown request ended or refused the exchange.
+    /// A shutdown request refused the exchange.
     Cancelled;
 }
 

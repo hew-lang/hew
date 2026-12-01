@@ -2100,7 +2100,7 @@ fn shutdown_request_operands(call: &str) -> (i64, i64, u64) {
         request.get_type().get_param_types(),
         vec![
             ctx.i64_type().into(),
-            ctx.i32_type().into(),
+            ctx.i64_type().into(),
             ctx.bool_type().into()
         ]
     );
@@ -2145,7 +2145,7 @@ fn a_shutdown_request_encodes_its_written_and_omitted_labels() {
     // omitted label may produce: a deadline written in the past is now.
     for (call, operands) in [
         ("shutdown()", (-1, 0, 0)),
-        ("shutdown(code: 3)", (-1, 3, 1)),
+        ("shutdown(code: 4294967296)", (-1, 4_294_967_296, 1)),
         ("shutdown(code: 0)", (-1, 0, 1)),
         ("shutdown(code: -2)", (-1, -2, 1)),
         ("shutdown(within: 2s)", (2_000_000_000, 0, 0)),

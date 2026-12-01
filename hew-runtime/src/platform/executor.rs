@@ -246,11 +246,10 @@ pub(crate) fn publish_shutdown_phase(phase: crate::program_end::Phase) {
     imp::executor::publish_shutdown_phase(phase);
 }
 
-/// Close admission for the first shutdown request. Returns whether that ended
-/// a wait `main` was parked on.
+/// Close admission for the first shutdown request.
 #[inline]
-pub(crate) fn close_admission_for_shutdown() -> bool {
-    imp::executor::close_admission_for_shutdown()
+pub(crate) fn close_admission_for_shutdown() {
+    imp::executor::close_admission_for_shutdown();
 }
 
 /// Whether the program still has work.

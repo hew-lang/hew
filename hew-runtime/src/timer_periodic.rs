@@ -284,6 +284,15 @@ pub(crate) fn cancel_all_timers_for_actor(actor: *mut HewActor) {
 /// The shared timer wheel and ticker remain alive because suspended `sleep`
 /// activations still need them during the drain and parked-frame retirement.
 pub(crate) fn quiesce_periodic_timers() {
+    close_timers(None);
+}
+
+/// A one-shot due by Close has earned its delivery and any overdue guard.
+pub(crate) fn close_timer_admission() {
+    close_timers(Some(crate::timer_wheel::now_for_wheel()));
+}
+
+fn close_timers(close_at: Option<crate::timer_deadline::Deadline>) {
     let all: Vec<(usize, ActorTimer)> = {
         let _admission = PERIODIC_ADMISSION
             .write()
@@ -294,7 +303,16 @@ pub(crate) fn quiesce_periodic_timers() {
                 .map(|map| {
                     map.iter()
                         .flat_map(|(actor, timers)| {
-                            timers.iter().cloned().map(|timer| (*actor, timer))
+                            timers
+                                .iter()
+                                .filter(|timer| match timer {
+                                    ActorTimer::OneShot(timer) => {
+                                        close_at.is_none_or(|now| timer.due_at > now)
+                                    }
+                                    ActorTimer::Periodic(_) => true,
+                                })
+                                .cloned()
+                                .map(|timer| (*actor, timer))
                         })
                         .collect()
                 })

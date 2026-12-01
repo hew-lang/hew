@@ -97,9 +97,7 @@ pub(crate) fn with_supervisor_roots<R>(f: impl FnOnce(&mut Vec<SupervisorPtr>) -
 
 #[inline]
 pub(crate) fn admit_external_work() -> Result<ExternalIngressPermit, ()> {
-    if crate::program_end::request_took_effect()
-        && !crate::execution_context::current_work_is_accepted()
-    {
+    if crate::program_end::is_requested() && !crate::execution_context::current_work_is_accepted() {
         return Err(());
     }
     Ok(ExternalIngressPermit)
@@ -321,27 +319,20 @@ fn await_stops(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> boo
 #[inline]
 pub(crate) fn publish_shutdown_phase(_phase: crate::program_end::Phase) {}
 
-/// A request cancels everything future-dated. The guest has no listener and no
-/// reactor, so none of `main`'s waits end here.
+/// Close periodic ticks and undue one-shots. Guests have no listener reactor.
 #[inline]
-pub(crate) fn close_admission_for_shutdown() -> bool {
-    crate::timer_periodic::quiesce_periodic_timers();
-    false
+pub(crate) fn close_admission_for_shutdown() {
+    crate::timer_periodic::close_timer_admission();
 }
 
 /// Ready participants, live tasks, actors in a turn, pending one-shots and
-/// supervisor restarts still to take effect. A shutdown request leaves the
-/// restarts armed before it to Stop, which cancels them.
+/// supervisor restarts still to take effect.
 pub(crate) fn program_work_remains() -> bool {
     crate::driver::has_queued_work()
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || crate::lifetime::live_actors::has_active_guest_actor()
         || crate::timer_periodic::has_pending_one_shots()
-        || if crate::program_end::is_requested() {
-            crate::exit_status::armed_restart_holds_work()
-        } else {
-            crate::supervisor::roots::has_pending_guest_work()
-        }
+        || crate::supervisor::roots::has_pending_guest_work()
 }
 
 /// Only the driver runs on wasm32; it decides progress itself.

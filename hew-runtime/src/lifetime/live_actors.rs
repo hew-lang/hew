@@ -1249,21 +1249,7 @@ mod native {
         if state != crate::internal::types::HewActorState::Suspended as i32 {
             return false;
         }
-        if !a.checked_invocation.load(Ordering::Acquire).is_null() {
-            return true;
-        }
-        let gate = a.parked_ask_channel.load(Ordering::Acquire);
-        if gate.is_null() {
-            return true;
-        }
-        // SAFETY: `parked_ask_channel` is swapped to null under `SLOT_WRITER`
-        // before releasing the retained channel.
-        let cancelled = unsafe {
-            (*gate.cast::<crate::reply_channel::HewReplyChannel>())
-                .cancelled
-                .load(Ordering::Acquire)
-        };
-        !cancelled
+        crate::program_end::suspended_turn_holds_work(a)
     }
 
     pub(crate) fn has_drain_blocking_suspended_actor() -> bool {
@@ -1374,6 +1360,10 @@ mod wasm_guest {
         // SAFETY: caller holds the slot lease.
         let actor = unsafe { &*ptr };
         let state = actor.actor_state.load(Ordering::Acquire);
+        if state == HewActorState::Suspended as i32 && crate::program_end::observer_only_turn(actor)
+        {
+            return false;
+        }
         ![
             HewActorState::Idle,
             HewActorState::Stopped,

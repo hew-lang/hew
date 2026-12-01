@@ -31,6 +31,9 @@ pub const HEW_FAULT_DEADLINE: i32 = -2;
 /// Internal cancellation requested after another race child has completed.
 /// Only the owning race drain may suppress this completion diagnostic.
 pub(crate) const HEW_FAULT_RACE_LOST: i32 = -3;
+/// Token reason for cooperative cancellation caused by a fault in a fork.
+/// Source code observes Cancelled until the scope collects the original fault.
+pub(crate) const CHILD_FAULT_CANCELS_SCOPE: i32 = -5;
 
 /// An opaque, uniquely owned logical fault wrapper. Diagnostic identity is
 /// shared across terminal observers so propagation never reports it twice.
@@ -640,6 +643,15 @@ pub unsafe extern "C" fn hew_fault_finish_cleanup(fault: *mut HewFault) -> *mut 
 /// # Safety
 /// `fault` transfers one optional unique fault owner.
 pub(crate) unsafe fn finish_race_loser(fault: *mut HewFault) -> *mut HewFault {
+    // SAFETY: the caller transfers the unique diagnostic.
+    unsafe { without_marker(fault, HEW_FAULT_RACE_LOST) }
+}
+
+/// Remove a cooperative cancellation marker while keeping cleanup diagnostics.
+///
+/// # Safety
+/// A non-null pointer transfers one unique fault owner.
+pub(crate) unsafe fn without_marker(fault: *mut HewFault, marker: i32) -> *mut HewFault {
     if fault.is_null() {
         return fault;
     }
@@ -647,8 +659,8 @@ pub(crate) unsafe fn finish_race_loser(fault: *mut HewFault) -> *mut HewFault {
     let mut fault = unsafe { Box::from_raw(fault) };
     fault
         .secondary
-        .retain(|diagnostic| diagnostic.code != HEW_FAULT_RACE_LOST);
-    if fault.code() == HEW_FAULT_RACE_LOST {
+        .retain(|diagnostic| diagnostic.code != marker);
+    if fault.code() == marker {
         if fault.secondary.is_empty() {
             return std::ptr::null_mut();
         }

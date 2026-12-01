@@ -74,10 +74,14 @@ export class FrameScheduler {
   }
 
   after(nanos: bigint, wake: () => void): () => void {
-    const timer = {
-      at: this.trace.virtualTimeMs + Math.max(0, Number(nanos) / 1_000_000),
+    return this.at(
+      this.trace.virtualTimeMs + Math.max(0, Number(nanos) / 1_000_000),
       wake,
-    };
+    );
+  }
+
+  at(instant: number, wake: () => void): () => void {
+    const timer = { at: instant, wake };
     this.timers.push(timer);
     return () => {
       const index = this.timers.indexOf(timer);

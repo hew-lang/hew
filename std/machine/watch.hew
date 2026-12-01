@@ -4,6 +4,7 @@
 //! read committed notices; outputs remain owned by the caller of `step`.
 
 import std.stream;
+import std.semaphore;
 
 pub type Snapshot<M> {
     state: M;
@@ -51,8 +52,7 @@ pub type Owner<E, R> {
 }
 
 impl<E, R> Owner<E, R> {
-    /// Step the machine and let its observers know. After a shutdown request,
-    /// the steps `main` makes go unobserved.
+    /// Step the machine and publish its transition.
     pub fn step(var self, event: E) -> R {
         self.drive(event)
     }
@@ -79,8 +79,8 @@ impl<M> Subscription<M> {
     pub fn initial(self) -> Snapshot<M> {
         self.snapshot
     }
-    /// Wait for the next committed notice. `None` means that the owner closed,
-    /// or that a shutdown request ended the wait.
+    /// Wait for the next committed notice. After the owner closes, drain its
+    /// retained notices and return `None`.
     pub fn recv(self) -> Result<Option<Notice<M>>, Lag> {
         self.receive_notice()
     }
@@ -102,141 +102,228 @@ type Cursor {
 enum Read<M> {
     Item(Notice<M>);
     Pending;
-    End(bool);
-    Lagged(Lag, bool);
+    End;
+    Lagged(Lag);
 }
 
-actor Core<M: Machine + Send> {
-    var committed: State<M>;
-    var cursors: Vec<Cursor>;
-    var closed: bool;
-    var next_id: i64;
-    let capacity: i64;
-    let limit: i64;
+type Store<M> {
+    committed: State<M>;
+    cursors: Vec<Cursor>;
+    closed: bool;
+    next_id: i64;
+    capacity: i64;
+    limit: i64;
+}
 
-    receive fn publish(notice: Notice<M>) {
-        var notices = committed.notices;
+impl<M: Machine + Send> Store<M> {
+    fn publish(var self, notice: Notice<M>) {
+        var notices = self.committed.notices;
         notices.push(notice);
-        if notices.len() > capacity {
+        if notices.len() > self.capacity {
             let _old = notices.remove(0);
         }
-        committed = State { current: notice.state, revision: notice.revision, notices: notices };
-        // Readers awakened here queue behind this same actor turn.
-        for cursor in cursors {
+        self.committed = State { current: notice.state, revision: notice.revision, notices: notices };
+        // A reader inspects the committed history after this lease returns.
+        for cursor in self.cursors {
             let _ready = cursor.wake.try_send(());
         }
     }
 
-    receive fn subscribe() -> Result<(Snapshot<M>, i64, stream.Stream<()>), SubscribeError> {
-        if closed {
+    fn reader_gone(self, i: i64) -> bool {
+        match self.cursors[i].wake.try_send(()) {
+            .Err(.Closed) => true,
+            _ => false,
+        }
+    }
+
+    fn subscribe(var self) -> Result<(Snapshot<M>, i64, stream.Stream<()>), SubscribeError> {
+        if self.closed {
             return .Err(.Closed);
         }
         var i = 0;
-        while i < cursors.len() {
-            match cursors[i].wake.try_send(()) {
-                .Err(.Closed) => {
-                    let _gone = cursors.remove(i);
-                }
-                _ => {
-                    i = i + 1;
-                }
+        while i < self.cursors.len() {
+            if self.reader_gone(i) {
+                let _gone = self.cursors.remove(i);
+            } else {
+                i += 1;
             }
         }
-        if cursors.len() >= limit {
+        if self.cursors.len() >= self.limit {
             return .Err(.Limit);
         }
-        if next_id == 9223372036854775807 {
+        if self.next_id == 9223372036854775807 {
             return .Err(.Exhausted);
         }
         let (wake, input): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("observation readiness");
-        let snapshot = Snapshot { state: committed.current, revision: committed.revision };
-        let id = next_id;
-        next_id = next_id + 1;
-        cursors.push(Cursor { id: id, last_seen: snapshot.revision, wake: wake });
+        let snapshot = Snapshot { state: self.committed.current, revision: self.committed.revision };
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        self.cursors.push(Cursor { id: id, last_seen: snapshot.revision, wake: wake });
         .Ok((snapshot, id, input))
     }
 
-    receive fn read(id: i64) -> Read<M> {
-        for i in 0..cursors.len() {
-            if cursors[i].id == id {
-                let seen = cursors[i].last_seen;
-                let available = if committed.notices.is_empty() {
-                    committed.revision + 1
-                } else {
-                    committed.notices[0].revision
-                };
-                if seen < available - 1 {
-                    let gone = cursors.remove(i);
-                    gone.wake.finish();
-                    return .Lagged(Lag { last_seen: seen, available_from: available }, closed && cursors.is_empty());
-                }
-                if seen < committed.revision {
-                    let notice = committed.notices[seen + 1 - available];
-                    var cursor = cursors.remove(i);
-                    cursor.last_seen = notice.revision;
-                    if notice.revision < committed.revision {
-                        let _ready = cursor.wake.try_send(());
+    fn next_notice(self, seen: i64) -> Read<M> {
+        let history = self.committed;
+        let available = if history.notices.is_empty() {
+            history.revision + 1
+        } else {
+            history.notices[0].revision
+        };
+        if seen < available - 1 {
+            return .Lagged(Lag { last_seen: seen, available_from: available });
+        }
+        if seen < history.revision {
+            return .Item(history.notices[seen + 1 - available]);
+        }
+        if self.closed { .End } else { .Pending }
+    }
+
+    fn read(var self, id: i64) -> Read<M> {
+        for i in 0..self.cursors.len() {
+            if self.cursors[i].id == id {
+                let seen = self.cursors[i].last_seen;
+                let answer = self.next_notice(seen);
+                match answer {
+                    .Item(_) => {
+                        var cursor = self.cursors.remove(i);
+                        cursor.last_seen = seen + 1;
+                        self.cursors.push(cursor);
                     }
-                    cursors.push(cursor);
-                    return .Item(notice);
+                    .Lagged(_) | .End => {
+                        let gone = self.cursors.remove(i);
+                        gone.wake.finish();
+                    }
+                    .Pending => {}
                 }
-                if closed {
-                    let gone = cursors.remove(i);
-                    gone.wake.finish();
-                    return .End(cursors.is_empty());
-                }
-                return .Pending;
+                return answer;
             }
         }
-        .End(closed && cursors.is_empty())
+        .End
     }
 
-    receive fn detach(id: i64) -> bool {
-        for i in 0..cursors.len() {
-            if cursors[i].id == id {
-                let gone = cursors.remove(i);
-                gone.wake.finish();
-                break;
-            }
-        }
-        closed && cursors.is_empty()
-    }
-
-    receive fn finish() -> bool {
-        closed = true;
-        for cursor in cursors {
+    fn finish(var self) {
+        self.closed = true;
+        for cursor in self.cursors {
             cursor.wake.finish();
         }
-        cursors.is_empty()
+    }
+}
+
+// The registrar retains the only owning read end. A state view can only be
+// granted from that end. The semaphore serializes claims on its one state
+// token; releasing the guard returns the token before admitting the next user.
+#[intrinsic("machine.watch.state_reader")]
+fn state_reader<T>(source: Stream<T>) -> Stream<T> {}
+
+// A claimant's failure releases its writer without faulting the shared store.
+#[resource]
+type ReturnPort<M> {
+    sink: Sink<Store<M>>;
+}
+
+impl<M> ReturnPort<M> {
+    fn close(consume self) {
+        self.sink.finish();
+    }
+}
+
+type Port<M> {
+    view: Stream<Store<M>>;
+    output: ReturnPort<M>;
+    gate: semaphore.Semaphore;
+    holders: semaphore.Semaphore;
+}
+
+actor Registrar<M: Machine + Send> {
+    let source: Stream<Store<M>>;
+    let output: Sink<Store<M>>;
+    let gate: semaphore.Semaphore;
+    let holders: semaphore.Semaphore;
+
+    receive fn register() -> Result<(Snapshot<M>, Registration<M>), SubscribeError> {
+        let port = Port { view: state_reader(source), output: ReturnPort { sink: output.clone() }, gate: gate.clone(), holders: holders.clone() };
+        var guard = match port.claim() {
+            .Some(guard) => guard,
+            .None => return .Err(.Closed),
+        };
+        let answer = guard.state.subscribe();
+        if answer.is_ok() {
+            holders.release();
+        }
+        guard.close();
+        match answer {
+            .Ok(pair) => {
+                let (snapshot, id, input) = pair;
+                .Ok((snapshot, Registration { port, registrar: self, id, input }))
+            }
+            .Err(error) => .Err(error),
+        }
+    }
+}
+
+#[resource]
+type Guard<M> {
+    state: Store<M>;
+    output: ReturnPort<M>;
+    permit: semaphore.Lease;
+}
+
+impl<M> Guard<M> {
+    fn close(consume self) {
+        let Guard { state, output, permit } = self;
+        let _ = output.sink.send(state);
+        permit.close();
+    }
+}
+
+// Every live owner or registration holds one permit. When it releases the
+// last one, the closed store has no possible reader.
+fn release_holder(holders: semaphore.Semaphore) -> bool {
+    assert(holders.try_acquire());
+    holders.count() == 0
+}
+
+impl<M: Machine + Send> Port<M> {
+    fn claim(self) -> Option<Guard<M>> {
+        let output = ReturnPort { sink: self.output.sink.clone() };
+        let permit = self.gate.lease();
+        match self.view.recv() {
+            .Some(state) => .Some(Guard { state, output, permit }),
+            .None => .None,
+        }
     }
 }
 
 #[resource]
 type Lifetime<M: Machine + Send> {
-    core: Core<M>;
+    port: Port<M>;
+    registrar: Registrar<M>;
 }
 
 impl<M: Machine + Send> Lifetime<M> {
     fn close(consume self) {
-        match self.core.finish() {
-            .Ok(true) => stop(self.core),
-            _ => {}
+        if let .Some(held) = self.port.claim() {
+            var guard = held;
+            guard.state.finish();
+        }
+        if release_holder(self.port.holders.clone()) {
+            stop(self.registrar);
         }
     }
 }
 
 #[resource]
 type Registration<M: Machine + Send> {
-    core: Core<M>;
+    port: Port<M>;
+    registrar: Registrar<M>;
     id: i64;
     input: stream.Stream<()>;
 }
 
 impl<M: Machine + Send> Registration<M> {
     fn close(consume self) {
-        match self.core.detach(self.id) {
-            .Ok(true) => stop(self.core),
-            _ => {}
+        if release_holder(self.port.holders.clone()) {
+            stop(self.registrar);
         }
     }
 }
@@ -246,8 +333,13 @@ pub fn observe<M: Machine + Send>(initial: M, capacity: i64, subscribers: i64) -
     if capacity <= 0 || subscribers <= 0 {
         return .Err("observation capacity and subscriber limit must be positive");
     }
-    let core = spawn Core<M> { committed: State { current: initial, revision: 0, notices: [] }, cursors: [], closed: false, next_id: 0, capacity: capacity, limit: subscribers };
-    let life = Lifetime { core: core };
+    let (output, source): (Sink<Store<M>>, Stream<Store<M>>) = stream.pipe(1).expect("observation storage");
+    let gate = semaphore.new(1).expect("observation lease");
+    let holders = semaphore.new(1).expect("observation owner");
+    let port = Port { view: state_reader(source), output: ReturnPort { sink: output.clone() }, gate: gate.clone(), holders: holders.clone() };
+    output.send(Store { committed: State { current: initial, revision: 0, notices: [] }, cursors: [], closed: false, next_id: 0, capacity, limit: subscribers }).expect("initial observation");
+    let registrar = spawn Registrar<M> { source, output, gate, holders };
+    let life = Lifetime { port, registrar };
     var current = initial;
     var revision = 0;
     let drive = move |event: M.Event| -> M.Step {
@@ -257,59 +349,35 @@ pub fn observe<M: Machine + Send>(initial: M, capacity: i64, subscribers: i64) -
         let report = current.step(event).expect("machine step failed");
         revision = revision + 1;
         let notice = Notice { state: current, revision: revision, transition: current.step_info(report) };
-        match life.core.publish(notice) {
-            .Ok(_) => {}
-            // A shutdown request refuses this call of `main`.
-            .Err(.NodeNotRunning) => {}
-            .Err(error) => panic(f"observation owner failed: {error}"),
+        if let .Some(acquired) = life.port.claim() {
+            var guard = acquired;
+            guard.state.publish(notice);
         }
         report
     };
     let subscribe_to = || -> Result<Subscription<M>, SubscribeError> {
-        match core.subscribe() {
+        match registrar.register() {
             .Ok(.Ok(pair)) => {
-                let (snapshot, id, input) = pair;
-                let registration = Registration { core: core, id: id, input: input };
+                let (snapshot, registration) = pair;
                 let receive_notice = move || -> Result<Option<Notice<M>>, Lag> {
-                    var ended = false;
                     loop {
-                        // Cancellation can consume a wake without advancing the cursor.
-                        // Check committed history before parking again.
-                        match registration.core.read(registration.id) {
-                            .Ok(.Item(notice)) => return .Ok(.Some(notice)),
-                            .Ok(.Lagged(lag, finished)) => {
-                                if finished {
-                                    stop(registration.core);
-                                }
-                                return .Err(lag);
-                            }
-                            .Ok(.End(finished)) => {
-                                if finished {
-                                    stop(registration.core);
-                                }
-                                return .Ok(.None);
-                            }
-                            .Ok(.Pending) => {
-                                // The wait ended and nothing was committed: a
-                                // shutdown request ended it.
-                                if ended {
-                                    return .Ok(.None);
-                                }
-                                ended = registration.input.recv().is_none();
-                            }
-                            // A shutdown request refuses this call of `main`.
-                            .Err(.NodeNotRunning) => return .Ok(.None),
-                            .Err(_) => {
-                                let ready = registration.input.recv();
-                                if ready.is_none() {
-                                    return .Ok(.None);
-                                }
-                                panic("observation owner failed");
+                        var guard = match registration.port.claim() {
+                            .Some(guard) => guard,
+                            .None => return .Ok(.None),
+                        };
+                        let read = guard.state.read(registration.id);
+                        guard.close();
+                        match read {
+                            .Item(notice) => return .Ok(.Some(notice)),
+                            .Lagged(lag) => return .Err(lag),
+                            .End => return .Ok(.None),
+                            .Pending => {
+                                let _ready = registration.input.recv();
                             }
                         }
                     }
                 };
-                .Ok(Subscription { snapshot: snapshot, receive_notice: receive_notice })
+                .Ok(Subscription { snapshot, receive_notice })
             }
             .Ok(.Err(error)) => .Err(error),
             .Err(_) => .Err(.Closed),

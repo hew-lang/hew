@@ -1090,6 +1090,7 @@ impl Checker {
                 .map(|parameter| parameter.spelling.as_str())
                 .eq(family.source_intrinsic_type_params().iter().copied())
                 && !fd.is_generator
+                && (family != crate::RuntimeCallFamily::WatchStateReader || !fd.visibility.is_pub())
                 // A parameter is consumed exactly when the contract moves it.
                 && fd.params.len() == contract.arguments.len()
                 && fd.params.iter().zip(contract.arguments).all(|(param, argument)| {

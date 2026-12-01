@@ -209,7 +209,7 @@ impl QUICEndpointMethods for QUICEndpoint {
             hew_quic_conn_is_valid(value)
         } {
             value
-        } else if wait_was_cancelled() {
+        } else if admission_closed() {
             return error net.net_error_cancelled();
         } else {
             return error net.NetError.Protocol(unsafe {
@@ -225,7 +225,7 @@ impl QUICEndpointMethods for QUICEndpoint {
             hew_quic_conn_is_valid(value)
         } {
             value
-        } else if wait_was_cancelled() {
+        } else if admission_closed() {
             return error net.net_error_cancelled();
         } else {
             return error net.NetError.Protocol(unsafe {
@@ -290,8 +290,6 @@ impl QUICConnectionMethods for QUICConnection {
             hew_quic_stream_is_valid(value)
         } {
             value
-        } else if wait_was_cancelled() {
-            return error net.net_error_cancelled();
         } else {
             return error net.NetError.Protocol(unsafe {
                 hew_quic_conn_last_error(self)
@@ -306,8 +304,6 @@ impl QUICConnectionMethods for QUICConnection {
             hew_quic_stream_is_valid(value)
         } {
             value
-        } else if wait_was_cancelled() {
-            return error net.net_error_cancelled();
         } else {
             return error net.NetError.Protocol(unsafe {
                 hew_quic_conn_last_error(self)
@@ -415,8 +411,6 @@ impl QUICStreamMethods for QUICStream {
             let status = hew_quic_stream_send_timeout_hew(self, data, 0);
             if status == QUIC_ABSENT_HANDLE {
                 .Err(net.NetError.InvalidArgument("this QUIC stream was never opened"))
-            } else if status == QUIC_CANCELLED {
-                .Err(net.net_error_cancelled())
             } else if status < 0 {
                 .Err(net.NetError.Protocol(hew_quic_stream_last_error(self)))
             } else {
@@ -439,8 +433,6 @@ impl QUICStreamMethods for QUICStream {
             return error net.NetError.InvalidArgument("this QUIC stream was never opened");
         } else if status == -2 {
             return error net.net_error_timed_out();
-        } else if status == QUIC_CANCELLED {
-            return error net.net_error_cancelled();
         } else if status < 0 {
             return error net.NetError.Protocol(unsafe {
                 hew_quic_stream_last_error(self)
@@ -458,8 +450,6 @@ impl QUICStreamMethods for QUICStream {
             return error net.NetError.InvalidArgument("this QUIC stream was never opened");
         } else if status == -2 {
             return error net.net_error_timed_out();
-        } else if status == QUIC_CANCELLED {
-            return error net.net_error_cancelled();
         } else if status < 0 {
             return error net.NetError.Protocol(unsafe {
                 hew_quic_stream_last_error(self)
@@ -660,11 +650,11 @@ pub fn new_server_with_tls(addr: string, cert_pem: string, key_pem: string) -> Q
 // Distinct from the transport failure (-1) and per-call timeout (-2).
 const QUIC_ABSENT_HANDLE: i64 = 0 - 3;
 
-// A shutdown request refused the wait, or ended it.
+// A shutdown request closed admission.
 const QUIC_CANCELLED: i64 = 0 - 4;
 
-/// Whether a shutdown request refused or ended this actor's last wait.
-fn wait_was_cancelled() -> bool {
+/// Whether a shutdown request closed admission for this operation.
+fn admission_closed() -> bool {
     unsafe {
         hew_quic_stream_last_recv_status() as i64 == QUIC_CANCELLED
     }

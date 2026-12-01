@@ -345,7 +345,7 @@ fn shutdown_lowers_the_written_labels_in_operand_order() {
 fn shutdown_evaluates_its_arguments_in_source_order() {
     let lowered = lower_source(
         r#"
-        fn first() -> i32 { println("code"); 2 }
+        fn first() -> i64 { println("code"); 2 }
         fn second() -> duration { println("within"); 5s }
         fn main() { shutdown(code: first(), within: second()); }
         "#,

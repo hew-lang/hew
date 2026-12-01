@@ -8,16 +8,15 @@ use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
 use hew_runtime::wake::HewWaker;
 
 use super::{
-    accept_connection, clear_ws_last_error, connect_client, lock_or_recover, receive, send_shared,
-    set_ws_last_error, tls, websocket_config_from_env, ws_errno_of, ActiveCallGuard, BytesTriple,
-    ConnectError, ConnectOptions, HewString, HewWsAcceptResult, HewWsConn, HewWsConnInner,
-    HewWsServer, Received, SendCompletion, RECV_BINARY, RECV_CLOSED, RECV_FAILED, RECV_TEXT,
-    RECV_TIMED_OUT, WS_INVALID_ARGUMENT,
+    accept_connection, clear_ws_last_error, connect_client, lock_or_recover, lock_receive, receive,
+    send_shared, set_ws_last_error, tls, websocket_config_from_env, ws_errno_of, ActiveCallGuard,
+    BytesTriple, ConnectError, ConnectOptions, HewString, HewWsAcceptResult, HewWsConn,
+    HewWsConnInner, HewWsServer, Received, SendCompletion, RECV_BINARY, RECV_CLOSED, RECV_FAILED,
+    RECV_TEXT, RECV_TIMED_OUT, WS_INVALID_ARGUMENT,
 };
 use hew_cabi::string::string_as_str;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tungstenite::protocol::Role;
 use tungstenite::Message;
 
 /// Connect to a WebSocket server.
@@ -68,7 +67,7 @@ pub(super) fn connect(
     let config = websocket_config_from_env()
         .map_err(|err| (WS_INVALID_ARGUMENT, format!("invalid config: {err}")))?;
     let (ws, subprotocol) = connect_client(url, config, 3, options, cancellation)?;
-    Ok(HewWsConn::new(ws, Role::Client, subprotocol))
+    Ok(HewWsConn::new(ws, subprotocol, None))
 }
 
 /// Hand a connection to the program, or null with this actor's error slot set:
@@ -145,10 +144,12 @@ pub unsafe extern "C" fn hew_async_ws_recv(
     unsafe {
         submit_blocking_job(waker, OperationKind::Socket, move |operation| {
             let inner = inner?;
-            let _receiving = lock_or_recover(&inner.receiving);
-            let received = {
+            let receiving = lock_receive(&inner.receiving, deadline, || operation.is_pending());
+            let received = if receiving.is_some() {
                 let _active = ActiveCallGuard::new(&inner.active_recvs);
                 receive(&inner, deadline, || !operation.is_pending())
+            } else {
+                Received::TimedOut
             };
             operation.complete(Some(Receipt {
                 inner: Arc::clone(&inner),
@@ -184,7 +185,6 @@ pub unsafe extern "C" fn hew_async_ws_take_recv(
             );
             return 1;
         };
-        // An ended receive never reaches its caller here.
         let received = receipt.received.take().unwrap_or(Received::Closed);
         *out = publish_received(&receipt.inner, received);
     }
@@ -347,9 +347,11 @@ pub unsafe extern "C" fn hew_async_ws_server_accept(
             let inner = inner?;
             let _accept_guard = inner.active_accepts.begin(&inner.cancel)?;
             match accept_connection(&inner, Some(cancellation)) {
-                HewWsAcceptResult::Accepted(ws) => inner
-                    .active_accepts
-                    .publish_if_open(&inner.cancel, || HewWsConn::new(*ws, Role::Server, None)),
+                HewWsAcceptResult::Accepted(ws) => {
+                    inner.active_accepts.publish_if_open(&inner.cancel, || {
+                        HewWsConn::new(*ws, None, Some(inner.runtime))
+                    })
+                }
                 HewWsAcceptResult::Cancelled | HewWsAcceptResult::Error => None,
             }
         })

@@ -553,12 +553,10 @@ pub enum SuspendKind {
         park: bool,
     },
     /// A stream producer transfers one element into the sink. `park` is the
-    /// `send()` contract: a full pipe parks the coroutine, a socket write
+    /// `send()` contract: a full pipe parks the coroutine, and a socket write
     /// deadline resumes on the third, `timed_out` edge carrying the bytes of
-    /// the item the OS took, and a shutdown request that ends the wait resumes
-    /// on the fourth, `cancelled` edge, which a producer turn does not have.
-    /// `try_send()` is the same transfer with `park: false` — a full pipe
-    /// resumes at once on its third, `full` edge.
+    /// the item the OS took. `try_send()` is the same transfer with
+    /// `park: false` — a full pipe resumes at once on its third, `full` edge.
     StreamSend {
         park: bool,
     },

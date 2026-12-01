@@ -25,17 +25,44 @@ pub(super) enum Outgoing {
     /// The finish of a streamed body.
     Streamed { _receipt: Option<DeliveryReceipt> },
     /// A whole response.
-    Whole(LibraryOperation<Responded>),
+    Whole(Arc<Mutex<Option<LibraryOperation<Responded>>>>),
     /// Nobody does.
     Unwatched,
 }
 
 impl Outgoing {
+    /// The wire owns the response. A caller that cancels its wait releases
+    /// just its completion receipt, even while a slow peer holds up the write.
+    pub(super) fn whole(operation: &LibraryOperation<Responded>) -> Self {
+        let receipt = Arc::new(Mutex::new(Some(operation.clone())));
+        let waiting = Arc::downgrade(&receipt);
+        operation.on_interrupt(move |_| {
+            if let Some(receipt) = waiting.upgrade() {
+                let operation = receipt
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                drop(operation);
+            }
+        });
+        Self::Whole(receipt)
+    }
+
+    pub(super) fn complete(self, result: Result<(), String>) {
+        if let Self::Whole(receipt) = self {
+            let operation = receipt
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(operation) = operation {
+                operation.complete(Responded(result));
+            }
+        }
+    }
+
     /// The response was written, or the client is gone.
     fn settle(self) {
-        if let Self::Whole(operation) = self {
-            operation.complete(Responded(Ok(())));
-        }
+        self.complete(Ok(()));
     }
 }
 
@@ -47,8 +74,6 @@ pub(super) struct Wire(Mutex<WireState>);
 struct WireState {
     /// The response whose body has ended, until it is flushed.
     ended: Option<Outgoing>,
-    /// The client is not taking what was written.
-    blocked: bool,
     closed: bool,
     /// How often everything written so far was flushed.
     flushes: u64,
@@ -59,11 +84,6 @@ struct WireState {
 impl Wire {
     fn state(&self) -> MutexGuard<'_, WireState> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Whether a write waits for the client.
-    pub(super) fn is_blocked(&self) -> bool {
-        self.state().blocked
     }
 
     fn body_ended(&self, outgoing: Outgoing) {
@@ -207,21 +227,13 @@ impl AsyncRead for Socket {
     }
 }
 
-impl Socket {
-    fn observe(&self, written: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
-        self.wire.state().blocked = written.is_pending();
-        written
-    }
-}
-
 impl AsyncWrite for Socket {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let written = Pin::new(&mut self.stream).poll_write(cx, buf);
-        self.observe(written)
+        Pin::new(&mut self.stream).poll_write(cx, buf)
     }
 
     fn poll_write_vectored(
@@ -229,8 +241,7 @@ impl AsyncWrite for Socket {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let written = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
-        self.observe(written)
+        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -267,11 +278,12 @@ pub(super) async fn serve(stream: TcpStream, queue: Arc<Queue>, mut open: watch:
             service,
         ));
     tokio::select! {
-        _ = connection.as_mut() => {}
+        biased;
         _ = open.changed() => {
             connection.as_mut().graceful_shutdown();
             let _ = connection.await;
         }
+        _ = connection.as_mut() => {}
     }
     wire.close();
 }
@@ -296,7 +308,7 @@ fn respond(
             let status = StatusCode::BAD_REQUEST;
             return Ok(plain_response(status, "", Outgoing::Unwatched, wire));
         }
-        Ok(response.await.unwrap_or_else(|_| {
+        let mut response = response.await.unwrap_or_else(|_| {
             // The program released the request, or the server, unanswered.
             let status = if queue.is_closed() {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -304,7 +316,14 @@ fn respond(
                 StatusCode::INTERNAL_SERVER_ERROR
             };
             plain_response(status, "", Outgoing::Unwatched, wire)
-        }))
+        });
+        if hew_runtime::async_io::library::listeners_closed() || queue.is_closed() {
+            response.headers_mut().insert(
+                hyper::header::CONNECTION,
+                hyper::header::HeaderValue::from_static("close"),
+            );
+        }
+        Ok(response)
     }
 }
 

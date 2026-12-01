@@ -3,9 +3,8 @@
 //! A program runs until its work is done. Returning from `main` ends the root
 //! task; it is not a request to stop, and nothing has a default time limit.
 //! Work is `main` itself, a handler turn that is queued, running or suspended,
-//! a pending one-shot timer, or a live task. An actor waiting for messages, a
-//! periodic handler between ticks and an open listener nobody waits on are not
-//! work.
+//! a pending one-shot timer or restart, or a live task. Once main returns,
+//! turns and tasks waiting only for Close may let the program finish naturally.
 //!
 //! A shutdown request (the `shutdown` builtin, or a termination signal that no
 //! `os.shutdown_signal()` stream receives) ends a program that still has work:
@@ -16,8 +15,9 @@
 //!      └─ root finished ────────┴─▶ done | cut | stalled ─▶ Stopping ─▶ Done
 //! ```
 //!
-//! The request closes admission and cancels everything future-dated; accepted
-//! work then finishes. A `within` deadline that arrives while work remains cuts
+//! Close ends listener admission, cancels periodic ticks and undue one-shots,
+//! and wakes shutdown observers. Admitted work and restart backoffs continue.
+//! A `within` deadline that arrives while work remains cuts
 //! it: `main` is cancelled, busy actors are terminated, both are reported, and
 //! the run fails. Work that nothing can ever wake is a stall, reported at once.
 //! Stopping runs the same sequence whichever way the program got there.
@@ -27,6 +27,18 @@
 //! remains, how admission closes, and how actors stop. The record belongs to
 //! the process: a program that starts no actor runtime still has a `main` that
 //! a deadline can cut. Installing a runtime starts a new program.
+
+#[path = "program_end_observers.rs"]
+mod observer;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use observer::awaits_external_request;
+pub use observer::CloseObserver;
+use observer::{close_observers, observers};
+pub(crate) use observer::{observer_only_turn, observing_tasks, TaskJoin};
+
+pub(crate) fn observe_close(wake: impl Fn() + Send + Sync + 'static) -> CloseObserver {
+    CloseObserver::register(observer::Owner::current(), wake)
+}
 
 use std::ffi::c_void;
 use std::fmt::Write as _;
@@ -130,8 +142,15 @@ enum MainTask {
     Returned,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Open,
+    Notifying,
+    Closed,
+}
+
 struct State {
-    requested: bool,
+    admission: Admission,
     deadline: Option<Deadline>,
     main: MainTask,
     /// `main` returned and its children joined.
@@ -139,6 +158,10 @@ struct State {
     stage: Stage,
     /// The wheel entry whose firing applies the deadline.
     deadline_timer: Option<HewTimerHandle>,
+    /// Sticky observers that reached a suspension after expiry on a native
+    /// worker. The cut publishes cancellation before releasing their readiness.
+    #[cfg(not(target_arch = "wasm32"))]
+    cut_observers: Vec<std::sync::Weak<crate::async_io::HewAsyncIo>>,
 }
 
 // SAFETY: the timer handle names a wheel entry by address and generation, and
@@ -150,12 +173,14 @@ unsafe impl Send for State {}
 impl State {
     const fn new() -> Self {
         Self {
-            requested: false,
+            admission: Admission::Open,
             deadline: None,
             main: MainTask::Unreachable,
             root_finished_ns: None,
             stage: Stage::Running,
             deadline_timer: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            cut_observers: Vec::new(),
         }
     }
 }
@@ -170,9 +195,6 @@ struct ProgramEnd {
     /// `main` is parked at a suspension. Written at every suspension, so it
     /// is kept out of the lock.
     main_parked: AtomicBool,
-    /// A request's Close has begun: it ends the waits parked before it. Read
-    /// at every wait.
-    closing: AtomicBool,
     /// The deadline that still has work to cut, or [`NO_DEADLINE`]. Read
     /// before every driver pick.
     due_at_ns: AtomicU64,
@@ -186,7 +208,6 @@ static PROGRAM: ProgramEnd = ProgramEnd {
     state: Mutex::new(State::new()),
     changed: Condvar::new(),
     main_parked: AtomicBool::new(false),
-    closing: AtomicBool::new(false),
     due_at_ns: AtomicU64::new(NO_DEADLINE),
     watching: AtomicBool::new(false),
     watched: Mutex::new(Watched::new()),
@@ -205,7 +226,6 @@ pub(crate) fn reset() {
             live @ MainTask::Live(_) => live,
             _ => MainTask::Unreachable,
         };
-        PROGRAM.closing.store(false, Ordering::SeqCst);
         PROGRAM.due_at_ns.store(NO_DEADLINE, Ordering::SeqCst);
         std::mem::replace(
             &mut *state,
@@ -215,6 +235,7 @@ pub(crate) fn reset() {
             },
         )
     };
+    observer::reset();
     if let Some(handle) = previous.deadline_timer {
         remove_deadline_timer(handle);
     }
@@ -222,19 +243,7 @@ pub(crate) fn reset() {
 
 /// Whether a request was made.
 pub(crate) fn is_requested() -> bool {
-    lock().requested
-}
-
-/// Whether a request's Close has taken effect. A wait that begins from here on
-/// is not one the request ends.
-pub(crate) fn request_took_effect() -> bool {
-    PROGRAM.closing.load(Ordering::SeqCst)
-}
-
-/// Take effect as a request does, without carrying out its Close.
-#[cfg(test)]
-pub(crate) fn take_effect_for_test() {
-    PROGRAM.closing.store(true, Ordering::SeqCst);
+    lock().admission != Admission::Open
 }
 
 /// Whether the program is ending: a request was made, its work was cut or
@@ -242,7 +251,7 @@ pub(crate) fn take_effect_for_test() {
 /// the run ends, not a fault.
 pub(crate) fn is_ending() -> bool {
     let state = lock();
-    state.requested || !matches!(state.stage, Stage::Running | Stage::Closed)
+    state.admission != Admission::Open || !matches!(state.stage, Stage::Running | Stage::Closed)
 }
 
 /// Whether runtime cleanup has begun and requests are refused.
@@ -399,7 +408,7 @@ fn cancel_main() {
 /// earliest deadline and the first non-zero code win. The call only records
 /// the request and returns at once; it never suspends.
 #[no_mangle]
-pub extern "C" fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool) {
+pub extern "C" fn hew_shutdown_request(within_ns: i64, code: i64, has_code: bool) {
     if has_code {
         crate::exit_status::record_requested_code(code);
     }
@@ -419,8 +428,10 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
         if state.stage == Stage::Closed {
             return;
         }
-        let first = !state.requested;
-        state.requested = true;
+        let first = state.admission == Admission::Open;
+        if first {
+            state.admission = Admission::Notifying;
+        }
         let moved = earlier_deadline(state.deadline, now, within);
         if let Some(deadline) = moved {
             state.deadline = Some(deadline);
@@ -438,30 +449,28 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     if let Some(replaced) = replaced {
         remove_deadline_timer(replaced);
     }
-    let mut released_main = false;
     if first {
         crate::platform::executor::publish_shutdown_phase(Phase::Requested);
-        PROGRAM.closing.store(true, Ordering::SeqCst);
-        crate::exit_status::leave_armed_restarts_to_stop();
-        released_main = crate::platform::executor::close_admission_for_shutdown();
-        crate::channel_core::close::wake_parked_waits();
+        crate::platform::executor::close_admission_for_shutdown();
+        close_observers();
+        lock().admission = Admission::Closed;
+        PROGRAM.changed.notify_all();
     }
     if origin == Origin::Signal {
-        announce_signal_stop(released_main);
+        announce_signal_stop();
     }
     PROGRAM.changed.notify_all();
 }
 
 /// M2: a termination signal that finds work remaining says what it waits for
-/// and how to end the program now. A `main` whose own wait the request just
-/// ended is about to act on it, so it alone is not reported.
-fn announce_signal_stop(released_main: bool) {
+/// and how to end the program now.
+fn announce_signal_stop() {
     let (main, bound) = {
         let state = lock();
         if matches!(state.stage, Stage::Stopping | Stage::Closed) {
             return;
         }
-        let main = main_activity(&state).filter(|_| !released_main);
+        let main = main_activity(&state);
         let bound = state.deadline.map_or_else(
             || "no deadline".to_owned(),
             |deadline| format!("within {}", literal_duration(deadline.within)),
@@ -561,13 +570,49 @@ pub(crate) fn cut_if_due() -> bool {
     claimed
 }
 
+/// A sticky observer reaches a suspension boundary even when already ready.
+/// The driver can apply an expired cut on this thread. A worker lends its
+/// operation to the cut and parks until the cut publishes cancellation.
+pub(crate) fn cut_before_observing(
+    operation: &std::sync::Arc<crate::async_io::HewAsyncIo>,
+) -> bool {
+    if crate::driver::active() {
+        if deadline_due() {
+            cut_if_due();
+        }
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut state = lock();
+            if state.stage == Stage::Cutting || (state.stage == Stage::Running && deadline_due()) {
+                state
+                    .cut_observers
+                    .push(std::sync::Arc::downgrade(operation));
+                return true;
+            }
+        }
+    }
+    let _ = operation;
+    false
+}
+
 /// Run the cut this caller claimed.
 pub(crate) fn run_cut() {
     let ended = cut();
+    #[cfg(not(target_arch = "wasm32"))]
+    let observers;
     {
         let mut state = lock();
         debug_assert_eq!(state.stage, Stage::Cutting);
         state.stage = if ended { Stage::Ended } else { Stage::Running };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            observers = std::mem::take(&mut state.cut_observers);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    for observer in observers.into_iter().filter_map(|weak| weak.upgrade()) {
+        observer.complete(Ok(crate::async_io::IoValue::Count(0)));
     }
     PROGRAM.changed.notify_all();
 }
@@ -609,9 +654,9 @@ pub(crate) fn finish_root() -> End {
         if !crate::driver::active() {
             cut_if_due();
         }
-        {
+        let admission = {
             let mut state = lock();
-            while state.stage == Stage::Cutting {
+            while state.stage == Stage::Cutting || state.admission == Admission::Notifying {
                 state = PROGRAM.changed.wait_or_recover(state);
             }
             if state.stage != Stage::Running {
@@ -619,8 +664,18 @@ pub(crate) fn finish_root() -> End {
                 // remained; what it left is in cleanup, which Stop waits for.
                 return End::Done;
             }
-        }
+            state.admission
+        };
         if !crate::platform::executor::program_work_remains() {
+            // A concurrent Close can turn parked observers into runnable work
+            // across the census. Sample that work after all wakes publish.
+            if lock().admission != admission {
+                continue;
+            }
+            if admission == Admission::Open && observers().has_waiters() {
+                request(Origin::Program, None);
+                continue;
+            }
             return End::Done;
         }
         if crate::driver::active() {
@@ -1167,7 +1222,10 @@ fn queued_messages(actor: &crate::actor::HewActor) -> i64 {
     unsafe { mailbox.as_ref() }.map_or(0, |mailbox| mailbox.count.load(Ordering::Acquire))
 }
 
-fn suspended_turn_holds_work(actor: &crate::actor::HewActor) -> bool {
+pub(crate) fn suspended_turn_holds_work(actor: &crate::actor::HewActor) -> bool {
+    if observer_only_turn(actor) {
+        return false;
+    }
     if !actor.checked_invocation.load(Ordering::Acquire).is_null() {
         return true;
     }

@@ -222,11 +222,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     (self.ctx.i32_type().const_zero(), pending),
                     (self.ctx.i32_type().const_int(1, false), completed),
                     (self.ctx.i32_type().const_int(2, false), completed),
-                    // `AsyncIoStatus::Cancelled` (3): shutdown's `async_io::cancel_all`
-                    // wakes the waiter by transitioning the operation state directly,
-                    // without ever touching this frame's own cancellation flag (the
-                    // check above). A parked accept woken this way must still take the
-                    // cancel edge instead of falling through to the fail-closed abort.
+                    // The request can be cancelled before its frame observes cancellation.
                     (self.ctx.i32_type().const_int(3, false), cancelled),
                 ],
             )
@@ -307,7 +303,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(resume)
             .llvm_ctx("resume successful I/O")?;
         self.builder.position_at_end(error);
-        if operation.resume() == AsyncIoResume::Unit {
+        if operation == AsyncIoOp::WaitForShutdown {
+            // Close is infallible. A cancelled observer took its cancellation edge above.
+            self.reject_invalid_task_state()?;
+        } else if operation == AsyncIoOp::SinkFinish {
             let fault = get_or_declare_external(
                 self.llvm,
                 "hew_stream_take_error_fault",
@@ -326,7 +325,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             let result_ty = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?;
             let failed = match operation.resume() {
                 AsyncIoResume::Bytes => result_ty.const_zero(),
-                AsyncIoResume::Unit => unreachable!("unit finish uses its fault edge"),
+                AsyncIoResume::Unit => unreachable!("unit operations handled above"),
                 AsyncIoResume::Library(_) => {
                     unreachable!("library adapter writes its error result")
                 }

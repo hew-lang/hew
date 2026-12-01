@@ -371,7 +371,7 @@ impl Drop for StopReactor {
 
 /// `operation` reports a shutdown request's cancellation: the caller resumes
 /// with the failure and decides what it means.
-unsafe fn assert_ended_by_shutdown(operation: *const HewAsyncIo) {
+unsafe fn assert_refused_by_shutdown(operation: *const HewAsyncIo) {
     // SAFETY: the caller owns a live operation reference.
     unsafe {
         assert_eq!(hew_async_io_status(operation), AsyncIoStatus::Error as i32);
@@ -448,6 +448,45 @@ fn tcp_read_rearms_after_each_result_and_preserves_eof() {
     // SAFETY: EOF is a successful empty bytes result, not an error.
     assert!(unsafe { take_read(operation) }.is_empty());
     assert_eq!(crate::transport::hew_tcp_close(handle), 0);
+}
+
+#[test]
+fn a_tcp_read_delivers_identical_bytes_on_either_side_of_close() {
+    for park_before_close in [true, false] {
+        let _runtime = crate::runtime_test_guard();
+        let _reactor = StopReactor::start();
+        let (handle, mut peer) = crate::transport::tcp_socketpair_conn_for_test();
+        let signal = Arc::new(ReadySignal::default());
+        peer.write_all(b"prefix").unwrap();
+        // SAFETY: the handle outlives each owned operation and its take.
+        unsafe {
+            let first = hew_async_tcp_read(handle, &descriptor(&signal));
+            assert_eq!(drive(first, &signal), AsyncIoStatus::Success as i32);
+            let mut received = take_read(first);
+            if !park_before_close {
+                crate::program_end::request(crate::program_end::Origin::Program, None);
+            }
+            let next = hew_async_tcp_read(handle, &descriptor(&signal));
+            assert_eq!(hew_async_io_status(next), AsyncIoStatus::Pending as i32);
+            if park_before_close {
+                crate::program_end::request(crate::program_end::Origin::Program, None);
+            }
+            peer.write_all(b"suffix").unwrap();
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut read = next;
+            loop {
+                assert_eq!(drive(read, &signal), AsyncIoStatus::Success as i32);
+                let bytes = take_read(read);
+                if bytes.is_empty() {
+                    break;
+                }
+                received.extend(bytes);
+                read = hew_async_tcp_read(handle, &descriptor(&signal));
+            }
+            assert_eq!(received, b"prefixsuffix");
+        }
+        assert_eq!(crate::transport::hew_tcp_close(handle), 0);
+    }
 }
 
 #[cfg(unix)]
@@ -596,20 +635,50 @@ fn listener_jobs_share_shutdown_admission_and_wake_their_caller() {
     // SAFETY: this test owns each submitted operation through its final free.
     unsafe {
         assert_eq!(drive(operation, &ready), AsyncIoStatus::Error as i32);
-        assert_ended_by_shutdown(operation);
+        assert_refused_by_shutdown(operation);
         assert!(library::take_library_result::<i32>(operation).is_none());
         hew_async_io_free(operation);
 
         let refused = library::submit_listener_job::<_, i32>(&descriptor(&ready), |_| {
             panic!("closed admission must not run a new accept");
         });
-        assert_ended_by_shutdown(refused);
+        assert_refused_by_shutdown(refused);
         hew_async_io_free(refused);
 
         let socket = library::submit_socket_job(&descriptor(&ready), |_| 42_i32);
         assert_eq!(drive(socket, &ready), AsyncIoStatus::Success as i32);
         assert_eq!(library::take_library_result::<i32>(socket), Some(42));
         hew_async_io_free(socket);
+    }
+}
+
+#[test]
+fn close_allows_an_admitted_connect_job_to_finish() {
+    let _runtime = crate::runtime_test_guard();
+    let ready = Arc::new(ReadySignal::default());
+    let (started, running) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    // SAFETY: the operation retains its descriptor and owns the job inputs.
+    let connect = unsafe {
+        library::submit_connect_job(&descriptor(&ready), move |cancel| {
+            started.send(()).unwrap();
+            resume.recv().unwrap();
+            assert!(!cancel.is_cancelled());
+            42_i32
+        })
+    };
+    running.recv_timeout(Duration::from_secs(10)).unwrap();
+    crate::program_end::request(crate::program_end::Origin::Program, None);
+    // SAFETY: this test owns both operations until their final free.
+    unsafe {
+        assert_eq!(hew_async_io_status(connect), AsyncIoStatus::Pending as i32);
+        let refused = library::submit_connect_job::<_, i32>(ptr::null(), |_| unreachable!());
+        assert_refused_by_shutdown(refused);
+        hew_async_io_free(refused);
+        release.send(()).unwrap();
+        assert_eq!(drive(connect, &ready), AsyncIoStatus::Success as i32);
+        assert_eq!(library::take_library_result::<i32>(connect), Some(42));
+        hew_async_io_free(connect);
     }
 }
 
@@ -626,13 +695,13 @@ fn root_shutdown_refuses_new_native_jobs_before_the_listener_sweep() {
         let listener = library::submit_listener_job::<_, i32>(ptr::null(), |_| {
             panic!("shutdown must not run a new listener job");
         });
-        assert_ended_by_shutdown(listener);
+        assert_refused_by_shutdown(listener);
         hew_async_io_free(listener);
 
         let connect = library::submit_connect_job::<_, i32>(ptr::null(), |_| {
             panic!("shutdown must refuse a new connection");
         });
-        assert_ended_by_shutdown(connect);
+        assert_refused_by_shutdown(connect);
         hew_async_io_free(connect);
 
         // A connection the root already holds is not new work.
@@ -641,160 +710,6 @@ fn root_shutdown_refuses_new_native_jobs_before_the_listener_sweep() {
         assert_eq!(drive(held, &signal), AsyncIoStatus::Success as i32);
         hew_async_io_free(held);
     }
-}
-
-/// A shutdown request ends a library job where it would block, and leaves one
-/// that can still progress, or that begins later, alone.
-#[test]
-fn shutdown_ends_the_library_job_that_waits() {
-    let _runtime = crate::runtime_test_guard();
-    let _reactor = StopReactor::start();
-    let job = |waits: bool| {
-        let signal = Arc::new(ReadySignal::default());
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (asked_tx, asked_rx) = std::sync::mpsc::channel::<()>();
-        // SAFETY: the operation retains this descriptor and owns both channels.
-        let operation = unsafe {
-            library::submit_socket_job(&descriptor(&signal), move |cancellation| {
-                started_tx.send(()).unwrap();
-                asked_rx.recv().unwrap();
-                // Only an operation that would block asks.
-                waits && cancellation.wait_ended()
-            })
-        };
-        started_rx.recv().unwrap();
-        (operation, signal, asked_tx)
-    };
-    let waiting = job(true);
-    let moving = job(false);
-    crate::program_end::request(crate::program_end::Origin::Program, None);
-    let later = job(true);
-    // SAFETY: this test owns each operation through its final free.
-    unsafe {
-        for ((operation, signal, asked), ends) in [(waiting, true), (moving, false), (later, false)]
-        {
-            asked.send(()).unwrap();
-            if ends {
-                assert_eq!(drive(operation, &signal), AsyncIoStatus::Error as i32);
-                assert_ended_by_shutdown(operation);
-            } else {
-                assert_eq!(drive(operation, &signal), AsyncIoStatus::Success as i32);
-                assert_eq!(library::take_library_result::<bool>(operation), Some(false));
-            }
-            hew_async_io_free(operation);
-        }
-    }
-}
-
-/// Two connected sockets. What one holds changes only as its ends use it, where
-/// the system has such sockets.
-fn connected_sockets() -> (std::net::TcpStream, std::net::TcpStream) {
-    #[cfg(unix)]
-    {
-        use std::os::fd::OwnedFd;
-
-        let (one, other) = std::os::unix::net::UnixStream::pair().unwrap();
-        (OwnedFd::from(one).into(), OwnedFd::from(other).into())
-    }
-    #[cfg(not(unix))]
-    {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        (socket, listener.accept().unwrap().0)
-    }
-}
-
-/// A send that its peer holds up cannot look for itself: the request
-/// interrupts it at its socket. One that can still send is left alone.
-#[test]
-fn shutdown_interrupts_a_library_send_its_peer_holds_up() {
-    for held_up in [true, false] {
-        let _runtime = crate::runtime_test_guard();
-        let _reactor = StopReactor::start();
-        let (mut socket, _peer) = connected_sockets();
-        if held_up {
-            socket.set_nonblocking(true).unwrap();
-            let chunk = vec![0_u8; 64 * 1024];
-            while crate::reactor::socket_writable(&socket) {
-                let _ = socket.write(&chunk);
-            }
-            socket.set_nonblocking(false).unwrap();
-        }
-        let signal = Arc::new(ReadySignal::default());
-        let (bound_tx, bound_rx) = std::sync::mpsc::channel();
-        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-        // SAFETY: the operation retains this descriptor and owns its inputs.
-        let operation = unsafe {
-            library::submit_socket_job(&descriptor(&signal), move |cancellation| {
-                cancellation.bind_send(&socket).unwrap();
-                bound_tx.send(()).unwrap();
-                go_rx.recv().unwrap();
-                socket.write_all(b"frame").is_ok()
-            })
-        };
-        bound_rx.recv().unwrap();
-        crate::program_end::request(crate::program_end::Origin::Program, None);
-        go_tx.send(()).unwrap();
-        // SAFETY: this test owns the operation through its final free.
-        unsafe {
-            if held_up {
-                assert_eq!(drive(operation, &signal), AsyncIoStatus::Error as i32);
-                assert_ended_by_shutdown(operation);
-            } else {
-                assert_eq!(drive(operation, &signal), AsyncIoStatus::Success as i32);
-                assert_eq!(library::take_library_result::<bool>(operation), Some(true));
-            }
-            hew_async_io_free(operation);
-        }
-    }
-}
-
-/// A job's wait began when its caller submitted the job.
-#[test]
-fn a_request_ends_the_wait_of_a_job_submitted_before_it() {
-    let _runtime = crate::runtime_test_guard();
-    let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let begin = |submitter: library::Submitter| {
-        let woken = Arc::clone(&woken);
-        submitter.run(|| {
-            library::LibraryWait::begin(move || {
-                woken.store(true, std::sync::atomic::Ordering::SeqCst);
-            })
-        })
-    };
-    let before = library::Submitter::current();
-    crate::program_end::request(crate::program_end::Origin::Program, None);
-    assert!(begin(library::Submitter::current()).began_after_close());
-    assert!(!woken.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(begin(before).ended());
-    assert!(
-        woken.load(std::sync::atomic::Ordering::SeqCst),
-        "it finds out"
-    );
-}
-
-/// A wait a library makes on its own thread is woken to find itself ended.
-#[test]
-fn shutdown_wakes_a_library_wait_and_marks_its_root() {
-    let _runtime = crate::runtime_test_guard();
-    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let count = Arc::clone(&woken);
-    let wait = crate::coro_root::as_process_root_for_test(|| {
-        library::LibraryWait::begin(move || {
-            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        })
-    });
-    assert!(!wait.ended());
-    assert!(
-        crate::shutdown::close_admission(),
-        "the root's own wait ended"
-    );
-    assert!(wait.ended());
-    assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
-    crate::program_end::request(crate::program_end::Origin::Program, None);
-    let later = library::LibraryWait::begin(|| unreachable!("no later request ends it"));
-    assert!(later.began_after_close());
-    assert!(!later.ended());
 }
 
 #[test]
@@ -813,11 +728,11 @@ fn shutdown_ends_a_tcp_accept_before_and_after_the_syscall_attempt() {
     let operation = unsafe { HewAsyncIo::new(ptr::null()) };
 
     crate::reactor::close_listener_admission();
-    assert_eq!(crate::reactor::end_parked_waits_for_shutdown().count, 0);
     let registration = slot.wait(crate::reactor::Direction::Read, &operation);
     let waiting = slot.has_waiter(crate::reactor::Direction::Read);
     assert!(
-        registration.is_err_and(|failure| failure.is_cancelled_by_shutdown()),
+        registration
+            .is_err_and(|failure| failure.kind == crate::stream_error::IO_ERROR_KIND_CANCELLED),
         "a late accept reports the shutdown that refused it"
     );
     assert!(!waiting, "shutdown left an accept waiter behind its sweep");
@@ -826,7 +741,7 @@ fn shutdown_ends_a_tcp_accept_before_and_after_the_syscall_attempt() {
     // SAFETY: the listener remains live and no wake target is needed.
     unsafe {
         let early = hew_async_tcp_accept(handle, ptr::null());
-        assert_ended_by_shutdown(early);
+        assert_refused_by_shutdown(early);
         hew_async_io_free(early);
     }
     assert_eq!(crate::transport::hew_tcp_listener_close(handle), 0);
@@ -1548,80 +1463,15 @@ fn shutdown_ends_the_process_roots_parked_accept() {
         AsyncIoStatus::Pending as i32
     );
     crate::reactor::close_listener_admission();
-    let ended = crate::reactor::end_parked_waits_for_shutdown();
-    assert_eq!((ended.count, ended.of_root), (1, 1));
     assert_eq!(*signal.notifications.lock().unwrap(), 1);
     // SAFETY: release the operation after observing its outcome.
     unsafe {
-        assert_ended_by_shutdown(operation);
+        assert_refused_by_shutdown(operation);
         hew_async_io_free(operation);
     }
     assert_eq!(crate::transport::hew_tcp_close(handle), 0);
 }
 
-#[test]
-fn shutdown_ends_every_parked_wait_and_leaves_later_ones_alone() {
-    let _runtime = crate::runtime_test_guard();
-    let _reactor = StopReactor::start();
-    let (handle, mut peer) = crate::transport::tcp_socketpair_conn_for_test();
-    let slot = crate::reactor::lookup(handle).unwrap();
-    // Pending also includes a delivered readiness wake. Keep both operations
-    // parked until the sweep: a writable report may otherwise remove the writer
-    // between its status check and the parked-only snapshot.
-    let parked = slot.pause_readiness_for_test();
-    let root_signal = Arc::new(ReadySignal::default());
-    // SAFETY: the connection and descriptor stay live until the read is freed.
-    let read = crate::coro_root::as_process_root_for_test(|| unsafe {
-        hew_async_tcp_read(handle, &descriptor(&root_signal))
-    });
-    let writer_signal = Arc::new(ReadySignal::default());
-    let payload = vec![0xa5; 16 * 1024 * 1024];
-    // SAFETY: the payload outlives the borrowed bytes and write operation.
-    let bytes = unsafe {
-        crate::bytes::hew_bytes_from_static(payload.as_ptr(), u32::try_from(payload.len()).unwrap())
-    };
-    // SAFETY: the connection, bytes and descriptor outlive the pending write.
-    let write =
-        unsafe { hew_async_tcp_write(handle, &raw const bytes, &descriptor(&writer_signal)) };
-    // SAFETY: both creator references remain live through the sweep.
-    unsafe {
-        assert_eq!(hew_async_io_status(read), AsyncIoStatus::Pending as i32);
-        assert_eq!(hew_async_io_status(write), AsyncIoStatus::Pending as i32);
-    }
-    let ended = crate::reactor::end_parked_waits_for_shutdown();
-    assert_eq!(
-        (ended.count, ended.of_root),
-        (2, 1),
-        "the root's read and the task's write both end"
-    );
-    assert!(!crate::reactor::has_waiters());
-    // SAFETY: both operations remain owned here; freeing the write ends its loan.
-    unsafe {
-        assert_ended_by_shutdown(read);
-        assert_ended_by_shutdown(write);
-        hew_async_io_free(read);
-        hew_async_io_free(write);
-        crate::bytes::hew_bytes_drop(bytes.ptr);
-    }
-    drop(parked);
-
-    let signal = Arc::new(ReadySignal::default());
-    // SAFETY: the connection and descriptor outlive the read.
-    unsafe {
-        let later = hew_async_tcp_read(handle, &descriptor(&signal));
-        assert_eq!(
-            hew_async_io_status(later),
-            AsyncIoStatus::Pending as i32,
-            "a wait that begins after the sweep runs as before"
-        );
-        peer.write_all(b"late").unwrap();
-        drive(later, &signal);
-        assert_eq!(take_read(later), b"late");
-    }
-    assert_eq!(crate::transport::hew_tcp_close(handle), 0);
-}
-
-/// Begin a receive on a file stream the way a native receive does.
 unsafe fn start_file_stream_read(
     stream: *mut crate::stream::HewStream,
     signal: &Arc<ReadySignal>,
@@ -1669,6 +1519,30 @@ unsafe fn drain(operation: *const HewAsyncIo, signal: &Arc<ReadySignal>) {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn cancelling_a_file_resource_read_releases_its_pipe_loan() {
+    let _runtime = crate::runtime_test_guard();
+    let (reader, mut writer) = pipe_ends();
+    let resource = crate::file_resources::HewReadFile::new(reader);
+    let signal = Arc::new(ReadySignal::default());
+    // SAFETY: the read holds its resource until its producer has drained.
+    unsafe {
+        let operation = file::hew_async_file_read(&raw const resource, &descriptor(&signal));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(*operation).file_cancel.is_registered() {
+            assert!(Instant::now() < deadline, "pipe read was never registered");
+            std::thread::yield_now();
+        }
+        assert_eq!(hew_async_io_cancel(operation), 1);
+        drain(operation, &signal);
+        hew_async_io_free(operation);
+    }
+    writer.write_all(b"still open").unwrap();
+    drop(writer);
+    assert_eq!(resource.read_remaining().unwrap(), b"still open");
+}
+
 /// The two ends of a new pipe.
 fn pipe_ends() -> (std::fs::File, std::fs::File) {
     #[cfg(unix)]
@@ -1694,9 +1568,8 @@ fn fifo_ends() -> (std::fs::File, std::fs::File) {
     (reader, options.read(false).open(&path).unwrap())
 }
 
-/// A file stream over a pipe waits where a shutdown request, or the reader
-/// itself, can end it; a receive that begins later, or finds bytes the stream
-/// already holds, is untouched, and the stream ends with its writer.
+/// A file reader can abandon a wait. Requests leave existing and later
+/// reads pending until the pipe produces bytes or its writer closes.
 #[test]
 fn a_file_stream_over_a_pipe_parks_its_reader() {
     parks_its_reader(pipe_ends());
@@ -1729,16 +1602,14 @@ fn parks_its_reader((reader, mut writer): (std::fs::File, std::fs::File)) {
         let parked = start_file_stream_read(stream, &signal);
         assert_eq!(hew_async_io_status(parked), AsyncIoStatus::Pending as i32);
         crate::program_end::request(crate::program_end::Origin::Program, None);
-        assert_eq!(drive(parked, &signal), AsyncIoStatus::Error as i32);
-        assert_ended_by_shutdown(parked);
-        assert_eq!(take_managed_stream_item(parked).0, 2, "the stream ends");
-        drain(parked, &signal);
-        hew_async_io_free(parked);
+        assert_eq!(hew_async_io_status(parked), AsyncIoStatus::Pending as i32);
+        writer.write_all(b"same").unwrap();
+        assert_eq!(take_chunk(parked, &signal), b"same");
 
         let later = start_file_stream_read(stream, &signal);
         assert_eq!(hew_async_io_status(later), AsyncIoStatus::Pending as i32);
-        writer.write_all(b"late").unwrap();
-        assert_eq!(take_chunk(later, &signal), b"late");
+        writer.write_all(b"same").unwrap();
+        assert_eq!(take_chunk(later, &signal), b"same");
 
         let last = start_file_stream_read(stream, &signal);
         assert_eq!(hew_async_io_status(last), AsyncIoStatus::Pending as i32);
@@ -1751,116 +1622,127 @@ fn parks_its_reader((reader, mut writer): (std::fs::File, std::fs::File)) {
     }
 }
 
-/// A write that waits for a child to read its pipe ends with the request.
-#[cfg(windows)]
-#[test]
-fn a_request_ends_a_write_parked_on_a_child_pipe() {
-    let _runtime = crate::runtime_test_guard();
-    let _reactor = StopReactor::start();
-    let (_reader, writer) = std::io::pipe().unwrap();
-    let pair = crate::stream::child_pipe_sink(std::fs::File::from(
-        std::os::windows::io::OwnedHandle::from(writer),
-    ));
-    let signal = Arc::new(ReadySignal::default());
-    // SAFETY: the operation is drained and freed before the sink closes.
-    unsafe {
-        let sink = crate::stream::hew_stream_pair_sink(pair);
-        crate::stream::hew_stream_pair_free(pair);
-        let data = content::Content::unbounded(vec![0; 1024 * 1024]);
-        let write = start_sink_write(sink, Arc::clone(&data), false, &descriptor(&signal));
-        assert_eq!(hew_async_io_status(write), AsyncIoStatus::Pending as i32);
-        crate::program_end::request(crate::program_end::Origin::Program, None);
-        assert_eq!(drive(write, &signal), AsyncIoStatus::Error as i32);
-        assert_ended_by_shutdown(write);
-        drain(write, &signal);
-        hew_async_io_free(write);
-        crate::stream::hew_sink_close(sink);
-    }
-}
-
-/// A stream receive that shutdown ends is the end of the stream, not a fault.
-/// A handle closed under its reader shares the OS code and stays a fault.
-#[test]
-fn a_stream_receive_ends_where_shutdown_ends_its_wait() {
-    let _runtime = crate::runtime_test_guard();
-    let _reactor = StopReactor::start();
-    for shutdown in [true, false] {
-        let (handle, _peer) = crate::transport::tcp_socketpair_conn_for_test();
-        let signal = Arc::new(ReadySignal::default());
-        // SAFETY: the operation is owned here until freed.
-        unsafe {
-            let read = start_tcp_stream_read(handle, &descriptor(&signal), None);
-            assert_eq!(take_managed_stream_item(read).0, 0, "the receive is parked");
-            if shutdown {
-                assert_eq!(crate::reactor::end_parked_waits_for_shutdown().count, 1);
-                assert_eq!(take_managed_stream_item(read).0, 2);
-            }
-            assert_eq!(crate::transport::hew_tcp_close(handle), 0);
-            if !shutdown {
-                assert_eq!(take_managed_stream_item(read).0, 3);
-            }
-            hew_async_io_free(read);
-        }
-    }
-}
-
-#[test]
 #[cfg(unix)]
-fn the_shutdown_sweep_ends_socket_waits_and_leaves_exit_watches_and_captures() {
+#[test]
+fn fifo_open_writers_finish_after_close_or_release_on_caller_cancellation() {
     let _runtime = crate::runtime_test_guard();
-    let mut child = std::process::Command::new("sleep")
-        .arg("0.2")
-        .spawn()
-        .unwrap();
-    let watch = crate::process::ExitWatch::open(child.id()).unwrap();
-    let exit_handle = crate::reactor::register(crate::reactor::IoObject::ChildExit(watch));
-    let (socket, _peer) = crate::transport::tcp_socketpair_conn_for_test();
-    let pipe = || {
-        let mut ends = [-1; 2];
-        // SAFETY: `ends` is a writable two-descriptor array.
-        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
-        // SAFETY: this call owns both new descriptors.
-        ends.map(|end| unsafe { std::os::fd::FromRawFd::from_raw_fd(end) })
-    };
-    let [mine, _mine_peer]: [std::fs::File; 2] = pipe();
-    let [captured, mut captured_peer]: [std::fs::File; 2] = pipe();
-    let mine = crate::reactor::register(crate::reactor::IoObject::Pipe(mine));
-    let captured =
-        crate::reactor::register_outliving_close(crate::reactor::IoObject::Pipe(captured));
-    let exit_signal = Arc::new(ReadySignal::default());
-    let other_signal = Arc::new(ReadySignal::default());
-    let capture_signal = Arc::new(ReadySignal::default());
-    // SAFETY: every operation is driven and freed below.
-    let (exit, read, own, capture) = unsafe {
-        (
-            hew_async_tcp_read(exit_handle, &descriptor(&exit_signal)),
-            hew_async_tcp_read(socket, &descriptor(&other_signal)),
-            hew_async_tcp_read(mine, &descriptor(&other_signal)),
-            hew_async_tcp_read(captured, &descriptor(&capture_signal)),
-        )
-    };
-    assert_eq!(crate::reactor::end_parked_waits_for_shutdown().count, 2);
-    // SAFETY: every creator reference is live until freed.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("writer-first");
+    let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    // SAFETY: name lends a live, terminated file name.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let signal = Arc::new(ReadySignal::default());
+    let source_path = string_from_str(path.to_str().unwrap());
+    // SAFETY: starts copy their input, and this test owns the operations,
+    // their output slots, and each successfully transferred descriptor.
     unsafe {
-        assert_ended_by_shutdown(read);
-        assert_ended_by_shutdown(own);
-        hew_async_io_free(own);
-        assert_eq!(hew_async_io_status(capture), AsyncIoStatus::Pending as i32);
-        captured_peer.write_all(b"whole").unwrap();
-        drive(capture, &capture_signal);
-        assert_eq!(take_read(capture), b"whole");
-        assert_eq!(hew_async_io_status(exit), AsyncIoStatus::Pending as i32);
-        drive(exit, &exit_signal);
+        use std::os::unix::fs::PermissionsExt as _;
+        let wait_for_reader = |operation: *const HewAsyncIo| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let cancel = (*operation).native.socket_cancel.as_ref().unwrap();
+            while !cancel.has_interrupt() {
+                assert!(
+                    Instant::now() < deadline,
+                    "writer never reached its FIFO rendezvous"
+                );
+                std::thread::yield_now();
+            }
+        };
+        // A writer may have no read permission on its FIFO. Cancellation
+        // does not need to manufacture an endpoint in the opposite direction.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+        let cancelled = open::hew_async_file_open_write(source_path, &descriptor(&signal));
         assert_eq!(
-            take_read(exit),
-            b"",
-            "the exit watch ends once the child exits"
+            hew_async_io_status(cancelled),
+            AsyncIoStatus::Pending as i32
         );
+        wait_for_reader(cancelled);
+        assert_eq!(hew_async_io_cancel(cancelled), 1);
+        drain(cancelled, &signal);
+        hew_async_io_free(cancelled);
+        let replaced = open::hew_async_file_open_write(source_path, &descriptor(&signal));
+        wait_for_reader(replaced);
+        let regular = directory.path().join("replacement");
+        std::fs::write(&regular, b"unchanged").unwrap();
+        std::fs::rename(regular, &path).unwrap();
+        assert_eq!(drive(replaced, &signal), AsyncIoStatus::Error as i32);
+        hew_async_io_free(replaced);
+        assert_eq!(std::fs::read(&path).unwrap(), b"unchanged");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(libc::mkfifo(name.as_ptr(), 0o600), 0);
+        let write = open::hew_async_file_open_write(source_path, &descriptor(&signal));
+        assert_eq!(hew_async_io_status(write), AsyncIoStatus::Pending as i32);
+        wait_for_reader(write);
+        crate::program_end::request(crate::program_end::Origin::Program, None);
+        let read = open::hew_async_file_open_read(source_path, &descriptor(&signal));
+        string_release(source_path);
+        let mut reader = ptr::null_mut();
+        let mut writer = ptr::null_mut();
+        assert_eq!(drive(read, &signal), AsyncIoStatus::Success as i32);
+        assert_eq!(drive(write, &signal), AsyncIoStatus::Success as i32);
+        assert_eq!(open::hew_async_take_read_file(read, &raw mut reader), 1);
+        assert_eq!(open::hew_async_take_write_file(write, &raw mut writer), 1);
         hew_async_io_free(read);
+        hew_async_io_free(write);
+        (*writer).write(b"complete").unwrap();
+        crate::file_resources::hew_file_write_close(writer);
+        assert_eq!((*reader).read_remaining().unwrap(), b"complete");
+        crate::file_resources::hew_file_read_close(reader);
     }
-    child.wait().unwrap();
-    assert_eq!(crate::transport::hew_tcp_close(socket), 0);
-    for handle in [exit_handle, mine, captured] {
-        assert!(crate::reactor::unregister(handle).is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_fifo_writer_is_a_real_eof_for_a_reader_opened_first() {
+    let _runtime = crate::runtime_test_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("reader-first");
+    let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    // SAFETY: name is a live, terminated file name.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let signal = Arc::new(ReadySignal::default());
+    let source_path = string_from_str(path.to_str().unwrap());
+    // SAFETY: each operation retains its waker and the test holds the file
+    // through the last read. Successful acquisitions transfer one handle each.
+    unsafe {
+        #[cfg(target_vendor = "apple")]
+        {
+            // A Darwin FIFO read open rendezvous with no writer can be
+            // cancelled before any peer opens. The next acquisition still works.
+            let abandoned = open::hew_async_file_open_read(source_path, &descriptor(&signal));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !(*abandoned)
+                .native
+                .socket_cancel
+                .as_ref()
+                .unwrap()
+                .has_interrupt()
+            {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(hew_async_io_cancel(abandoned), 1);
+            drain(abandoned, &signal);
+            hew_async_io_free(abandoned);
+        }
+        let read = open::hew_async_file_open_read(source_path, &descriptor(&signal));
+        let write = open::hew_async_file_open_write(source_path, &descriptor(&signal));
+        string_release(source_path);
+        let mut reader = ptr::null_mut();
+        let mut writer = ptr::null_mut();
+        assert_eq!(drive(read, &signal), AsyncIoStatus::Success as i32);
+        assert_eq!(drive(write, &signal), AsyncIoStatus::Success as i32);
+        assert_eq!(open::hew_async_take_read_file(read, &raw mut reader), 1);
+        assert_eq!(open::hew_async_take_write_file(write, &raw mut writer), 1);
+        hew_async_io_free(read);
+        hew_async_io_free(write);
+        let contents = file::hew_async_file_read(reader, &descriptor(&signal));
+        crate::program_end::request(crate::program_end::Origin::Program, None);
+        assert_eq!(hew_async_io_status(contents), AsyncIoStatus::Pending as i32);
+        crate::file_resources::hew_file_write_close(writer);
+        assert_eq!(drive(contents, &signal), AsyncIoStatus::Success as i32);
+        drain(contents, &signal);
+        assert!(take_read(contents).is_empty());
+        crate::file_resources::hew_file_read_close(reader);
     }
 }

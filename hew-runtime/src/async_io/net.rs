@@ -25,9 +25,6 @@ pub(super) struct NetOp {
     pub(super) ready: AtomicBool,
     /// Started by the process root, not by an actor or task.
     pub(super) started_by_root: bool,
-    /// Started once a shutdown request had taken effect, so the request does
-    /// not end it.
-    pub(super) started_after_close: bool,
 }
 
 enum Action {
@@ -46,9 +43,6 @@ enum Action {
         data: WriteData,
         written: usize,
         finish: Option<hew_cabi::sink::PendingFinish>,
-        /// A shutdown request leaves its wait alone: it has no outcome to
-        /// report an ended wait through.
-        outlives_close: bool,
     },
 }
 
@@ -157,7 +151,7 @@ fn attempt(slot: &Slot, action: &mut Action) -> Attempt {
         }
         Action::Accept => {
             if crate::reactor::listener_admission_closed() {
-                return Attempt::Done(Err(IoFailure::ended_by_shutdown(slot.describe())));
+                return Attempt::Done(Err(IoFailure::shutting_down("accept")));
             }
             let Some(listener) = slot.listener() else {
                 return closed("accept TCP connection");
@@ -321,7 +315,7 @@ fn advance_stream_read(
     if !slot.watch_ready() {
         match slot.wait(Direction::Read, operation) {
             Ok(_) => return,
-            Err(error) if error.is_cancelled_by_shutdown() || slot.is_closed() => {
+            Err(error) if slot.is_closed() => {
                 operation.complete(Err(error));
                 return;
             }
@@ -430,13 +424,6 @@ unsafe fn start_on(
         direction,
         ready: AtomicBool::new(false),
         started_by_root: crate::coro_root::current_context_is_process_root(),
-        started_after_close: matches!(
-            action,
-            Action::Write {
-                outlives_close: true,
-                ..
-            }
-        ) || crate::program_end::request_took_effect(),
         action: Mutex::new(action),
     };
     // SAFETY: the caller borrows a valid descriptor through this call.
@@ -567,7 +554,6 @@ pub unsafe extern "C" fn hew_async_tcp_write(
                         data,
                         written: 0,
                         finish: None,
-                        outlives_close: false,
                     },
                     waker,
                     None,
@@ -590,7 +576,6 @@ pub unsafe extern "C" fn hew_async_tcp_write(
 pub(crate) unsafe fn start_tcp_stream_write(
     connection: i32,
     bytes: Arc<super::content::Content>,
-    forwarding: bool,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     if bytes.is_empty() {
@@ -603,7 +588,6 @@ pub(crate) unsafe fn start_tcp_stream_write(
             data: WriteData::Owned(bytes),
             written: 0,
             finish: None,
-            outlives_close: forwarding,
         };
         // SAFETY: the caller supplies the borrowed readiness descriptor.
         unsafe { start(connection, action, waker, None) }
@@ -620,7 +604,6 @@ pub(super) unsafe fn start_tcp_sink_finish(
         data: WriteData::Pending(bytes),
         written: 0,
         finish: Some(pending),
-        outlives_close: true,
     };
     // SAFETY: the pending backing retains the source loan and the caller lends a live waker.
     unsafe { start(connection, action, waker, None) }

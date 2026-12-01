@@ -7,11 +7,10 @@
 //! # Error Handling
 //!
 //! `listen` and `connect` return `Result` with `net.NetError`. A connection
-//! speaks the pipe verbs: `recv()` yields `Option<bytes>` (`None` is EOF or a
-//! receive that a shutdown request cancels, a transport failure traps),
-//! `send(bytes)` returns `Result<(), SendError>` and `finish()` half-closes.
-//! Other protocol modules have their own result types; check their signatures
-//! when handling errors:
+//! speaks the pipe verbs: `recv()` yields `Option<bytes>` (`None` is EOF, a
+//! transport failure traps), `send(bytes)` returns `Result<(), SendError>`
+//! and `finish()` half-closes. Other protocol modules have their own result
+//! types; check their signatures when handling errors:
 //!
 //! ```hew,no_run
 //! import std.net;
@@ -75,10 +74,12 @@ pub enum NetError {
     AddressNotAvailable(i64);
     /// The connection attempt or I/O operation timed out (ETIMEDOUT).
     TimedOut(i64);
-    /// The operation was cancelled before it could complete: a shutdown
-    /// request refused it or ended its wait.
+    /// Operation was cancelled (e.g., a deadline expired before the I/O
+    /// could complete).
     ///
-    /// Distinct from `TimedOut`, which means that a deadline passed.
+    /// Distinct from `TimedOut`: `TimedOut` means the OS deadline expired;
+    /// `Cancelled` means the operation was abandoned for another reason
+    /// (e.g. the blocking pool was shut down mid-call).
     Cancelled(i64);
     /// An argument was rejected before it reached the operating system.
     ///
@@ -153,8 +154,6 @@ impl Error for NetError {}
 const IO_ERROR_KIND_TIMED_OUT: i32 = 4;
 
 const IO_ERROR_KIND_CONNECTION_CLOSED: i32 = 5;
-
-const IO_ERROR_KIND_CANCELLED: i32 = 7;
 
 // ── Scalar and endpoint validation ────────────────────────────────────
 //
@@ -463,9 +462,8 @@ impl Listener {
 trait ConnectionMethods {
     /// Receive the next chunk of bytes from the peer.
     ///
-    /// Waits until data is available. `None` is an orderly EOF, the peer
-    /// finished writing, or a wait that a shutdown request cancelled (spec
-    /// §5.9.3). A transport failure traps the calling actor with
+    /// Waits until data is available. `None` is an orderly EOF: the peer
+    /// finished writing. A transport failure traps the calling actor with
     /// the OS error, so the loop never sees an error value.
     fn recv(self) -> Option<bytes>;
 
@@ -496,8 +494,7 @@ trait ConnectionMethods {
 }
 
 impl ConnectionMethods for Connection {
-    /// Receive the next chunk; `None` is EOF or a wait that a shutdown request
-    /// cancelled, a failure traps.
+    /// Receive the next chunk; `None` is EOF, a failure traps.
     fn recv(self) -> Option<bytes> {
         unsafe {
 
@@ -505,13 +502,9 @@ impl ConnectionMethods for Connection {
             // after the call describes this read and nothing else.
             let _ = hew_stream_last_errno();
             let data = hew_tcp_read(self);
-            let kind = hew_stream_last_error_kind();
             let errno = hew_stream_last_errno();
             if errno != 0 {
                 let detail = hew_stream_last_error();
-                if kind == IO_ERROR_KIND_CANCELLED {
-                    return .None;
-                }
                 panic(f"net.Connection.recv: {to_string(net_error_from_errno(errno as i64))}: {detail}");
             }
             if data.len() == 0 { .None } else { .Some(data) }
@@ -520,7 +513,6 @@ impl ConnectionMethods for Connection {
     /// Send raw bytes. `Closed` means the peer is gone; `WriteTimedOut(n)` means
     /// the write timeout passed after `n` bytes of `data` reached the OS, so
     /// the stream position is unknown and the connection should be retired.
-    /// `Cancelled` means a shutdown request ended the write while it waited.
     /// Any other failure traps.
     fn send(self, data: bytes) -> Result<(), SendError> {
         let status = unsafe {
@@ -546,9 +538,6 @@ impl ConnectionMethods for Connection {
         }
         if kind == IO_ERROR_KIND_TIMED_OUT {
             return .Err(SendError.WriteTimedOut(committed));
-        }
-        if kind == IO_ERROR_KIND_CANCELLED {
-            return .Err(SendError.Cancelled);
         }
         panic(f"net.Connection.send: {to_string(net_error_from_errno(errno))}: {detail}")
     }

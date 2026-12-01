@@ -144,7 +144,7 @@ impl Checker {
             "shutdown",
             FnSig {
                 param_names: vec!["within".to_string(), "code".to_string()],
-                params: [Ty::Duration, Ty::I32]
+                params: [Ty::Duration, Ty::I64]
                     .map(crate::CallableParameter::borrowed)
                     .into(),
                 return_type: Ty::Unit,

@@ -5696,6 +5696,22 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::NotAnAction,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::WatchStateReader => RuntimeOpRow {
+                authority: RuntimeAuthority::Service,
+                symbol: "hew_watch_state_reader",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[A {
+                        ty: K::PipeHalf(PipeHalfKind::Stream),
+                        effect: E::Borrow,
+                    }],
+                    result: R::FreshOwned(K::PipeHalf(PipeHalfKind::Stream)),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::PreStaged,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::SinkClone => RuntimeOpRow {
                 authority: RuntimeAuthority::Service,
                 symbol: "hew_sink_clone",
@@ -5735,38 +5751,6 @@ impl RuntimeCallFamily {
                     arguments: &[A {
                         ty: K::Receiver(BuiltinType::Stream),
                         effect: E::Move,
-                    }],
-                    result: R::Unit,
-                    failures: &[],
-                }),
-                staging: RuntimeStaging::PreStaged,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::StreamEnded => RuntimeOpRow {
-                authority: RuntimeAuthority::Service,
-                symbol: "hew_stream_ended",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[A {
-                        ty: K::PipeHalf(PipeHalfKind::Stream),
-                        effect: E::Borrow,
-                    }],
-                    result: R::BitCopy(K::Bool),
-                    failures: &[],
-                }),
-                staging: RuntimeStaging::PreStaged,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::SinkForward => RuntimeOpRow {
-                authority: RuntimeAuthority::Service,
-                symbol: "hew_sink_forward",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[A {
-                        ty: K::PipeHalf(PipeHalfKind::Sink),
-                        effect: E::Borrow,
                     }],
                     result: R::Unit,
                     failures: &[],
@@ -7398,7 +7382,7 @@ impl RuntimeCallFamily {
                             effect: E::Copy,
                         }],
                         (false, true) => &[A {
-                            ty: K::I32,
+                            ty: K::I64,
                             effect: E::Copy,
                         }],
                         (true, true) => &[
@@ -7407,7 +7391,7 @@ impl RuntimeCallFamily {
                                 effect: E::Copy,
                             },
                             A {
-                                ty: K::I32,
+                                ty: K::I64,
                                 effect: E::Copy,
                             },
                         ],

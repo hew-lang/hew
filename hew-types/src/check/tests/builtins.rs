@@ -811,7 +811,7 @@ fn shutdown_is_a_unit_request_from_functions_and_handlers() {
     let output = check_source(
         r"
         actor Worker {
-            receive fn finish(code: i32) {
+            receive fn finish(code: i64) {
                 shutdown(code: code);
             }
         }
@@ -937,7 +937,7 @@ fn shutdown_parameters_come_from_its_registered_signature() {
         .expect("the builtin is registered");
     assert_eq!(signature.param_names, ["within", "code"]);
     let types: Vec<_> = signature.params.iter().map(|param| &param.ty).collect();
-    assert_eq!(types, [&Ty::Duration, &Ty::I32]);
+    assert_eq!(types, [&Ty::Duration, &Ty::I64]);
     assert_eq!(signature.return_type, Ty::Unit);
 }
 

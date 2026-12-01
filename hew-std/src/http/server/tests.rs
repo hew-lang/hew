@@ -16,6 +16,67 @@ fn http_last_error_text() -> String {
     owned_text(crate::http::client::hew_http_last_error())
 }
 
+#[test]
+fn cancelling_a_response_wait_releases_the_caller_before_flush() {
+    use hew_runtime::async_io::{
+        hew_async_io_cancel, hew_async_io_cleanup_status, hew_async_io_free,
+    };
+
+    let mut outgoing = None;
+    // SAFETY: the test owns the operation and retains its wire receipt.
+    unsafe {
+        let operation = start_operation(std::ptr::null(), OperationKind::Socket, |op| {
+            outgoing = Some(Outgoing::whole(&op));
+        });
+        assert_eq!(hew_async_io_cleanup_status(operation, std::ptr::null()), 0);
+        assert_eq!(hew_async_io_cancel(operation), 1);
+        assert_eq!(hew_async_io_cleanup_status(operation, std::ptr::null()), 1);
+        hew_async_io_free(operation);
+    }
+    outgoing
+        .expect("wire receipt survives cancellation")
+        .complete(Ok(()));
+}
+
+#[test]
+fn cancelling_a_body_read_while_another_reader_holds_the_exchange() {
+    use hew_runtime::async_io::{
+        hew_async_io_cancel, hew_async_io_cleanup_status, hew_async_io_free,
+    };
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    let inner = Arc::new(Inner {
+        method: String::new(),
+        target: String::new(),
+        headers: vec![],
+        exchange: tokio::sync::Mutex::new(None),
+        read: Mutex::default(),
+        wire: Arc::default(),
+    });
+    let guard = inner.exchange.try_lock().unwrap();
+    let mut read = None;
+    // SAFETY: the test holds the request through cancellation and quiescence.
+    unsafe {
+        let operation = start_operation(std::ptr::null(), OperationKind::Socket, |operation| {
+            read = Some(Box::pin(read_body(
+                Arc::clone(&inner),
+                1,
+                Duration::MAX,
+                operation,
+            )));
+        });
+        let mut read = read.expect("admitted body read");
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(hew_async_io_cancel(operation), 1);
+        assert!(read.as_mut().poll(&mut cx).is_ready());
+        assert_eq!(hew_async_io_cleanup_status(operation, std::ptr::null()), 1);
+        hew_async_io_free(operation);
+    }
+    drop(guard);
+}
+
 // -- Handles ------------------------------------------------------------
 
 struct Server(*mut HewHttpServer);

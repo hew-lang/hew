@@ -37,6 +37,8 @@ pub mod library;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
 pub(crate) mod offload;
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+pub mod open;
 pub(crate) mod sink;
 pub use sink::hew_async_sink_finish;
 pub(crate) mod stdin;
@@ -133,19 +135,7 @@ impl IoFailure {
 
     /// New root work that a shutdown request refused.
     pub(crate) fn shutting_down(operation: &str) -> Self {
-        Self::cancelled_by_shutdown(crate::shutdown::refusal_message(operation))
-    }
-
-    /// A wait on `what` that a shutdown request ended.
-    pub(crate) fn ended_by_shutdown(what: &str) -> Self {
-        Self::cancelled_by_shutdown(format!(
-            "wait on {what} ended: the runtime is shutting down"
-        ))
-    }
-
-    /// The kind marks shutdown's cancellation apart from a handle closed under
-    /// its waiter, which shares the OS code: a stream receive ends on it.
-    fn cancelled_by_shutdown(message: String) -> Self {
+        let message = crate::shutdown::refusal_message(operation);
         Self {
             kind: crate::stream_error::IO_ERROR_KIND_CANCELLED,
             errno: crate::stream_error::CANCELLED_ERRNO,
@@ -153,19 +143,11 @@ impl IoFailure {
             trap: None,
         }
     }
-
-    /// Whether a cancellation aborted the syscall.
-    #[cfg(windows)]
-    fn is_aborted_syscall(&self) -> bool {
-        self.errno == windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED.cast_signed()
-    }
-
-    fn is_cancelled_by_shutdown(&self) -> bool {
-        self.kind == crate::stream_error::IO_ERROR_KIND_CANCELLED
-    }
 }
 
 pub(crate) enum IoValue {
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+    OpenedFile(std::fs::File),
     #[cfg(not(target_arch = "wasm32"))]
     ManagedStreamItem(Option<Arc<content::Content>>),
     #[cfg_attr(
@@ -231,6 +213,7 @@ pub struct HewAsyncIo {
 
 #[derive(Default)]
 struct Cleanup {
+    close_observer: Option<crate::program_end::CloseObserver>,
     producers: usize,
     waker: Option<OwnedWaker>,
 }
@@ -372,22 +355,6 @@ impl HewAsyncIo {
             .is_some_and(|net| net.started_by_root)
     }
 
-    /// Whether a shutdown request had taken effect before this wait began.
-    pub(crate) fn started_after_close(&self) -> bool {
-        self.native
-            .net
-            .as_ref()
-            .is_some_and(|net| net.started_after_close)
-    }
-
-    /// Whether a shutdown request ended this wait.
-    pub(crate) fn ended_by_shutdown(&self) -> bool {
-        matches!(
-            &*self.state.lock_or_recover(),
-            State::Ready(Err(failure)) if failure.is_cancelled_by_shutdown()
-        )
-    }
-
     pub(crate) fn is_pending(&self) -> bool {
         matches!(*self.state.lock_or_recover(), State::Pending(_))
     }
@@ -520,11 +487,6 @@ impl HewAsyncIo {
 impl HewAsyncIo {
     /// Publish the operation's result; one that already ended discards it.
     pub(crate) fn complete(&self, result: Result<IoValue, IoFailure>) {
-        self.complete_if_pending(result);
-    }
-
-    /// Publish the operation's result, unless it already ended.
-    pub(crate) fn complete_if_pending(&self, result: Result<IoValue, IoFailure>) -> bool {
         let result = match result {
             Ok(IoValue::Bytes(bytes)) if u32::try_from(bytes.len()).is_err() => {
                 Err(IoFailure::from_io(
@@ -535,7 +497,7 @@ impl HewAsyncIo {
             other => other,
         };
         let (result, managed_publication) = self.prepare_publication(result);
-        let (won, waker, discarded) = {
+        let (waker, discarded) = {
             let mut state = self.state.lock_or_recover();
             match (matches!(*state, State::Pending(_)), result) {
                 (true, Some(result)) => {
@@ -544,11 +506,11 @@ impl HewAsyncIo {
                     else {
                         unreachable!("pending state was checked under this lock")
                     };
-                    (true, waker, None)
+                    (waker, None)
                 }
                 (_, result) => {
                     // A late accept closes its connection instead of stranding a table entry.
-                    (false, None, result)
+                    (None, result)
                 }
             }
         };
@@ -561,7 +523,6 @@ impl HewAsyncIo {
         // Withdraw after the wake, so shutdown's idle probe never sees neither
         // a waiter nor a runnable task.
         self.forget_net_slot();
-        won
     }
 
     fn cancel(&self) -> bool {
@@ -582,6 +543,9 @@ impl HewAsyncIo {
             }
         };
         drop(discarded);
+        if won {
+            self.cleanup.lock_or_recover().close_observer.take();
+        }
         self.cancel_native_hooks(won);
         #[cfg(windows)]
         if won {
@@ -624,10 +588,6 @@ pub unsafe extern "C" fn hew_async_io_status(operation: *const HewAsyncIo) -> i3
     // SAFETY: validity is the caller's contract.
     unsafe {
         HewAsyncIo::advance_if_ready(operation);
-        #[cfg(not(target_arch = "wasm32"))]
-        if (*operation).ended_by_shutdown() {
-            crate::stream::generator::note_ended_wait();
-        }
         (*operation).state.lock_or_recover().status() as i32
     }
 }
@@ -761,8 +721,7 @@ pub unsafe extern "C" fn hew_async_io_take_bytes(
 
 /// Take the result of a stream's accept or readiness wait as a stream poll
 /// status: 1 with an item, 2 at end of stream, 3 on failure, 0 while pending.
-/// A wait the shutdown sweep cancelled, or one refused because shutdown closed
-/// listener admission, ends the stream.
+/// Closing listener admission ends an incoming connection stream.
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::sync::{Arc, Mutex};
@@ -938,7 +897,6 @@ mod native {
         }
         match &*state {
             State::Ready(Ok(IoValue::StreamItem(_) | IoValue::Bytes(_))) => {}
-            State::Ready(Err(failure)) if failure.is_cancelled_by_shutdown() => return (2, None),
             _ => return (3, None),
         }
         let item = match std::mem::replace(&mut *state, State::Taken) {
@@ -965,7 +923,6 @@ mod native {
         }
         match &*state {
             State::Ready(Ok(IoValue::ManagedStreamItem(_))) => {}
-            State::Ready(Err(failure)) if failure.is_cancelled_by_shutdown() => return (2, None),
             _ => return (3, None),
         }
         let State::Ready(Ok(IoValue::ManagedStreamItem(item))) =
@@ -1010,8 +967,6 @@ mod native {
         Closed,
         /// The write deadline passed; this many bytes of the item reached the OS.
         TimedOut(i64),
-        /// A shutdown request ended the write while it waited.
-        Ended,
         /// Any other failure, which traps.
         Other,
     }
@@ -1032,7 +987,6 @@ mod native {
             crate::stream_error::IO_ERROR_KIND_TIMED_OUT => {
                 WriteFailure::TimedOut(committed(operation))
             }
-            _ if failure.is_cancelled_by_shutdown() => WriteFailure::Ended,
             _ => WriteFailure::Other,
         }
     }
@@ -1250,4 +1204,25 @@ pub unsafe extern "C" fn hew_async_io_error(operation: *const HewAsyncIo) -> *mu
             _ => ptr::null_mut(),
         },
     )
+}
+
+/// Suspend until Close. Releasing the operation withdraws its registration.
+///
+/// # Safety
+/// A non-null waker descriptor remains live for this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_wait_for_shutdown(waker: *const HewWaker) -> *const HewAsyncIo {
+    // SAFETY: the caller lends the waker until the operation retains it.
+    let operation = unsafe { HewAsyncIo::new(waker) };
+    if crate::program_end::cut_before_observing(&operation) {
+        return Arc::into_raw(operation);
+    }
+    let weak = Arc::downgrade(&operation);
+    let observer = crate::program_end::observe_close(move || {
+        if let Some(operation) = weak.upgrade() {
+            operation.complete(Ok(IoValue::Count(0)));
+        }
+    });
+    operation.cleanup.lock_or_recover().close_observer = Some(observer);
+    Arc::into_raw(operation)
 }

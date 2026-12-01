@@ -166,30 +166,8 @@ fn raw_socket(socket: &impl std::os::windows::io::AsRawSocket) -> usize {
     socket.as_raw_socket() as usize
 }
 
-/// Whether a send on `socket` would take at least one byte now.
-#[cfg(unix)]
-pub(crate) fn socket_writable(socket: &TcpStream) -> bool {
-    use std::os::fd::AsRawFd;
-    fd_ready(socket.as_raw_fd(), Direction::Write)
-}
-
-#[cfg(windows)]
-pub(crate) fn socket_writable(socket: &TcpStream) -> bool {
-    /// `POLLWRNORM`: a send would not block.
-    const POLL_WRITE_NORMAL: i16 = 0x0010;
-    socket_ready(raw_socket(socket), POLL_WRITE_NORMAL)
-}
-
 #[cfg(windows)]
 fn listener_readable(listener: &TcpListener) -> bool {
-    /// `POLLRDNORM`: a connection is pending.
-    const POLL_READ_NORMAL: i16 = 0x0100;
-    socket_ready(raw_socket(listener), POLL_READ_NORMAL)
-}
-
-/// Whether a Winsock socket reports any of `events`, without waiting.
-#[cfg(windows)]
-fn socket_ready(socket: usize, events: i16) -> bool {
     #[repr(C)]
     struct WsaPollFd {
         fd: usize,
@@ -200,9 +178,11 @@ fn socket_ready(socket: usize, events: i16) -> bool {
     unsafe extern "system" {
         fn WSAPoll(fds: *mut WsaPollFd, count: u32, timeout: i32) -> i32;
     }
+    /// `POLLRDNORM`: a connection is pending.
+    const POLL_READ_NORMAL: i16 = 0x0100;
     let mut poll = WsaPollFd {
-        fd: socket,
-        events,
+        fd: raw_socket(listener),
+        events: POLL_READ_NORMAL,
         revents: 0,
     };
     // SAFETY: one live socket in a local array, no wait.
@@ -278,14 +258,9 @@ impl SlotState {
 pub(crate) struct Slot {
     handle: c_int,
     object: IoObject,
-    /// A shutdown request leaves this slot's waits alone: one operation of the
-    /// program waits them out.
-    outlives_close: bool,
     closed: AtomicBool,
     nonblocking: AtomicBool,
     state: Mutex<SlotState>,
-    #[cfg(test)]
-    readiness_dispatch: Mutex<()>,
     /// The poll buffers the kernel writes while an AFD poll is in flight.
     /// Touched only under `state` while no poll is in flight, or by the
     /// reactor after it dequeued the completion.
@@ -527,15 +502,8 @@ impl Slot {
         if state.closed {
             return Err(cancelled_failure("wait on closed I/O handle"));
         }
-        // Shutdown takes effect before sweeping under this same slot lock. An
-        // accept that just returned WouldBlock must not register behind it,
-        // nor a wait that began earlier and that a readiness report which led
-        // nowhere had taken out of the sweep's reach.
-        let ends_at_close = !self.outlives_close && !operation.started_after_close();
-        if (ends_at_close && crate::program_end::request_took_effect())
-            || (self.listener().is_some() && listener_admission_closed())
-        {
-            return Err(IoFailure::ended_by_shutdown(self.describe()));
+        if self.listener().is_some() && listener_admission_closed() {
+            return Err(IoFailure::shutting_down("accept"));
         }
         // Completion publishes the terminal operation state before withdrawing
         // from this slot. Checking it under the slot lock closes the only gap
@@ -717,8 +685,6 @@ impl Slot {
     /// Hand a readiness report to the waiters it can unblock and re-arm for
     /// any waiter it cannot. Runs on the reactor thread.
     fn fire(self: &Arc<Self>, events: c_int) {
-        #[cfg(test)]
-        let _dispatch = self.readiness_dispatch.lock_or_recover();
         let (ready, turn) = {
             let mut state = self.state.lock_or_recover();
             #[cfg(windows)]
@@ -767,12 +733,6 @@ impl Slot {
         }
     }
 
-    /// Keep this slot's waits parked while a test exercises a shutdown sweep.
-    #[cfg(test)]
-    pub(crate) fn pause_readiness_for_test(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.readiness_dispatch.lock_or_recover()
-    }
-
     /// Mark the slot closed and complete its waiters with `ECANCELED`. The OS
     /// object closes when the last operation holding the slot releases it.
     fn close(&self) {
@@ -802,27 +762,6 @@ impl Slot {
             operation.complete(Err(cancelled_failure("I/O handle closed while waiting")));
             waiter_removed(&operation);
         }
-    }
-
-    /// The waits parked on this slot when shutdown closes admission: those
-    /// that began before it did, and every wait on a listener. Ending one
-    /// withdraws it through `forget`, which passes a standard-input reader's
-    /// turn to the next.
-    fn parked_at_close(&self) -> Vec<Arc<HewAsyncIo>> {
-        if self.outlives_close {
-            return Vec::new();
-        }
-        let listener = self.listener().is_some();
-        let state = self.state.lock_or_recover();
-        state
-            .readers
-            .queue
-            .iter()
-            .chain(state.reader.iter())
-            .chain(state.writer.iter())
-            .filter(|operation| listener || !operation.started_after_close())
-            .cloned()
-            .collect()
     }
 
     fn take_waiters(&self) -> Vec<Arc<HewAsyncIo>> {
@@ -863,20 +802,6 @@ fn shard(handle: c_int) -> &'static Mutex<FxHashMap<c_int, Arc<Slot>>> {
 /// Give `object` a slot and return its handle. Handles count up and wrap to 1
 /// past `i32::MAX`, skipping any still in use.
 pub(crate) fn register(object: IoObject) -> c_int {
-    #[cfg(unix)]
-    let outlives_close = matches!(object, IoObject::ChildExit(_));
-    #[cfg(not(unix))]
-    let outlives_close = false;
-    register_slot(object, outlives_close)
-}
-
-/// Register a handle whose waits a shutdown request leaves alone: the operation
-/// that owns it reads it to its end.
-pub(crate) fn register_outliving_close(object: IoObject) -> c_int {
-    register_slot(object, true)
-}
-
-fn register_slot(object: IoObject, outlives_close: bool) -> c_int {
     let mut object = Some(object);
     loop {
         let handle = NEXT_HANDLE
@@ -890,14 +815,13 @@ fn register_slot(object: IoObject, outlives_close: bool) -> c_int {
             entry.insert(Arc::new(new_slot(
                 handle,
                 object.take().expect("object is placed once"),
-                outlives_close,
             )));
             return handle;
         }
     }
 }
 
-fn new_slot(handle: c_int, object: IoObject, outlives_close: bool) -> Slot {
+fn new_slot(handle: c_int, object: IoObject) -> Slot {
     #[cfg(windows)]
     let afd = {
         let socket = match &object {
@@ -911,12 +835,9 @@ fn new_slot(handle: c_int, object: IoObject, outlives_close: bool) -> Slot {
     Slot {
         handle,
         object,
-        outlives_close,
         closed: AtomicBool::new(false),
         nonblocking: AtomicBool::new(false),
         state: Mutex::new(SlotState::default()),
-        #[cfg(test)]
-        readiness_dispatch: Mutex::new(()),
         #[cfg(windows)]
         afd,
     }
@@ -931,7 +852,7 @@ const STDIN_HANDLE: c_int = 0;
 static STDIN_SLOT: OnceLock<Arc<Slot>> = OnceLock::new();
 
 pub(crate) fn stdin_slot() -> Arc<Slot> {
-    Arc::clone(STDIN_SLOT.get_or_init(|| Arc::new(new_slot(STDIN_HANDLE, IoObject::Stdin, false))))
+    Arc::clone(STDIN_SLOT.get_or_init(|| Arc::new(new_slot(STDIN_HANDLE, IoObject::Stdin))))
 }
 
 /// Hand new standard input to its waiter. The Windows reader thread is the
@@ -1008,6 +929,14 @@ static LISTENER_ADMISSION_CLOSED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn close_listener_admission() {
     LISTENER_ADMISSION_CLOSED.store(true, Ordering::SeqCst);
+    for slot in slots().into_iter().filter(|slot| slot.listener().is_some()) {
+        // A concurrent accept either appears here or observes the closed gate
+        // when it attempts to park under the same lock.
+        let reader = slot.state.lock_or_recover().reader.clone();
+        if let Some(operation) = reader {
+            operation.complete(Err(IoFailure::shutting_down("accept")));
+        }
+    }
 }
 
 pub(crate) fn reset_listener_admission() {
@@ -1200,34 +1129,6 @@ pub(crate) fn cancel_all() -> usize {
         }
     }
     cancelled
-}
-
-/// The waits a shutdown request ended.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct EndedWaits {
-    /// Every wait it ended.
-    pub(crate) count: usize,
-    /// Those the process root was parked on.
-    pub(crate) of_root: usize,
-}
-
-/// End every wait parked when shutdown closed admission, the process root's
-/// included: each reports its cancellation to the program, which decides what
-/// to do about it. A wait that begins later is not touched.
-///
-/// A wait for a child's exit, and the output an operation such as
-/// `process.run` captures, stay: they end with the child.
-pub(crate) fn end_parked_waits_for_shutdown() -> EndedWaits {
-    let mut ended = EndedWaits::default();
-    for slot in slots() {
-        for operation in slot.parked_at_close() {
-            if operation.complete_if_pending(Err(IoFailure::ended_by_shutdown(slot.describe()))) {
-                ended.count += 1;
-                ended.of_root += usize::from(operation.started_by_root());
-            }
-        }
-    }
-    ended
 }
 
 /// Stop and join the reactor thread, then cancel what still waits. Runtime

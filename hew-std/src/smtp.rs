@@ -435,7 +435,7 @@ unsafe fn start_send_once(
     unsafe {
         submit_blocking_job(
             waker,
-            OperationKind::Exchange,
+            OperationKind::Connect,
             move |_: &LibraryOperation<Sent>| mail.send(&account.connect(Security::StartTls)?),
         )
     }
@@ -506,7 +506,7 @@ std::thread_local! {
     static SMTP_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether a shutdown request ended or refused the operation whose result this
+/// Whether a shutdown request refused the operation whose result this
 /// thread took last.
 #[no_mangle]
 pub extern "C" fn hew_smtp_was_cancelled() -> bool {
@@ -792,14 +792,14 @@ mod tests {
         unsafe { hew_smtp_close(conn) };
     }
 
-    /// The server never answers; a shutdown request ends the wait for it.
+    /// A peer that rejects the SMTP greeting after Close reports a protocol error.
     #[test]
-    fn a_shutdown_request_ends_a_send() {
+    fn an_admitted_exchange_reads_the_peer_reply_after_close() {
         extern "C" {
-            fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
+            fn hew_shutdown_request(within_ns: i64, code: i64, has_code: bool);
         }
         crate::net_error_slot_test_support::run_in_isolated_test_process(
-            "smtp::tests::a_shutdown_request_ends_a_send",
+            "smtp::tests::an_admitted_exchange_reads_the_peer_reply_after_close",
             &[],
             || {
                 let _runtime = crate::net_error_slot_test_support::NetErrorSlotRuntimeGuard::new();
@@ -822,14 +822,15 @@ mod tests {
                         waker,
                     )
                 });
-                let peer = listener.accept().expect("the client connects");
+                let (mut peer, _) = listener.accept().expect("the client connects");
                 // SAFETY: the request has no preconditions, and the operation
                 // is a send.
                 unsafe {
                     hew_shutdown_request(-1, 0, false);
+                    std::io::Write::write_all(&mut peer, b"554 unavailable\r\n").unwrap();
                     assert_eq!(pending.take(0, hew_async_smtp_take_send), -1);
                 }
-                assert!(hew_smtp_was_cancelled());
+                assert!(!hew_smtp_was_cancelled());
                 drop(peer);
             },
         );

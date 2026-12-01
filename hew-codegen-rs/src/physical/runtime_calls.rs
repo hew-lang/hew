@@ -252,22 +252,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             RuntimeCallFamily::StreamPipe => {
                 self.emit_stream_pipe_pair(source(0)?, required_result()?)?;
             }
-            family @ (RuntimeCallFamily::StreamEnded | RuntimeCallFamily::SinkForward) => {
+            family @ (RuntimeCallFamily::WatchStateReader
+            | RuntimeCallFamily::StreamPairSink
+            | RuntimeCallFamily::StreamPairStream) => {
                 self.emit_direct_runtime_call(family, arguments, result)?;
-            }
-            RuntimeCallFamily::StreamPairSink => {
-                self.emit_direct_runtime_call(
-                    hew_types::RuntimeCallFamily::StreamPairSink,
-                    arguments,
-                    result,
-                )?;
-            }
-            RuntimeCallFamily::StreamPairStream => {
-                self.emit_direct_runtime_call(
-                    hew_types::RuntimeCallFamily::StreamPairStream,
-                    arguments,
-                    result,
-                )?;
             }
             family @ (RuntimeCallFamily::StreamFromGenerator
             | RuntimeCallFamily::SinkFromEncoder
@@ -1002,14 +990,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             RuntimeCallFamily::ProcessShutdown { within, code } => {
                 let i64_ty = self.ctx.i64_type();
-                let i32_ty = self.ctx.i32_type();
                 let bool_ty = self.ctx.bool_type();
                 let function = get_or_declare_external(
                     self.llvm,
                     action.family.c_symbol(),
                     self.ctx
                         .void_type()
-                        .fn_type(&[i64_ty.into(), i32_ty.into(), bool_ty.into()], false),
+                        .fn_type(&[i64_ty.into(), i64_ty.into(), bool_ty.into()], false),
                 )?;
                 // A negative `within_ns` means no deadline, so only an omitted
                 // `within` may produce one: a written past deadline is now.
@@ -1042,7 +1029,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     self.load(source(usize::from(within))?, "process.shutdown.code")?
                         .into_int_value()
                 } else {
-                    i32_ty.const_zero()
+                    i64_ty.const_zero()
                 };
                 self.runtime_call_void(
                     function,

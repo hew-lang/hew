@@ -907,8 +907,7 @@ impl FileReadStream {
 }
 
 extern "C" {
-    // Acquisitions return owned resources synchronously so cancellation cannot
-    // discard an unobserved handle in an offload job.
+    // A cancelled open releases any handle its caller has yet to take.
     #[runtime_capability(ambient)]
     fn hew_file_open_read(path: string) -> ReadFile;
     #[runtime_capability(ambient)]

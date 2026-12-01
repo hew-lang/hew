@@ -96,10 +96,16 @@ export type AsyncIoOp =
   | "TcpConnect"
   | "TcpConnectTimeout"
   | "StdinReadLine"
+  | "WaitForShutdown"
   | "SinkFinish"
   | "TlsConnect"
   | "TlsRead"
   | "TlsWrite"
+  | "FileOpenRead"
+  | "FileOpenWrite"
+  | "DirectoryOpenReadFile"
+  | "DirectoryOpenWriteFile"
+  | "StreamOpenFile"
   | "FileRead"
   | "FileWrite"
   | "WebSocketAccept"
@@ -247,7 +253,6 @@ export type FileReadOp =
   | "IsValid"
   | "Collect"
   | "Close"
-  | "StreamOpen"
   | "StreamIsValid"
   | "HasError"
   | "LastErrorKind"
@@ -426,7 +431,13 @@ export type MutableInvocation = {
   receiver: BoundaryOperand;
   staged: boolean;
 };
-export type NativeIoDetail = { operation: AsyncIoOp };
+export type NativeIoDetail = {
+  /**
+   * Exact owning slot for a capability-relative file acquisition.
+   */
+  result_resource?: number | null;
+  operation: AsyncIoOp;
+};
 export type Nonfinite = "nan" | "inf" | "-inf";
 export type OffloadDetail = { function: number };
 export type OpV1 = {
@@ -844,15 +855,14 @@ export type RuntimeCallFamily =
   | "SelectFirst"
   | "SinkClone"
   | "SinkClose"
-  | "SinkForward"
   | "StreamClose"
-  | "StreamEnded"
   | "StreamPipe"
   | "StreamFromGenerator"
   | "SinkFromEncoder"
   | "StreamNextLayout"
   | "StreamPairSink"
   | "StreamPairStream"
+  | "WatchStateReader"
   | "StreamSendLayout"
   | "StreamTake"
   | "StreamTryNextLayout"

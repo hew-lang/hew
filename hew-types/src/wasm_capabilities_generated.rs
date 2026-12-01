@@ -153,7 +153,7 @@ impl WasmUnsupportedFeature {
             Self::Tls => "the std.net.tls transport is backed by rustls over native sockets and has no wasm32 TLS bridge",
             Self::Quic => "the std.net.quic transport is backed by quinn over native sockets and has no wasm32 QUIC bridge",
             Self::Dns => "the std.net.dns resolver uses the native OS resolver and has no wasm32 implementation",
-            Self::OsEnv => "the std.os helpers rely on native POSIX APIs; the os runtime layer is not compiled for wasm32",
+            Self::OsEnv => "these environment and host information functions require the native OS runtime",
             Self::Distributed => "the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32",
         }
     }
@@ -220,7 +220,6 @@ pub const NATIVE_ONLY_WASM_MODULE_REJECTIONS: &[WasmModuleRejection] = &[
     WasmModuleRejection { module: "std.net.tls", feature: WasmUnsupportedFeature::Tls },
     WasmModuleRejection { module: "std.net.quic", feature: WasmUnsupportedFeature::Quic },
     WasmModuleRejection { module: "std.net.dns", feature: WasmUnsupportedFeature::Dns },
-    WasmModuleRejection { module: "std.os", feature: WasmUnsupportedFeature::OsEnv },
 ];
 
 /// Generated exact-function rejection classification.
@@ -232,6 +231,17 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
     WasmFunctionRejection { module: "std.os", function: "shutdown_signal", feature: WasmUnsupportedFeature::TerminationSignals },
     WasmFunctionRejection { module: "std.io", function: "watch_readable", feature: WasmUnsupportedFeature::DescriptorReadiness },
     WasmFunctionRejection { module: "std.io", function: "watch_writable", feature: WasmUnsupportedFeature::DescriptorReadiness },
+    WasmFunctionRejection { module: "std.os", function: "args", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "args_tail", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "env", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "set_env", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "remove_env", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "has_env", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "cwd", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "home_dir", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "hostname", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "pid", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.os", function: "temp_dir", feature: WasmUnsupportedFeature::OsEnv },
     WasmFunctionRejection { module: "std.net.cluster", function: "snapshot", feature: WasmUnsupportedFeature::Distributed },
     WasmFunctionRejection { module: "std.net.cluster", function: "watch", feature: WasmUnsupportedFeature::Distributed },
     WasmFunctionRejection { module: "std.net.cluster", function: "wait_registered", feature: WasmUnsupportedFeature::Distributed },
@@ -251,7 +261,6 @@ pub const NATIVE_ONLY_WASM_MODULES: &[&str] = &[
     "std.net.tls",
     "std.net.quic",
     "std.net.dns",
-    "std.os",
 ];
 
 /// A manifest-owned host-operation refusal.

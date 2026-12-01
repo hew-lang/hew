@@ -93,7 +93,7 @@
 //! fault or a program that could not finish its work.
 
 use std::ffi::c_int;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use crate::util::MutexExt as _;
 
@@ -126,25 +126,7 @@ pub(crate) fn open_supervised_fault() -> FaultRecord {
 /// Open an owned fault that a supervisor or an explicit close observer must
 /// resolve. An unobserved terminal cleanup fault remains a failing record.
 pub(crate) fn open_pending_fault() -> FaultRecord {
-    let record = AUTHORITY.open_record();
-    let after_close = CRASHED_AFTER_CLOSE
-        .with(std::cell::Cell::get)
-        .unwrap_or_else(crate::program_end::request_took_effect);
-    if record.is_some() && after_close {
-        CRASHES_AFTER_CLOSE.lock_or_recover().push(record);
-    }
-    record
-}
-
-/// Open records of crashes that began once a shutdown request had taken
-/// effect, while accepted work finishes: their restarts are work.
-static CRASHES_AFTER_CLOSE: std::sync::Mutex<Vec<FaultRecord>> = std::sync::Mutex::new(Vec::new());
-
-thread_local! {
-    /// Whether the crash this thread is publishing began after a shutdown
-    /// request took effect. A thread its teardown wakes may be the one that
-    /// makes the request, before the record opens.
-    static CRASHED_AFTER_CLOSE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    AUTHORITY.open_record()
 }
 
 /// Apply an authority's ruling to one record.
@@ -158,33 +140,18 @@ pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) 
     let settled = AUTHORITY.settle(record, ruling);
     if settled {
         ROLE_FAULTS.release(record);
-        CRASHES_AFTER_CLOSE
-            .lock_or_recover()
-            .retain(|crash| *crash != record);
     }
     let mut armed = ARMED_RESTARTS.lock_or_recover();
-    armed.retain(|restart| restart.record != record);
+    armed.retain(|restart| *restart != record);
     // A record settled while its restart was being armed has nothing left to
     // wait for, so it is only added while it is open.
     if ruling == FaultRuling::ArmedForRestart && AUTHORITY.is_open(record) {
-        armed.push(ArmedRestart {
-            record,
-            left_to_stop: crate::program_end::request_took_effect()
-                && !CRASHES_AFTER_CLOSE.lock_or_recover().contains(&record),
-        });
+        armed.push(record);
     }
 }
 
-/// A crash record whose supervised restart has yet to take effect.
-struct ArmedRestart {
-    record: FaultRecord,
-    /// A shutdown request came after its crash and left it to Stop, which
-    /// cancels it.
-    left_to_stop: bool,
-}
-
 /// Bounded by [`state::MAX_OPEN_RECORDS`], since a record is settled once.
-static ARMED_RESTARTS: std::sync::Mutex<Vec<ArmedRestart>> = std::sync::Mutex::new(Vec::new());
+static ARMED_RESTARTS: std::sync::Mutex<Vec<FaultRecord>> = std::sync::Mutex::new(Vec::new());
 
 /// Whether a crashed child's restart is armed and has yet to take effect.
 #[cfg(not(target_arch = "wasm32"))]
@@ -192,32 +159,10 @@ pub(crate) fn has_armed_restarts() -> bool {
     !ARMED_RESTARTS.lock_or_recover().is_empty()
 }
 
-/// Whether an armed restart is work: the program waits for it rather than
-/// racing it, unless a shutdown request found it armed.
-pub(crate) fn armed_restart_holds_work() -> bool {
-    ARMED_RESTARTS
-        .lock_or_recover()
-        .iter()
-        .any(|restart| !restart.left_to_stop)
-}
-
-/// A shutdown request cancels what is future-dated: no armed restart holds
-/// the program, and Stop cancels them.
-pub(crate) fn leave_armed_restarts_to_stop() {
-    for restart in &mut *ARMED_RESTARTS.lock_or_recover() {
-        restart.left_to_stop = true;
-    }
-}
-
 /// The role path of each child whose armed restart holds the program, as its
 /// crash report names it.
 pub(crate) fn armed_restart_roles() -> Vec<String> {
-    let records: Vec<FaultRecord> = ARMED_RESTARTS
-        .lock_or_recover()
-        .iter()
-        .filter(|restart| !restart.left_to_stop)
-        .map(|restart| restart.record)
-        .collect();
+    let records = ARMED_RESTARTS.lock_or_recover().clone();
     let mut roles: Vec<String> = records
         .into_iter()
         .filter_map(|record| {
@@ -350,27 +295,18 @@ pub(crate) fn has_unsettled_faults() -> bool {
 ///
 /// It is a COUNT, not a record: a frame raises and lowers its own, so a crash
 /// published by another thread can never consume or duplicate it.
-pub(crate) struct CrashPublication {
-    /// What the enclosing publication on this thread recorded, if any.
-    enclosing: Option<bool>,
-}
+pub(crate) struct CrashPublication;
 
 impl CrashPublication {
     /// Raise the in-flight count for one crash teardown.
     pub(crate) fn begin() -> Self {
         AUTHORITY.begin_publication();
-        let enclosing = CRASHED_AFTER_CLOSE.with(|cell| {
-            let enclosing = cell.get();
-            cell.set(enclosing.or_else(|| Some(crate::program_end::request_took_effect())));
-            enclosing
-        });
-        Self { enclosing }
+        Self
     }
 }
 
 impl Drop for CrashPublication {
     fn drop(&mut self) {
-        CRASHED_AFTER_CLOSE.with(|cell| cell.set(self.enclosing));
         AUTHORITY.end_publication();
     }
 }
@@ -385,7 +321,7 @@ pub(crate) fn unrecovered_actor_fault() -> bool {
 /// asked for and whether the program failed to finish its accepted work.
 struct RunOutcome {
     /// The first non-zero `shutdown(code:)`; zero while no request named one.
-    requested_code: AtomicI32,
+    requested_code: AtomicI64,
     /// The program stalled, a shutdown deadline cancelled work, or a cancelled
     /// actor never yielded.
     unfinished: AtomicBool,
@@ -394,12 +330,12 @@ struct RunOutcome {
 impl RunOutcome {
     const fn new() -> Self {
         Self {
-            requested_code: AtomicI32::new(0),
+            requested_code: AtomicI64::new(0),
             unfinished: AtomicBool::new(false),
         }
     }
 
-    fn request_code(&self, code: i32) {
+    fn request_code(&self, code: i64) {
         if code != 0 {
             let _ =
                 self.requested_code
@@ -411,7 +347,7 @@ impl RunOutcome {
         if main_code != 0 {
             main_code
         } else {
-            i64::from(self.requested_code.load(Ordering::Acquire))
+            self.requested_code.load(Ordering::Acquire)
         }
     }
 
@@ -425,7 +361,7 @@ static OUTCOME: RunOutcome = RunOutcome::new();
 
 /// Record the code a `shutdown(code:)` request named. The first non-zero code
 /// wins; a zero code leaves the status to `main` and the fault record.
-pub(crate) fn record_requested_code(code: i32) {
+pub(crate) fn record_requested_code(code: i64) {
     OUTCOME.request_code(code);
 }
 
@@ -512,7 +448,6 @@ pub fn reset_process_exit_status() {
     OUTCOME.reset();
     ROLE_FAULTS.state.lock_or_recover().open.clear();
     ARMED_RESTARTS.lock_or_recover().clear();
-    CRASHES_AFTER_CLOSE.lock_or_recover().clear();
 }
 
 /// C ABI: the process exit status of a `main` that returned zero.
@@ -533,49 +468,6 @@ pub extern "C" fn hew_runtime_exit_status() -> c_int {
 #[cfg(test)]
 mod tests {
     use super::{exit_code_rule, ExitStatusAuthority, FaultRecord, FaultRuling, RunOutcome};
-
-    /// A request leaves the restarts of crashes before it to Stop, even one its
-    /// supervisor arms only afterwards. A crash while accepted work finishes
-    /// is restarted, and the program waits for it.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_request_leaves_the_restarts_of_earlier_crashes_to_stop() {
-        use super::{
-            armed_restart_holds_work, has_armed_restarts, leave_armed_restarts_to_stop,
-            open_supervised_fault, reset_process_exit_status, settle_supervised_fault,
-            CrashPublication,
-        };
-        let _runtime = crate::runtime_test_guard();
-        reset_process_exit_status();
-        let arm = |record| settle_supervised_fault(record, FaultRuling::ArmedForRestart);
-        let armed = open_supervised_fault();
-        arm(armed);
-        assert!(armed_restart_holds_work());
-
-        // This crash has begun and woke the thread that makes the request
-        // before its record opens.
-        let publication = CrashPublication::begin();
-        crate::program_end::take_effect_for_test();
-        leave_armed_restarts_to_stop();
-        let opening = open_supervised_fault();
-        drop(publication);
-        arm(opening);
-        assert!(!armed_restart_holds_work(), "both are left to Stop");
-        assert!(
-            has_armed_restarts(),
-            "and can still wake what waits for them"
-        );
-
-        let publication = CrashPublication::begin();
-        let later = open_supervised_fault();
-        drop(publication);
-        arm(later);
-        assert!(armed_restart_holds_work(), "a later crash is restarted");
-        settle_supervised_fault(later, FaultRuling::Handled);
-        assert!(!armed_restart_holds_work());
-        reset_process_exit_status();
-        crate::program_end::reset();
-    }
 
     /// A crash counts as failing from the instant its teardown begins, not from
     /// the instant its record is opened. The teardown wakes other threads in

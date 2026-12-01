@@ -31,6 +31,9 @@ use tungstenite::stream::{MaybeTlsStream, Mode};
 use tungstenite::{Message, WebSocket};
 
 mod native_io;
+mod server_session;
+
+use server_session::Session;
 
 /// Test-only drop counter for the outer `HewWsConn` `Box`.
 ///
@@ -49,6 +52,7 @@ static ACTOR_RUNTIME_CALLS: AtomicUsize = AtomicUsize::new(0);
 #[derive(Debug)]
 pub struct HewWsConn {
     inner: Arc<HewWsConnInner>,
+    _admission: Option<library::CloseObserver>,
 }
 
 #[derive(Debug)]
@@ -57,6 +61,7 @@ struct HewWsConnInner {
     /// only; user sends go through `write_ws` when available.  In non-attached
     /// (recv) mode the single mutex covers both directions as before.
     ws: PlMutex<Option<HewWs>>,
+    session: Option<Arc<PlMutex<Session>>>,
     /// Separate write-only WebSocket framer for plain-TCP connections.
     ///
     /// `tungstenite::WebSocket` is single-owner and its blocking `read()` holds
@@ -93,7 +98,7 @@ struct HewWsConnInner {
     /// What a receive its caller gave up on read, for the next one.
     unread: Mutex<VecDeque<Received>>,
     /// Held by a receive until its caller has the message, or the next receive.
-    receiving: Mutex<()>,
+    receiving: PlMutex<()>,
 }
 
 type HewWs = WebSocket<MaybeTlsStream<DeadlineTcp>>;
@@ -108,6 +113,7 @@ struct DeadlineTcp {
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
     deadline: Option<Instant>,
+    session: Option<Arc<PlMutex<Session>>>,
 }
 
 impl DeadlineTcp {
@@ -117,6 +123,7 @@ impl DeadlineTcp {
             write_timeout: socket.write_timeout()?,
             socket,
             deadline: None,
+            session: None,
         })
     }
 
@@ -126,6 +133,7 @@ impl DeadlineTcp {
             read_timeout: self.read_timeout,
             write_timeout: self.write_timeout,
             deadline: None,
+            session: None,
         })
     }
 
@@ -176,6 +184,12 @@ impl Read for DeadlineTcp {
             let budget = remaining(self.read_timeout, started)?;
             self.socket.set_read_timeout(self.timeout(budget)?)?;
             match self.socket.read(buffer) {
+                Ok(n) => {
+                    if let Some(session) = &self.session {
+                        session.lock().received(&buffer[..n]);
+                    }
+                    return Ok(n);
+                }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 result => return result,
             }
@@ -376,24 +390,60 @@ impl ActorDelivery {
 }
 
 impl HewWsConn {
-    fn new(ws: HewWs, role: Role, subprotocol: Option<String>) -> Self {
+    fn new(
+        ws: HewWs,
+        subprotocol: Option<String>,
+        server: Option<&'static tokio::runtime::Runtime>,
+    ) -> Self {
+        let role = if server.is_some() {
+            Role::Server
+        } else {
+            Role::Client
+        };
         let shutdown_stream = clone_shutdown_stream(&ws);
-        let (ws, write_ws, write_operation_gate) = prepare_websockets(ws, role);
+        let (mut ws, write_ws, write_operation_gate) = prepare_websockets(ws, role);
         let write_ws = write_ws.map(|w| PlMutex::new(Some(w)));
+        let session = match (role, ws.get_mut()) {
+            (Role::Server, MaybeTlsStream::Plain(socket)) => {
+                let session = Arc::new(PlMutex::new(Session::default()));
+                socket.session = Some(Arc::clone(&session));
+                Some(session)
+            }
+            _ => None,
+        };
+        let inner = Arc::new(HewWsConnInner {
+            session,
+            ws: PlMutex::new(Some(ws)),
+            write_ws,
+            write_operation_gate,
+            shutdown_stream,
+            reader: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            active_recvs: AtomicUsize::new(0),
+            subprotocol,
+            pending: Mutex::new(Vec::new()),
+            unread: Mutex::new(VecDeque::new()),
+            receiving: PlMutex::new(()),
+        });
+        let admission = inner
+            .session
+            .as_ref()
+            .zip(server)
+            .map(|(session, runtime)| {
+                let session = Arc::clone(session);
+                let weak = Arc::downgrade(&inner);
+                library::CloseObserver::new(move || {
+                    let idle = session.lock().close();
+                    if let Some(connection) = weak.upgrade() {
+                        // A read or write can own the framer. Closing admission
+                        // never waits for a peer to finish its message.
+                        runtime.spawn_blocking(move || connection.close_session(idle));
+                    }
+                })
+            });
         Self {
-            inner: Arc::new(HewWsConnInner {
-                ws: PlMutex::new(Some(ws)),
-                write_ws,
-                write_operation_gate,
-                shutdown_stream,
-                reader: Mutex::new(None),
-                closed: AtomicBool::new(false),
-                active_recvs: AtomicUsize::new(0),
-                subprotocol,
-                pending: Mutex::new(Vec::new()),
-                unread: Mutex::new(VecDeque::new()),
-                receiving: Mutex::new(()),
-            }),
+            inner,
+            _admission: admission,
         }
     }
 
@@ -434,6 +484,52 @@ impl HewWsConn {
     }
 }
 
+impl HewWsConnInner {
+    fn close_session(self: &Arc<Self>, idle: bool) {
+        if !idle {
+            // Attached sessions already have a reader. For a passive session
+            // a timed-out receive may have left a partial message in the
+            // framer. Finish it and retain the result for the next receive.
+            if lock_or_recover(&self.reader).is_some() {
+                return;
+            }
+            let _receiving = self.receiving.lock();
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|session| !session.lock().at_close_boundary())
+            {
+                if let message @ (Received::Text(_) | Received::Binary(_) | Received::Failed(_)) =
+                    receive_wire(self, None, || false)
+                {
+                    lock_or_recover(&self.unread).push_back(message);
+                }
+            }
+        }
+        let mut guard = self.ws.lock();
+        if let Some(ws) = guard.as_mut() {
+            with_write_operation_gate(self.write_operation_gate.as_ref(), || {
+                self.begin_close_handshake(ws);
+            });
+        }
+    }
+
+    // Called while holding the shared write gate. Both framers use the same
+    // handshake state, so a later send cannot write data after the close frame.
+    fn begin_close_handshake(&self, ws: &mut HewWs) {
+        if let Some(session) = &self.session {
+            if std::mem::replace(&mut session.lock().handshake_started, true) {
+                return;
+            }
+        }
+        if ws.can_write()
+            && set_operation_deadline(ws, Some(Instant::now() + CLOSE_FRAME_TIMEOUT)).is_ok()
+        {
+            let _ = ws.close(None);
+            let _ = set_operation_deadline(ws, None);
+        }
+    }
+}
 impl Drop for HewWsConn {
     fn drop(&mut self) {
         self.close_handle();
@@ -529,9 +625,32 @@ fn read_ws_with_operation_gate(
     if Instant::now() >= deadline {
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     }
+    if inner
+        .session
+        .as_ref()
+        .is_some_and(|s| !s.lock().begin_read())
+    {
+        inner.begin_close_handshake(ws);
+        return Err(tungstenite::Error::ConnectionClosed);
+    }
     set_operation_deadline(ws, Some(deadline))?;
     let result = ws.read();
     set_operation_deadline(ws, None)?;
+    if let Some(session) = &inner.session {
+        let mut session = session.lock();
+        let admitted = !session.at_close_boundary();
+        if matches!(result, Ok(Message::Text(_) | Message::Binary(_))) {
+            session.delivered();
+        }
+        let close = session.at_close_boundary();
+        drop(session);
+        if close {
+            inner.begin_close_handshake(ws);
+        }
+        if !admitted {
+            return Err(tungstenite::Error::ConnectionClosed);
+        }
+    }
     result
 }
 
@@ -541,14 +660,18 @@ fn send_ws_with_operation_gate(
     message: Message,
     cancellation: Option<&SocketCancellation>,
 ) -> Result<(), tungstenite::Error> {
-    if cancellation.is_none() {
-        return with_write_operation_gate(inner.write_operation_gate.as_ref(), || ws.send(message));
-    }
-    let _gate = inner
-        .write_operation_gate
+    let _gate = match &inner.write_operation_gate {
+        Some(gate) if cancellation.is_some() => Some(lock_for_send(inner, gate, cancellation)?),
+        Some(gate) => Some(pl_lock(gate)),
+        None => None,
+    };
+    if inner
+        .session
         .as_ref()
-        .map(|gate| lock_for_send(inner, gate, cancellation))
-        .transpose()?;
+        .is_some_and(|session| session.lock().handshake_started)
+    {
+        return Err(tungstenite::Error::AlreadyClosed);
+    }
     ws.send(message)
 }
 
@@ -569,9 +692,6 @@ fn lock_for_send<'a, T>(
         }
         if let Some(guard) = mutex.try_lock_for(READER_WAIT_POLL) {
             return Ok(guard);
-        }
-        if cancellation.is_some_and(SocketCancellation::wait_ended) {
-            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
         }
     }
 }
@@ -597,11 +717,7 @@ fn send_close_frame(inner: &Arc<HewWsConnInner>) {
         None => None,
     };
     let Some(ws) = guard.as_mut() else { return };
-    if set_operation_deadline(ws, Some(deadline)).is_err() {
-        return;
-    }
-    let _ = ws.close(None);
-    let _ = set_operation_deadline(ws, None);
+    inner.begin_close_handshake(ws);
 }
 
 fn signal_reader_cancel(inner: &Arc<HewWsConnInner>) {
@@ -770,6 +886,13 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
                 }
                 Ok(_) => {}
                 Err(err) => {
+                    if matches!(
+                        err,
+                        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed
+                    ) {
+                        notify_close = true;
+                        break;
+                    }
                     if !is_timeout_error(&err) {
                         eprintln!("[attach-reader] read failed: {err}; exiting");
                         notify_close = true;
@@ -795,9 +918,31 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
     Ok(())
 }
 
+/// Wait for the preceding receive to publish or restore its message. Its
+/// caller can wait indefinitely, while this one's deadline and cancellation
+/// still apply.
+fn lock_receive(
+    gate: &PlMutex<()>,
+    deadline: Option<Instant>,
+    pending: impl Fn() -> bool,
+) -> Option<parking_lot::MutexGuard<'_, ()>> {
+    while pending() {
+        let wait = deadline.map_or(READER_WAIT_POLL, |end| {
+            end.saturating_duration_since(Instant::now())
+                .min(READER_WAIT_POLL)
+        });
+        if let Some(guard) = gate.try_lock_for(wait) {
+            return Some(guard);
+        }
+        if wait.is_zero() {
+            break;
+        }
+    }
+    None
+}
+
 /// Read the next data message, answering control frames, until `deadline` or
-/// until the receive is `over`: a shutdown request ended it, or its caller gave
-/// up.
+/// until its caller gives up.
 ///
 /// The lock and each socket read are bounded by the reader pacing interval
 /// so a concurrent close or an attached reader holding the framer cannot
@@ -810,6 +955,14 @@ fn receive(
     if let Some(unread) = lock_or_recover(&inner.unread).pop_front() {
         return unread;
     }
+    receive_wire(inner, deadline, over)
+}
+
+fn receive_wire(
+    inner: &Arc<HewWsConnInner>,
+    deadline: Option<Instant>,
+    over: impl Fn() -> bool,
+) -> Received {
     loop {
         if inner.closed.load(Ordering::Acquire) {
             return Received::Closed;
@@ -1108,7 +1261,7 @@ fn send_ws_message(
             .shutdown_stream
             .as_ref()
             .ok_or_else(|| io::Error::other("websocket send has no cancellation socket"))?;
-        cancellation.bind_send(socket)?;
+        cancellation.bind(socket)?;
     }
     if let Some(write_ws_mutex) = inner.write_ws.as_ref() {
         let mut guard = lock_for_send(inner, write_ws_mutex, cancellation)?;
@@ -1380,6 +1533,7 @@ pub struct HewWsServer {
 
 #[derive(Debug)]
 struct HewWsServerInner {
+    runtime: &'static tokio::runtime::Runtime,
     listener: TcpListener,
     cancel: AtomicBool,
     active_accepts: ActiveAcceptState,
@@ -1459,6 +1613,7 @@ impl HewWsServer {
         listener.set_nonblocking(true)?;
         Ok(Self {
             inner: Arc::new(HewWsServerInner {
+                runtime: crate::network_runtime::runtime()?,
                 listener,
                 cancel: AtomicBool::new(false),
                 active_accepts: ActiveAcceptState::default(),
@@ -1481,7 +1636,9 @@ impl Drop for HewWsServer {
 }
 
 fn accept_cancelled(inner: &HewWsServerInner, request: Option<&SocketCancellation>) -> bool {
-    inner.cancel.load(Ordering::Acquire) || request.is_some_and(SocketCancellation::is_cancelled)
+    inner.cancel.load(Ordering::Acquire)
+        || library::listeners_closed()
+        || request.is_some_and(SocketCancellation::is_cancelled)
 }
 
 fn accept_connection(
@@ -1709,7 +1866,7 @@ pub unsafe extern "C" fn hew_ws_server_accept(server: *mut HewWsServer) -> *mut 
         HewWsAcceptResult::Accepted(ws) => inner
             .active_accepts
             .publish_if_open(&inner.cancel, || {
-                Box::into_raw(Box::new(HewWsConn::new(*ws, Role::Server, None)))
+                Box::into_raw(Box::new(HewWsConn::new(*ws, None, Some(inner.runtime))))
             })
             .unwrap_or(std::ptr::null_mut()),
         HewWsAcceptResult::Cancelled | HewWsAcceptResult::Error => std::ptr::null_mut(),
@@ -2288,6 +2445,17 @@ mod tests {
             )
         };
         assert!(conn.is_null());
+    }
+
+    #[test]
+    fn a_queued_receive_can_time_out_or_be_cancelled_before_the_previous_reader() {
+        let gate = PlMutex::new(());
+        let held = gate.lock();
+        assert!(lock_receive(&gate, Some(Instant::now()), || true).is_none());
+        let pending = AtomicBool::new(true);
+        assert!(lock_receive(&gate, None, || pending.swap(false, Ordering::AcqRel)).is_none());
+        drop(held);
+        assert!(lock_receive(&gate, None, || true).is_some());
     }
 
     #[test]
@@ -3318,19 +3486,24 @@ mod tests {
         unsafe { hew_ws_server_close(server) };
     }
 
-    /// A shutdown request ends the receive parked when it takes effect. The
-    /// connection stays open: a later receive takes what the peer sends.
+    /// An idle server session answers Close with the protocol handshake.
     #[test]
-    fn a_shutdown_request_ends_the_parked_receive_alone() {
+    fn close_sends_the_handshake_on_an_idle_server_session() {
+        use tungstenite::protocol::frame::{
+            coding::{Data, OpCode},
+            Frame,
+        };
         extern "C" {
-            fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
+            fn hew_shutdown_request(within_ns: i64, code: i64, has_code: bool);
         }
         run_in_isolated_test_process(
-            "websocket::tests::a_shutdown_request_ends_the_parked_receive_alone",
+            "websocket::tests::close_sends_the_handshake_on_an_idle_server_session",
             &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut client) = attach_test_conn();
+                let (idle_server, idle_conn, mut idle_peer) = attach_test_conn();
+                let (partial_server, partial_conn, mut partial_peer) = attach_test_conn();
                 let start = |ws: *const HewWsConn| {
                     // SAFETY: the connection outlives the receive.
                     Pending::start(|waker| unsafe { native_io::hew_async_ws_recv(ws, -1, waker) })
@@ -3348,18 +3521,47 @@ mod tests {
                 client.send(Message::text("early")).expect("send");
                 assert_eq!(take(&start(conn)), RECV_TEXT);
 
+                // Pong acknowledges the preceding non-final text fragment.
+                // Withdraw the program's receive before Close and let the
+                // server finish the message on behalf of its next reader.
+                let partial = start(partial_conn);
+                partial_peer
+                    .send(Message::Frame(Frame::message(
+                        "first",
+                        OpCode::Data(Data::Text),
+                        false,
+                    )))
+                    .unwrap();
+                partial_peer
+                    .send(Message::Ping(b"seen"[..].to_vec().into()))
+                    .unwrap();
+                assert!(matches!(partial_peer.read(), Ok(Message::Pong(_))));
+                partial.cancel();
+                partial.drain();
                 let parked = start(conn);
                 // SAFETY: the request has no preconditions.
                 unsafe { hew_shutdown_request(-1, 0, false) };
-                assert_eq!(take(&parked), RECV_FAILED);
-                assert_eq!(hew_ws_last_errno(), i64::from(library::CANCELLED_ERRNO));
-                let later = start(conn);
-                client
-                    .send(Message::text("late"))
-                    .expect("the connection is open");
-                assert_eq!(take(&later), RECV_TEXT);
-                // SAFETY: both handles are closed exactly once.
+                assert_eq!(take(&parked), RECV_CLOSED);
+                assert!(matches!(client.read(), Ok(Message::Close(_))));
+                assert!(matches!(idle_peer.read(), Ok(Message::Close(_))));
+                partial_peer
+                    .send(Message::Frame(Frame::message(
+                        " last",
+                        OpCode::Data(Data::Continue),
+                        true,
+                    )))
+                    .unwrap();
+                assert!(matches!(partial_peer.read(), Ok(Message::Close(_))));
+                assert_eq!(take(&start(partial_conn)), RECV_TEXT);
+                let text = unsafe { hew_ws_take_text(partial_conn) };
+                assert_eq!(unsafe { string_as_str(text) }, "first last");
+                unsafe { hew_cabi::string::string_release(text) };
+                // SAFETY: each handle is closed exactly once.
                 unsafe {
+                    hew_ws_close(partial_conn);
+                    hew_ws_server_close(partial_server);
+                    hew_ws_close(idle_conn);
+                    hew_ws_server_close(idle_server);
                     hew_ws_close(conn);
                     hew_ws_server_close(server);
                 }

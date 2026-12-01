@@ -40,6 +40,7 @@ pub struct OneShot {
     registry_key: usize,
     message: i32,
     wheel: *mut HewTimerWheel,
+    pub(crate) due_at: Deadline,
     overdue_ns: Option<u64>,
     request: Mutex<Request>,
 }
@@ -375,6 +376,7 @@ unsafe fn timer_new_with_envelope(
                 registry_key: actor as usize,
                 message,
                 wheel,
+                due_at: deadline,
                 overdue_ns: has_overdue.then(|| u64::try_from(overdue_ns).unwrap_or(0)),
                 request: Mutex::new(Request {
                     protocol: Protocol::new(NonNull::new(envelope)?),
@@ -407,10 +409,8 @@ unsafe fn timer_new_with_envelope(
         })
         .flatten()
     };
-    // A shutdown request cancels everything future-dated, including what an
-    // accepted turn schedules from then on: the turn's request is cancelled
-    // before it is armed. An actor that is stopping refuses the request either
-    // way.
+    // Timer admission closes with the program. Return a cancelled handle for
+    // a new request on a live actor. A stopping actor refuses the request.
     let result =
         crate::timer_periodic::admit_timer(|| schedule(true)).unwrap_or_else(|| schedule(false));
     if let Some(timer) = result {

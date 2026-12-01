@@ -340,32 +340,27 @@ pub(crate) unsafe fn submit_abandonable(
     .map_or(-1, |()| 0)
 }
 
-/// Transfer one boxed job to a joined pool callback, or return it on refusal.
-///
-/// # Safety
-/// `pool` has the same contract as [`hew_blocking_pool_submit`]. `func` must
-/// consume exactly this `Box<T>` when called, using the supplied pointer.
-pub(crate) unsafe fn submit_owned<T: Send + 'static>(
-    pool: *mut HewBlockingPool,
-    func: HewBlockingFn,
-    job: Box<T>,
-) -> Result<(), Box<T>> {
-    // SAFETY: the caller supplies the pool and consuming callback contracts.
-    unsafe { submit_box(pool, func, job, false) }
-}
-
 /// Transfer one boxed job with the lifetime contract of [`submit_abandonable`].
 ///
 /// # Safety
-/// As [`submit_owned`], and the job must remain sound to finish after the
+/// The callback consumes this box exactly once. The job must remain sound to finish after the
 /// owning runtime is dropped, as required by [`submit_abandonable`].
 pub(crate) unsafe fn submit_abandonable_owned<T: Send + 'static>(
     pool: *mut HewBlockingPool,
     func: HewBlockingFn,
     job: Box<T>,
 ) -> Result<(), Box<T>> {
-    // SAFETY: the caller supplies the pool, callback and abandonment contracts.
-    unsafe { submit_box(pool, func, job, true) }
+    // Release the Box before admission: a worker may consume it before submit
+    // returns. Only refusal leaves the allocation owned by this call.
+    let job = Box::into_raw(job);
+    // SAFETY: the callback consumes this job once on successful admission.
+    let status = unsafe { submit_abandonable(pool, func, job.cast()) };
+    if status == 0 {
+        Ok(())
+    } else {
+        // SAFETY: refused admission neither queued nor invoked the callback.
+        Err(unsafe { Box::from_raw(job) })
+    }
 }
 
 /// [`submit_abandonable_owned`] for a job that waits for a peer. It runs on a
@@ -378,11 +373,33 @@ pub(crate) unsafe fn submit_waiting_owned<T: Send + 'static>(
     func: HewBlockingFn,
     job: Box<T>,
 ) -> Result<(), Box<T>> {
+    // SAFETY: all inputs satisfy the waiting and abandonment contracts.
+    unsafe { submit_waiting(pool, func, job, true) }
+}
+
+/// Transfer a waiting job whose operand loans are retained through quiescence.
+/// # Safety
+/// The callback consumes the box exactly once. The pool joins it before teardown.
+pub(crate) unsafe fn submit_waiting_joined<T: Send + 'static>(
+    pool: *mut HewBlockingPool,
+    func: HewBlockingFn,
+    job: Box<T>,
+) -> Result<(), Box<T>> {
+    // SAFETY: the caller supplies the joined callback contract.
+    unsafe { submit_waiting(pool, func, job, false) }
+}
+
+unsafe fn submit_waiting<T: Send + 'static>(
+    pool: *mut HewBlockingPool,
+    func: HewBlockingFn,
+    job: Box<T>,
+    abandonable: bool,
+) -> Result<(), Box<T>> {
     let job = Box::into_raw(job);
     let task = Task {
         func,
         arg: job.cast(),
-        abandonable: true,
+        abandonable,
         inline_in_driver: false,
     };
     // SAFETY: the caller supplies the pool, callback and abandonment contracts.
@@ -390,31 +407,6 @@ pub(crate) unsafe fn submit_waiting_owned<T: Send + 'static>(
         // SAFETY: refused admission neither queued nor invoked the callback.
         unsafe { Box::from_raw(job) }
     })
-}
-
-unsafe fn submit_box<T: Send + 'static>(
-    pool: *mut HewBlockingPool,
-    func: HewBlockingFn,
-    job: Box<T>,
-    abandonable: bool,
-) -> Result<(), Box<T>> {
-    // Release the Box before admission: a worker may consume it before submit
-    // returns. Only refusal leaves the allocation owned by this call.
-    let job = Box::into_raw(job);
-    // SAFETY: the callback consumes this job once on successful admission.
-    let status = if abandonable {
-        // SAFETY: the caller supplies the additional abandonment contract.
-        unsafe { submit_abandonable(pool, func, job.cast()) }
-    } else {
-        // SAFETY: the caller supplies the joined callback contract.
-        unsafe { hew_blocking_pool_submit(pool, func, job.cast()) }
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        // SAFETY: refused admission neither queued nor invoked the callback.
-        Err(unsafe { Box::from_raw(job) })
-    }
 }
 
 unsafe fn submit(pool: *mut HewBlockingPool, task: Task) -> Result<(), PoolUnavailable> {
@@ -666,6 +658,17 @@ pub unsafe extern "C" fn hew_blocking_pool_stop(pool: *mut HewBlockingPool) {
     }
 }
 
+#[cfg(target_vendor = "apple")]
+thread_local! {
+    static RETIRE_INTERRUPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Never run another job on a Mach thread targeted by a safe syscall abort.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn retire_interrupted_worker() {
+    RETIRE_INTERRUPTED.set(true);
+}
+
 /// Worker thread main loop: take jobs in submission order; exit after the idle
 /// timeout with nothing queued, or once the pool stops and its queue is empty.
 fn worker_loop(inner: &Arc<PoolInner>) {
@@ -677,6 +680,16 @@ fn worker_loop(inner: &Arc<PoolInner>) {
             // a finishing thread is never briefly neither busy nor available.
             if let Some(job) = finished.take() {
                 queue.finish(job);
+            }
+            #[cfg(target_vendor = "apple")]
+            if RETIRE_INTERRUPTED.get() {
+                queue.threads -= 1;
+                crate::observe::record_pool_threads(queue.threads);
+                if !queue.tasks.is_empty() && inner.should_grow(&mut queue) {
+                    inner.spawn_worker(&mut queue);
+                }
+                inner.settled.notify_all();
+                return;
             }
             loop {
                 if let Some(task) = queue.tasks.pop_front() {
@@ -788,7 +801,7 @@ mod tests {
             if abandonable {
                 submit_abandonable_owned(pool, drop_owned_probe, probe)
             } else {
-                submit_owned(pool, drop_owned_probe, probe)
+                submit_waiting_joined(pool, drop_owned_probe, probe)
             }
         }
     }

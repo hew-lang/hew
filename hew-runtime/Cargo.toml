@@ -165,6 +165,7 @@ windows-sys = { version = "0.61.2", features = [
 glob = "0.3"
 
 [dev-dependencies]
+libtest-mimic = "0.8.2"
 # For unit tests
 rand = "0.10.1"
 tempfile.workspace = true
@@ -173,6 +174,11 @@ tracing-subscriber.workspace = true
 reqwest.workspace = true
 # For profiler server JSON-escape unit tests
 serde_json.workspace = true
+
+[[test]]
+name = "pool_allocation_accounting"
+harness = false
+required-features = ["profiler"]
 
 [[bench]]
 name = "hashmap_layout_kernel"

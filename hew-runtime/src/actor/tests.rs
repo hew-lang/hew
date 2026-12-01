@@ -6853,12 +6853,22 @@ fn free_actor_resources_times_out_on_hanging_terminate() {
     let _guard = crate::runtime_test_guard();
     // Simulate an actor whose terminate_called is true but
     // terminate_finished never becomes true. The bounded wait in
-    // free_actor_resources should time out after ~5s and proceed.
-    // SAFETY: null state, valid dispatch.
-    let actor = unsafe { hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch)) };
+    // free_actor_resources must quarantine state still held by the callback.
+    STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
+    let state: u8 = 0;
+    // SAFETY: spawn copies the initialized byte and retains the valid dispatch.
+    let actor = unsafe {
+        hew_actor_spawn(
+            ptr::from_ref(&state).cast_mut().cast(),
+            1,
+            Some(noop_dispatch),
+        )
+    };
     assert!(!actor.is_null());
 
-    // SAFETY: actor is valid.
+    // SAFETY: the test owns the actor and its state has no managed fields.
+    unsafe { hew_actor_set_state_drop(actor, authority_state_drop_callback) };
+    // SAFETY: the actor remains live until the test finishes teardown.
     let a = unsafe { &*actor };
     // Simulate a hung terminate: called=true, finished=false.
     a.terminate_called.store(true, Ordering::Release);
@@ -6883,6 +6893,15 @@ fn free_actor_resources_times_out_on_hanging_terminate() {
         elapsed < std::time::Duration::from_secs(10),
         "should not hang much longer than the timeout, took {elapsed:?}"
     );
+    assert_eq!(STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst), 0);
+    // The first free untracked the actor and quarantined its allocation.
+    // End the simulated callback and release the fixture's retained state.
+    // SAFETY: the actor is untracked, no worker uses it and its callback ended.
+    unsafe {
+        (*actor).terminate_finished.store(true, Ordering::Release);
+        free_actor_resources(actor);
+    }
+    assert_eq!(STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst), 1);
 }
 
 #[test]

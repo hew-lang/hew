@@ -858,7 +858,7 @@ pub(super) unsafe fn retain(
         (*sink).with_shared(
             |original| {
                 let closed = original.is_closed();
-                let channel = super::clone_sink_channel_core((&raw const original).cast_mut());
+                let channel = super::clone_sink_channel_core(&raw const original);
                 let owner = Arc::new(SharedSender {
                     _code: [
                         crate::code_owner::CodeRoot::acquire((*layout).code_owner),

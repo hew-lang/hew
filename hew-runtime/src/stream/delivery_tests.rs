@@ -125,6 +125,23 @@ fn a_librarys_sink_tells_its_end_from_an_unfinished_one() {
     );
 }
 
+/// An ordinary pipe publishes EOF and finishes without a host I/O turn.
+#[test]
+fn a_plain_pipe_finishes_immediately() {
+    let _runtime = crate::runtime_test_guard();
+    let core = std::sync::Arc::new(crate::channel_core::ChannelCore::new(1));
+    let sink = crate::stream::channel_sink_ptr(core);
+    let (ready, waker) = Readiness::new();
+    // SAFETY: the sink and waker outlive the operation, and this test owns both handles.
+    unsafe {
+        let finish = crate::async_io::hew_async_sink_finish(sink, waker.descriptor());
+        assert!(ready.take_ready());
+        assert_eq!(crate::async_io::hew_async_io_status(finish), 1);
+        crate::async_io::hew_async_io_free(finish);
+        crate::stream::hew_sink_close(sink);
+    }
+}
+
 /// Finishing a library's sink waits until the library is done with its content.
 #[test]
 fn a_finish_waits_for_the_library() {

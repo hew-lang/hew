@@ -2274,25 +2274,6 @@ pub unsafe extern "C" fn hew_sink_release_begin(
     HewReleaseCursor::envelopes(discarded, layout, ReleaseItem::Sink { sink })
 }
 
-/// The core of a sink whose content a native library delivers.
-///
-/// # Safety
-/// `sink` is a live endpoint, which retains its core until it finishes.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) unsafe fn delivering_core(
-    sink: &HewSink,
-) -> Option<Arc<crate::channel_core::ChannelCore>> {
-    let core = sink
-        .channel_core_ptr()
-        .cast::<crate::channel_core::ChannelCore>();
-    // SAFETY: a live channel sink retains its core.
-    unsafe {
-        core.as_ref()?.delivery()?;
-        Arc::increment_strong_count(core);
-        Some(Arc::from_raw(core))
-    }
-}
-
 /// End the content a native library delivers where it stands: `sink` is
 /// released unfinished by a fault, by a turn that was cancelled, or by a
 /// forwarder that did not deliver everything.
@@ -2850,7 +2831,7 @@ unsafe fn sink_channel_core<'a>(
 /// # Safety
 /// `sink` must be a live, exclusively readable `HewSink` for this call.
 pub(crate) unsafe fn clone_sink_channel_core(
-    sink: *mut HewSink,
+    sink: *const HewSink,
 ) -> Option<Arc<crate::channel_core::ChannelCore>> {
     if sink.is_null() {
         return None;

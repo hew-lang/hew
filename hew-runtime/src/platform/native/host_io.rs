@@ -559,7 +559,7 @@ pub(crate) unsafe fn start_async_sink_finish(
 ) -> bool {
     use crate::util::MutexExt as _;
     // SAFETY: the sink retains its channel core until it finishes below.
-    let delivering = unsafe { crate::stream::delivering_core(sink_ref) };
+    let channel = unsafe { crate::stream::clone_sink_channel_core(sink_ref) };
     // SAFETY: caller's loan survives mandatory finish drain.
     let Some(pending) = (unsafe { sink_ref.begin_finish() }) else {
         return false;
@@ -569,7 +569,7 @@ pub(crate) unsafe fn start_async_sink_finish(
         operation.complete(Ok(crate::async_io::IoValue::Count(0)));
         return true;
     }
-    if let Some(core) = delivering {
+    if let Some(core) = channel {
         pending.finish();
         core.settle(operation);
         return true;

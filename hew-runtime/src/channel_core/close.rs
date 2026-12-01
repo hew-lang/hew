@@ -14,12 +14,6 @@ impl ChannelCore {
         core
     }
 
-    /// How far a native library has come with this pipe's content.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn delivery(&self) -> Option<&Arc<crate::stream::library::Delivery>> {
-        self.delivery.as_ref()
-    }
-
     /// The last sink of content a library delivers goes unfinished: the
     /// content ends after what was accepted of it, before its end.
     #[cfg(not(target_arch = "wasm32"))]
@@ -29,8 +23,8 @@ impl ChannelCore {
         }
     }
 
-    /// Complete `finish` once the library delivered this finished pipe's
-    /// content, or will deliver no more of it.
+    /// An in-memory pipe finishes as soon as it closes. A library-backed pipe
+    /// also waits for acknowledgement of its final delivery.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn settle(&self, finish: &Arc<crate::async_io::HewAsyncIo>) {
         if let Some(delivery) = &self.delivery {
@@ -38,6 +32,8 @@ impl ChannelCore {
                 delivery.release();
             }
             delivery.settle(finish);
+        } else {
+            finish.complete(Ok(crate::async_io::IoValue::Count(0)));
         }
     }
 }

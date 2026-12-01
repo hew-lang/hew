@@ -1,4 +1,8 @@
 #[cfg(unix)]
+#[path = "support/parity_runner.rs"]
+mod parity_runner;
+
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -842,7 +846,6 @@ fn sandbox_graduation_corpus_is_fully_covered() {
 fn timestamp_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "timestamp_values",
@@ -857,7 +860,6 @@ fn timestamp_values_match_native() {
 fn language_cohort_generic_closure_defaults_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "generic_closure_defaults",
@@ -872,7 +874,6 @@ fn language_cohort_generic_closure_defaults_match_native() {
 fn language_cohort_decimal_time_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "duration_decimals",
@@ -887,7 +888,6 @@ fn language_cohort_decimal_time_matches_native() {
 fn language_cohort_semaphore_leases_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "semaphore_leases",
@@ -902,7 +902,6 @@ fn language_cohort_semaphore_leases_match_native() {
 fn language_cohort_semaphore_waits_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "semaphore_owned_waits",
@@ -919,7 +918,6 @@ fn language_cohort_semaphore_waits_match_native() {
 fn supervisor_wiring_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "supervisor-wired-sibling-restart",
@@ -968,7 +966,6 @@ fn supervisor_wiring_matches_native() {
 fn machine_parallel_regions_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-parallel-regions",
@@ -1138,7 +1135,6 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
 fn program_end_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for &(test_name, source_rel, ref report) in PROGRAM_END_CASES {
         let case = ParityCase {
             test_name,
@@ -1193,7 +1189,6 @@ fn assert_program_end_report(test_name: &str, report: &ProgramEndReport, stderr:
 fn crash_reports_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for (test_name, source_rel, expected) in [
         (
             "actor-crash-names-running-handler",
@@ -1236,7 +1231,6 @@ fn crash_reports_match_native() {
 fn machine_initial_constructors_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-initial-constructors",
@@ -1256,7 +1250,6 @@ fn machine_initial_constructors_match_native() {
 fn machine_shallow_history_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-history-nested-regions",
@@ -1280,7 +1273,6 @@ fn machine_shallow_history_matches_native() {
 fn machine_shallow_history_codecs_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "machine-shallow-history",
@@ -1295,7 +1287,6 @@ fn machine_shallow_history_codecs_match_native() {
 fn ordinary_and_machine_wire_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "wire-generic-values",
@@ -1315,7 +1306,6 @@ fn ordinary_and_machine_wire_values_match_native() {
 fn finite_value_shapes_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "phantom-recursive-argument",
@@ -1339,7 +1329,6 @@ fn finite_value_shapes_match_native() {
 fn lexical_path_helpers_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "path_value_copies",
@@ -1354,7 +1343,6 @@ fn lexical_path_helpers_match_native() {
 fn playground_sources_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     let mut failures = Vec::new();
     for case in PARITY_CASES {
@@ -1374,7 +1362,6 @@ fn playground_sources_match_native() {
 fn actor_completion_ring_reports_failure_without_deadlocking() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let case = ParityCase {
         test_name: "actor_same_type_completion_ring",
         source_rel: "tests/core-acceptance/cases/actor-same-type-completion-ring.hew",
@@ -1407,7 +1394,6 @@ fn actor_completion_ring_reports_failure_without_deadlocking() {
 fn stack_overflow_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "stack_overflow_supervised_restart",
@@ -1431,7 +1417,6 @@ fn stack_overflow_matches_native() {
 fn authored_error_sources_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in ERROR_PARITY_CASES {
         assert_case(case, "");
     }
@@ -1442,7 +1427,6 @@ fn authored_error_sources_match_native() {
 fn frontend_completion_forms_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "irrefutable-iteration-bindings",
@@ -1502,7 +1486,6 @@ fn frontend_completion_forms_match_native() {
 fn bounded_range_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "bounded-range-values",
@@ -1522,7 +1505,6 @@ fn bounded_range_values_match_native() {
 fn qualified_record_bindings_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "qualified_record_support/models.hew",
@@ -1543,7 +1525,6 @@ fn qualified_record_bindings_match_native() {
 fn generic_sort_and_reverse_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "float_sort_values",
@@ -1563,7 +1544,6 @@ fn generic_sort_and_reverse_match_native() {
 fn impl_method_ownership_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "impl_method_ownership",
@@ -1578,7 +1558,6 @@ fn impl_method_ownership_matches_native() {
 fn checked_for_loops_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "checked_for_loops",
@@ -1600,7 +1579,6 @@ fn checked_for_loops_match_native() {
 fn implicit_iterator_suspension_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "implicit_iterator_suspension",
@@ -1622,7 +1600,6 @@ fn implicit_iterator_suspension_matches_native() {
 fn actor_state_iterator_snapshots_and_explicit_drains_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "actor_state_vec_seat",
@@ -1642,7 +1619,6 @@ fn actor_state_iterator_snapshots_and_explicit_drains_match_native() {
 fn http_codec_identity_and_hardening_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "http_codec_module_identity",
@@ -1662,7 +1638,6 @@ fn http_codec_identity_and_hardening_match_native() {
 fn numeric_iterator_terminals_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "numeric_iterator_terminals",
@@ -1677,7 +1652,6 @@ fn numeric_iterator_terminals_match_native() {
 fn vec_iter_owned_slots_match_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "owning_call_value_semantics",
@@ -1713,7 +1687,6 @@ fn vec_iter_owned_slots_match_native_and_vm() {
 fn hashset_iteration_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "hashset_iteration",
@@ -1728,7 +1701,6 @@ fn hashset_iteration_matches_native() {
 fn utf8_decode_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "utf8-decode-loop",
@@ -1748,7 +1720,6 @@ fn utf8_decode_matches_native() {
 fn associated_fields_and_index_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "associated-index-dispatch",
@@ -1763,7 +1734,6 @@ fn associated_fields_and_index_match_native() {
 fn encoding_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "sir-json-value-collections",
@@ -1804,7 +1774,6 @@ fn encoding_values_match_native() {
 fn user_codec_stream_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "user_codec_stream",
@@ -1819,7 +1788,6 @@ fn user_codec_stream_matches_native() {
 fn forwarded_streams_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "stream-forward-owned",
@@ -1842,7 +1810,6 @@ fn forwarded_streams_match_native() {
 fn stdin_reads_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     let case = ParityCase {
         test_name: "stdin_lines",
@@ -1858,7 +1825,6 @@ fn stdin_reads_match_native() {
 fn concurrent_stdin_reads_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     let case = ParityCase {
         test_name: "stdin_concurrent",
@@ -1919,7 +1885,6 @@ fn signed_min_div_neg_one_matches_native() {
     ];
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     for case in TRAPPING {
         let name = case.test_name;
@@ -1964,7 +1929,6 @@ fn signed_min_div_neg_one_matches_native() {
 fn identity_w7_record_resource_does_not_join_runtime_admission() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     // The root record renders like the runtime admission record, while both
     // programs perform the same actor request and print the same answer.
@@ -1992,7 +1956,6 @@ fn assert_case(case: &ParityCase, stdin: &str) {
 fn postfix_chain_owned_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "postfix_chain_owned_values",
@@ -2007,7 +1970,6 @@ fn postfix_chain_owned_values_match_native() {
 fn quoted_file_import_aliases_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "codecs/rle.hew",
@@ -2036,7 +1998,6 @@ fn contextual_macros_native_and_vm() {
     assert!(!whole.contains("add!"), "{whole}");
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "contextual_macros_support.hew",
@@ -2061,7 +2022,6 @@ fn contextual_macros_native_and_vm() {
 fn attribute_macros_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "attribute_macros_library.hew",
@@ -2097,7 +2057,6 @@ fn attribute_macros_native_and_vm() {
 fn compile_time_inputs_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert_bytes(
         "compile-time-inputs-data/message.txt",
@@ -2157,7 +2116,6 @@ fn compile_time_inputs_native_and_vm() {
 fn typed_embedding_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     for (name, text) in [
         (
@@ -2209,7 +2167,6 @@ fn typed_embedding_native_and_vm() {
 fn aggregate_constants_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case_with_inputs(
         &ParityCase {
             test_name: "aggregate_constants",
@@ -2225,7 +2182,6 @@ fn aggregate_constants_native_and_vm() {
 fn package_coherence_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let root = repo_root().join("tests/core-acceptance/cases/package-coherence");
     let mut inputs = hew_compile::SourceSet::in_memory();
     for path in [
@@ -2612,13 +2568,7 @@ fn run_sandbox(
     stdin_path: &Path,
     environment: &BTreeMap<String, String>,
 ) -> Output {
-    Command::new("npm")
-        .arg("--prefix")
-        .arg(repo_root().join("hew-sandbox-vm"))
-        .arg("run")
-        .arg("-s")
-        .arg("parity:run")
-        .arg("--")
+    parity_runner::command()
         .arg(bytecode_path)
         .arg("--seed")
         .arg(HEW_SEED)
@@ -2640,48 +2590,6 @@ fn ensure_native_toolchain() {
         hew_testutil::ensure_hew_bin_built().expect("build the hew binary");
         hew_testutil::ensure_hew_lib_built().expect("build libhew.a");
     });
-}
-
-#[cfg(unix)]
-fn ensure_parity_runner_built() {
-    static PARITY_RUNNER: OnceLock<()> = OnceLock::new();
-    PARITY_RUNNER.get_or_init(|| {
-        let vm_dir = repo_root().join("hew-sandbox-vm");
-        assert!(
-            vm_dir.join("node_modules").is_dir(),
-            "hew-sandbox-vm dependencies are not installed; run `npm --prefix hew-sandbox-vm ci` or `make sandbox-parity`"
-        );
-        run_bootstrap_command(
-            "npm --prefix hew-sandbox-vm run -s build",
-            std::process::Command::new("npm")
-                .arg("--prefix")
-                .arg(&vm_dir)
-                .arg("run")
-                .arg("-s")
-                .arg("build")
-                .current_dir(repo_root()),
-        );
-        assert!(
-            vm_dir
-                .join("dist")
-                .join("interpreter")
-                .join("parity-runner.js")
-                .is_file(),
-            "sandbox parity runner was not built at hew-sandbox-vm/dist/interpreter/parity-runner.js"
-        );
-    });
-}
-
-#[cfg(unix)]
-fn run_bootstrap_command(label: &str, command: &mut std::process::Command) {
-    let output = command
-        .output()
-        .unwrap_or_else(|err| panic!("failed to invoke `{label}`: {err}"));
-    assert!(
-        output.status.success(),
-        "`{label}` failed\n{}",
-        describe_output(&output)
-    );
 }
 
 #[cfg(unix)]
@@ -2737,7 +2645,6 @@ fn describe_output(output: &Output) -> String {
 #[test]
 fn doc_fence_imports_its_package_outside_the_working_directory() {
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("greet")).unwrap();
     std::fs::write(
@@ -2759,20 +2666,22 @@ fn doc_fence_imports_its_package_outside_the_working_directory() {
     )
     .unwrap();
     for engine in ["native", "vm"] {
-        let output = Command::new(hew_binary())
-            .current_dir(dir.path())
-            .timeout(std::time::Duration::from_secs(30))
-            .args([
-                "test",
-                "--doc",
-                "greet/greet.hew",
-                "--engine",
-                engine,
-                "--format",
-                "json",
-            ])
-            .output()
-            .unwrap();
+        let output = hew_testutil::run_command_bounded(
+            std::process::Command::new(hew_binary())
+                .current_dir(dir.path())
+                .args([
+                    "test",
+                    "--doc",
+                    "greet/greet.hew",
+                    "--engine",
+                    engine,
+                    "--format",
+                    "json",
+                ]),
+            format!("test package documentation on {engine}"),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
         assert!(
             output.status.success(),
             "{engine}: stdout: {}\nstderr: {}",
@@ -2790,7 +2699,6 @@ fn doc_fence_imports_its_package_outside_the_working_directory() {
 fn machine_internal_reactions_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-internal-reactions",
@@ -2814,7 +2722,6 @@ fn machine_internal_reactions_match_native() {
 fn machine_deep_history_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-deep-history",
@@ -2838,7 +2745,6 @@ fn machine_deep_history_matches_native() {
 fn recovered_and_actor_fault_messages_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "scope-failure-helper-match",
@@ -2862,7 +2768,6 @@ fn recovered_and_actor_fault_messages_match_native() {
 fn language_cohort_default_arguments() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "default-argument-constructors",
@@ -2911,7 +2816,6 @@ fn language_cohort_default_arguments() {
 fn language_cohort_default_argument_authority() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "default_argument_support/authority.hew",
@@ -3007,7 +2911,6 @@ fn assert_inline_source_parity(test_name: &str, source: &str) {
 fn wasm_bridges_match_native_unicode_crypto_and_url() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     assert_case(
         &ParityCase {

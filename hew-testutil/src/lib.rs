@@ -815,7 +815,9 @@ fn hew_lib_name() -> &'static str {
         .archive()
 }
 
-fn test_run_no_build() -> bool {
+/// Whether the test gate supplied its build artefacts before starting tests.
+#[must_use]
+pub fn test_run_no_build() -> bool {
     std::env::var_os("NEXTEST_RUN_ID").is_some()
         || std::env::var(TEST_NO_BUILD_ENV).is_ok_and(|value| value == "1")
 }

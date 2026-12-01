@@ -43,7 +43,7 @@ use crate::node::{
     HirSupervisorDecl, HirSupervisorStrategy, HirTypeDecl, HirTypeDeclKind, HirVarSelfMethodTarget,
     HirVariant, HirVariantKind,
 };
-use crate::stdlib_catalog::{self, BuiltinEntry, BuiltinLinkage};
+use crate::stdlib_catalog::{self, BuiltinEntry};
 use crate::{IntentKind, ResourceMarker};
 use hew_types::substitute_type_params;
 
@@ -251,64 +251,6 @@ type ScopeBinding = (BindingId, ResolvedTy, std::ops::Range<usize>);
 /// An enclosing binding a capture can name, and whether it was declared `var`.
 type OuterClosureBinding = (String, bool);
 type ClosureCaptureCandidate = (BindingId, String);
-
-/// Synthetic-builtin sentinel `ItemId`s for the actor `link(target)` /
-/// `monitor(target)` builtins. These have no AST `fn` item, so
-/// `seed_stdlib_fn_registry` mints them in the `u32::MAX / 2` band — the same
-/// band as `supervisor_stop` (`u32::MAX / 2`). The ids are registry
-/// placeholders only: their
-/// `FnEntry` rows carry `builtin_family`, so `lower_identifier` resolves
-/// the names to `ResolvedRef::Builtin(family)` and MIR reads the C symbol
-/// off the catalog bijection.
-const SYNTHETIC_LINK_ITEM: ItemId = ItemId(u32::MAX / 2 - 9);
-const SYNTHETIC_MONITOR_ITEM: ItemId = ItemId(u32::MAX / 2 - 10);
-/// Synthetic-builtin sentinel `ItemId` for the user-facing `unlink` builtin.
-/// Mirrors `SYNTHETIC_LINK_ITEM` / `SYNTHETIC_MONITOR_ITEM`; the checker
-/// (`registration.rs`) registers `unlink` as a 1-arg actor-handle → `Unit`
-/// builtin with no AST `fn` item. Resolves to
-/// `ResolvedRef::Builtin(ActorUnlink)` via `builtin_family`.
-const SYNTHETIC_UNLINK_ITEM: ItemId = ItemId(u32::MAX / 2 - 18);
-
-/// Synthetic-builtin sentinel `ItemId`s for the pipe layout-witness
-/// recv/send symbols (`hew_stream_next_layout`, `hew_stream_try_next_layout`,
-/// `hew_stream_send_layout`, `hew_stream_try_send_layout`).
-///
-/// These symbols are checker-owned method rewrites and are NOT
-/// extern-declared in `.hew` source (their real ABI carries an
-/// out-parameter and/or an element-layout witness pointer that cannot be
-/// expressed as a plain `extern "C"` declaration). Without a synthetic
-/// `fn_registry` entry the HIR import filter (`collect_all_bare_call_names`)
-/// would see these bare names as unresolvable and skip the `recv`/`try_recv`
-/// impl methods entirely, leaving the user with a "no method recv" error.
-///
-/// By seeding them here:
-///   1. The import filter admits `recv`/`try_recv` (the body calls are now
-///      resolvable via `fn_registry`).
-///   2. Each `FnEntry` carries `builtin_family`, so `lower_identifier`
-///      resolves them to `ResolvedRef::Builtin(family)` rather than
-///      `Unresolved`; the HIR callable-set gate then accepts them
-///      unconditionally (a typed runtime-builtin reference is callable by
-///      construction) instead of raising the premature `IndirectCallUnsupported`.
-///   3. MIR's `runtime_symbol_for_call_expr` returns `None` for them (their
-///      `family.c_symbol()` is a pre-staged symbol absent from the
-///      `known_runtime_symbols` allowlist), so MIR falls through to
-///      `module_fn_names` (which this seeding also populates) →
-///      `lower_direct_call` → `Terminator::Call`, carrying the typed family.
-///   4. Codegen intercepts the `Terminator::Call` by callee name and emits the
-///      layout-witness ABI (`i32 sym(handle, out, witness)` for recv;
-///      `void sym(handle, data_ptr, witness)` for send), deriving the element
-///      type from the dest/value local's checker-resolved type.
-const SYNTHETIC_STREAM_NEXT_LAYOUT_ITEM: ItemId = ItemId(u32::MAX / 2 - 15);
-const SYNTHETIC_STREAM_TRY_NEXT_LAYOUT_ITEM: ItemId = ItemId(u32::MAX / 2 - 16);
-const SYNTHETIC_STREAM_SEND_LAYOUT_ITEM: ItemId = ItemId(u32::MAX / 2 - 17);
-const SYNTHETIC_STREAM_TRY_SEND_LAYOUT_ITEM: ItemId = ItemId(u32::MAX / 2 - 14);
-
-// NB the synthetic-builtin sentinel band (`u32::MAX / 2 - N`) is
-// documentation/segregation only. Item-resolved builtin names carry their
-// typed family on the resolution itself, not through a numeric band predicate.
-// The load-bearing invariant — every minted sentinel id is pairwise distinct
-// (two colliding ids silently overwrite each other's `fn_registry` row) — is
-// pinned by `synthetic_builtin_sentinel_ids_are_pairwise_distinct`.
 
 #[derive(Clone, Copy)]
 pub(crate) struct BuiltinEnumSpec {
@@ -611,20 +553,11 @@ struct FnEntry {
     id: ItemId,
     return_ty: ResolvedTy,
     params: Vec<hew_types::CallableParameter<ResolvedTy>>,
-    linkage: Option<BuiltinLinkage>,
     /// Source-declared generic type parameter names, in order. Empty for
     /// non-generic functions. Consulted at `Expr::Call` lowering sites to
     /// decide whether the callee is a generic top-level user fn that
     /// requires a monomorphisation-registry entry.
     type_params: Vec<hew_types::ParamHead>,
-    /// `Some(family)` for checker-registered runtime builtins with no
-    /// AST `fn` item (`supervisor_stop`, `link`, `monitor`, `unlink`).
-    /// `lower_identifier` resolves these to
-    /// [`ResolvedRef::Builtin`] carrying the typed family instead of a
-    /// synthetic-sentinel `Item` id, so MIR never reverse-maps the
-    /// user-visible name through a string bridge. `None` for every real
-    /// function item.
-    builtin_family: Option<hew_types::runtime_call::RuntimeCallFamily>,
 }
 
 /// Pre-collected shape of a top-level `const NAME: T = ...;` declaration.
@@ -740,7 +673,8 @@ struct LowerCtx<'checked> {
     /// Exact source-site resolutions; synthetic expressions have no row.
     resolutions: &'checked HashMap<SpanKey, Resolution>,
     current_actor_nominal: Option<hew_types::NominalId>,
-    /// Maps function name → pre-allocated `ItemId` + return type + param types.
+    /// Maps a source callable's emitted symbol → pre-allocated `ItemId` +
+    /// return type + param types. Compiler callables are catalogue rows.
     fn_registry: HashMap<String, FnEntry>,
     /// Exact source declaration → linker spelling and registered signature.
     /// Extern declarations can share a linker spelling across modules; ordinary
@@ -749,11 +683,6 @@ struct LowerCtx<'checked> {
     /// Item-keyed linker-symbol substitutions for source callables whose
     /// surface spelling is reserved by a generated process adapter.
     fn_symbol_overrides: HashMap<ItemId, String>,
-    /// Source-declared `extern` symbols. A resource argument crosses one of
-    /// these bodyless ABI boundaries by borrow only when the generated
-    /// per-symbol/per-parameter ownership contract says so; ordinary Hew
-    /// functions that merely share a spelling never inherit that privilege.
-    extern_fn_names: HashSet<String>,
     /// Same-module actor identity rewrites active while lowering imported
     /// module bodies. Keys are source-visible bare actor names; values are the
     /// fully-qualified actor-layout identities used by MIR.

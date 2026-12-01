@@ -1,8 +1,14 @@
 import std.net.http.server as http;
 
+import std.os;
+
 fn serve_forever(server: http.Server) {
     loop {
-        let req = server.accept().expect("accept request");
+        let req = match server.accept() {
+            .Ok(request) => request,
+            .Err(.Cancelled(_)) => return,
+            .Err(error) => panic(f"accept request: {error}"),
+        };
         let path = req.path();
         match path {
             "/" => {
@@ -27,7 +33,11 @@ fn main() {
     println("Listening on " + addr);
     match http.listen(addr) {
         .Ok(server) => {
-            serve_forever(server);
+            let serving = fork serve_forever(server);
+            select {
+                _ from serving => {}
+                _ from os.wait_for_shutdown() => shutdown(within: 10s),
+            };
         }
         .Err(err) => {
             let reason = to_string(err);

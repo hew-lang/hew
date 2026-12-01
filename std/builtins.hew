@@ -3,6 +3,29 @@
 //! No `import` is needed. This page includes actor delivery and lifecycle
 //! types, machine interfaces, core traits, assertions, conversion, and program
 //! control functions. Focused operations also appear in their `std` modules.
+//!
+//! # Ending a program
+//!
+//! A program runs until its work is done: returning from `main` ends the root
+//! task, and actors keep running until their accepted turns, sleeps and
+//! pending timers finish. Nothing has a default time limit. `shutdown` and
+//! `exit` end a program that still has work:
+//!
+//! - `shutdown()` finishes accepted work, runs every stop hook in order and
+//!   exits. `shutdown(within: 25s)` cancels whatever is still running after
+//!   25 seconds, `main` included, reports it and exits with status 1.
+//!   `shutdown(code: 2)` exits with status 2 unless `main` returned a
+//!   non-zero code. Both labels combine. The call returns at once, may be made
+//!   from `main` or any handler, and repeats keep the earliest deadline and
+//!   the first non-zero code.
+//! - `exit(code)` leaves immediately and runs nothing.
+//!
+//! A termination signal is the same request as `shutdown()`. The
+//! `HEW_SHUTDOWN_WITHIN` environment variable bounds a signal-requested
+//! shutdown, for example `HEW_SHUTDOWN_WITHIN=25s`. A deadline bounds the
+//! finishing of accepted work, not the stop hooks that follow; bound those with
+//! `stop:` clauses on supervised children. Mark an actor `#[background]` when
+//! it should never hold the program open. See spec §5.9.
 
 import std.failure.{CrashInfo};
 
@@ -265,7 +288,8 @@ pub enum SendError {
     StaleRef;
     /// The local node is shutting down before the send can complete.
     LocalShutdown;
-    /// The caller cancelled the send before it completed.
+    /// The caller cancelled the send before it
+    /// completed.
     Cancelled;
     /// The peer rejected the send because protocol or schema versions differ.
     VersionMismatch;
@@ -302,7 +326,7 @@ impl Display for SendError {
             SendError.Partition => "Partition: the route to the peer is unavailable or the peer is suspected dead",
             SendError.StaleRef => "StaleRef: the pid refers to an old session or actor incarnation",
             SendError.LocalShutdown => "LocalShutdown: the local node is shutting down before the send could complete",
-            SendError.Cancelled => "Cancelled: the caller cancelled the send before it completed",
+            SendError.Cancelled => "Cancelled: the send was cancelled before it completed",
             SendError.VersionMismatch => "VersionMismatch: the peer rejected the send because protocol or schema versions differ",
             SendError.Backpressure => "Backpressure: the destination or route is applying flow control",
             SendError.Dead => "Dead: the destination actor accepts no more messages",
@@ -1421,10 +1445,29 @@ pub fn sleep_until(target: instant) {}
 
 /// Terminate the program immediately with the given exit code.
 ///
-/// This function never returns and does not run scope cleanup. Return from
-/// `main` for orderly cleanup. An unrecovered fault instead reports its
-/// diagnostic and exits with status 1 on the native path.
-pub fn exit(code: i32) {}
+/// This function never returns. It runs no scope cleanup, deferred actions or
+/// actor stop hooks, and it discards queued messages. An unrecovered fault
+/// still turns a zero code into status 1 (spec §5.8). Return from `main` and
+/// let the actors finish, or call `shutdown`, for an orderly stop.
+pub fn exit(code: i64) {}
+
+/// Request an orderly stop and return at once.
+///
+/// New outside work is refused, accepted work finishes, and then the program
+/// stops in order and exits. Both labelled arguments are optional:
+/// `within: duration` bounds the remaining work, which is cancelled and
+/// reported when the deadline arrives (exit status 1); `code: i64` sets the
+/// exit status unless `main` returns a non-zero one. Repeated requests keep
+/// the earliest deadline and the first non-zero code.
+///
+/// # Examples
+///
+/// ```hew,no_run
+/// fn main() {
+///     shutdown(within: 25s, code: 2);
+/// }
+/// ```
+pub fn shutdown(within: duration, code: i64) {}
 
 /// Terminate the program with an error message.
 ///

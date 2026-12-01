@@ -5,6 +5,11 @@
 //! are `Box`-allocated so callers can free them with the corresponding free
 //! function. Null is the canonical empty string.
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
+use hew_runtime::async_io::library::{
+    submit_blocking_job, take_library_result, LibraryOperation, OperationKind, CANCELLED_ERRNO,
+};
+use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
+use hew_runtime::wake::HewWaker;
 use std::time::Duration;
 
 use lettre::message::{header::ContentType, Mailbox};
@@ -34,8 +39,7 @@ fn smtp_error_result(msg: impl Into<String>) -> i32 {
 
 /// Opaque SMTP connection handle.
 ///
-/// Returned by [`hew_smtp_connect`] or [`hew_smtp_connect_tls`].
-/// Must be closed with [`hew_smtp_close`].
+/// Returned by a connect. Must be closed with [`hew_smtp_close`].
 pub struct HewSmtpConn {
     transport: SmtpTransport,
 }
@@ -52,45 +56,6 @@ impl std::fmt::Debug for HewSmtpConn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HewSmtpConn").finish_non_exhaustive()
     }
-}
-
-struct CloseOnDrop<C: Copy, F: FnOnce(C)> {
-    conn: Option<C>,
-    close: Option<F>,
-}
-
-impl<C: Copy, F: FnOnce(C)> CloseOnDrop<C, F> {
-    fn new(conn: C, close: F) -> Self {
-        Self {
-            conn: Some(conn),
-            close: Some(close),
-        }
-    }
-
-    fn conn(&self) -> C {
-        self.conn.expect("connection should remain live until drop")
-    }
-}
-
-impl<C: Copy, F: FnOnce(C)> Drop for CloseOnDrop<C, F> {
-    fn drop(&mut self) {
-        if let (Some(conn), Some(close)) = (self.conn.take(), self.close.take()) {
-            close(conn);
-        }
-    }
-}
-
-fn with_connection<C: Copy, Connect, Close, Send>(connect: Connect, close: Close, send: Send) -> i32
-where
-    Connect: FnOnce() -> Option<C>,
-    Close: FnOnce(C),
-    Send: FnOnce(C) -> i32,
-{
-    let Some(conn) = connect() else {
-        return -1;
-    };
-    let guard = CloseOnDrop::new(conn, close);
-    send(guard.conn())
 }
 
 /// Upper bound on how long a connect probe may block.
@@ -141,8 +106,7 @@ fn probe_transport(transport: &SmtpTransport, host: &str, port: u16) -> Result<(
 ///
 /// # Safety
 ///
-/// `conn` must be null or a pointer previously returned by
-/// [`hew_smtp_connect`] or [`hew_smtp_connect_tls`].
+/// `conn` must be null or a pointer a connect returned.
 #[no_mangle]
 pub unsafe extern "C" fn hew_smtp_conn_is_valid(conn: *const HewSmtpConn) -> bool {
     !conn.is_null()
@@ -163,291 +127,326 @@ fn non_empty(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Connect to an SMTP server using STARTTLS.
-///
-/// Returns a heap-allocated [`HewSmtpConn`] on success, or null on error.
-/// `user` and `pass` may be null (canonical empty) for unauthenticated
-/// connections. `port` is `i64` (not `i32`) so a caller-supplied out-of-range
-/// value is rejected by `normalize_port` directly instead of being narrowed
-/// by a lossy cast first. The caller must close the connection with
-/// [`hew_smtp_close`].
-///
-/// # Safety
-///
-/// `host`, `user`, and `pass` must each be null (canonical empty) or a live
-/// managed string handle.
-#[no_mangle]
-pub unsafe extern "C" fn hew_smtp_connect(
-    host: *const HewString,
+/// How a connection is protected.
+#[derive(Clone, Copy)]
+enum Security {
+    StartTls,
+    ImplicitTls,
+}
+
+/// A server and the account to use on it.
+struct Account {
+    host: String,
     port: i64,
-    user: *const HewString,
-    pass: *const HewString,
-) -> *mut HewSmtpConn {
-    let Some(port) = normalize_port(port) else {
-        set_smtp_last_error(format!(
-            "SMTP connect failed: port {port} out of range (must be 0..=65535)"
-        ));
-        return std::ptr::null_mut();
-    };
-    // SAFETY: host borrows a live managed string or canonical empty.
-    let host_str = unsafe { string_as_str(host) };
-    if host_str.is_empty() {
-        set_smtp_last_error("SMTP connect failed: host is empty");
-        return std::ptr::null_mut();
-    }
-    // SAFETY: user/pass borrow live managed strings or canonical empty; an
-    // empty value now means "no credentials" (see `non_empty`).
-    let user_str = non_empty(unsafe { string_as_str(user) });
-    // SAFETY: as above.
-    let pass_str = non_empty(unsafe { string_as_str(pass) });
-
-    let Ok(builder) = SmtpTransport::starttls_relay(host_str) else {
-        set_smtp_last_error(format!(
-            "SMTP connect failed: could not initialize relay for host `{host_str}`"
-        ));
-        return std::ptr::null_mut();
-    };
-
-    let transport = configure_builder(builder, port, user_str, pass_str);
-    if let Err(reason) = probe_transport(&transport, host_str, port) {
-        set_smtp_last_error(reason);
-        return std::ptr::null_mut();
-    }
-    clear_smtp_last_error();
-    Box::into_raw(Box::new(HewSmtpConn { transport }))
+    user: String,
+    pass: String,
 }
 
-/// Connect to an SMTP server using implicit TLS (typically port 465).
-///
-/// Returns a heap-allocated [`HewSmtpConn`] on success, or null on error.
-/// `user` and `pass` may be null (canonical empty) for unauthenticated
-/// connections. `port` is `i64` for the same lossless-validation reason as
-/// [`hew_smtp_connect`]. The caller must close the connection with
-/// [`hew_smtp_close`].
-///
-/// # Safety
-///
-/// `host`, `user`, and `pass` must each be null (canonical empty) or a live
-/// managed string handle.
-#[no_mangle]
-pub unsafe extern "C" fn hew_smtp_connect_tls(
-    host: *const HewString,
-    port: i64,
-    user: *const HewString,
-    pass: *const HewString,
-) -> *mut HewSmtpConn {
-    let Some(port) = normalize_port(port) else {
-        set_smtp_last_error(format!(
-            "SMTP connect failed: port {port} out of range (must be 0..=65535)"
-        ));
-        return std::ptr::null_mut();
-    };
-    // SAFETY: host borrows a live managed string or canonical empty.
-    let host_str = unsafe { string_as_str(host) };
-    if host_str.is_empty() {
-        set_smtp_last_error("SMTP connect failed: host is empty");
-        return std::ptr::null_mut();
-    }
-    // SAFETY: user/pass borrow live managed strings or canonical empty; an
-    // empty value now means "no credentials" (see `non_empty`).
-    let user_str = non_empty(unsafe { string_as_str(user) });
-    // SAFETY: as above.
-    let pass_str = non_empty(unsafe { string_as_str(pass) });
-
-    let Ok(builder) = SmtpTransport::relay(host_str) else {
-        set_smtp_last_error(format!(
-            "SMTP connect failed: could not initialize relay for host `{host_str}`"
-        ));
-        return std::ptr::null_mut();
-    };
-
-    let transport = configure_builder(builder, port, user_str, pass_str);
-    if let Err(reason) = probe_transport(&transport, host_str, port) {
-        set_smtp_last_error(reason);
-        return std::ptr::null_mut();
-    }
-    clear_smtp_last_error();
-    Box::into_raw(Box::new(HewSmtpConn { transport }))
-}
-
-/// Build an email [`Message`] from managed string arguments.
-///
-/// Returns an error if the addresses/message cannot be parsed, or if subject
-/// and body are both empty.
-///
-/// # Safety
-///
-/// Each argument must be null (canonical empty) or a live managed string handle.
-unsafe fn build_message(
-    from: *const HewString,
-    to: *const HewString,
-    subject: *const HewString,
-    body: *const HewString,
-    html: bool,
-) -> Result<Message, String> {
-    // SAFETY: each argument borrows a live managed string or canonical empty
-    // for this call.
-    let (from_str, to_str, subject_str, body_str) = unsafe {
-        (
-            string_as_str(from),
-            string_as_str(to),
-            string_as_str(subject),
-            string_as_str(body),
-        )
-    };
-
-    let from_mbox: Mailbox = match from_str.parse() {
-        Ok(mailbox) => mailbox,
-        Err(err) => {
-            return Err(format!(
-                "SMTP message build failed: could not parse from address `{from_str}`: {err}"
-            ))
+impl Account {
+    /// # Safety
+    /// Each string is null (canonical empty) or a live managed string handle.
+    unsafe fn copy(
+        host: *const HewString,
+        port: i64,
+        user: *const HewString,
+        pass: *const HewString,
+    ) -> Self {
+        // SAFETY: the caller lends the strings for this call.
+        unsafe {
+            Self {
+                host: string_as_str(host).to_owned(),
+                port,
+                user: string_as_str(user).to_owned(),
+                pass: string_as_str(pass).to_owned(),
+            }
         }
-    };
-    let to_mbox: Mailbox = match to_str.parse() {
-        Ok(mailbox) => mailbox,
-        Err(err) => {
-            return Err(format!(
-                "SMTP message build failed: could not parse to address `{to_str}`: {err}"
-            ))
-        }
-    };
-
-    if subject_str.is_empty() && body_str.is_empty() {
-        return Err("SMTP message build failed: subject and body cannot both be empty".to_string());
     }
 
-    let builder = Message::builder()
-        .from(from_mbox)
-        .to(to_mbox)
-        .subject(subject_str);
-
-    if html {
-        builder
-            .header(ContentType::TEXT_HTML)
-            .body(body_str.to_owned())
-            .map_err(|err| format!("SMTP HTML message build failed: {err}"))
-    } else {
-        builder
-            .header(ContentType::TEXT_PLAIN)
-            .body(body_str.to_owned())
-            .map_err(|err| format!("SMTP plain-text message build failed: {err}"))
+    /// Open a connection and prove that the server speaks SMTP. `port` is
+    /// `i64` so an out-of-range value is rejected here rather than narrowed by
+    /// a lossy cast first.
+    fn connect(&self, security: Security) -> Result<SmtpTransport, String> {
+        let (host, port) = (self.host.as_str(), self.port);
+        let Some(port) = normalize_port(port) else {
+            return Err(format!(
+                "SMTP connect failed: port {port} out of range (must be 0..=65535)"
+            ));
+        };
+        if host.is_empty() {
+            return Err("SMTP connect failed: host is empty".to_owned());
+        }
+        let builder = match security {
+            Security::StartTls => SmtpTransport::starttls_relay(host),
+            Security::ImplicitTls => SmtpTransport::relay(host),
+        };
+        let builder = builder.map_err(|_| {
+            format!("SMTP connect failed: could not initialize relay for host `{host}`")
+        })?;
+        // An empty value means "no credentials" (see `non_empty`).
+        let transport =
+            configure_builder(builder, port, non_empty(&self.user), non_empty(&self.pass));
+        probe_transport(&transport, host, port)?;
+        Ok(transport)
     }
 }
 
-fn smtp_send_impl(
-    conn: *mut HewSmtpConn,
-    from: *const HewString,
-    to: *const HewString,
-    subject: *const HewString,
-    body: *const HewString,
+/// One message to send.
+struct Mail {
+    from: String,
+    to: String,
+    subject: String,
+    body: String,
     html: bool,
-    send: impl FnOnce(&HewSmtpConn, &Message) -> Result<(), String>,
-) -> i32 {
-    if conn.is_null() {
-        return smtp_error_result("SMTP send failed: connection pointer is null");
+}
+
+impl Mail {
+    /// # Safety
+    /// Each string is null (canonical empty) or a live managed string handle.
+    unsafe fn copy(
+        from: *const HewString,
+        to: *const HewString,
+        subject: *const HewString,
+        body: *const HewString,
+        html: bool,
+    ) -> Self {
+        // SAFETY: the caller lends the strings for this call.
+        unsafe {
+            Self {
+                from: string_as_str(from).to_owned(),
+                to: string_as_str(to).to_owned(),
+                subject: string_as_str(subject).to_owned(),
+                body: string_as_str(body).to_owned(),
+                html,
+            }
+        }
     }
-    // SAFETY: from/to/subject/body each borrow a live managed string or
-    // canonical empty per caller contract.
-    let message = match unsafe { build_message(from, to, subject, body, html) } {
-        Ok(message) => message,
-        Err(err) => return smtp_error_result(err),
-    };
-    // SAFETY: conn is a valid HewSmtpConn pointer per caller contract.
-    let conn = unsafe { &*conn };
-    match send(conn, &message) {
+
+    /// The message, unless an address cannot be parsed or subject and body are
+    /// both empty.
+    fn build(&self) -> Result<Message, String> {
+        let from_mbox: Mailbox = self.from.parse().map_err(|err| {
+            format!(
+                "SMTP message build failed: could not parse from address `{}`: {err}",
+                self.from
+            )
+        })?;
+        let to_mbox: Mailbox = self.to.parse().map_err(|err| {
+            format!(
+                "SMTP message build failed: could not parse to address `{}`: {err}",
+                self.to
+            )
+        })?;
+        if self.subject.is_empty() && self.body.is_empty() {
+            return Err(
+                "SMTP message build failed: subject and body cannot both be empty".to_string(),
+            );
+        }
+        let builder = Message::builder()
+            .from(from_mbox)
+            .to(to_mbox)
+            .subject(self.subject.as_str());
+        if self.html {
+            builder
+                .header(ContentType::TEXT_HTML)
+                .body(self.body.clone())
+                .map_err(|err| format!("SMTP HTML message build failed: {err}"))
+        } else {
+            builder
+                .header(ContentType::TEXT_PLAIN)
+                .body(self.body.clone())
+                .map_err(|err| format!("SMTP plain-text message build failed: {err}"))
+        }
+    }
+
+    fn send(&self, transport: &SmtpTransport) -> Result<(), String> {
+        let call = if self.html {
+            "hew_smtp_send_html"
+        } else {
+            "hew_smtp_send"
+        };
+        transport
+            .send(&self.build()?)
+            .map(|_| ())
+            .map_err(|err| format!("{call}: send failed: {err}"))
+    }
+}
+
+/// Hand a connection to the program, or null with this actor's error set.
+fn publish_connect(connected: Result<SmtpTransport, String>) -> *mut HewSmtpConn {
+    match connected {
+        Ok(transport) => {
+            clear_smtp_last_error();
+            Box::into_raw(Box::new(HewSmtpConn { transport }))
+        }
+        Err(reason) => {
+            set_smtp_last_error(reason);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// 0, or -1 with this actor's error set.
+fn publish_send(sent: Result<(), String>) -> i32 {
+    match sent {
         Ok(()) => {
             clear_smtp_last_error();
             0
         }
-        Err(err) => smtp_error_result(err),
+        Err(reason) => smtp_error_result(reason),
+    }
+}
+
+/// The transport of a live connection.
+///
+/// # Safety
+/// `conn` is null or a live connection.
+unsafe fn transport_of(conn: *const HewSmtpConn) -> Result<SmtpTransport, String> {
+    // SAFETY: the caller lends the connection for this call.
+    unsafe { conn.as_ref() }
+        .map(|conn| conn.transport.clone())
+        .ok_or_else(|| "SMTP send failed: connection pointer is null".to_owned())
+}
+
+type Connected = Result<SmtpTransport, String>;
+type Sent = Result<(), String>;
+
+/// Start a connect that holds no scheduler thread.
+///
+/// # Safety
+/// Every string is null or live, and `waker` is null or live, during submission.
+unsafe fn start_connect(
+    host: *const HewString,
+    port: i64,
+    user: *const HewString,
+    pass: *const HewString,
+    security: Security,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends its inputs through submission.
+    unsafe {
+        let account = Account::copy(host, port, user, pass);
+        submit_blocking_job(
+            waker,
+            OperationKind::Connect,
+            move |_: &LibraryOperation<Connected>| account.connect(security),
+        )
+    }
+}
+
+/// Connect to an SMTP server using STARTTLS. `user` and `pass` may be empty
+/// for an unauthenticated connection.
+///
+/// # Safety
+/// Every string is null or live, and `waker` is null or live, during submission.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_smtp_connect(
+    host: *const HewString,
+    port: i64,
+    user: *const HewString,
+    pass: *const HewString,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: forwarded from the caller's contract.
+    unsafe { start_connect(host, port, user, pass, Security::StartTls, waker) }
+}
+
+/// Connect to an SMTP server using implicit TLS (typically port 465).
+///
+/// # Safety
+/// As [`hew_async_smtp_connect`].
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_smtp_connect_tls(
+    host: *const HewString,
+    port: i64,
+    user: *const HewString,
+    pass: *const HewString,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: forwarded from the caller's contract.
+    unsafe { start_connect(host, port, user, pass, Security::ImplicitTls, waker) }
+}
+
+/// Start a send on a connection the caller holds.
+///
+/// # Safety
+/// `conn` and every string are null or live, and `waker` is null or live,
+/// during submission.
+unsafe fn start_send(
+    conn: *const HewSmtpConn,
+    mail: Mail,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends its inputs through submission.
+    unsafe {
+        let transport = transport_of(conn);
+        submit_blocking_job(
+            waker,
+            OperationKind::Socket,
+            move |_: &LibraryOperation<Sent>| mail.send(&transport?),
+        )
     }
 }
 
 /// Send a plain-text email.
 ///
-/// Returns 0 on success, -1 on error.
-///
 /// # Safety
-///
-/// - `conn` must be a valid pointer returned by [`hew_smtp_connect`] or
-///   [`hew_smtp_connect_tls`].
-/// - `from`, `to`, `subject`, and `body` must each be null (canonical empty)
-///   or a live managed string handle.
+/// `conn` and every string are null or live, and `waker` is null or live,
+/// during submission.
 #[no_mangle]
-pub unsafe extern "C" fn hew_smtp_send(
-    conn: *mut HewSmtpConn,
+pub unsafe extern "C" fn hew_async_smtp_send(
+    conn: *const HewSmtpConn,
     from: *const HewString,
     to: *const HewString,
     subject: *const HewString,
     body: *const HewString,
-) -> i32 {
-    smtp_send_impl(conn, from, to, subject, body, false, |conn, message| {
-        conn.transport
-            .send(message)
-            .map(|_| ())
-            .map_err(|err| format!("hew_smtp_send: send failed: {err}"))
-    })
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: forwarded from the caller's contract.
+    unsafe { start_send(conn, Mail::copy(from, to, subject, body, false), waker) }
 }
 
 /// Send an HTML email.
 ///
-/// Returns 0 on success, -1 on error.
-///
 /// # Safety
-///
-/// - `conn` must be a valid pointer returned by [`hew_smtp_connect`] or
-///   [`hew_smtp_connect_tls`].
-/// - `from`, `to`, `subject`, and `html` must each be null (canonical empty)
-///   or a live managed string handle.
+/// As [`hew_async_smtp_send`].
 #[no_mangle]
-pub unsafe extern "C" fn hew_smtp_send_html(
-    conn: *mut HewSmtpConn,
+pub unsafe extern "C" fn hew_async_smtp_send_html(
+    conn: *const HewSmtpConn,
     from: *const HewString,
     to: *const HewString,
     subject: *const HewString,
     html: *const HewString,
-) -> i32 {
-    smtp_send_impl(conn, from, to, subject, html, true, |conn, message| {
-        conn.transport
-            .send(message)
-            .map(|_| ())
-            .map_err(|err| format!("hew_smtp_send_html: send failed: {err}"))
-    })
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: forwarded from the caller's contract.
+    unsafe { start_send(conn, Mail::copy(from, to, subject, html, true), waker) }
 }
 
-unsafe fn connect_send_close(
-    host: *const HewString,
-    port: i64,
-    user: *const HewString,
-    pass: *const HewString,
-    send: impl FnOnce(*mut HewSmtpConn) -> i32,
-) -> i32 {
-    with_connection(
-        || {
-            // SAFETY: host/user/pass satisfy hew_smtp_connect's contract.
-            let conn = unsafe { hew_smtp_connect(host, port, user, pass) };
-            (!conn.is_null()).then_some(conn)
-        },
-        |conn| {
-            // SAFETY: conn comes from hew_smtp_connect and has not yet been freed.
-            unsafe { hew_smtp_close(conn) };
-        },
-        send,
-    )
+/// Start a send on a connection of its own.
+///
+/// # Safety
+/// `waker` is null or live during submission.
+unsafe fn start_send_once(
+    account: Account,
+    mail: Mail,
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends the descriptor; the job owns its inputs.
+    unsafe {
+        submit_blocking_job(
+            waker,
+            OperationKind::Connect,
+            move |_: &LibraryOperation<Sent>| mail.send(&account.connect(Security::StartTls)?),
+        )
+    }
 }
 
 /// Connect using STARTTLS, send one plain-text email, and close the connection.
 ///
-/// Returns 0 on success, -1 on connection or send error. `port` is `i64` for
-/// the same lossless-validation reason as [`hew_smtp_connect`].
-///
 /// # Safety
-///
-/// `host`, `user`, `pass`, `from`, `to`, `subject`, and `body` must each be
-/// null (canonical empty) or a live managed string handle.
+/// Every string is null or live, and `waker` is null or live, during submission.
 #[no_mangle]
-pub unsafe extern "C" fn hew_smtp_send_once(
+pub unsafe extern "C" fn hew_async_smtp_send_once(
     host: *const HewString,
     port: i64,
     user: *const HewString,
@@ -456,26 +455,21 @@ pub unsafe extern "C" fn hew_smtp_send_once(
     to: *const HewString,
     subject: *const HewString,
     body: *const HewString,
-) -> i32 {
-    // SAFETY: all pointers satisfy the contracts of connect_send_close/hew_smtp_send.
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: forwarded from the caller's contract.
     unsafe {
-        connect_send_close(host, port, user, pass, |conn| {
-            hew_smtp_send(conn, from, to, subject, body)
-        })
+        let mail = Mail::copy(from, to, subject, body, false);
+        start_send_once(Account::copy(host, port, user, pass), mail, waker)
     }
 }
 
 /// Connect using STARTTLS, send one HTML email, and close the connection.
 ///
-/// Returns 0 on success, -1 on connection or send error. `port` is `i64` for
-/// the same lossless-validation reason as [`hew_smtp_connect`].
-///
 /// # Safety
-///
-/// `host`, `user`, `pass`, `from`, `to`, `subject`, and `html` must each be
-/// null (canonical empty) or a live managed string handle.
+/// As [`hew_async_smtp_send_once`].
 #[no_mangle]
-pub unsafe extern "C" fn hew_smtp_send_html_once(
+pub unsafe extern "C" fn hew_async_smtp_send_html_once(
     host: *const HewString,
     port: i64,
     user: *const HewString,
@@ -484,42 +478,114 @@ pub unsafe extern "C" fn hew_smtp_send_html_once(
     to: *const HewString,
     subject: *const HewString,
     html: *const HewString,
-) -> i32 {
-    // SAFETY: all pointers satisfy the contracts of connect_send_close/hew_smtp_send_html.
+    waker: *const HewWaker,
+) -> *const HewAsyncIo {
+    // SAFETY: forwarded from the caller's contract.
     unsafe {
-        connect_send_close(host, port, user, pass, |conn| {
-            hew_smtp_send_html(conn, from, to, subject, html)
-        })
+        let mail = Mail::copy(from, to, subject, html, true);
+        start_send_once(Account::copy(host, port, user, pass), mail, waker)
     }
+}
+
+/// Why the runtime ended `operation` before its job answered, or `None` when it
+/// did not fail.
+///
+/// # Safety
+/// `operation` is a live request.
+unsafe fn operation_failure(operation: *const HewAsyncIo) -> Option<String> {
+    // SAFETY: the caller owns the live request.
+    let status = unsafe { hew_runtime::async_io::hew_async_io_restore_error(operation) };
+    (status == AsyncIoStatus::Error as i32).then(|| {
+        let errno = hew_runtime::stream_error::take_last_errno();
+        SMTP_CANCELLED.with(|cancelled| cancelled.set(errno == CANCELLED_ERRNO));
+        hew_runtime::stream_error::take_last_error().unwrap_or_default()
+    })
+}
+
+std::thread_local! {
+    static SMTP_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a shutdown request refused the operation whose result this
+/// thread took last.
+#[no_mangle]
+pub extern "C" fn hew_smtp_was_cancelled() -> bool {
+    SMTP_CANCELLED.with(std::cell::Cell::get)
+}
+
+/// Take a connection, or null with this actor's error set.
+///
+/// # Safety
+/// `operation` is a live connect and `out` is writable pointer storage.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_smtp_take_connect(
+    operation: *const HewAsyncIo,
+    out: *mut *mut HewSmtpConn,
+) -> i32 {
+    SMTP_CANCELLED.with(|cancelled| cancelled.set(false));
+    // SAFETY: the caller owns the matching request and its output storage.
+    unsafe {
+        let connected = match take_library_result::<Connected>(operation) {
+            Some(connected) => connected,
+            None => match operation_failure(operation) {
+                Some(reason) => Err(format!("SMTP connect failed: {reason}")),
+                None => return 0,
+            },
+        };
+        *out = publish_connect(connected);
+    }
+    1
+}
+
+/// Take a send's answer: 0, or -1 with this actor's error set.
+///
+/// # Safety
+/// `operation` is a live send and `out` is writable i32 storage.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_smtp_take_send(
+    operation: *const HewAsyncIo,
+    out: *mut i32,
+) -> i32 {
+    SMTP_CANCELLED.with(|cancelled| cancelled.set(false));
+    // SAFETY: the caller owns the matching request and its output storage.
+    unsafe {
+        let sent = match take_library_result::<Sent>(operation) {
+            Some(sent) => sent,
+            None => match operation_failure(operation) {
+                Some(reason) => Err(format!("SMTP send failed: {reason}")),
+                None => return 0,
+            },
+        };
+        *out = publish_send(sent);
+    }
+    1
 }
 
 /// Close and free an SMTP connection.
 ///
 /// # Safety
 ///
-/// `conn` must be a pointer previously returned by [`hew_smtp_connect`] or
-/// [`hew_smtp_connect_tls`], and must not have been freed already. Null is
-/// accepted and ignored.
+/// `conn` must be a pointer a connect returned, and must not have been freed
+/// already. Null is accepted and ignored.
 #[no_mangle]
 pub unsafe extern "C" fn hew_smtp_close(conn: *mut HewSmtpConn) {
     if conn.is_null() {
         return;
     }
-    // SAFETY: conn was allocated with Box::into_raw in hew_smtp_connect/hew_smtp_connect_tls.
+    // SAFETY: conn was allocated with Box::into_raw by its connect.
     let _ = unsafe { Box::from_raw(conn) };
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_operation::Pending;
     use crate::test_string::ManagedString;
     use hew_cabi::string::string_release;
     use lettre::transport::smtp::client::Tls;
-    use std::cell::RefCell;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::ptr;
-    use std::rc::Rc;
 
     fn make_test_conn() -> *mut HewSmtpConn {
         Box::into_raw(Box::new(HewSmtpConn {
@@ -599,10 +665,13 @@ mod tests {
                 .expect("write junk");
         });
 
-        let host = ManagedString::new("127.0.0.1");
-        // SAFETY: host is a live managed string and optional credentials are null.
-        let conn =
-            unsafe { hew_smtp_connect(host.as_ptr(), i64::from(port), ptr::null(), ptr::null()) };
+        let account = Account {
+            host: "127.0.0.1".to_owned(),
+            port: i64::from(port),
+            user: String::new(),
+            pass: String::new(),
+        };
+        let conn = publish_connect(account.connect(Security::StartTls));
         assert!(
             conn.is_null(),
             "the public constructor must reject a reachable non-SMTP endpoint"
@@ -648,303 +717,126 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_plain_message() {
-        let from = ManagedString::new("sender@example.com");
-        let to = ManagedString::new("recipient@example.com");
-        let subject = ManagedString::new("Test Subject");
-        let body = ManagedString::new("Hello, world!");
+    fn mail(from: &str, subject: &str, body: &str, html: bool) -> Mail {
+        Mail {
+            from: from.to_owned(),
+            to: "recipient@example.com".to_owned(),
+            subject: subject.to_owned(),
+            body: body.to_owned(),
+            html,
+        }
+    }
 
-        // SAFETY: each argument is a live managed string handle.
-        let msg = unsafe {
-            build_message(
-                from.as_ptr(),
-                to.as_ptr(),
-                subject.as_ptr(),
-                body.as_ptr(),
-                false,
-            )
-        };
-        assert!(msg.is_ok(), "plain-text message should build successfully");
+    /// Send on this thread.
+    fn send(conn: *const HewSmtpConn, mail: &Mail) -> i32 {
+        // SAFETY: `conn` is null or live.
+        publish_send(unsafe { transport_of(conn) }.and_then(|transport| mail.send(&transport)))
     }
 
     #[test]
-    fn build_html_message() {
-        let from = ManagedString::new("sender@example.com");
-        let to = ManagedString::new("recipient@example.com");
-        let subject = ManagedString::new("HTML Test");
-        let html = ManagedString::new("<h1>Hello</h1>");
-
-        // SAFETY: each argument is a live managed string handle.
-        let msg = unsafe {
-            build_message(
-                from.as_ptr(),
-                to.as_ptr(),
-                subject.as_ptr(),
-                html.as_ptr(),
-                true,
-            )
-        };
-        assert!(msg.is_ok(), "HTML message should build successfully");
+    fn messages_are_built_from_their_parts() {
+        assert!(mail("sender@example.com", "Subject", "Hello", false)
+            .build()
+            .is_ok());
+        assert!(
+            mail("sender@example.com", "Subject", "<h1>Hello</h1>", true)
+                .build()
+                .is_ok()
+        );
+        assert!(mail("", "Subject", "Hello", false).build().is_err());
+        let mut no_recipient = mail("sender@example.com", "Subject", "Hello", false);
+        no_recipient.to.clear();
+        assert!(no_recipient.build().is_err());
     }
 
     #[test]
-    fn null_pointer_safety() {
-        // hew_smtp_connect with null host returns null.
-        // SAFETY: Testing null-pointer handling; no valid pointers needed.
-        let conn = unsafe { hew_smtp_connect(ptr::null(), 587, ptr::null(), ptr::null()) };
-        assert!(conn.is_null());
-
-        // hew_smtp_connect_tls with null host returns null.
-        // SAFETY: Testing null-pointer handling; no valid pointers needed.
-        let conn = unsafe { hew_smtp_connect_tls(ptr::null(), 465, ptr::null(), ptr::null()) };
-        assert!(conn.is_null());
-
-        // hew_smtp_send with null conn returns -1.
-        let from = ManagedString::new("a@b.com");
-        let to = ManagedString::new("c@d.com");
-        let subj = ManagedString::new("s");
-        let body = ManagedString::new("b");
-        // SAFETY: conn is null (tested), other pointers are live managed strings.
-        let rc = unsafe {
-            hew_smtp_send(
-                ptr::null_mut(),
-                from.as_ptr(),
-                to.as_ptr(),
-                subj.as_ptr(),
-                body.as_ptr(),
-            )
+    fn a_connection_needs_a_host_and_a_port() {
+        let account = |host: &str, port| Account {
+            host: host.to_owned(),
+            port,
+            user: String::new(),
+            pass: String::new(),
         };
-        assert_eq!(rc, -1);
-
-        // hew_smtp_send_once with null host returns -1.
-        // SAFETY: host is null (tested), remaining pointers are live managed strings.
-        let rc = unsafe {
-            hew_smtp_send_once(
-                ptr::null(),
-                587,
-                ptr::null(),
-                ptr::null(),
-                from.as_ptr(),
-                to.as_ptr(),
-                subj.as_ptr(),
-                body.as_ptr(),
-            )
-        };
-        assert_eq!(rc, -1);
-
-        // hew_smtp_send_html_once with null host returns -1.
-        // SAFETY: host is null (tested), remaining pointers are live managed strings.
-        let rc = unsafe {
-            hew_smtp_send_html_once(
-                ptr::null(),
-                587,
-                ptr::null(),
-                ptr::null(),
-                from.as_ptr(),
-                to.as_ptr(),
-                subj.as_ptr(),
-                body.as_ptr(),
-            )
-        };
-        assert_eq!(rc, -1);
-
-        // hew_smtp_send_html with null conn returns -1.
-        // SAFETY: conn is null (tested), other pointers are live managed strings.
-        let rc = unsafe {
-            hew_smtp_send_html(
-                ptr::null_mut(),
-                from.as_ptr(),
-                to.as_ptr(),
-                subj.as_ptr(),
-                body.as_ptr(),
-            )
-        };
-        assert_eq!(rc, -1);
-
-        // hew_smtp_close with null is safe (no-op).
-        // SAFETY: Null pointer is explicitly handled.
+        for security in [Security::StartTls, Security::ImplicitTls] {
+            let error = account("", 587).connect(security).unwrap_err();
+            assert!(error.contains("host is empty"), "{error}");
+            let error = account("localhost", 1 << 16).connect(security).unwrap_err();
+            assert!(error.contains("out of range"), "{error}");
+        }
+        // SAFETY: null is explicitly handled.
         unsafe { hew_smtp_close(ptr::null_mut()) };
     }
 
     #[test]
-    fn build_message_null_args() {
-        // Null is the canonical empty managed string; an empty from/to address
-        // fails Mailbox parsing the same way it did under the old contract.
-        let valid = ManagedString::new("a@b.com");
-
-        // SAFETY: null is canonical empty; `valid` is a live managed string.
-        let msg = unsafe {
-            build_message(
-                ptr::null(),
-                valid.as_ptr(),
-                valid.as_ptr(),
-                valid.as_ptr(),
-                false,
-            )
-        };
-        assert!(msg.is_err(), "empty from should return an error");
-
-        // SAFETY: null is canonical empty; `valid` is a live managed string.
-        let msg = unsafe {
-            build_message(
-                valid.as_ptr(),
-                ptr::null(),
-                valid.as_ptr(),
-                valid.as_ptr(),
-                false,
-            )
-        };
-        assert!(msg.is_err(), "empty to should return an error");
-    }
-
-    #[test]
-    fn bad_from_address_sets_last_error() {
+    fn a_failed_send_says_why() {
         clear_smtp_last_error();
         let conn = make_test_conn();
-        let from = ManagedString::new("not-an-email");
-        let to = ManagedString::new("recipient@example.com");
-        let subject = ManagedString::new("Hello");
-        let body = ManagedString::new("Body");
-
-        // SAFETY: `conn` is a valid test connection and the strings are live managed strings.
-        let rc = unsafe {
-            hew_smtp_send(
-                conn,
-                from.as_ptr(),
-                to.as_ptr(),
-                subject.as_ptr(),
-                body.as_ptr(),
-            )
-        };
-        assert_eq!(rc, -1);
-        let err = last_error_text();
-        assert!(err.contains("parse") || err.contains("address"));
-
-        // SAFETY: `conn` came from `make_test_conn` and has not been freed yet.
-        unsafe { hew_smtp_close(conn) };
-    }
-
-    #[test]
-    fn empty_subject_and_body_set_distinct_last_error() {
-        clear_smtp_last_error();
-        let conn = make_test_conn();
-        let from = ManagedString::new("sender@example.com");
-        let to = ManagedString::new("recipient@example.com");
-        let empty = ManagedString::new("");
-
-        // SAFETY: `conn` is a valid test connection and the strings are live managed strings.
-        let rc = unsafe {
-            hew_smtp_send(
-                conn,
-                from.as_ptr(),
-                to.as_ptr(),
-                empty.as_ptr(),
-                empty.as_ptr(),
-            )
-        };
-        assert_eq!(rc, -1);
-        let err = last_error_text();
-        assert!(err.contains("subject"));
-        assert!(err.contains("body"));
-        assert!(!err.contains("parse"));
-
-        // SAFETY: `conn` came from `make_test_conn` and has not been freed yet.
-        unsafe { hew_smtp_close(conn) };
-    }
-
-    #[test]
-    fn successful_send_clears_last_error() {
-        clear_smtp_last_error();
-        let conn = make_test_conn();
-        let bad_from = ManagedString::new("not-an-email");
-        let from = ManagedString::new("sender@example.com");
-        let to = ManagedString::new("recipient@example.com");
-        let subject = ManagedString::new("Hello");
-        let body = ManagedString::new("Body");
-
-        let rc = smtp_send_impl(
-            conn,
-            bad_from.as_ptr(),
-            to.as_ptr(),
-            subject.as_ptr(),
-            body.as_ptr(),
-            false,
-            |_conn, _message| Ok(()),
+        assert_eq!(
+            send(conn, &mail("not-an-email", "Hello", "Body", false)),
+            -1
         );
-        assert_eq!(rc, -1);
-        assert!(!last_error_text().is_empty());
-
-        let rc = smtp_send_impl(
-            conn,
-            from.as_ptr(),
-            to.as_ptr(),
-            subject.as_ptr(),
-            body.as_ptr(),
-            false,
-            |_conn, _message| Ok(()),
+        assert!(last_error_text().contains("could not parse from address"));
+        assert_eq!(send(conn, &mail("sender@example.com", "", "", false)), -1);
+        assert!(last_error_text().contains("subject and body cannot both be empty"));
+        assert_eq!(
+            send(
+                ptr::null(),
+                &mail("sender@example.com", "Hello", "Body", true)
+            ),
+            -1
         );
-        assert_eq!(rc, 0);
+        assert!(last_error_text().contains("connection pointer is null"));
+        assert_eq!(publish_send(Ok(())), 0);
         assert_eq!(last_error_text(), "");
-
         // SAFETY: `conn` came from `make_test_conn` and has not been freed yet.
         unsafe { hew_smtp_close(conn) };
     }
 
+    /// A peer that rejects the SMTP greeting after Close reports a protocol error.
     #[test]
-    fn with_connection_closes_after_send() {
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let send_events = Rc::clone(&events);
-        let close_events = Rc::clone(&events);
-        let rc = with_connection(
-            || Some(7_i32),
-            move |_| close_events.borrow_mut().push("close"),
-            move |conn| {
-                assert_eq!(conn, 7);
-                send_events.borrow_mut().push("send");
-                0
+    fn an_admitted_exchange_reads_the_peer_reply_after_close() {
+        extern "C" {
+            fn hew_shutdown_request(within_ns: i64, code: i64, has_code: bool);
+        }
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "smtp::tests::an_admitted_exchange_reads_the_peer_reply_after_close",
+            &[],
+            || {
+                let _runtime = crate::net_error_slot_test_support::NetErrorSlotRuntimeGuard::new();
+                let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+                let port = i64::from(listener.local_addr().expect("address").port());
+                let [host, from, to, text] =
+                    ["127.0.0.1", "from@example.com", "to@example.com", "text"]
+                        .map(ManagedString::new);
+                // SAFETY: the strings outlive the submission.
+                let pending = Pending::start(|waker| unsafe {
+                    hew_async_smtp_send_once(
+                        host.as_ptr(),
+                        port,
+                        ptr::null(),
+                        ptr::null(),
+                        from.as_ptr(),
+                        to.as_ptr(),
+                        text.as_ptr(),
+                        text.as_ptr(),
+                        waker,
+                    )
+                });
+                let (mut peer, _) = listener.accept().expect("the client connects");
+                // SAFETY: the request has no preconditions, and the operation
+                // is a send.
+                unsafe {
+                    hew_shutdown_request(-1, 0, false);
+                    std::io::Write::write_all(&mut peer, b"554 unavailable\r\n").unwrap();
+                    assert_eq!(pending.take(0, hew_async_smtp_take_send), -1);
+                }
+                assert!(!hew_smtp_was_cancelled());
+                drop(peer);
             },
         );
-        assert_eq!(rc, 0);
-        assert_eq!(events.borrow().as_slice(), ["send", "close"]);
     }
 
-    #[test]
-    fn with_connection_closes_after_send_error() {
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let send_events = Rc::clone(&events);
-        let close_events = Rc::clone(&events);
-        let rc = with_connection(
-            || Some(11_i32),
-            move |_| close_events.borrow_mut().push("close"),
-            move |conn| {
-                assert_eq!(conn, 11);
-                send_events.borrow_mut().push("send");
-                -1
-            },
-        );
-        assert_eq!(rc, -1);
-        assert_eq!(events.borrow().as_slice(), ["send", "close"]);
-    }
-
-    #[test]
-    fn with_connection_skips_close_when_connect_fails() {
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let close_events = Rc::clone(&events);
-        let send_events = Rc::clone(&events);
-        let rc = with_connection(
-            || None::<i32>,
-            move |_| close_events.borrow_mut().push("close"),
-            move |_| {
-                send_events.borrow_mut().push("send");
-                0
-            },
-        );
-        assert_eq!(rc, -1);
-        assert!(events.borrow().is_empty());
-    }
-
-    /// An SMTP error recorded by the REAL `hew_smtp_send` failure path —
+    /// An SMTP error recorded by a real send's failure path —
     /// while a given actor is the installed dispatch context on OS thread A —
     /// must be readable through the REAL public `hew_smtp_last_error`
     /// accessor when that SAME actor is the installed dispatch context on a
@@ -952,7 +844,7 @@ mod tests {
     ///
     /// This is the actual #2659 regression: an actor parked mid-send and
     /// resumed on another scheduler worker must not lose its recorded error.
-    /// Driving the module's own producer (`hew_smtp_send`) and public
+    /// Driving the module's own producer (`publish_send`) and public
     /// accessor (`hew_smtp_last_error`) — rather than poking the shared
     /// `parse_error_slot` map directly — means this test is RED against the
     /// predecessor `thread_local!` implementation: a plain `thread_local!`
@@ -964,72 +856,63 @@ mod tests {
     /// Run 3× to satisfy the flake gate.
     #[test]
     fn smtp_error_visible_across_worker_threads_regression_2659() {
-        use crate::net_error_slot_test_support::{
-            spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
-        };
-
-        // hew_actor_spawn requires an installed runtime authority; shared
-        // across tls/smtp/quic so their regression tests serialize on the
-        // single process-global scheduler slot instead of racing.
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-
-        for run in 0..3_u32 {
-            let test_actor = spawn_error_slot_test_actor();
-            assert!(!test_actor.is_null(), "test actor should spawn");
-            let actor_addr = test_actor as usize;
-
-            let conn = make_test_conn();
-            let from = ManagedString::new("not-an-email");
-            let to = ManagedString::new("recipient@example.com");
-            let subject = ManagedString::new("Hello");
-            let body = ManagedString::new("Body");
-
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-            let barrier2 = barrier.clone();
-
-            let handle = std::thread::spawn(move || {
-                // Simulate: the actor resumes on thread B, a different OS
-                // thread than the one that recorded the error.
-                barrier2.wait();
-                let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
-                with_actor_context(actor_ptr, last_error_text)
-            });
-
-            // Thread A: install the SAME actor as the dispatch context and
-            // drive the real hew_smtp_send failure path — the actual
-            // producer, not a direct slot poke.
-            with_actor_context(test_actor, || {
-                // SAFETY: `conn` is a valid test connection and the strings
-                // are live managed strings; the malformed `from` address is
-                // the documented failure path.
-                let rc = unsafe {
-                    hew_smtp_send(
-                        conn,
-                        from.as_ptr(),
-                        to.as_ptr(),
-                        subject.as_ptr(),
-                        body.as_ptr(),
-                    )
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "smtp::tests::smtp_error_visible_across_worker_threads_regression_2659",
+            &[],
+            || {
+                use crate::net_error_slot_test_support::{
+                    spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
                 };
-                assert_eq!(rc, -1);
-            });
-            barrier.wait();
 
-            let result = handle.join().expect("thread B panicked");
-            assert!(
+                // hew_actor_spawn requires an installed runtime authority.
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+
+                for run in 0..3_u32 {
+                    let test_actor = spawn_error_slot_test_actor();
+                    assert!(!test_actor.is_null(), "test actor should spawn");
+                    let actor_addr = test_actor as usize;
+
+                    let conn = make_test_conn();
+
+                    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+                    let barrier2 = barrier.clone();
+
+                    let handle = std::thread::spawn(move || {
+                        // Simulate: the actor resumes on thread B, a different OS
+                        // thread than the one that recorded the error.
+                        barrier2.wait();
+                        let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
+                        with_actor_context(actor_ptr, last_error_text)
+                    });
+
+                    // Thread A: install the SAME actor as the dispatch context and
+                    // drive the real failure path — the actual producer, not a
+                    // direct slot poke.
+                    with_actor_context(test_actor, || {
+                        assert_eq!(
+                            send(conn, &mail("not-an-email", "Hello", "Body", false)),
+                            -1
+                        );
+                    });
+                    barrier.wait();
+
+                    let result = handle.join().expect("thread B panicked");
+                    assert!(
                 result.contains("parse") || result.contains("address"),
                 "run {run}: SMTP error recorded on thread A must be visible on thread B for the same actor, got {result:?}"
             );
 
-            // SAFETY: `conn` came from `make_test_conn` and has not been freed yet.
-            unsafe { hew_smtp_close(conn) };
-            // SAFETY: test_actor was spawned above and not yet stopped/freed.
-            unsafe { hew_runtime::actor::hew_actor_stop(test_actor) };
-            // hew_actor_free reaps every actor-owned parse_errors slot via
-            // prepare_quiescent_actor_for_cleanup — no manual clear needed.
-            // SAFETY: test_actor is stopped immediately above; free reclaims
-            // it exactly once.
-            assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(test_actor) }, 0);
-        }
+                    // SAFETY: `conn` came from `make_test_conn` and has not been freed yet.
+                    unsafe { hew_smtp_close(conn) };
+                    // SAFETY: test_actor was spawned above and not yet stopped/freed.
+                    unsafe { hew_runtime::actor::hew_actor_stop(test_actor) };
+                    // hew_actor_free reaps every actor-owned parse_errors slot via
+                    // prepare_quiescent_actor_for_cleanup — no manual clear needed.
+                    // SAFETY: test_actor is stopped immediately above; free reclaims
+                    // it exactly once.
+                    assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(test_actor) }, 0);
+                }
+            },
+        );
     }
 }

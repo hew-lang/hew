@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-due-timer-survives-close"
+intent = "A zero-delay one-shot armed before Close is delivered, and a future one is cancelled."
+source = "cases/program-end-due-timer-survives-close.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "rang\n"
+exit = 0

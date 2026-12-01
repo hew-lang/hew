@@ -171,6 +171,8 @@ pub enum RenameConflictKind {
     ShadowsImport,
     /// The new name already belongs to another field of this type.
     ShadowsField,
+    /// The new name is already a method of the actor around a rename site.
+    ShadowsMethod,
 }
 
 /// Failure modes for a rename request. Returned by

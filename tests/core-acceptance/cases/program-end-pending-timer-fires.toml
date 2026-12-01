@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-pending-timer-fires"
+intent = "A one-shot mailbox timer pending when main returns fires and its handler runs before the program ends with status 0."
+source = "cases/program-end-pending-timer-fires.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main done\nrang after 30000ms\n"
+exit = 0

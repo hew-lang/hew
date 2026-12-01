@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-cancel-shutdown-observer"
+intent = "A scope deadline disarms a select on Close and a later observer still returns normally."
+source = "cases/program-end-cancel-shutdown-observer.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "observer released\ndeadline\nobserved\n"
+exit = 0

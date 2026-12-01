@@ -1,9 +1,13 @@
 import std.stream;
 
 actor Reader {
-    receive fn read() {
+    receive fn read(incomplete: bool) {
         let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("pipe");
-        output.send([255, 10]).expect("input");
+        if incomplete {
+            output.send(b"half\xc3").expect("incomplete character");
+        } else {
+            output.send([255, 10]).expect("invalid character");
+        }
         output.finish();
         let lines = input.lines();
         lines.recv();
@@ -11,11 +15,13 @@ actor Reader {
 }
 
 fn main() -> i64 {
-    let reader = spawn Reader;
-    match reader.read() {
-        .Err(.Trapped(_)) => println("invalid UTF-8 trapped"),
-        _ => return 2,
+    for incomplete in [false, true] {
+        let reader = spawn Reader;
+        match reader.read(incomplete) {
+            .Err(.Trapped(_)) => println("invalid UTF-8 trapped"),
+            _ => return 2,
+        }
+        stopped(reader);
     }
-    stopped(reader);
     0
 }

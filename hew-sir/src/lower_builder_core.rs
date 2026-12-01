@@ -312,7 +312,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 true,
             ) => {}
             (
-                CallableInstance::ActorMember
+                CallableInstance::ActorMember { .. }
                 | CallableInstance::ActorInterceptEntry { .. }
                 | CallableInstance::ActorSupervisorIntercept { .. },
                 true,

@@ -7,16 +7,52 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::{HewAsyncIo, IoFailure, IoProducer, IoValue, State};
+use crate::shutdown::HostSource;
 use crate::util::MutexExt;
 use crate::wake::HewWaker;
 
-/// Cancellation shared with a native socket job.
-/// Only an owned connection attempt publishes a socket for shutdown.
-#[derive(Debug, Default)]
+pub use crate::program_end::CloseObserver;
+
+/// Whether a shutdown request refuses new work to the running code: a
+/// connection or listener the process root would start.
+#[must_use]
+pub fn refuses_new_work() -> bool {
+    crate::shutdown::refuses_new_root_work()
+}
+
+/// Whether a shutdown request stopped listeners admitting connections.
+#[must_use]
+pub fn listeners_closed() -> bool {
+    crate::reactor::listener_admission_closed()
+}
+
+/// The errno for refused admission or a listener that closed its pending accept.
+pub const CANCELLED_ERRNO: i32 = crate::stream_error::CANCELLED_ERRNO;
+
+/// The message of an operation a shutdown request refused.
+#[must_use]
+pub fn refusal_message(operation: &str) -> String {
+    crate::shutdown::refusal_message(operation)
+}
+
+/// Cancellation shared with a native socket operation. Only an owned
+/// connection attempt or a send publishes its socket.
+#[derive(Default)]
 pub struct SocketCancellation {
     cancelled: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
     listener: bool,
+    /// Runs on caller cancellation. A listener also interrupts at Close.
+    interrupt: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl std::fmt::Debug for SocketCancellation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SocketCancellation")
+            .field("cancelled", &self.cancelled)
+            .field("listener", &self.listener)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SocketCancellation {
@@ -46,12 +82,193 @@ impl SocketCancellation {
             || (self.listener && crate::reactor::listener_admission_closed())
     }
 
+    /// Run `interrupt` on caller cancellation. Listener operations also
+    /// interrupt at Close. Run immediately if already interrupted. The callback
+    /// must not block.
+    pub fn on_interrupt(&self, interrupt: impl Fn() + Send + Sync + 'static) {
+        let interrupt: Arc<dyn Fn() + Send + Sync> = Arc::new(interrupt);
+        *self.interrupt.lock_or_recover() = Some(Arc::clone(&interrupt));
+        if self.is_cancelled() {
+            interrupt();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_interrupt(&self) -> bool {
+        self.interrupt.lock_or_recover().is_some()
+    }
+
+    fn interrupt(&self) {
+        let interrupt = self.interrupt.lock_or_recover().clone();
+        if let Some(interrupt) = interrupt {
+            interrupt();
+        }
+    }
+
     pub(super) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         let socket = self.socket.lock_or_recover().take();
         if let Some(socket) = socket {
             let _ = socket.shutdown(Shutdown::Both);
         }
+        self.interrupt();
+    }
+}
+
+/// An operation a native library completes from a thread of its own, or from
+/// its event loop.
+pub struct LibraryOperation<T> {
+    shared: Arc<OperationOwner>,
+    result: std::marker::PhantomData<fn(T)>,
+}
+
+struct OperationOwner {
+    operation: IoProducer,
+    cancel: Arc<SocketCancellation>,
+    /// Completing it wakes its caller.
+    _source: HostSource,
+}
+
+impl Drop for OperationOwner {
+    fn drop(&mut self) {
+        self.operation
+            .complete(Err(IoFailure::invalid("native operation was abandoned")));
+        self.release();
+    }
+}
+
+impl OperationOwner {
+    /// Neither its wait nor what interrupts it outlives the operation.
+    fn release(&self) {
+        self.cancel.interrupt.lock_or_recover().take();
+    }
+}
+
+impl<T> Clone for LibraryOperation<T> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+            result: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for LibraryOperation<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LibraryOperation").finish_non_exhaustive()
+    }
+}
+
+impl<T: Any + Send> LibraryOperation<T> {
+    /// Report `value`, unless the operation already ended.
+    pub fn complete(&self, value: T) {
+        let owner = &self.shared;
+        owner
+            .operation
+            .complete(Ok(IoValue::Library(Box::new(value))));
+        owner.release();
+    }
+
+    /// Whether nothing has ended the operation yet.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.shared.operation.is_pending()
+    }
+
+    /// Run `interrupt` on caller cancellation. Listener operations also
+    /// interrupt at Close. Run immediately if already interrupted. The callback
+    /// must not block.
+    pub fn on_interrupt(&self, interrupt: impl Fn(&Self) + Send + Sync + 'static) {
+        let shared = Arc::downgrade(&self.shared);
+        self.shared.cancel.on_interrupt(move || {
+            if let Some(shared) = shared.upgrade() {
+                interrupt(&Self {
+                    shared,
+                    result: std::marker::PhantomData,
+                });
+            }
+        });
+    }
+}
+
+/// Start an operation that `start` hands to the library's own threads, which
+/// complete it there. It ends by itself when a shutdown request refuses it.
+///
+/// # Safety
+/// `waker` is null or a live borrowed descriptor for this call.
+pub unsafe fn start_operation<T: Any + Send>(
+    waker: *const HewWaker,
+    kind: OperationKind,
+    start: impl FnOnce(LibraryOperation<T>),
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends the descriptor through submission.
+    let (operation, admitted) = unsafe { begin(waker, kind) };
+    if let Some(cancel) = admitted {
+        start(LibraryOperation {
+            shared: Arc::new(OperationOwner {
+                operation: IoProducer::new(Arc::clone(&operation)),
+                cancel,
+                _source: HostSource::register(),
+            }),
+            result: std::marker::PhantomData,
+        });
+    }
+    Arc::into_raw(operation)
+}
+
+/// Submit blocking work that answers a wait to the shared pool. The wait is
+/// over once its caller gives up: `run` may see
+/// that its operation is no longer pending, and what it returns is dropped.
+///
+/// # Safety
+/// `waker` is null or a live borrowed descriptor for this call.
+pub unsafe fn submit_blocking_job<F, T>(
+    waker: *const HewWaker,
+    kind: OperationKind,
+    run: F,
+) -> *const HewAsyncIo
+where
+    F: FnOnce(&LibraryOperation<T>) -> T + Send + 'static,
+    T: Any + Send,
+{
+    // SAFETY: this forwards the caller's borrowed waker and owned inputs.
+    unsafe {
+        start_operation(waker, kind, |operation: LibraryOperation<T>| {
+            let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
+                return;
+            };
+            let job = Box::new(BlockingJob { operation, run });
+            // An operation whose job goes unsubmitted ends as it is dropped.
+            let _ = crate::blocking_pool::submit_waiting_owned(pool, run_blocking_job::<F, T>, job);
+        })
+    }
+}
+
+struct BlockingJob<F, T> {
+    operation: LibraryOperation<T>,
+    run: F,
+}
+
+unsafe extern "C" fn run_blocking_job<F, T>(context: *mut c_void)
+where
+    F: FnOnce(&LibraryOperation<T>) -> T + Send + 'static,
+    T: Any + Send,
+{
+    // SAFETY: successful pool admission transfers this unique job to one call.
+    let BlockingJob { operation, run } =
+        *unsafe { Box::from_raw(context.cast::<BlockingJob<F, T>>()) };
+    if !operation.is_pending() {
+        return;
+    }
+    if let Some(detach) = crate::blocking_pool::Detach::current() {
+        operation.shared.operation.produced_by(detach);
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&operation))) {
+        Ok(value) => {
+            crate::blocking_pool::job_finishing();
+            operation.complete(value);
+        }
+        Err(payload) => crate::util::quarantine_panic_payload(payload),
     }
 }
 
@@ -85,13 +302,13 @@ where
             IoFailure::invalid("native socket operation panicked")
         });
     crate::blocking_pool::job_finishing();
-    if cancel.is_cancelled() {
-        operation.cancel_and_wake();
+    if cancel.listener && listeners_closed() {
+        operation.complete(Err(IoFailure::shutting_down("accept")));
     }
     operation.complete(result);
 }
 
-/// Submit an owned native-library socket operation to the shared pool.
+/// Submit an operation on a socket its caller holds to the shared pool.
 ///
 /// The job owns all inputs and its undelivered result. Cancellation interrupts
 /// its published socket and permits the caller to resume without lending any
@@ -108,7 +325,24 @@ where
     T: Any + Send,
 {
     // SAFETY: this forwards the caller's borrowed waker and owned inputs.
-    unsafe { submit_job(waker, run, false) }
+    unsafe { submit_job(waker, run, OperationKind::Socket) }
+}
+
+/// Submit a new connection to the shared pool: new work, which a shutdown
+/// request refuses to the process root.
+///
+/// # Safety
+/// `waker` is null or a live borrowed descriptor for this call.
+///
+/// # Panics
+/// Panics if a newly created, unpublished operation is already shared.
+pub unsafe fn submit_connect_job<F, T>(waker: *const HewWaker, run: F) -> *const HewAsyncIo
+where
+    F: FnOnce(&Arc<SocketCancellation>) -> T + Send + 'static,
+    T: Any + Send,
+{
+    // SAFETY: this forwards the caller's borrowed waker and owned inputs.
+    unsafe { submit_job(waker, run, OperationKind::Connect) }
 }
 
 /// Submit a native accept governed by the reactor's listener admission.
@@ -126,18 +360,33 @@ where
     T: Any + Send,
 {
     // SAFETY: this forwards the caller's borrowed waker and owned inputs.
-    unsafe { submit_job(waker, run, true) }
+    unsafe { submit_job(waker, run, OperationKind::Listener) }
 }
 
-unsafe fn submit_job<F, T>(waker: *const HewWaker, run: F, listener: bool) -> *const HewAsyncIo
-where
-    F: FnOnce(&Arc<SocketCancellation>) -> T + Send + 'static,
-    T: Any + Send,
-{
+/// What a shutdown request does to a native operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationKind {
+    /// Works on a connection its caller holds.
+    Socket,
+    /// Opens a connection; a request refuses it to the process root and lets
+    /// one that started finish.
+    Connect,
+    /// Admits connections; a request ends its wait and refuses later ones.
+    Listener,
+}
+
+/// A new operation, and its cancellation unless a shutdown request refused it.
+///
+/// # Safety
+/// `waker` is null or a live borrowed descriptor for this call.
+unsafe fn begin(
+    waker: *const HewWaker,
+    kind: OperationKind,
+) -> (Arc<HewAsyncIo>, Option<Arc<SocketCancellation>>) {
     // SAFETY: the caller lends the descriptor through submission.
     let mut operation = unsafe { HewAsyncIo::new(waker) };
     let cancel = Arc::new(SocketCancellation {
-        listener,
+        listener: kind == OperationKind::Listener,
         ..SocketCancellation::default()
     });
     // The operation has not been published or cloned yet.
@@ -145,21 +394,42 @@ where
         .expect("unpublished socket operation")
         .native
         .socket_cancel = Some(Arc::clone(&cancel));
-    if cancel.is_cancelled() {
-        operation.cancel_and_wake();
-        return Arc::into_raw(operation);
+    if kind == OperationKind::Listener && (listeners_closed() || refuses_new_work()) {
+        operation.complete(Err(IoFailure::shutting_down("accept")));
+        return (operation, None);
     }
-    if crate::shutdown::refuses_new_root_work() {
-        // Root ingress closes before the listener sweep. An accept submitted
-        // in that interval must still unwind its caller through cancellation,
-        // rather than return an ordinary socket error to running user code.
-        if listener {
-            operation.cancel_and_wake();
-        } else {
-            operation.complete(Err(IoFailure::shutting_down("native socket operation")));
+    if kind == OperationKind::Connect && refuses_new_work() {
+        operation.complete(Err(IoFailure::shutting_down("native socket connection")));
+        return (operation, None);
+    }
+    if kind == OperationKind::Listener {
+        let weak = Arc::downgrade(&operation);
+        let observer = CloseObserver::new(move || {
+            if let Some(operation) = weak.upgrade() {
+                operation.complete(Err(IoFailure::shutting_down("accept")));
+                if let Some(cancel) = &operation.native.socket_cancel {
+                    cancel.interrupt();
+                }
+            }
+        });
+        operation.cleanup.lock_or_recover().close_observer = Some(observer);
+        if !operation.is_pending() {
+            return (operation, None);
         }
-        return Arc::into_raw(operation);
     }
+    (operation, Some(cancel))
+}
+
+unsafe fn submit_job<F, T>(waker: *const HewWaker, run: F, kind: OperationKind) -> *const HewAsyncIo
+where
+    F: FnOnce(&Arc<SocketCancellation>) -> T + Send + 'static,
+    T: Any + Send,
+{
+    // SAFETY: the caller lends the descriptor through submission.
+    let (operation, admitted) = unsafe { begin(waker, kind) };
+    let Some(cancel) = admitted else {
+        return Arc::into_raw(operation);
+    };
     let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
         operation.complete(Err(IoFailure::invalid(
             "native socket operation requires an installed runtime",
@@ -173,7 +443,7 @@ where
     });
     // SAFETY: the job owns all inputs and successful admission transfers it.
     let submission =
-        unsafe { crate::blocking_pool::submit_abandonable_owned(pool, run_job::<F, T>, job) };
+        unsafe { crate::blocking_pool::submit_waiting_owned(pool, run_job::<F, T>, job) };
     if let Err(job) = submission {
         drop(job);
         operation.complete(Err(IoFailure::invalid(

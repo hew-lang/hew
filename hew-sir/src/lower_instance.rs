@@ -1343,7 +1343,7 @@ impl<'a> InstanceService<'a> {
             });
         }
         let substitution = match &callable_meta.instance {
-            CallableInstance::ActorMember
+            CallableInstance::ActorMember { .. }
             | CallableInstance::ActorInterceptEntry { .. }
             | CallableInstance::ActorSupervisorIntercept { .. }
             | CallableInstance::Closure(_)

@@ -132,21 +132,55 @@ public-host-stdlib = [
   "hew_host_json_set_text",
 ]
 
-# Compiler-private native TLS and WebSocket request submission and result transfer.
+# Compiler-private native TLS, HTTP, WebSocket, QUIC and SMTP request submission and
+# result transfer.
 non-declarable-stdlib = [
   "hew_peer_session_close",
   "hew_service_close",
   "hew_service_export_close",
+  "hew_async_http_request_body",
+  "hew_async_http_respond",
+  "hew_async_http_send",
+  "hew_async_http_server_recv",
+  "hew_async_http_take_body",
+  "hew_async_http_take_request",
+  "hew_async_http_take_respond",
+  "hew_async_http_take_response",
+  "hew_async_quic_accept",
+  "hew_async_quic_accept_stream",
+  "hew_async_quic_connect",
+  "hew_async_quic_connection_event",
+  "hew_async_quic_endpoint_event",
+  "hew_async_quic_open_stream",
+  "hew_async_quic_recv",
+  "hew_async_quic_send",
+  "hew_async_quic_take_connection",
+  "hew_async_quic_take_event",
+  "hew_async_quic_take_recv",
+  "hew_async_quic_take_send",
+  "hew_async_quic_take_stream",
+  "hew_async_smtp_connect",
+  "hew_async_smtp_connect_tls",
+  "hew_async_smtp_send",
+  "hew_async_smtp_send_html",
+  "hew_async_smtp_send_html_once",
+  "hew_async_smtp_send_once",
+  "hew_async_smtp_take_connect",
+  "hew_async_smtp_take_send",
   "hew_async_tls_connect",
   "hew_async_tls_read",
   "hew_async_tls_take_connect",
   "hew_async_tls_take_read",
   "hew_async_tls_take_write",
   "hew_async_tls_write",
+  "hew_async_ws_connect",
+  "hew_async_ws_recv",
   "hew_async_ws_send_binary",
   "hew_async_ws_send_text",
   "hew_async_ws_server_accept",
   "hew_async_ws_take_accept",
+  "hew_async_ws_take_connect",
+  "hew_async_ws_take_recv",
   "hew_async_ws_take_send",
 ]
 
@@ -568,6 +602,7 @@ stable = [
   "hew_semaphore_release",
   "hew_semaphore_try_acquire",
   "hew_set_partition_policy",
+  "hew_shutdown_request",
   "hew_shutdown_signal_stream",
   "hew_sink_clone",
   "hew_sink_close",
@@ -603,7 +638,6 @@ stable = [
   "hew_stream_pair_is_valid",
   "hew_stream_pair_sink",
   "hew_stream_pair_stream",
-  "hew_stream_pipe",
   "hew_stream_pop_layout",
   "hew_stream_recv_cancel_cleanup",
   "hew_stream_send_layout",
@@ -928,19 +962,14 @@ stable-stdlib = [
   "hew_hmac_sha256_hew",
   "hew_http_last_error",
   "hew_http_last_listen_errno",
-  "hew_http_request_body_string",
   "hew_http_request_free",
   "hew_http_request_header",
   "hew_http_request_has_header",
   "hew_http_request_is_valid",
   "hew_http_request_headers",
-  "hew_http_request_hew",
   "hew_http_request_method",
   "hew_http_request_path",
-  "hew_http_respond_bridge",
-  "hew_http_respond_json",
   "hew_http_respond_stream",
-  "hew_http_respond_text",
   "hew_http_response_body",
   "hew_http_response_content_type",
   "hew_http_response_free",
@@ -952,7 +981,6 @@ stable-stdlib = [
   "hew_http_server_new",
   "hew_http_server_is_valid",
   "hew_http_server_port",
-  "hew_http_server_recv",
   "hew_http_server_set_request_timeout_ms",
   "hew_http_set_timeout",
   "hew_json_array_get",
@@ -1052,10 +1080,8 @@ stable-stdlib = [
   "hew_quic_stream_last_error",
   "hew_quic_stream_last_recv_status",
   "hew_quic_stream_last_recv_timed_out",
-  "hew_quic_stream_recv",
   "hew_quic_stream_recv_closed",
   "hew_quic_stream_recv_timeout_hew",
-  "hew_quic_stream_send",
   "hew_quic_stream_send_closed",
   "hew_quic_stream_send_timeout_hew",
   "hew_quic_stream_stop",
@@ -1079,13 +1105,8 @@ stable-stdlib = [
   "hew_sha512_hew",
   "hew_smtp_close",
   "hew_smtp_conn_is_valid",
-  "hew_smtp_connect",
-  "hew_smtp_connect_tls",
   "hew_smtp_last_error",
-  "hew_smtp_send",
-  "hew_smtp_send_html",
-  "hew_smtp_send_html_once",
-  "hew_smtp_send_once",
+  "hew_smtp_was_cancelled",
   "hew_tls_close",
   "hew_tls_connect",
   "hew_tls_connect_errno",
@@ -1133,10 +1154,8 @@ stable-stdlib = [
   "hew_uuid_v7",
   "hew_ws_close",
   "hew_ws_conn_is_valid",
-  "hew_ws_connect",
   "hew_ws_last_errno",
   "hew_ws_last_error",
-  "hew_ws_recv_next",
   "hew_ws_send_binary",
   "hew_ws_send_text",
   "hew_ws_server_accept",
@@ -1486,6 +1505,16 @@ non-declarable = [
   "hew_async_io_take_offload",
   "hew_async_offload",
   "hew_async_stdin_read_line",
+  "hew_async_wait_for_shutdown",
+  "hew_watch_state_reader",
+  "hew_async_dir_read_open_file",
+  "hew_async_dir_write_open_file",
+  "hew_async_file_open_read",
+  "hew_async_file_open_write",
+  "hew_async_stream_open_file",
+  "hew_async_take_read_file",
+  "hew_async_take_write_file",
+  "hew_async_take_file_stream",
   "hew_async_file_read",
   "hew_async_file_write",
   "hew_async_sink_finish",
@@ -1509,6 +1538,7 @@ non-declarable = [
   "hew_checked_scope_wait_new",
   "hew_checked_scope_wait_pending",
   "hew_checked_scope_wait_status",
+  "hew_checked_scope_wait_join_fault",
   "hew_checked_scope_wait_take_fault",
   "hew_checked_task_select_free",
   "hew_checked_task_select_new",
@@ -2032,8 +2062,6 @@ non-declarable = [
   "hew_sched_metrics_unparks_total",
   "hew_sched_metrics_worker_count",
   "hew_sched_shutdown",
-  "hew_shutdown_initiate",
-  "hew_shutdown_initiate_implicit",
   "hew_shutdown_phase",
   "hew_shutdown_register_supervisor",
   "hew_shutdown_unregister_supervisor",
@@ -3429,10 +3457,10 @@ discharge-depth = "none"
 # hew_tcp_stream_from_conn hand back a Box'd HewStreamPair whose free also
 # drops unextracted handles (deep). hew_stream_pair_sink/_stream (and _bytes
 # aliases) null-out the pair slot and MOVE the handle to the caller (fresh;
-# released via hew_sink_close / hew_stream_close). hew_stream_pipe takes
-# Box::from_raw ownership of BOTH handles; hew_stream_collect_string consumes
-# its stream and returns a fresh alloc_cstring string. The returned string's
-# transfer is measured in hew-runtime/tests/os_io_string_result_retention.rs.
+# released via hew_sink_close / hew_stream_close). hew_stream_collect_string
+# consumes its stream and returns a fresh alloc_cstring string. The returned
+# string's transfer is measured in
+# hew-runtime/tests/os_io_string_result_retention.rs.
 [[ownership.contracts]]
 symbol = "hew_sink_is_valid"
 result = "none"
@@ -3672,13 +3700,6 @@ resource-param-types = ["std.stream.StreamPair"]
 release-symbol = "hew_stream_close"
 discharge-depth = "shallow"
 result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_stream_pipe"
-result = "none"
-params = ["consume", "consume"]
-release-symbol = ""
-discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_tcp_stream_from_conn"
@@ -4954,16 +4975,16 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# HTTP server — hew-std/src/http/server.rs. server_new/server_recv return
+# HTTP server — hew-std/src/http/server.rs. server_new and an accept return
 # Box'd handles; respond_* take the responder out of the borrowed request but
 # the handle itself stays caller-owned (freed by hew_http_request_free).
 # respond_stream hands back an owned HewSink; request_headers builds a fresh
 # owned-element Vec<(String,String)> discharged by hew_vec_free_owned (deep).
 [[ownership.contracts]]
-symbol = "hew_http_request_body_string"
+symbol = "hew_http_request_body"
 result = "fresh"
-params = ["borrow", "borrow"]
-resource-param-types = ["std.net.http.server.Request", ""]
+params = ["borrow"]
+resource-param-types = ["std.net.http.server.Request"]
 release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
@@ -5028,18 +5049,10 @@ discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_http_respond_bridge"
+symbol = "hew_http_respond"
 result = "none"
 params = ["borrow", "borrow", "borrow", "borrow"]
 resource-param-types = ["std.net.http.server.Request", "", "", ""]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_http_respond_json"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-resource-param-types = ["std.net.http.server.Request", "", ""]
 release-symbol = ""
 discharge-depth = "none"
 
@@ -5050,14 +5063,6 @@ params = ["borrow", "borrow", "borrow"]
 resource-param-types = ["std.net.http.server.Request", "", ""]
 release-symbol = "hew_sink_close"
 discharge-depth = "shallow"
-
-[[ownership.contracts]]
-symbol = "hew_http_respond_text"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-resource-param-types = ["std.net.http.server.Request", "", ""]
-release-symbol = ""
-discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_http_server_close"
@@ -5399,6 +5404,13 @@ release-symbol = "hew_smtp_close"
 discharge-depth = "shallow"
 result-retention = "resource-transfer"
 result-retention-basis = "after the implicit-TLS transport probe succeeds, returns one fresh Box::into_raw(HewSmtpConn), reclaimed by hew_smtp_close"
+
+[[ownership.contracts]]
+symbol = "hew_smtp_was_cancelled"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_smtp_last_error"
@@ -5781,14 +5793,6 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_quic_stream_recv"
-result = "fresh"
-params = ["borrow"]
-resource-param-types = ["std.net.quic.QUICStream"]
-release-symbol = "hew_bytes_drop"
-discharge-depth = "shallow"
-
-[[ownership.contracts]]
 symbol = "hew_quic_stream_recv_closed"
 result = "none"
 params = ["borrow"]
@@ -5803,14 +5807,6 @@ params = ["borrow", "borrow"]
 resource-param-types = ["std.net.quic.QUICStream", ""]
 release-symbol = "hew_bytes_drop"
 discharge-depth = "shallow"
-
-[[ownership.contracts]]
-symbol = "hew_quic_stream_send"
-result = "none"
-params = ["borrow", "borrow"]
-resource-param-types = ["std.net.quic.QUICStream", ""]
-release-symbol = ""
-discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_quic_stream_send_closed"

@@ -12,7 +12,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::Path;
 
 #[derive(Debug)]
-pub(super) struct Dir(File);
+pub(crate) struct Dir(File);
 
 fn path_string(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_encoded_bytes())
@@ -46,11 +46,11 @@ impl Dir {
         })
     }
 
-    pub(super) fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
+    pub(crate) fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         self.open_with(path.as_ref(), libc::O_RDONLY)
     }
 
-    pub(super) fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
+    pub(crate) fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
         self.open_with(
             path.as_ref(),
             libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,

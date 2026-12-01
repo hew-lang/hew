@@ -1,0 +1,34 @@
+import std.os;
+import std.stream;
+
+fn observe(ready: Sink<i64>, selected: bool) -> i64 {
+    ready.send(1).expect("ready");
+    if selected {
+        select {
+            _ from os.wait_for_shutdown() => 2,
+            after 1h => 0,
+        }
+    } else {
+        os.wait_for_shutdown();
+        1
+    }
+}
+
+fn main() {
+    let (ready, arrivals): (Sink<i64>, Stream<i64>) = stream.pipe(2).expect("pipe");
+    let first = fork observe(ready.clone(), false);
+    let second = fork observe(ready, true);
+    arrivals.recv().expect("first observer");
+    arrivals.recv().expect("second observer");
+    shutdown();
+    os.wait_for_shutdown();
+    let observed = await first;
+    let selected = await second;
+    assert(observed == 1 && selected == 2);
+    let late = select {
+        _ from os.wait_for_shutdown() => true,
+        after 1h => false,
+    };
+    assert(late);
+    println("all observed");
+}

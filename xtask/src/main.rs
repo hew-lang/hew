@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+mod command;
 mod core_acceptance;
 mod ir_size;
 mod node_protocol;

@@ -295,6 +295,15 @@ generate_endpoints = ["hew_dir_open_read", "hew_dir_open_write"]
 categories = ["stdlib", "filesystem"]
 
 [[feature]]
+id = "shutdown-observation"
+label = "Shutdown observation"
+prose_label = "`std.os.wait_for_shutdown`"
+checker = "pass"
+runtime = "implemented"
+runtime_status = "Waits for Close on the WASI driver and sandbox VM. A program can request shutdown on either engine."
+categories = ["stdlib", "os"]
+
+[[feature]]
 id = "termination-signals"
 generate = "refuse"
 generate_functions = ["std.os.shutdown_signal"]
@@ -418,24 +427,20 @@ generate = "refuse"
 generate_endpoints = [
   "hew_http_server_new",
   "hew_http_server_recv",
-  "hew_http_respond_bridge",
-  "hew_http_respond_text",
-  "hew_http_respond_json",
+  "hew_http_respond",
   "hew_http_respond_stream",
 ]
 deterministic = "refuse"
 deterministic_endpoints = [
   "hew_http_server_new",
   "hew_http_server_recv",
-  "hew_http_respond_bridge",
-  "hew_http_respond_text",
-  "hew_http_respond_json",
+  "hew_http_respond",
   "hew_http_respond_stream",
 ]
 enum_variant = "HttpServer"
 label = "HTTP server operations"
 prose_label = "`http.listen`, `http.Server.*`, `http.Request.*`"
-reason = "the std.net.http server is backed by native sockets and tiny_http and has no cooperative wasm32 implementation"
+reason = "the std.net.http server is backed by native sockets and an event loop and has no cooperative wasm32 implementation"
 checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only runtime module"
@@ -592,8 +597,6 @@ generate_endpoints = [
   "hew_quic_endpoint_accept",
   "hew_quic_conn_open_stream",
   "hew_quic_conn_accept_stream",
-  "hew_quic_stream_send",
-  "hew_quic_stream_recv",
   "hew_quic_stream_send_timeout_hew",
   "hew_quic_stream_recv_timeout_hew",
 ]
@@ -607,8 +610,6 @@ deterministic_endpoints = [
   "hew_quic_endpoint_accept",
   "hew_quic_conn_open_stream",
   "hew_quic_conn_accept_stream",
-  "hew_quic_stream_send",
-  "hew_quic_stream_recv",
   "hew_quic_stream_send_timeout_hew",
   "hew_quic_stream_recv_timeout_hew",
 ]
@@ -679,15 +680,27 @@ generate_endpoints = [
 ]
 enum_variant = "OsEnv"
 label = "std.os environment and path operations"
-prose_label = "`std.os.*` (args, env, cwd, home, hostname, pid, temp-dir)"
-reason = "the std.os helpers rely on native POSIX APIs; the os runtime layer is not compiled for wasm32"
+prose_label = "`std.os` arguments, environment, directories and host information"
+reason = "these environment and host information functions require the native OS runtime"
 checker = "reject"
 runtime = "native-only"
 runtime_status = "Hew OS/env helpers are native-only today even where WASI may offer host data"
 categories = ["stdlib", "os"]
 tracking = "WASM-TODO"
 tracking_label = "WASM-TODO(os):"
-native_only_modules = ["std.os"]
+native_only_functions = [
+  "std.os.args",
+  "std.os.args_tail",
+  "std.os.env",
+  "std.os.set_env",
+  "std.os.remove_env",
+  "std.os.has_env",
+  "std.os.cwd",
+  "std.os.home_dir",
+  "std.os.hostname",
+  "std.os.pid",
+  "std.os.temp_dir",
+]
 
 [[feature]]
 id = "distributed"

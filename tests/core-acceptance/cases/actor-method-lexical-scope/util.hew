@@ -1,0 +1,7 @@
+pub fn label(x: i64) -> string {
+    f"import {x}"
+}
+
+pub fn stop(x: i64) -> string {
+    f"import stop {x}"
+}

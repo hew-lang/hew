@@ -97,6 +97,9 @@ pub(crate) fn with_supervisor_roots<R>(f: impl FnOnce(&mut Vec<SupervisorPtr>) -
 
 #[inline]
 pub(crate) fn admit_external_work() -> Result<ExternalIngressPermit, ()> {
+    if crate::program_end::is_requested() && !crate::execution_context::current_work_is_accepted() {
+        return Err(());
+    }
     Ok(ExternalIngressPermit)
 }
 
@@ -115,7 +118,7 @@ pub(crate) fn publish_requeue_entry(entry: SchedulerQueueEntry) {
 
 #[inline]
 pub(crate) fn has_runnable_work() -> bool {
-    crate::driver::has_queued_work()
+    crate::driver::would_preempt()
 }
 
 #[inline]
@@ -213,46 +216,135 @@ pub(crate) unsafe fn fault_trap_bridge(code: std::ffi::c_int, reported: bool) {
     std::process::exit(1);
 }
 
+/// The process root returned: run the program until its work is done, then
+/// stop every actor and verify that all routes and teardown leases drained.
+/// The driver waits for timers, so a sleeping handler finishes.
 pub(crate) fn drain_to_quiescence() -> i32 {
-    crate::driver::run_to_quiescence();
-    if !crate::supervisor::roots::stop_registered_supervisors() {
+    let end = crate::program_end::finish_root();
+    crate::program_end::settle(end);
+    if !stop_actors() {
         return 1;
     }
-    // Root teardown can enqueue detached incarnation frees. Drain them
-    // before selecting the remaining process-owned actors.
-    crate::driver::run_to_quiescence();
-    let actors = crate::lifetime::live_actors::snapshot_live_incarnations();
-    for &target in &actors {
-        crate::lifetime::live_actors::with_live_incarnation(target, |actor| {
-            // SAFETY: the exact incarnation pin protects this stop request.
-            unsafe { crate::actor::hew_actor_request_stop(actor.as_ptr()) };
-        });
-    }
-    for target in actors {
-        let actor = crate::lifetime::live_actors::with_live_incarnation(
-            target,
-            crate::lifetime::live_actors::ActorPin::as_ptr,
-        );
-        let Some(actor) = actor else { continue };
-        // SAFETY: the single driver cannot retire this freshly resolved
-        // actor before free takes over. Release the lookup pin first so
-        // free can drain admitted pins; never retain another actor address
-        // across the scheduler progress made by this call.
-        if unsafe { crate::actor::hew_actor_free(actor) } != 0 {
-            return 1;
-        }
-    }
-    crate::driver::run_to_quiescence();
     crate::lifetime::local_handles::begin_current_shutdown();
     crate::lifetime::local_handles::close_current_supervisor_teardown_admission();
+    // Every actor has stopped; a teardown still in flight is the driver's own
+    // work, with no limit of its own.
     if !crate::lifetime::local_handles::wait_for_current_supervisor_teardowns(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(u64::from(u32::MAX)),
     ) {
         return 1;
     }
     crate::lifetime::live_actors::assert_current_actor_routes_retired();
     crate::lifetime::local_handles::assert_current_supervisors_empty();
+    publish_shutdown_phase(crate::program_end::Phase::Done);
     0
+}
+
+/// Stop roots in reverse registration order, then every remaining actor. A
+/// stop hook may start either, so the order repeats until neither is left.
+fn stop_actors() -> bool {
+    loop {
+        if !crate::supervisor::roots::stop_registered_supervisors() {
+            return false;
+        }
+        // Root teardown can enqueue detached incarnation frees. Drain them
+        // before selecting the remaining process-owned actors.
+        crate::driver::run_to_quiescence();
+        let actors = crate::lifetime::live_actors::snapshot_live_incarnations();
+        if actors.is_empty() {
+            return true;
+        }
+        if !await_stops(&actors) {
+            return false;
+        }
+        for target in actors {
+            let actor = crate::lifetime::live_actors::with_live_incarnation(
+                target,
+                crate::lifetime::live_actors::ActorPin::as_ptr,
+            );
+            let Some(actor) = actor else { continue };
+            // SAFETY: the single driver cannot retire this freshly resolved
+            // actor before free takes over. Release the lookup pin first so
+            // free can drain admitted pins; never retain another actor address
+            // across the scheduler progress made by this call.
+            if unsafe { crate::actor::hew_actor_free(actor) } != 0 {
+                return false;
+            }
+        }
+        crate::driver::run_to_quiescence();
+    }
+}
+
+/// Stop `actors` and run their hooks to the end. A hook that nothing can wake
+/// is a stall: it is reported and cancelled, so the others still stop. False
+/// when that cancellation cannot end it either.
+fn await_stops(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> bool {
+    let mut stopping: Vec<_> = actors
+        .iter()
+        .filter_map(|&target| {
+            crate::lifetime::live_actors::with_live_incarnation(target, |actor| {
+                // A turn that still runs can never finish: it is cancelled.
+                // SAFETY: the exact incarnation pin protects this stop request.
+                unsafe { crate::actor::hew_actor_stop(actor.as_ptr()) };
+                actor.actor().native_completion().cloned()
+            })
+            .flatten()
+            .map(|completion| (target, completion))
+        })
+        .collect();
+    let mut terminated = false;
+    loop {
+        stopping.retain(|(_, completion)| !completion.is_finished());
+        if stopping.is_empty() {
+            return true;
+        }
+        if crate::driver::drain_poll(std::time::Duration::ZERO, false) {
+            continue;
+        }
+        if terminated {
+            return false;
+        }
+        terminated = true;
+        crate::program_end::report_stall();
+        for (target, _) in &stopping {
+            crate::lifetime::live_actors::with_live_incarnation(*target, |actor| {
+                // SAFETY: the exact incarnation pin protects this request.
+                unsafe { crate::actor::hew_actor_terminate(actor.as_ptr()) };
+            });
+        }
+    }
+}
+
+/// wasm32 has no phase readers: no blocked native send, no signal.
+#[inline]
+pub(crate) fn publish_shutdown_phase(_phase: crate::program_end::Phase) {}
+
+/// Close periodic ticks and undue one-shots. Guests have no listener reactor.
+#[inline]
+pub(crate) fn close_admission_for_shutdown() {
+    crate::timer_periodic::close_timer_admission();
+}
+
+/// Ready participants, live tasks, actors in a turn, pending one-shots and
+/// supervisor restarts still to take effect.
+pub(crate) fn program_work_remains() -> bool {
+    crate::driver::has_queued_work()
+        || crate::task_scope::checked::TaskExecution::has_live_tasks()
+        || crate::lifetime::live_actors::has_active_guest_actor()
+        || crate::timer_periodic::has_pending_one_shots()
+        || crate::supervisor::roots::has_pending_guest_work()
+}
+
+/// Only the driver runs on wasm32; it decides progress itself.
+#[inline]
+pub(crate) fn program_can_progress() -> bool {
+    true
+}
+
+/// No turn runs while the guest's one thread reports.
+#[inline]
+pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
+    Vec::new()
 }
 
 pub(crate) const STACK_SOFT_RESERVE: usize = 64 * 1024;

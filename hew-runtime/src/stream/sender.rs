@@ -649,9 +649,9 @@ pub(super) unsafe fn fault_channel(
     owner.channel.as_deref()
 }
 
-unsafe fn channel(sink: *mut HewSink) -> Option<Arc<crate::channel_core::ChannelCore>> {
-    // SAFETY: the constructor exclusively borrows this live source endpoint.
-    if unsafe { (*sink).is_closed() } {
+pub(super) unsafe fn channel(sink: *mut HewSink) -> Option<Arc<crate::channel_core::ChannelCore>> {
+    // SAFETY: the caller exclusively borrows this live source endpoint, or null.
+    if unsafe { sink.as_ref() }.is_none_or(HewSink::is_closed) {
         return None;
     }
     // SAFETY: the source endpoint pins its shared backing through construction.
@@ -858,7 +858,7 @@ pub(super) unsafe fn retain(
         (*sink).with_shared(
             |original| {
                 let closed = original.is_closed();
-                let channel = super::clone_sink_channel_core((&raw const original).cast_mut());
+                let channel = super::clone_sink_channel_core(&raw const original);
                 let owner = Arc::new(SharedSender {
                     _code: [
                         crate::code_owner::CodeRoot::acquire((*layout).code_owner),

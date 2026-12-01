@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-select-only-observer"
+intent = "An actor selecting solely on Close permits the program to finish."
+source = "cases/program-end-select-only-observer.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "closed\n"
+exit = 0

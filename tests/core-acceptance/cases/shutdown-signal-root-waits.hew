@@ -19,11 +19,10 @@ fn main() {
     let listener = net.listen("127.0.0.1:0").expect("listen");
     let client = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
     let conn = listener.accept().expect("accept");
-    let child = process.start(process.command("sh", ["-c", "sleep 0.2; exit 3"])).expect("start");
+    let child = process.start(process.command("sh", ["-c", "exit 3"])).expect("start");
     let _ = process.run(f"kill -TERM {os.pid()}").expect("kill");
-    while counter.bump().is_ok() {
-        sleep(1ms);
-    }
+    os.wait_for_shutdown();
+    assert(counter.bump().is_err());
     println("call refused");
     client.send("late".to_bytes()).expect("send on an open connection");
     match conn.recv() {

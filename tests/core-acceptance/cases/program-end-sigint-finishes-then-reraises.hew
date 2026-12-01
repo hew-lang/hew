@@ -1,0 +1,88 @@
+// SIGINT with a handler still working is a shutdown request with no
+// deadline. The runtime prints the stopping line at once, the handler
+// finishes its 10s sleep, the stop hook runs, and the process then ends by
+// re-raising SIGINT so shells and make stop too.
+//
+// The harness runs itself as the child under the deterministic driver. The
+// child's handler parks on stdin, which holds the program open on the host
+// clock without moving virtual time; the parent releases it only after the
+// stopping line, so the request always lands while the turn is in flight.
+// The line is matched on its fixed parts; only the actor count's plural is
+// left open.
+//
+// Negative control: a runtime with a fixed drain window prints no stopping
+// line and never finishes the handler.
+import std.io;
+
+import std.os;
+
+import std.process;
+
+actor Reader {
+    var started: instant = instant.now();
+
+    receive fn hold() {
+        println("ready");
+        let _ = io.read_line();
+        sleep(10s);
+        println(f"reader woke at {instant.now().duration_since(started).millis()}ms");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"reader stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+fn serve() {
+    let reader = spawn Reader;
+    let _ = mailbox(reader).hold();
+}
+
+fn main() {
+    if !os.args_tail().is_empty() {
+        serve();
+        return;
+    }
+    let command = process.Command {
+        program: os.args()[0],
+        args: ["serve"],
+        stdin: .Piped,
+        stdout: .Piped,
+        stderr: .Piped,
+    };
+    let options = process.SpawnOptions {
+        environment: .Inherit([process.EnvVar { name: "HEW_DETERMINISTIC", value: "" }]),
+        cwd: .None,
+    };
+    let child = process.start_with_options(command, options).expect("start child");
+    let input = child.stdin().expect("child stdin");
+    let out = child.stdout().expect("child stdout").lines();
+    let err = child.stderr().expect("child stderr").lines();
+    if let .Some(line) = out.recv() {
+        println(f"child: {line}");
+    }
+    let _ = process.run(f"kill -INT {child.id()}").expect("signal child");
+    var stopping = false;
+    var open = true;
+    while open && !stopping {
+        match err.recv() {
+            .Some(line) => {
+                stopping = line.starts_with("hew: stopping; finishing 1 actor") && line.ends_with(" (no deadline). Signal again to end now.");
+            }
+            .None => {
+                open = false;
+            }
+        }
+    }
+    println(f"stopping line: {stopping}");
+    input.finish();
+    for line in out {
+        println(f"child: {line}");
+    }
+    let _ = err.collect();
+    match child.wait() {
+        .Ok(status) => println(f"child {status}"),
+        .Err(e) => println(f"child wait failed {e}"),
+    }
+}

@@ -8,13 +8,13 @@ use std::io;
 use std::path::PathBuf;
 
 #[cfg(not(target_arch = "wasm32"))]
-use cap_std::fs::Dir;
+pub(crate) use cap_std::fs::Dir;
 #[cfg(target_os = "wasi")]
 #[path = "directory_resources/wasi.rs"]
 mod wasi;
 use hew_cabi::string::HewString;
 #[cfg(target_os = "wasi")]
-use wasi::Dir;
+pub(crate) use wasi::Dir;
 
 use crate::file_io::{clear_file_io_error, file_path, managed_path, set_file_io_error};
 use crate::file_resources::{HewReadFile, HewWriteFile};
@@ -42,11 +42,11 @@ fn into_file(file: std::fs::File) -> std::fs::File {
 
 /// An owned directory root exposing only read operations.
 #[derive(Debug)]
-pub struct HewReadDir(Dir);
+pub struct HewReadDir(pub(crate) Dir);
 
 /// An owned directory root exposing only write operations.
 #[derive(Debug)]
-pub struct HewWriteDir(Dir);
+pub struct HewWriteDir(pub(crate) Dir);
 
 fn resource_result<T>(operation: &str, result: io::Result<T>) -> *mut T {
     match result {

@@ -51,14 +51,25 @@ fn main() {
     }
     let counter = spawn Counter { count: 0 };
     Node.register("counter", counter);
-    let peer = authenticated_peer();
+    let peer = select {
+        peer from authenticated_peer() => peer,
+        _ from os.wait_for_shutdown() => {
+            Node.shutdown();
+            return;
+        }
+    };
     let export = peer.export(counter).expect("client accepts Counter service");
     println("[server] Counter service offered to authenticated client");
 
     // Keep the grant alive while the client makes its completion calls.
-    sleep(30s);
-    let total = counter.get_count().expect("read final count");
-    println(f"[server] final count: {total}");
+    select {
+        _ from os.wait_for_shutdown() => {}
+        after 30s => {
+            if let .Ok(total) = counter.get_count() {
+                println(f"[server] final count: {total}");
+            }
+        }
+    };
     export.close();
     Node.shutdown();
     println("[server] shut down");

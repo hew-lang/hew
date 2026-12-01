@@ -1,0 +1,87 @@
+// An actor's fields and methods are bare names in its bodies, so each name is
+// declared once. Its handlers share the methods' names.
+fn dbl(x: i64) -> i64 {
+    x * 2
+}
+
+actor Fields {
+    let seen: i64 = 1;
+    var seen: string = "two";
+    receive fn read() -> string {
+        seen
+    }
+}
+
+actor Methods {
+    fn step() -> i64 {
+        1
+    }
+    fn step() -> i64 {
+        2
+    }
+    receive fn run() -> i64 {
+        step()
+    }
+}
+
+actor Handlers {
+    receive fn run() -> i64 {
+        1
+    }
+    receive fn run() -> i64 {
+        2
+    }
+}
+
+actor Hooks {
+    #[on(stop)]
+    fn close() {
+        println("one");
+    }
+    #[on(stop)]
+    fn close() {
+        println("two");
+    }
+}
+
+actor Both {
+    fn run() -> i64 {
+        1
+    }
+    receive fn run() -> i64 {
+        2
+    }
+}
+
+actor Callable {
+    var go: fn(i64) -> i64 = dbl;
+    var count: i64 = 0;
+    fn go(x: i64) -> i64 {
+        x + 7
+    }
+    fn count() -> i64 {
+        count
+    }
+    receive fn run() -> i64 {
+        go(4) + count()
+    }
+}
+
+// The runtime enters a hook and a handle reaches a handler, so neither is a
+// bare name beside the field.
+actor Apart {
+    var closed: bool = false;
+    var count: i64 = 0;
+    #[on(stop)]
+    fn closed() {
+        println(f"closed at {count}");
+    }
+    receive fn count() -> i64 {
+        count
+    }
+}
+
+fn main() {
+    let apart = spawn Apart;
+    println(apart.count().expect("count"));
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-queued-work-finishes"
+intent = "Returning from main keeps the program running until every accepted one-way message has run, with no time limit, then runs the stop hook and exits 0."
+source = "cases/program-end-queued-work-finishes.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "submitted\nresized 100 after 20000ms\n"
+exit = 0

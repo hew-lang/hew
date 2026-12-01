@@ -1,0 +1,24 @@
+// shutdown(within: 0s) with every actor idle cancels nothing: the stop hook
+// runs and the exit status stays 0. The deadline alone does not fail a run.
+//
+// Negative control: program-end-deadline-cuts-work, where the deadline finds
+// busy actors, exits 1.
+actor Greeter {
+    var started: instant = instant.now();
+
+    receive fn hello() -> string {
+        "hello"
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"greeter stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+fn main() {
+    let greeter = spawn Greeter;
+    println(greeter.hello().expect("hello"));
+    shutdown(within: 0s);
+    println("shutdown requested");
+}

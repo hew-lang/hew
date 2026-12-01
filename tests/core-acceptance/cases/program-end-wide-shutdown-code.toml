@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-wide-shutdown-code"
+intent = "A wide non-zero i64 status whose low byte is zero maps to failure."
+source = "cases/program-end-wide-shutdown-code.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = ""
+exit = 1

@@ -23,9 +23,8 @@ pub const HEW_FAULT_CANCELLED: i32 = -1;
 /// Delivery completion used only by a compiled interceptor wrapper.
 pub const HEW_FAULT_REFUSED: i32 = -4;
 
-/// Whether `code` is a cancellation that a requested shutdown caused. Such a
-/// cancellation is an expected stop, not a fault. The wasm32 driver has no
-/// shutdown sequence, so there it is always false.
+/// Whether `code` is a cancellation that the program's own ending caused. Such
+/// a cancellation is an expected stop, not a fault.
 pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
     crate::platform::host_io::cancelled_by_shutdown(code)
 }
@@ -33,6 +32,9 @@ pub const HEW_FAULT_DEADLINE: i32 = -2;
 /// Internal cancellation requested after another race child has completed.
 /// Only the owning race drain may suppress this completion diagnostic.
 pub(crate) const HEW_FAULT_RACE_LOST: i32 = -3;
+/// Token reason for cooperative cancellation caused by a fault in a fork.
+/// Source code observes Cancelled until the scope collects the original fault.
+pub(crate) const CHILD_FAULT_CANCELS_SCOPE: i32 = -5;
 
 /// An opaque, uniquely owned logical fault wrapper. Diagnostic identity is
 /// shared across terminal observers so propagation never reports it twice.
@@ -643,6 +645,15 @@ pub unsafe extern "C" fn hew_fault_finish_cleanup(fault: *mut HewFault) -> *mut 
 /// # Safety
 /// `fault` transfers one optional unique fault owner.
 pub(crate) unsafe fn finish_race_loser(fault: *mut HewFault) -> *mut HewFault {
+    // SAFETY: the caller transfers the unique diagnostic.
+    unsafe { without_marker(fault, HEW_FAULT_RACE_LOST) }
+}
+
+/// Remove a cooperative cancellation marker while keeping cleanup diagnostics.
+///
+/// # Safety
+/// A non-null pointer transfers one unique fault owner.
+pub(crate) unsafe fn without_marker(fault: *mut HewFault, marker: i32) -> *mut HewFault {
     if fault.is_null() {
         return fault;
     }
@@ -650,8 +661,8 @@ pub(crate) unsafe fn finish_race_loser(fault: *mut HewFault) -> *mut HewFault {
     let mut fault = unsafe { Box::from_raw(fault) };
     fault
         .secondary
-        .retain(|diagnostic| diagnostic.code != HEW_FAULT_RACE_LOST);
-    if fault.code() == HEW_FAULT_RACE_LOST {
+        .retain(|diagnostic| diagnostic.code != marker);
+    if fault.code() == marker {
         if fault.secondary.is_empty() {
             return std::ptr::null_mut();
         }
@@ -1124,7 +1135,8 @@ pub unsafe extern "C" fn hew_fault_report(fault: *const HewFault) -> i32 {
 }
 
 /// Report the process entry's terminal fault and return its process exit code.
-/// Requested shutdown cancellation exits successfully when cleanup also succeeds.
+/// A `main` the program's ending cancelled is not a fault when its cleanup also
+/// succeeds; a cut or a stall fails the run on its own record.
 /// Actor faults use [`hew_fault_report`] and cannot satisfy `#[should_panic]`
 /// merely because a test later exits non-zero with crash debt.
 ///
@@ -1297,7 +1309,7 @@ mod tests {
         fault.append(HewFault::new(HEW_FAULT_CANCELLED, None));
         crate::runtime::rt_current()
             .shutdown_phase
-            .store(crate::shutdown::PHASE_DRAIN, Ordering::Release);
+            .store(crate::shutdown::PHASE_STOPPING, Ordering::Release);
         // SAFETY: each report borrows a live fault owned by this test.
         assert_eq!(unsafe { hew_fault_report_entry(&raw const fault) }, 0);
         assert!(fault.diagnostics().all(|d| !*d.reported.lock_or_recover()));

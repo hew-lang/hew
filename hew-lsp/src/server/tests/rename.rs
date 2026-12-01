@@ -93,6 +93,44 @@ fn reference_columns(source: &str, uri: &Url, offset: usize) -> Vec<(u32, u32, u
         .collect()
 }
 
+#[test]
+fn an_actor_method_keeps_its_references_from_a_same_named_function() {
+    // The file exports a function of the method's name, which another imports.
+    let source = "pub fn tidy(x: i64) -> i64 { x }\nactor Svc {\n    fn tidy(x: i64) -> i64 { x + 1 }\n    receive fn go() -> i64 { tidy(tidy(2)) }\n}\nfn main() { println(tidy(1)); }\n";
+    let importer = "import svc.{ tidy };\nfn run() -> i64 { tidy(3) }\n";
+    let uri = make_test_uri("/project/svc.hew");
+    let importer_uri = make_test_uri("/project/app.hew");
+    let documents: DashMap<Url, DocumentState> = DashMap::new();
+    documents.insert(uri.clone(), make_typed_doc(source));
+    documents.insert(importer_uri, make_doc(importer));
+    let doc = documents.get(&uri).unwrap();
+    let method = [(2, 7, 11), (3, 29, 33), (3, 34, 38)];
+    for offset in [
+        source.find("tidy(x: i64) -> i64 { x + 1").unwrap(),
+        source.find("tidy(tidy").unwrap(),
+        source.find("tidy(2").unwrap(),
+    ] {
+        assert_eq!(reference_columns(source, &uri, offset), method);
+        let edit = plan_workspace_rename(&uri, &doc, offset, "neaten", &documents)
+            .expect("rename should be safe")
+            .expect("rename should produce edits");
+        let changes = edit.changes.expect("edits");
+        assert_eq!(changes.keys().collect::<Vec<_>>(), [&uri]);
+        let mut spans: Vec<_> = changes[&uri]
+            .iter()
+            .map(|edit| {
+                (
+                    edit.range.start.line,
+                    edit.range.start.character,
+                    edit.range.end.character,
+                )
+            })
+            .collect();
+        spans.sort_unstable();
+        assert_eq!(spans, method);
+    }
+}
+
 const SHORTHAND_ENDPOINT: &str = "type Endpoint { host: string; port: i64; }\nfn main() {\n    let port = 5432;\n    let host = \"h\";\n    let e = Endpoint { host, port };\n    println(e.port);\n}\n";
 const EXPLICIT_ENDPOINT: &str = "type Endpoint { host: string; port: i64; }\nfn main() {\n    let port = 5432;\n    let host = \"h\";\n    let e = Endpoint { host: host, port: port };\n    println(e.port);\n}\n";
 

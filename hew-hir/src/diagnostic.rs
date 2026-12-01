@@ -453,7 +453,7 @@ pub enum HirDiagnosticKind {
     /// (stdlib catalog + monomorphic + generic user functions + extern fns +
     /// monomorphisation mangled names + recognised runtime-ABI bridges
     /// such as `supervisor_stop`). In practice this is
-    /// defense-in-depth: the upstream fn-registry seeding usually keeps
+    /// defense-in-depth: source registration and the catalogue keep
     /// `Item`-resolved callees inside that set. A surface program that
     /// reaches this gate is one where the producer-bridge between checker
     /// and MIR has drifted.

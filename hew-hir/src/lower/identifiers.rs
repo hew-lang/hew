@@ -149,9 +149,9 @@ impl LowerCtx<'_> {
                     ),
                     CallTarget::Builtin { endpoint } => (
                         endpoint.clone(),
-                        self.fn_registry
-                            .get(endpoint)
-                            .map_or(ResolvedRef::Unresolved, |entry| ResolvedRef::Item(entry.id)),
+                        BuiltinEntry::callable(endpoint).map_or(ResolvedRef::Unresolved, |entry| {
+                            ResolvedRef::Item(entry.item())
+                        }),
                     ),
                     _ => unreachable!("selected runtime function target"),
                 };
@@ -351,9 +351,7 @@ impl LowerCtx<'_> {
         (
             HirExprKind::BindingRef {
                 name: emitted,
-                resolved: entry
-                    .builtin_family
-                    .map_or(ResolvedRef::Item(entry.id), ResolvedRef::Builtin),
+                resolved: ResolvedRef::Item(entry.id),
             },
             ty,
         )
@@ -613,40 +611,32 @@ impl LowerCtx<'_> {
                 ty,
             );
         }
-        if self
-            .fn_registry
-            .get(name)
-            .is_some_and(|entry| entry.linkage.is_some() || entry.builtin_family.is_some())
-        {
-            self.lower_function_value(name, &span, site)
-        } else {
-            if let Some(module) = self.missing_stdlib_module_import(name, &span) {
-                let source_module = module.replace("::", ".");
-                self.diagnostics.push(HirDiagnostic::new(
-                    HirDiagnosticKind::ImportMissing {
-                        module: source_module,
-                        name: name.to_string(),
-                    },
-                    span,
-                    stdlib_catalog::missing_import_hint(module).replace("::", "."),
-                ));
-            } else {
-                self.diagnostics.push(HirDiagnostic::new(
-                    HirDiagnosticKind::UnresolvedSymbol {
-                        name: name.to_string(),
-                    },
-                    span,
-                    "identifier has no binding in resolved HIR",
-                ));
-            }
-            (
-                HirExprKind::BindingRef {
+        if let Some(module) = self.missing_stdlib_module_import(name, &span) {
+            let source_module = module.replace("::", ".");
+            self.diagnostics.push(HirDiagnostic::new(
+                HirDiagnosticKind::ImportMissing {
+                    module: source_module,
                     name: name.to_string(),
-                    resolved: ResolvedRef::Unresolved,
                 },
-                ResolvedTy::Unit,
-            )
+                span,
+                stdlib_catalog::missing_import_hint(module).replace("::", "."),
+            ));
+        } else {
+            self.diagnostics.push(HirDiagnostic::new(
+                HirDiagnosticKind::UnresolvedSymbol {
+                    name: name.to_string(),
+                },
+                span,
+                "identifier has no binding in resolved HIR",
+            ));
         }
+        (
+            HirExprKind::BindingRef {
+                name: name.to_string(),
+                resolved: ResolvedRef::Unresolved,
+            },
+            ResolvedTy::Unit,
+        )
     }
 
     pub(super) fn lower_numeric_cast_expr(

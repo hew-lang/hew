@@ -44,10 +44,17 @@ fn feed_baseline(feed: watch.Feed<Counter>) -> i64 {
     updates.initial().revision
 }
 
+#[max_heap(65536)]
 actor Reader {
     let feed: watch.Feed<Counter>;
     receive fn baseline() -> i64 {
         feed_baseline(self.feed)
+    }
+
+    receive fn next(consume subscribed: Sink<()>) -> i64 {
+        let updates = self.feed.subscribe().expect("bounded subscription");
+        subscribed.send(()).expect("subscription ready");
+        updates.recv().expect("bounded history").expect("notice").revision
     }
 }
 
@@ -302,6 +309,11 @@ fn reusable_select() {
     assert(updates.recv().expect("end").is_none());
 }
 
+// A live observation held as actor state performs no work of its own.
+actor Retained<T: Send> {
+    let observation: T;
+}
+
 fn main() {
     reusable_select();
     prepared_calls();
@@ -352,13 +364,21 @@ fn main() {
     assert(feed.subscribe().is_err());
     assert(value(original) == 0);
     println("closed");
-    let (other, other_feed) = watch.observe(original, capacity: 1, subscribers: 1).expect("independent owner");
+    let (other, other_feed) = watch.observe(original, capacity: 1, subscribers: 2).expect("independent owner");
     var independent = other;
     let independent_subscriber = other_feed.subscribe().expect("independent subscription");
     assert(independent_subscriber.initial().revision == 0);
+    let bounded = spawn Reader { feed: other_feed };
+    let (ready, registered): (Sink<()>, Stream<()>) = stream.pipe(1).expect("readiness");
+    let bounded_read = fork bounded.next(ready);
+    let _ = registered.recv().expect("reader registered");
     let _ = independent.step(.Add { value: 20 });
+    assert((await bounded_read).expect("bounded reader") == 1);
     let independent_notice = independent_subscriber.recv().expect("independent delivery").expect("independent notice");
     assert(independent_notice.revision == 1 && value(independent_notice.state) == 20);
     independent.close();
     assert(independent_subscriber.recv().expect("independent close").is_none());
+    let (retained, retained_feed) = watch.observe(original, capacity: 1, subscribers: 1).expect("retained owner");
+    let retained_reader = retained_feed.subscribe().expect("retained reader");
+    let _idle = spawn Retained { observation: (retained, retained_reader) };
 }

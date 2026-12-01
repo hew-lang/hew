@@ -65,7 +65,9 @@ pub use hew_cabi::sink::{into_sink_ptr, into_write_sink_ptr, HewSink, TrySendRes
 // (the single owner of the C ABI); hew-cabi only declares them as imports so that
 // native packages resolve them against libhew.a at final link.
 
-mod generator;
+pub(crate) mod generator;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod library;
 pub(crate) mod native;
 pub(crate) mod sender;
 pub use sender::hew_sink_clone;
@@ -123,6 +125,9 @@ pub(crate) enum NativeRead {
         expect(dead_code, reason = "descriptor readiness streams are Unix-only")
     )]
     Readiness(i32),
+    /// Read this stream's file once its watched descriptor would not wait.
+    #[cfg(unix)]
+    WatchedFile(i32),
 }
 
 trait StreamBacking: Send + std::fmt::Debug {
@@ -138,11 +143,31 @@ trait StreamBacking: Send + std::fmt::Debug {
     fn managed_supported(&self) -> bool {
         true
     }
+    /// A machine store grants read access while keeping its sole owning
+    /// receiver. Releasing a granted view only releases its reference.
+    fn watch_state(&self) -> Option<&Arc<crate::channel_core::ChannelCore>> {
+        None
+    }
 
     /// How a native receive reaches this backing's reactor handle, if it has
     /// one; see [`NativeRead`].
     #[cfg(not(target_arch = "wasm32"))]
     fn native_read(&self) -> Option<NativeRead> {
+        None
+    }
+
+    /// Wait, on a pool thread, until a read would not.
+    #[cfg(target_vendor = "apple")]
+    fn wait_to_read(
+        &self,
+        _caller: &crate::async_io::library::SocketCancellation,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// The pipe this backing reads on the blocking pool, if it reads one.
+    #[cfg(windows)]
+    fn native_pipe_handle(&self) -> Option<usize> {
         None
     }
 
@@ -250,6 +275,21 @@ impl HewStream {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn native_read(&self) -> Option<NativeRead> {
         self.inner.native_read()
+    }
+
+    /// Wait, on a pool thread, until a read would not.
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn wait_to_read(
+        &self,
+        caller: &crate::async_io::library::SocketCancellation,
+    ) -> std::io::Result<()> {
+        self.inner.wait_to_read(caller)
+    }
+
+    /// The pipe this stream reads on the blocking pool, if it reads one.
+    #[cfg(windows)]
+    pub(crate) fn native_pipe_handle(&self) -> Option<usize> {
+        self.inner.native_pipe_handle()
     }
 
     /// The shared pipe core when this stream is the read half of an
@@ -383,6 +423,37 @@ impl StreamBacking for ChannelStream {
     }
 }
 
+#[derive(Debug)]
+struct WatchStateReader(Arc<crate::channel_core::ChannelCore>);
+
+impl StreamBacking for WatchStateReader {
+    fn watch_state(&self) -> Option<&Arc<crate::channel_core::ChannelCore>> {
+        Some(&self.0)
+    }
+    fn close(&mut self) {}
+    fn is_closed(&self) -> bool {
+        false
+    }
+    fn next(&mut self) -> Option<Item> {
+        None
+    }
+}
+
+/// Grant access to a machine store's state token. Only the original typed
+/// reader grants a view; the original receiver retains ownership of the queue.
+///
+/// # Safety
+/// `source` is null or a live borrowed stream.
+#[no_mangle]
+pub unsafe extern "C" fn hew_watch_state_reader(source: *const HewStream) -> *mut HewStream {
+    // SAFETY: the caller lends the original receiver until the core is retained.
+    let core = unsafe { source.as_ref() }.and_then(HewStream::pipe_core);
+    core.filter(|core| core.is_typed())
+        .map_or(ptr::null_mut(), |core| {
+            into_stream_ptr(WatchStateReader(Arc::clone(core)))
+        })
+}
+
 impl StreamBacking for VecStream {
     // The foreign byte-image helper has no compiler-authored element receipt.
     fn managed_supported(&self) -> bool {
@@ -416,9 +487,105 @@ impl StreamBacking for VecStream {
 struct FileReadStream {
     reader: BufReader<fs::File>,
     chunk_size: usize,
+    /// A FIFO, device or terminal, whose next read can wait indefinitely.
+    #[cfg(unix)]
+    watch: Option<DescriptorWatch>,
+}
+
+impl FileReadStream {
+    fn new(file: fs::File) -> Self {
+        Self {
+            #[cfg(unix)]
+            watch: DescriptorWatch::of_waiting_file(&file),
+            reader: BufReader::new(file),
+            chunk_size: 4096,
+        }
+    }
+}
+
+/// Give a newly opened file its source-level byte stream owner.
+pub(crate) fn opened_file_stream(file: fs::File) -> *mut HewStream {
+    into_stream_ptr(FileReadStream::new(file))
+}
+
+/// A file stream over an open file, for tests of its waits.
+#[cfg(test)]
+pub(crate) fn file_stream(file: fs::File, chunk_size: usize) -> *mut HewStream {
+    let mut stream = FileReadStream::new(file);
+    stream.chunk_size = chunk_size;
+    into_stream_ptr(stream)
+}
+
+/// A file stream's own duplicate of its descriptor, on the reactor. A receive
+/// waits here, where its caller may cancel it, and
+/// holds a pool thread only for a read that does not wait.
+#[cfg(unix)]
+#[derive(Debug)]
+struct DescriptorWatch {
+    handle: i32,
+}
+
+#[cfg(unix)]
+impl DescriptorWatch {
+    fn of_waiting_file(file: &fs::File) -> Option<Self> {
+        use std::os::unix::fs::FileTypeExt;
+
+        let kind = file.metadata().ok().map(|metadata| metadata.file_type());
+        // kqueue does not report the end of a FIFO there.
+        let watched = |kind: fs::FileType| {
+            !(kind.is_file() || cfg!(target_vendor = "apple") && kind.is_fifo())
+        };
+        if !kind.is_none_or(watched) {
+            return None;
+        }
+        let duplicate = file.try_clone().ok()?;
+        Some(Self {
+            handle: crate::reactor::register(crate::reactor::IoObject::Foreign(
+                duplicate.into(),
+                crate::reactor::Direction::Read,
+            )),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DescriptorWatch {
+    fn drop(&mut self) {
+        drop(crate::reactor::unregister(self.handle));
+    }
 }
 
 impl StreamBacking for FileReadStream {
+    /// Bytes already buffered are read without waiting.
+    #[cfg(unix)]
+    fn native_read(&self) -> Option<NativeRead> {
+        self.watch
+            .as_ref()
+            .filter(|_| self.reader.buffer().is_empty())
+            .map(|watch| NativeRead::WatchedFile(watch.handle))
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn wait_to_read(
+        &self,
+        caller: &crate::async_io::library::SocketCancellation,
+    ) -> std::io::Result<()> {
+        if self.reader.buffer().is_empty() {
+            crate::file_wait::wait_to_read(self.reader.get_ref(), caller)
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(windows)]
+    fn native_pipe_handle(&self) -> Option<usize> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
+        let handle = self.reader.get_ref().as_raw_handle();
+        // SAFETY: the reader owns this live handle.
+        (unsafe { GetFileType(handle) } == FILE_TYPE_PIPE).then_some(handle as usize)
+    }
+
     /// Only a regular file answers its next read at once. A FIFO, a device or
     /// a terminal opens like a file, but its next read can wait indefinitely.
     fn select_readiness(&self) -> SelectReadiness {
@@ -518,11 +685,6 @@ pub unsafe extern "C" fn hew_stream_channel(capacity: i64) -> *mut HewStreamPair
         return ptr::null_mut();
     };
     let core = Arc::new(ChannelCore::new(cap));
-    // Borrow the allocation address before the Arc clones move; the address is
-    // stable and stays valid while either handle (each holding an Arc clone)
-    // is alive.
-    let core_raw = Arc::as_ptr(&core).cast::<c_void>();
-
     // Read half: a channel-backed stream that also carries an Arc clone so the
     // suspending `await stream.recv()` path can reach the shared queue.
     let stream_ptr = into_stream_ptr(ChannelStream {
@@ -533,22 +695,9 @@ pub unsafe extern "C" fn hew_stream_channel(capacity: i64) -> *mut HewStreamPair
         (*stream_ptr).channel = Some(Arc::clone(&core));
     }
 
-    // Write half: a callback sink owning the last Arc clone; the opaque core
-    // borrow lets a suspending write reach the queue + parked consumer.
-    let sink_ptr = into_sink_ptr(
-        core,
-        channel_sink_write,
-        channel_sink_flush,
-        channel_sink_close,
-    );
-    // SAFETY: sink_ptr was just allocated by into_sink_ptr.
-    unsafe {
-        (*sink_ptr).set_channel_core(core_raw);
-    }
-
     Box::into_raw(Box::new(HewStreamPair {
         // ALLOCATOR-PAIRING: GlobalAlloc
-        sink: sink_ptr,
+        sink: channel_sink_ptr(core),
         stream: stream_ptr,
     }))
 }
@@ -584,21 +733,28 @@ pub unsafe extern "C" fn hew_stream_pipe_native(
     };
     // SAFETY: no endpoint is exposed before its canonical empty root is bound.
     let core = unsafe { crate::channel_core::ChannelCore::new_typed(cap, *layout) };
-    let core_raw = Arc::as_ptr(&core).cast::<c_void>();
     let stream = into_stream_ptr(ChannelStream { core: core.clone() });
+    // SAFETY: fresh unique endpoints and a writable compiler-provided sink slot.
+    unsafe {
+        (*stream).channel = Some(core.clone());
+        *sink_out = channel_sink_ptr(core);
+    }
+    stream
+}
+
+/// The write half of a pipe: a callback sink owning the core, whose address it
+/// also lends so a suspending write reaches the queue and the parked consumer.
+fn channel_sink_ptr(core: Arc<crate::channel_core::ChannelCore>) -> *mut HewSink {
+    let core_raw = Arc::as_ptr(&core).cast::<c_void>();
     let sink = into_sink_ptr(
-        core.clone(),
+        core,
         channel_sink_write,
         channel_sink_flush,
         channel_sink_close,
     );
-    // SAFETY: fresh unique endpoints and a writable compiler-provided sink slot.
-    unsafe {
-        (*stream).channel = Some(core);
-        (*sink).set_channel_core(core_raw);
-        *sink_out = sink;
-    }
-    stream
+    // SAFETY: the sink was just allocated, and owns the core it borrows.
+    unsafe { (*sink).set_channel_core(core_raw) };
+    sink
 }
 
 /// Return whether `pair` is a valid stream-pair handle.
@@ -1096,7 +1252,7 @@ mod native_backings {
         process: std::os::windows::io::OwnedHandle,
     ) -> std::io::Result<*mut HewStreamPair> {
         let backing = ExitWait::register(process)?;
-        let core = Arc::clone(&backing.core);
+        let core = Arc::clone(&backing.notice.core);
         let stream = into_stream_ptr(backing);
         // SAFETY: stream was just allocated by into_stream_ptr.
         unsafe { (*stream).channel = Some(core) };
@@ -1299,14 +1455,45 @@ mod native_backings {
         }))
     }
 
+    /// Process handles whose exit the system has yet to report.
+    #[cfg(windows)]
+    static CHILD_EXITS_AWAITED: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    #[cfg(windows)]
+    pub(crate) fn child_exits_awaited() -> usize {
+        CHILD_EXITS_AWAITED.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The queue one process handle's exit finishes.
+    #[cfg(windows)]
+    #[derive(Debug)]
+    struct ExitNotice {
+        core: Arc<crate::channel_core::ChannelCore>,
+        awaited: std::sync::atomic::AtomicBool,
+    }
+
+    #[cfg(windows)]
+    impl ExitNotice {
+        /// The exit is no longer awaited: it was reported, or its wait ended.
+        fn settle(&self) {
+            if self
+                .awaited
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                CHILD_EXITS_AWAITED.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+    }
+
     /// A registered wait for one process handle. Its callback finishes the
     /// stream's queue; dropping it withdraws the wait, waiting out a callback
     /// already running, before the handle closes.
     #[cfg(windows)]
     #[derive(Debug)]
     struct ExitWait {
-        core: Arc<crate::channel_core::ChannelCore>,
-        /// The registration; the callback's context is one `core` reference.
+        notice: Arc<ExitNotice>,
+        /// The registration; the callback's context is one `notice` reference.
         wait: windows_sys::Win32::Foundation::HANDLE,
         _process: std::os::windows::io::OwnedHandle,
     }
@@ -1317,8 +1504,12 @@ mod native_backings {
 
     #[cfg(windows)]
     unsafe extern "system" fn exit_wait_fired(context: *mut c_void, _timed_out: bool) {
-        // SAFETY: the registration holds this core reference until unregistered.
-        unsafe { &*context.cast::<crate::channel_core::ChannelCore>() }.close_sink();
+        // SAFETY: the registration holds this reference until unregistered.
+        let notice = unsafe { &*context.cast::<ExitNotice>() };
+        // Wake the reader before its exit stops counting as awaited, so the
+        // program is never seen with neither.
+        notice.core.close_sink();
+        notice.settle();
     }
 
     #[cfg(windows)]
@@ -1328,8 +1519,12 @@ mod native_backings {
             use windows_sys::Win32::System::Threading::{
                 RegisterWaitForSingleObject, INFINITE, WT_EXECUTEONLYONCE,
             };
-            let core = Arc::new(crate::channel_core::ChannelCore::new(1));
-            let context = Arc::into_raw(Arc::clone(&core));
+            let notice = Arc::new(ExitNotice {
+                core: Arc::new(crate::channel_core::ChannelCore::new(1)),
+                awaited: std::sync::atomic::AtomicBool::new(true),
+            });
+            CHILD_EXITS_AWAITED.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            let context = Arc::into_raw(Arc::clone(&notice));
             let mut wait = ptr::null_mut();
             // SAFETY: the process handle and the context outlive the
             // registration, which `Drop` withdraws before releasing either.
@@ -1345,12 +1540,13 @@ mod native_backings {
             };
             if registered == 0 {
                 let error = std::io::Error::last_os_error();
+                notice.settle();
                 // SAFETY: the failed registration did not take the context.
                 drop(unsafe { Arc::from_raw(context) });
                 return Err(error);
             }
             Ok(Self {
-                core,
+                notice,
                 wait,
                 _process: process,
             })
@@ -1365,23 +1561,24 @@ mod native_backings {
             // SAFETY: the registration is live; INVALID_HANDLE_VALUE waits for a
             // running callback, so none can touch the context afterwards.
             unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) };
+            self.notice.settle();
             // SAFETY: the registration's context reference, now unused.
-            drop(unsafe { Arc::from_raw(Arc::as_ptr(&self.core)) });
+            drop(unsafe { Arc::from_raw(Arc::as_ptr(&self.notice)) });
         }
     }
 
     #[cfg(windows)]
     impl StreamBacking for ExitWait {
         fn next(&mut self) -> Option<Item> {
-            self.core.blocking_recv()
+            self.notice.core.blocking_recv()
         }
 
         fn try_next(&mut self, _layout: &crate::vec::HewValueLayout) -> Option<Item> {
-            self.core.try_recv()
+            self.notice.core.try_recv()
         }
 
         fn close(&mut self) {
-            self.core.close_stream();
+            self.notice.core.close_stream();
         }
 
         fn is_closed(&self) -> bool {
@@ -1390,6 +1587,8 @@ mod native_backings {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use native_backings::child_exits_awaited;
 #[cfg(unix)]
 pub(crate) use native_backings::readiness_stream;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1630,11 +1829,12 @@ pub unsafe extern "C" fn hew_stream_from_file_read(path: *const HewString) -> *m
         set_last_error("path contains interior NUL".into());
         return ptr::null_mut();
     }
-    match fs::File::open(path_str) {
-        Ok(f) => into_stream_ptr(FileReadStream {
-            reader: BufReader::new(f),
-            chunk_size: 4096,
-        }),
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let opened = crate::file_wait::open(std::path::Path::new(path_str));
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let opened = fs::File::open(path_str);
+    match opened {
+        Ok(file) => opened_file_stream(file),
         Err(e) => {
             set_last_error_with_errno_and_kind(
                 format!("{e}"),
@@ -2044,9 +2244,15 @@ pub unsafe extern "C" fn hew_sink_release_begin(
     let owner = unsafe { crate::coro_state::cleanup_fault_owner(state) }
         .or_else(crate::fault::crashing_owner);
     // SAFETY: the consuming invocation and sink remain live during cleanup.
-    if unsafe { crate::coro_state::cleanup_abandons_io(state) } || owner.is_some() {
+    let abandoned = unsafe { crate::coro_state::cleanup_abandons_io(state) } || owner.is_some();
+    if abandoned {
         // SAFETY: cleanup retains the endpoint after its active producer drains.
         unsafe { sender::abandon_pending(sink) };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if abandoned {
+        // SAFETY: cleanup retains the endpoint after its active producer drains.
+        unsafe { leave_unfinished(sink) };
     }
     let (layout, discarded) = if let Some(actor) = owner.filter(|_| !sink.is_null()) {
         // SAFETY: a live channel sink retains its core through cursor completion.
@@ -2068,6 +2274,20 @@ pub unsafe extern "C" fn hew_sink_release_begin(
     HewReleaseCursor::envelopes(discarded, layout, ReleaseItem::Sink { sink })
 }
 
+/// End the content a native library delivers where it stands: `sink` is
+/// released unfinished by a fault, by a turn that was cancelled, or by a
+/// forwarder that did not deliver everything.
+///
+/// # Safety
+/// `sink` is null or a live endpoint with no operation in flight.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn leave_unfinished(sink: *mut HewSink) {
+    // SAFETY: the caller lends the endpoint, which pins its backing.
+    if let Some(core) = unsafe { sender::channel(sink) } {
+        core.leave_unfinished();
+    }
+}
+
 /// `Sink.finish`: publish EOF to the reader and keep the handle.
 ///
 /// The half-close verb. A pipe sink retires its producer handle (the last
@@ -2083,35 +2303,6 @@ pub unsafe extern "C" fn hew_sink_finish(sink: *mut HewSink) {
     if !sink.is_null() {
         // SAFETY: sink is valid per caller contract.
         unsafe { (*sink).finish() };
-    }
-}
-
-/// Pipe all items from a stream into a sink, then close both.
-///
-/// Reads items from `stream` until EOF and writes each to `sink`.
-/// Both handles are consumed — do not use them after this call.
-///
-/// # Safety
-///
-/// Both `stream` and `sink` must be valid pointers.
-#[no_mangle]
-pub unsafe extern "C" fn hew_stream_pipe(stream: *mut HewStream, sink: *mut HewSink) {
-    cabi_guard!(stream.is_null() || sink.is_null());
-    // SAFETY: Both pointers are valid per caller contract.
-    let s = unsafe { &mut *stream };
-    // SAFETY: sink is non-null (checked above) and valid per caller contract.
-    let k = unsafe { &mut *sink };
-
-    while let Some(item) = s.next() {
-        k.write_item(&item);
-    }
-    k.close();
-
-    // Free both handles.
-    // SAFETY: Both were allocated with Box::into_raw.
-    unsafe {
-        drop(Box::from_raw(stream)); // ALLOCATOR-PAIRING: GlobalAlloc
-        drop(Box::from_raw(sink)); // ALLOCATOR-PAIRING: GlobalAlloc
     }
 }
 
@@ -2640,7 +2831,7 @@ unsafe fn sink_channel_core<'a>(
 /// # Safety
 /// `sink` must be a live, exclusively readable `HewSink` for this call.
 pub(crate) unsafe fn clone_sink_channel_core(
-    sink: *mut HewSink,
+    sink: *const HewSink,
 ) -> Option<Arc<crate::channel_core::ChannelCore>> {
     if sink.is_null() {
         return None;
@@ -3554,13 +3745,7 @@ mod tests {
     fn file_stream_select_readiness_follows_the_file_type() {
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::OpenOptionsExt;
-        let readiness = |file: fs::File| {
-            FileReadStream {
-                reader: BufReader::new(file),
-                chunk_size: 4096,
-            }
-            .select_readiness()
-        };
+        let readiness = |file: fs::File| FileReadStream::new(file).select_readiness();
         let dir = tempfile::tempdir().unwrap();
         let regular = dir.path().join("regular.bin");
         std::fs::write(&regular, b"data").unwrap();
@@ -3598,10 +3783,7 @@ mod tests {
         let mut file = std::fs::File::create(path).unwrap();
         // A real file opened only for writing must fail when read on every host.
         let expected = file.read(&mut [0u8; 1]).unwrap_err();
-        let stream = into_stream_ptr(FileReadStream {
-            reader: BufReader::new(file),
-            chunk_size: 4096,
-        });
+        let stream = into_stream_ptr(FileReadStream::new(file));
         // SAFETY: collection takes the sole live stream owner.
         let value = unsafe { hew_file_read_stream_collect_string(stream) };
         assert!(value.is_null());
@@ -3633,29 +3815,6 @@ mod tests {
             hew_stream_close(stream);
         }
         let _ = std::fs::remove_file(&path);
-    }
-
-    // ── Pipe ────────────────────────────────────────────────────────────
-
-    #[test]
-    fn pipe_transfers_all_items_and_finishes_the_sink() {
-        let _guard = crate::runtime_test_guard();
-        let data = b"piped content";
-        // SAFETY: all FFI calls use valid pointers.
-        unsafe {
-            let stream = hew_stream_from_bytes(data.as_ptr(), data.len(), 5);
-            let pair = hew_stream_channel(8);
-            let sink = hew_stream_pair_sink(pair);
-            let output = hew_stream_pair_stream(pair);
-            hew_stream_pair_free(pair);
-            // pipe consumes both handles and finishes the sink at EOF.
-            hew_stream_pipe(stream, sink);
-            assert_eq!(
-                drain_stream(output),
-                vec![b"piped".to_vec(), b" cont".to_vec(), b"ent".to_vec()]
-            );
-            hew_stream_close(output);
-        }
     }
 
     // ── Collect string ──────────────────────────────────────────────────

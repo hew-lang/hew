@@ -1,160 +1,91 @@
-//! Graceful shutdown protocol for the Hew runtime.
+//! Native program-end mechanics (HEW-SPEC-2026 §5.9): shutdown admission, the
+//! phase native readers observe, and the stop sequence.
 //!
-//! Implements a 3-phase ordered shutdown:
+//! [`crate::program_end`] decides when a program ends. This module carries out
+//! the native side of that decision:
 //!
-//! 1. **Quiesce** — Close listener and periodic-event admission. Explicit
-//!    shutdown also rejects new root/external actor requests; accepted actor
-//!    turns retain their peer calls. A termination signal with no
-//!    `shutdown_signal()` subscriber triggers this phase (see
-//!    [`crate::shutdown_signal`]).
+//! - **Close**, on the first shutdown request: process roots and external
+//!   producers lose admission (accepted actor turns keep their peer calls),
+//!   periodic and one-shot timers are cancelled, listeners stop admitting,
+//!   close observers wake and
+//!   `os.shutdown_signal()` streams end.
+//! - **Stop**, once the program's work has ended: top-level supervisors stop
+//!   in reverse registration order, every remaining actor stops, including
+//!   those a stop hook starts, and the scheduler shuts down.
 //!
-//! 2. **Drain** — Allow workers to continue processing remaining messages
-//!    for up to `drain_timeout` milliseconds. Supervisors stop their
-//!    children bottom-up.
-//!
-//! 3. **Terminate** — Force-stop any remaining actors and shut down the
-//!    scheduler.
+//! A termination signal with no `shutdown_signal()` subscriber makes the same
+//! request (see [`crate::shutdown_signal`]).
 
 use std::ffi::c_int;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
-use std::thread::{JoinHandle, ThreadId};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{fence, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
+use crate::program_end::Phase;
 use crate::reactor;
+#[cfg(test)]
+use crate::runtime::rt_current;
 #[cfg(feature = "profiler")]
 use crate::runtime::rt_current_opt;
-use crate::runtime::{rt_current, rt_default};
+use crate::runtime::rt_default;
 use crate::scheduler;
-use crate::util::{CondvarExt, MutexExt};
+use crate::util::MutexExt;
 
 static INITIATION: Mutex<()> = Mutex::new(());
 
+/// Order a signal handed to the driver against runtime cleanup discarding it.
 pub(crate) fn initiation_guard() -> MutexGuard<'static, ()> {
     INITIATION.lock_or_recover()
 }
 
+/// A termination signal with no subscriber reached the dispatcher thread.
+/// The driver owns its process thread, so it makes the request there.
 pub(crate) fn request_from_signal() {
     if !crate::driver::active() {
-        hew_shutdown_initiate(0);
+        crate::shutdown_signal::request_now();
         return;
     }
     let _initiation = initiation_guard();
-    if rt_default()
-        .is_some_and(|runtime| runtime.shutdown_control.state.lock_or_recover().accepting)
-    {
-        crate::driver::publish_shutdown();
+    if !crate::program_end::is_closed() {
+        crate::driver::publish_program_event(crate::driver::ProgramEvent::Signal);
     }
 }
 
-enum Orchestration {
-    Idle,
-    Inline(ThreadId),
-    Background(JoinHandle<()>),
-    Joining,
-}
-
-struct ControlState {
-    accepting: bool,
-    orchestration: Orchestration,
-}
-
-pub(crate) struct ShutdownControl {
-    state: Mutex<ControlState>,
-    settled: Condvar,
-}
-
-impl Default for ShutdownControl {
-    fn default() -> Self {
-        Self {
-            state: Mutex::new(ControlState {
-                accepting: true,
-                orchestration: Orchestration::Idle,
-            }),
-            settled: Condvar::new(),
-        }
-    }
-}
-
-struct InlineShutdown<'a>(&'a ShutdownControl);
-
-impl Drop for InlineShutdown<'_> {
-    fn drop(&mut self) {
-        let mut state = self.0.state.lock_or_recover();
-        state.orchestration = Orchestration::Idle;
-        self.0.settled.notify_all();
-    }
-}
-
-/// Close admission and finish existing shutdown work before runtime cleanup.
-/// A timeout retains the thread and runtime for a later cleanup attempt.
+/// Refuse later shutdown requests before runtime cleanup. Returns false while
+/// a deadline cut owns the process: it ends the process itself.
 pub(crate) fn finish_for_cleanup() -> bool {
-    let initiation = initiation_guard();
-    let Some(runtime) = rt_default() else {
-        return true;
-    };
-    let control = &runtime.shutdown_control;
-    let mut state = control.state.lock_or_recover();
-    state.accepting = false;
-    crate::driver::discard_shutdown_requests();
-    drop(initiation);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while matches!(
-        state.orchestration,
-        Orchestration::Inline(_) | Orchestration::Joining
-    ) {
-        if matches!(state.orchestration, Orchestration::Inline(id) if id == std::thread::current().id())
-        {
-            return false;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return false;
-        }
-        (state, _) = control.settled.wait_timeout_or_recover(state, left);
-    }
-    let Orchestration::Background(thread) =
-        std::mem::replace(&mut state.orchestration, Orchestration::Idle)
-    else {
-        return true;
-    };
-    state.orchestration = Orchestration::Joining;
-    drop(state);
-    let is_current = thread.thread().id() == std::thread::current().id();
-    while !is_current && !thread.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let finished = !is_current && thread.is_finished();
-    let remaining = if finished {
-        if let Err(payload) = thread.join() {
-            crate::util::quarantine_panic_payload(payload);
-        }
-        None
-    } else {
-        Some(thread)
-    };
-    let mut state = control.state.lock_or_recover();
-    state.orchestration = remaining.map_or(Orchestration::Idle, Orchestration::Background);
-    control.settled.notify_all();
-    finished
+    let _initiation = initiation_guard();
+    crate::driver::discard_program_events();
+    rt_default().is_none() || crate::program_end::close_for_cleanup()
 }
 
 // ---------------------------------------------------------------------------
 // Shutdown phases
 // ---------------------------------------------------------------------------
 
-/// Not shutting down.
+/// No shutdown request.
 pub(crate) const PHASE_RUNNING: i32 = 0;
-/// Phase 1: Close external admission before draining accepted work.
-const PHASE_QUIESCE: i32 = 1;
-/// Phase 2: Draining remaining messages with deadline.
-pub(crate) const PHASE_DRAIN: i32 = 2;
-/// Phase 3: Force-terminating all actors.
-const PHASE_TERMINATE: i32 = 3;
-/// Shutdown complete.
-const PHASE_DONE: i32 = 4;
-/// Shutdown failed before completion.
-const PHASE_FAILED: i32 = 5;
+/// A request closed admission; accepted work is finishing.
+const PHASE_REQUESTED: i32 = 1;
+/// The program's work ended; actors are stopping.
+pub(crate) const PHASE_STOPPING: i32 = 2;
+/// Every actor stopped.
+const PHASE_DONE: i32 = 3;
+/// The name `actor_native`'s tests mark a stopping runtime with.
+#[cfg(test)]
+pub(crate) const PHASE_DRAIN: i32 = PHASE_STOPPING;
+
+/// Publish `phase` on the installed runtime. Phases only move forward.
+pub(crate) fn publish_phase(phase: Phase) {
+    let value = match phase {
+        Phase::Requested => PHASE_REQUESTED,
+        Phase::Stopping => PHASE_STOPPING,
+        Phase::Done => PHASE_DONE,
+    };
+    if let Some(runtime) = rt_default() {
+        runtime.shutdown_phase.fetch_max(value, Ordering::AcqRel);
+    }
+}
 
 const INGRESS_CLOSED: usize = 1 << (usize::BITS - 1);
 const INGRESS_COUNT: usize = !INGRESS_CLOSED;
@@ -203,10 +134,11 @@ impl ExternalIngress {
     }
 }
 
-/// Accepted actor turns may call peers while draining. A process root or an
-/// external producer must acquire admission through its complete publication.
+/// Accepted work keeps calling peers and starting actors after a shutdown
+/// request. A process root or an external producer must acquire admission
+/// through its complete publication.
 pub(crate) fn admit_external_work() -> Result<IngressPermit<'static>, ()> {
-    if crate::execution_context::current_context_is_actor_dispatch() {
+    if crate::execution_context::current_work_is_accepted() {
         return Ok(IngressPermit(None));
     }
     crate::runtime::rt_current_opt().map_or(Ok(IngressPermit(None)), |runtime| {
@@ -227,8 +159,7 @@ pub(crate) fn refusal_message(operation: &str) -> String {
     format!("{operation}: refused because the runtime is shutting down")
 }
 
-/// Close root admission as a termination request does, without starting the
-/// drain.
+/// Begin closing as a shutdown request does, before any wait is ended.
 #[cfg(test)]
 pub(crate) fn close_root_admission_for_test() {
     rt_current().shutdown_ingress.close();
@@ -240,37 +171,17 @@ pub(crate) fn external_work_is_idle() -> bool {
 
 /// Read the current shutdown phase off the installed runtime.
 ///
-/// When no runtime is installed this returns [`PHASE_RUNNING`] rather than
-/// trapping. A runtime that was never installed (a program that declares an
-/// actor type but never spawns one, so `hew_sched_init` is never reached) has,
-/// by definition, never entered any shutdown phase — it is logically
-/// `PHASE_RUNNING`. The shutdown-lifecycle *entry points* (`hew_shutdown_*`)
-/// are deliberately callable on a never-initialized runtime, exactly like the
-/// sibling lifecycle symbols `hew_sched_shutdown` (`scheduler.rs`: "Safe to call
-/// if the scheduler was never initialized") and `hew_runtime_cleanup` ("a no-op
-/// if the scheduler was never initialized"). This does NOT relax the fail-closed
-/// `rt_current()` boundary for genuine authority use elsewhere — it tolerates
-/// "nothing to shut down" only at the shutdown-phase read.
+/// A runtime that was never installed (a program that declares an actor type
+/// but never spawns one) has never entered any shutdown phase, so this reads
+/// [`PHASE_RUNNING`] rather than trapping. This does NOT relax the fail-closed
+/// `rt_current()` boundary for genuine authority use elsewhere.
 #[inline]
 fn shutdown_phase_load(ordering: Ordering) -> i32 {
     rt_default().map_or(PHASE_RUNNING, |rt| rt.shutdown_phase.load(ordering))
 }
 
-/// Store the current shutdown phase on the installed runtime.
-#[inline]
-fn shutdown_phase_store(value: i32, ordering: Ordering) {
-    rt_current().shutdown_phase.store(value, ordering);
-}
-
-/// Default drain timeout in milliseconds.
-const DEFAULT_DRAIN_TIMEOUT_MS: u64 = 5_000;
-/// Poll interval while waiting for the scheduler to drain existing work and
-/// while blocking in `hew_shutdown_wait` for the orchestrator to finish.
+/// Poll interval of the stop sequence's cleanup wait.
 const DRAIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
-/// Immediate shutdown normally skips the drain. If the reactor sweep wakes an
-/// already-parked actor, give that typed cancellation a short bounded window to
-/// run before workers are joined.
-const SHUTDOWN_CANCEL_REDRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 use crate::supervisor::roots::with_supervisor_roots;
 pub use crate::supervisor::roots::{
@@ -284,11 +195,9 @@ pub use crate::supervisor::roots::{
 /// Return the current shutdown phase.
 ///
 /// - 0 = running
-/// - 1 = quiescing
-/// - 2 = draining
-/// - 3 = terminating
-/// - 4 = done
-/// - 5 = failed
+/// - 1 = requested: admission is closed and accepted work is finishing
+/// - 2 = stopping
+/// - 3 = done
 #[no_mangle]
 pub extern "C" fn hew_shutdown_phase() -> c_int {
     shutdown_phase_load(Ordering::Acquire)
@@ -355,213 +264,212 @@ pub(crate) fn registered_supervisors_snapshot() -> Vec<crate::lifetime::local_ha
 }
 
 // ---------------------------------------------------------------------------
-// C ABI — Shutdown trigger
+// Program end
 // ---------------------------------------------------------------------------
 
-/// Initiate graceful shutdown with an optional drain timeout.
-///
-/// `drain_timeout_ms` is the maximum time (in milliseconds) to wait for
-/// in-flight messages to be processed during the drain phase.
-/// Pass 0 to use the default (5 seconds). Pass -1 for immediate
-/// (no drain).
-///
-/// This function is **non-blocking** — it sets the shutdown phase and
-/// returns immediately. Use [`hew_shutdown_wait`] to block until
-/// shutdown completes.
-///
-/// # Safety
-///
-/// Must only be called once. Subsequent calls are no-ops.
-#[no_mangle]
-pub extern "C" fn hew_shutdown_initiate(drain_timeout_ms: i64) {
-    shutdown_initiate(drain_timeout_ms, true);
+/// Close outside admission and cancel future timer deliveries.
+pub(crate) fn close_admission() {
+    if let Some(runtime) = rt_default() {
+        runtime.shutdown_ingress.close();
+    }
+    // Cancel periodic ticks and undue one-shots, and wait out any periodic
+    // callback already sending.
+    crate::timer_periodic::close_timer_admission();
+    // Close the accept gate before notifying pending listener operations.
+    reactor::close_listener_admission();
+    crate::shutdown_signal::end_subscriptions();
 }
 
-/// Initiate the compiler-generated main-exit drain.
-///
-/// Queued work and already-parked reactor waits may finish inside the bounded
-/// drain window. Unlike explicit [`hew_shutdown_initiate`], this does not inject
-/// typed cancellation into those waits; expiry is instead reported as shutdown
-/// failure so main cannot silently claim successful completion. Descendant
-/// work remains admissible while the completed process root is being drained.
-#[no_mangle]
-pub extern "C" fn hew_shutdown_initiate_implicit(drain_timeout_ms: i64) {
-    shutdown_initiate(drain_timeout_ms, false);
+/// Whether the program still has work: a queued, running or suspended turn, a
+/// live task, a producer between admission and its handoff, a pending one-shot
+/// timer, or an armed restart. Periodic timers and idle actors are not work.
+pub(crate) fn work_remains() -> bool {
+    // Sample scheduler idleness on both sides of the reactor probe. A
+    // readiness delivery can remove its registration and enqueue a resume
+    // between observations; the second scheduler sample closes that window.
+    !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
+        || crate::timer_periodic::has_pending_one_shots()
+        || crate::exit_status::has_armed_restarts()
 }
 
-fn shutdown_initiate(drain_timeout_ms: i64, cancel_parked_waits: bool) {
-    // No runtime installed → nothing to shut down. The implicit actor-drain
-    // epilogue emits the implicit entry point for every program that declares an
-    // actor type, but `hew_sched_init` only runs at an actual spawn site.
-    let initiation = initiation_guard();
-    let Some(runtime) = rt_default() else {
-        return;
-    };
-    let mut control = runtime.shutdown_control.state.lock_or_recover();
-    if !control.accepting {
-        return;
-    }
+/// Library threads that deliver to the program's actors.
+static HOST_SOURCES: AtomicUsize = AtomicUsize::new(0);
 
-    // Only transition from RUNNING to QUIESCE.
-    if rt_current()
-        .shutdown_phase
-        .compare_exchange(
-            PHASE_RUNNING,
-            PHASE_QUIESCE,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        )
-        .is_err()
-    {
-        return; // Already shutting down.
-    }
+/// A library thread that delivers to the program's actors, for as long as it
+/// runs: it can still wake work that waits on them. Whatever it delivered last
+/// is published before it is dropped, so the program never looks stalled in
+/// between.
+#[derive(Debug)]
+pub struct HostSource(());
 
-    if cancel_parked_waits {
-        rt_current().shutdown_ingress.close();
-    }
-
-    let timeout = match drain_timeout_ms {
-        ..0 => Duration::ZERO,
-        0 => Duration::from_millis(DEFAULT_DRAIN_TIMEOUT_MS),
-        #[expect(clippy::cast_sign_loss, reason = "guarded by match arm (positive)")]
-        ms => Duration::from_millis(ms as u64),
-    };
-
-    // The single-thread driver has no other thread to do the drain's work:
-    // the caller orchestrates inline, stepping the driver where the threaded
-    // runtime waits for its workers.
-    if crate::driver::active() {
-        control.orchestration = Orchestration::Inline(std::thread::current().id());
-        drop(control);
-        drop(initiation);
-        let _running = InlineShutdown(&runtime.shutdown_control);
-        shutdown_orchestrate_mode(timeout, cancel_parked_waits);
-        return;
-    }
-
-    // Spawn a background thread to orchestrate the shutdown phases
-    // so the caller is not blocked.
-    if let Ok(thread) = std::thread::Builder::new()
-        .name("hew-shutdown".into())
-        .spawn(move || {
-            if let Err(panic_payload) = run_shutdown_with_panic_handling(|| {
-                shutdown_orchestrate_mode(timeout, cancel_parked_waits);
-            }) {
-                std::panic::resume_unwind(panic_payload);
-            }
-        })
-    {
-        control.orchestration = Orchestration::Background(thread);
-    } else {
-        // Spawn failed — run shutdown synchronously on current thread.
-        // This ensures shutdown completes even if thread spawning fails.
-        control.orchestration = Orchestration::Inline(std::thread::current().id());
-        drop(control);
-        drop(initiation);
-        let _running = InlineShutdown(&runtime.shutdown_control);
-        if let Err(panic_payload) = run_shutdown_with_panic_handling(|| {
-            shutdown_orchestrate_mode(timeout, cancel_parked_waits);
-        }) {
-            // The synchronous fallback is reached from an extern "C"
-            // entry point, so unlike the worker-thread path it cannot
-            // deliberately resume the unwind across its caller.
-            crate::util::quarantine_panic_payload(panic_payload);
-        }
+impl HostSource {
+    /// Count the thread about to start.
+    #[must_use]
+    pub fn register() -> Self {
+        HOST_SOURCES.fetch_add(1, Ordering::AcqRel);
+        Self(())
     }
 }
 
-/// Block the calling thread until shutdown completes or fails.
+impl Drop for HostSource {
+    fn drop(&mut self) {
+        HOST_SOURCES.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Whether something outside the program's own turns and timers could still
+/// wake its work: an I/O wait, a library thread that delivers to actors, a
+/// blocking-pool job, a signal subscription, a child process's exit or a
+/// distributed node.
+pub(crate) fn host_can_wake() -> bool {
+    reactor::has_waiters()
+        || HOST_SOURCES.load(Ordering::Acquire) != 0
+        || crate::blocking_pool::runtime_has_jobs()
+        || crate::shutdown_signal::has_subscribers()
+        || crate::program_end::awaits_external_request()
+        || child_exit_awaited()
+        || rt_default().is_some_and(|runtime| runtime.node.is_active())
+}
+
+/// Windows reports a child's exit from the system thread pool. Elsewhere it is
+/// an I/O wait.
+#[cfg(windows)]
+fn child_exit_awaited() -> bool {
+    crate::stream::child_exits_awaited() != 0
+}
+
+#[cfg(not(windows))]
+fn child_exit_awaited() -> bool {
+    false
+}
+
+/// Whether anything could still wake the program's remaining work on the
+/// threaded runtime: runnable or running turns, live tasks, any armed timer
+/// (periodic ones included), an armed restart, which waits on a thread of its
+/// own, a producer mid-publication, or the host.
 ///
-/// Returns 0 on success, -1 if shutdown was never initiated, -2 if shutdown
-/// failed before completion (including a drain timeout or orchestrator panic),
-/// and -3 when an unsupervised actor crashed during the run.
-#[no_mangle]
-pub extern "C" fn hew_shutdown_wait() -> c_int {
-    loop {
-        match shutdown_phase_load(Ordering::Acquire) {
-            PHASE_RUNNING => return -1,
-            PHASE_DONE => {
-                // Same authority codegen reads via `hew_runtime_exit_status`
-                // on every shutdown path; surfaced here as `-3` for embedders
-                // that block on the wait instead.
-                return if crate::exit_status::unrecovered_actor_fault() {
-                    -3
-                } else {
-                    0
-                };
-            }
-            PHASE_FAILED => return -2,
-            _ => std::thread::sleep(DRAIN_POLL_INTERVAL),
-        }
-    }
+/// The sources are read one at a time, while a turn moves between them: its
+/// wake leaves one, and its run parks it on another. Every wake schedules an
+/// actor before its source stops counting, and every run parks or finishes a
+/// turn, so a scan that found nothing holds only if none of that happened
+/// while it looked.
+pub(crate) fn can_progress() -> bool {
+    let opening = turns_moved();
+    // The sources are read after the opening count.
+    fence(Ordering::Acquire);
+    has_wake_source()
+        || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
+        || turns_moved() != opening
 }
 
-// ---------------------------------------------------------------------------
-// Internal orchestration
-// ---------------------------------------------------------------------------
-
-fn run_shutdown_with_panic_handling<F>(operation: F) -> Result<(), Box<dyn std::any::Any + Send>>
-where
-    F: FnOnce() + std::panic::UnwindSafe,
-{
-    match std::panic::catch_unwind(operation) {
-        Ok(()) => Ok(()),
-        Err(panic_payload) => {
-            report_shutdown_panic(panic_payload.as_ref());
-            shutdown_phase_store(PHASE_FAILED, Ordering::Release);
-            Err(panic_payload)
-        }
-    }
+/// Grows whenever an actor is scheduled and whenever a turn parks or ends.
+fn turns_moved() -> u64 {
+    scheduler::TASKS_SPAWNED
+        .load(Ordering::Relaxed)
+        .wrapping_add(crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Relaxed))
+        .wrapping_add(crate::observe::coroutine_snapshot().suspends_total)
 }
 
-fn report_shutdown_panic(panic_payload: &(dyn std::any::Any + Send)) {
-    let reason = panic_payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("non-string panic payload");
-    eprintln!("hew-runtime: shutdown orchestration panicked: {reason}");
+fn has_wake_source() -> bool {
+    use crate::internal::types::HewActorState;
+
+    scheduler::has_runnable_work()
+        || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
+        || crate::task_scope::checked::TaskExecution::has_live_tasks()
+        || host_can_wake()
+        || !external_work_is_idle()
+        || crate::exit_status::has_armed_restarts()
+        || timer_armed()
+        || crate::lifetime::live_actors::snapshot_live_incarnations()
+            .into_iter()
+            .any(|live| {
+                crate::lifetime::live_actors::pin_incarnation(live).is_some_and(|pin| {
+                    let state = pin.actor().actor_state.load(Ordering::Acquire);
+                    state == HewActorState::Runnable as i32
+                        || state == HewActorState::Running as i32
+                })
+            })
 }
 
-fn drain_until_idle(timeout: Duration) -> bool {
-    if timeout.is_zero() {
+/// Whether a timer is pending, or due with its callback still to run.
+fn timer_armed() -> bool {
+    let wheel = crate::timer_periodic::process_wheel();
+    // SAFETY: the process wheel lives for the process once created.
+    !wheel.is_null()
+        && (unsafe { crate::timer_wheel::timer_wheel_next_deadline(wheel) }.is_some()
+            || reactor::fires_timers())
+}
+
+/// The process root finished: run the program to its end and stop it.
+/// Returns false when the stop could not finish and the runtime stays
+/// installed.
+pub(crate) fn finish_program() -> bool {
+    if rt_default().is_none() {
+        crate::program_end::leave();
         return true;
     }
-    let mut deadline = crate::clock::RuntimeDeadline::after(timeout);
-    let mut idle_polls = 0;
-    while !deadline.remaining().is_zero() {
-        // Sample scheduler idleness on both sides of the reactor probe. A
-        // readiness delivery can remove its registration and enqueue a resume
-        // between observations; the second scheduler sample closes that window.
-        let idle =
-            scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle();
-        if idle {
-            idle_polls += 1;
-            if idle_polls >= 2 {
-                return true;
-            }
-        } else {
-            idle_polls = 0;
-        }
+    let end = crate::program_end::finish_root();
+    crate::program_end::settle(end);
+    stop_program()
+}
 
-        let remaining = deadline.remaining();
-        if remaining.is_zero() {
-            break;
+/// Stop every actor in order and shut the scheduler down. Returns false when
+/// the stop could not finish and the runtime stays installed.
+pub(crate) fn stop_program() -> bool {
+    if !stop_actors() {
+        return false;
+    }
+    scheduler::hew_sched_shutdown();
+    publish_phase(Phase::Done);
+    true
+}
+
+/// Top-level supervisors in reverse registration order, outside the roots
+/// lock their stops re-enter, then every remaining actor. A stop hook may
+/// start either, so the order repeats until neither is left.
+fn stop_actors() -> bool {
+    let mut roots = crate::supervisor::roots::take_supervisor_roots();
+    loop {
+        for root in roots.drain(..).rev() {
+            root.stop();
         }
-        let interval = DRAIN_POLL_INTERVAL.min(remaining);
-        crate::driver::drain_poll(interval, idle);
-        if !idle {
-            deadline.polled(interval);
+        if !drain_native_actor_cleanup(Duration::MAX) {
+            return false;
+        }
+        roots = crate::supervisor::roots::take_supervisor_roots();
+        if roots.is_empty() {
+            return true;
         }
     }
-    // Covers the case where the deadline expired while sleeping but the runtime
-    // became idle before the final observation.
-    scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle()
+}
+
+/// Block until the program has ended: its root finished, its work is done (or
+/// cut by a shutdown deadline, or stalled) and every actor stopped. An
+/// embedder calls this where a compiled `main` returns.
+///
+/// Returns 0 when the program finished its work, -2 when it could not (a
+/// stall, a deadline cut, or a stop that never completed), and -3 when an
+/// actor fault went unrecovered.
+#[no_mangle]
+pub extern "C" fn hew_shutdown_wait() -> c_int {
+    if !finish_program() || crate::exit_status::unfinished_work() {
+        -2
+    } else if crate::exit_status::unrecovered_actor_fault() {
+        -3
+    } else {
+        0
+    }
 }
 
 /// Finish native payload and state ownership while cleanup can still suspend
 /// on scheduler, timer and reactor work. Completion observers outlive actor
 /// allocations, so no raw allocation pin is held across the wait.
+///
+/// `timeout` bounds the wait on the runtime clock; `Duration::MAX` waits for
+/// as long as the stop hooks need. A stop that nothing can wake is a stall: it
+/// is reported and its hook is cancelled, so the rest of the program still
+/// stops. False when a stop outlasts `timeout` or that cancellation; the
+/// runtime then stays installed.
 pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
     let Some(runtime) = rt_default() else {
         return true;
@@ -571,13 +479,14 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
     reactor::close_listener_admission();
     let mut deadline = crate::clock::RuntimeDeadline::after(timeout);
     let mut requested = std::collections::HashSet::new();
-    let mut completions = Vec::new();
+    let mut terminated = std::collections::HashSet::new();
+    let mut stopping = Vec::new();
     let mut idle_polls = 0;
     let mut request_wave = true;
     let mut drained_wave = false;
     loop {
         if request_wave {
-            completions.clear();
+            stopping.clear();
             // A completed cleanup may leave newly created peers alive. Stop
             // that next wave only after the previous cleanup and its accepted
             // descendant calls settle; never cancel a peer they still await.
@@ -597,18 +506,18 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
                     // for the request. Workers own its cleanup continuation.
                     unsafe { crate::actor::hew_actor_stop(pin.as_ptr()) };
                 }
-                completions.push(completion);
+                stopping.push((live, completion));
             }
             request_wave = false;
         }
-        let settled = completions
+        let settled = stopping
             .iter()
-            .all(|completion| completion.is_finished())
+            .all(|(_, completion)| completion.is_finished())
             && scheduler::drain_is_idle()
             && reactor::drain_is_idle()
             && scheduler::drain_is_idle();
         if settled {
-            if drained_wave && completions.is_empty() {
+            if drained_wave && stopping.is_empty() {
                 return true;
             }
             idle_polls += 1;
@@ -627,124 +536,36 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
         if remaining.is_zero() {
             eprintln!("hew: actor cleanup timed out after {timeout:?}; retaining live runtime");
             crate::set_last_error("actor cleanup did not complete before scheduler shutdown");
-            crate::exit_status::record_unrecovered_actor_fault();
-            shutdown_phase_store(PHASE_FAILED, Ordering::Release);
+            crate::exit_status::record_unfinished_work();
             return false;
         }
         let interval = DRAIN_POLL_INTERVAL.min(remaining);
-        crate::driver::drain_poll(interval, settled);
-        if !settled {
-            deadline.polled(interval);
+        let progressed = crate::driver::drain_poll(interval, settled);
+        if settled {
+            continue;
+        }
+        deadline.polled(interval);
+        if progressed && (crate::driver::active() || !crate::program_end::has_stalled()) {
+            continue;
+        }
+        if terminated.is_empty() {
+            crate::program_end::report_stall();
+        }
+        let before = terminated.len();
+        for (live, completion) in &stopping {
+            if !completion.is_finished() && terminated.insert(*live) {
+                if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(*live) {
+                    // SAFETY: the identity pin retains this exact allocation
+                    // for the request.
+                    unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
+                }
+            }
+        }
+        if terminated.len() == before {
+            return false;
         }
     }
 }
-
-/// Orchestrate the 3-phase shutdown.
-#[cfg(test)]
-fn shutdown_orchestrate(drain_timeout: Duration) {
-    shutdown_orchestrate_mode(drain_timeout, true);
-}
-
-fn shutdown_orchestrate_mode(drain_timeout: Duration, cancel_parked_waits: bool) {
-    // Phase 1: Quiesce (already set by caller).
-    // Close periodic-timer admission and wait out any callback already sending
-    // before sampling scheduler idleness. Otherwise a callback can enqueue an
-    // actor after the final idle observation but before worker shutdown, leaving
-    // cleanup with a Runnable actor that no worker can consume.
-    //
-    // Keep the shared timer wheel/ticker alive: suspended sleep activations still
-    // need it through drain and parked-frame retirement.
-    crate::timer_periodic::quiesce_periodic_timers();
-
-    // Close listener admission for the same category of race: an accept
-    // completion that BEGINS after the drain's mid-sample could deposit and
-    // enqueue its actor behind the final scheduler observation, terminating
-    // shutdown with a freshly accepted connection abandoned in the queue. Once
-    // closed, the reactor refuses to begin new accept completions, so a parked
-    // `await accept()` is an unconditionally skippable admission wait for the
-    // whole drain (the exemption `drain_is_idle` relies on).
-    reactor::close_listener_admission();
-
-    // Phase 2: Drain — let workers process remaining messages.
-    shutdown_phase_store(PHASE_DRAIN, Ordering::Release);
-
-    // Resolve waits that were already parked when shutdown began. The sweep
-    // deposits a terminal outcome and wakes outside the reactor lock; running it
-    // before the drain lets those resumptions settle before the worker join.
-    let swept_waits = if cancel_parked_waits {
-        reactor::reactor_cancel_parked_waits_for_shutdown()
-    } else {
-        0
-    };
-    let drain_window = if drain_timeout.is_zero() && swept_waits != 0 {
-        SHUTDOWN_CANCEL_REDRAIN_TIMEOUT
-    } else {
-        drain_timeout
-    };
-
-    // Track whether the drain loop reached idle before the deadline.
-    // WHY: Phase 3 join safety depends on this.  If the drain converged
-    // (all workers parked), joining is instant and safe.  If it timed out,
-    // a worker thread is still executing a handler; joining would block
-    // forever.  The timed-out path skips join and all post-join cleanup,
-    // letting process exit reap the stuck thread.
-    let drain_converged = drain_until_idle(drain_window);
-
-    // Phase 3: Terminate.
-    shutdown_phase_store(PHASE_TERMINATE, Ordering::Release);
-
-    if !drain_converged {
-        // A worker is still executing a handler and will not return to its
-        // loop top to observe the shutdown flag before the process exits.
-        // Joining it would block forever; any post-join cleanup (supervisor
-        // stop, session_reset, cleanup_all_actors) would race the live
-        // worker and risk a UAF.
-        //
-        // Fail-closed exit: report that owned work is being abandoned, then
-        // publish FAILED so the compiler-generated main epilogue returns a
-        // non-zero status. No heap memory is freed on this path — the process
-        // exit reclaims it without racing the still-active worker.
-        crate::output::write(
-            crate::output::Stream::Err,
-            format!(
-                "hew: shutdown drain timed out after {drain_window:?}; abandoning in-flight work\n"
-            )
-            .as_bytes(),
-        );
-        crate::shutdown_signal::write_actor_snapshot("drain timeout");
-        shutdown_phase_store(PHASE_FAILED, Ordering::Release);
-        crate::shutdown_signal::finish_timed_out_shutdown();
-        return;
-    }
-
-    // Drain converged — all workers are parked.  The join below is instant.
-
-    // Stop registered supervisors in reverse order (bottom-up: last
-    // registered first), outside the roots lock their stops re-enter.
-    for root in crate::supervisor::roots::take_supervisor_roots()
-        .into_iter()
-        .rev()
-    {
-        root.stop();
-    }
-
-    // State and queued-payload destructors may suspend. They must finish before
-    // the worker join; the later allocation sweep cannot execute user code.
-    if !drain_native_actor_cleanup(drain_timeout.max(SHUTDOWN_CANCEL_REDRAIN_TIMEOUT)) {
-        return;
-    }
-
-    // Shut down the scheduler after both accepted work and owned cleanup settle.
-    scheduler::hew_sched_shutdown();
-
-    if shutdown_phase_load(Ordering::Acquire) != PHASE_FAILED {
-        shutdown_phase_store(PHASE_DONE, Ordering::Release);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -767,7 +588,9 @@ mod tests {
     /// already starts each test from this baseline; this is for tests that
     /// transition the phase and then want to re-assert from running.
     fn reset_shutdown_state() {
-        shutdown_phase_store(PHASE_RUNNING, Ordering::Release);
+        rt_current()
+            .shutdown_phase
+            .store(PHASE_RUNNING, Ordering::Release);
         let ingress = &rt_current().shutdown_ingress;
         assert!(
             ingress.is_idle(),
@@ -803,16 +626,9 @@ mod tests {
     #[test]
     fn initial_phase_is_running() {
         assert_eq!(
-            (
-                PHASE_RUNNING,
-                PHASE_QUIESCE,
-                PHASE_DRAIN,
-                PHASE_TERMINATE,
-                PHASE_DONE,
-                PHASE_FAILED,
-            ),
-            (0, 1, 2, 3, 4, 5),
-            "shutdown phases must preserve their C ABI numeric discriminants"
+            (PHASE_RUNNING, PHASE_REQUESTED, PHASE_STOPPING, PHASE_DONE),
+            (0, 1, 2, 3),
+            "shutdown phases keep their documented C ABI numbering"
         );
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
@@ -844,83 +660,12 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_wait_returns_error_if_not_initiated() {
-        let _guard = shutdown_test_guard();
-        reset_shutdown_state();
-        assert_eq!(hew_shutdown_wait(), -1);
-    }
-
-    #[test]
-    fn shutdown_wait_returns_error_if_shutdown_worker_panics() {
-        let _guard = shutdown_test_guard();
-        reset_shutdown_state();
-        shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
-
-        let handle = std::thread::Builder::new()
-            .name("panic-shutdown-worker".into())
-            .spawn(|| {
-                if let Err(panic_payload) =
-                    run_shutdown_with_panic_handling(|| panic!("boom during shutdown"))
-                {
-                    std::panic::resume_unwind(panic_payload);
-                }
-            })
-            .expect("panic test thread spawn");
-
-        assert!(
-            handle.join().is_err(),
-            "panic should still surface on the worker"
-        );
-        assert_eq!(hew_shutdown_phase(), PHASE_FAILED);
-        assert_eq!(hew_shutdown_wait(), -2);
-    }
-
-    #[test]
     fn hew_shutdown_phase_reflects_state() {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
         // Just test the accessor against the atomic.
         let prev = shutdown_phase_load(Ordering::Acquire);
         assert_eq!(hew_shutdown_phase(), prev);
-    }
-
-    // ---------------------------------------------------------------------------
-    // Bug #1: Shutdown Self-Deadlock Tests
-    // ---------------------------------------------------------------------------
-
-    /// Positive test: Register a supervisor and verify shutdown completes without deadlock.
-    #[test]
-    fn shutdown_orchestrate_no_deadlock_with_supervisor() {
-        let _guard = shutdown_test_guard();
-        reset_shutdown_state();
-
-        // Create a mock supervisor using the C ABI function.
-        // SAFETY: hew_supervisor_new is safe to call with valid parameters.
-        let mock_supervisor = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) }; // strategy=1, max_restarts=3, window_secs=60
-
-        // Register the supervisor.
-        // SAFETY: mock_supervisor is a valid supervisor pointer returned from hew_supervisor_new.
-        unsafe { hew_shutdown_register_supervisor(mock_supervisor) };
-
-        // Put us in QUIESCE phase as if shutdown was initiated.
-        shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
-
-        // Run shutdown_orchestrate on a helper thread with 2-second timeout.
-        let handle = std::thread::spawn(|| {
-            shutdown_orchestrate(Duration::from_millis(10)); // Short timeout for test speed
-        });
-
-        // Join with timeout — if this times out, we have a deadlock.
-        assert!(
-            handle.join().is_ok(),
-            "Shutdown orchestration should complete without deadlock"
-        );
-
-        // Verify shutdown reached DONE phase.
-        assert_eq!(shutdown_phase_load(Ordering::Acquire), PHASE_DONE);
-
-        // Clean up.
-        reset_shutdown_state();
     }
 
     /// Negative test: Unregistering a supervisor that was never registered is a no-op.
@@ -940,121 +685,6 @@ mod tests {
         // Clean up the mock supervisor.
         // SAFETY: mock_supervisor is a valid pointer that we own.
         unsafe { crate::supervisor::hew_supervisor_stop(mock_supervisor) };
-    }
-
-    // ---------------------------------------------------------------------------
-    // Bug #10: Shutdown Spawn Failure Tests
-    // ---------------------------------------------------------------------------
-
-    /// Positive test: Normal shutdown initiation completes successfully.
-    #[test]
-    fn shutdown_initiate_completes_normally() {
-        let _guard = shutdown_test_guard();
-        reset_shutdown_state();
-
-        // Test the simple case where we transition phases manually.
-        // In a real runtime, this would be done by the scheduler.
-
-        // Start in RUNNING phase
-        assert_eq!(shutdown_phase_load(Ordering::Acquire), PHASE_RUNNING);
-
-        // Transition to QUIESCE (simulate initiation)
-        shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
-
-        // Run orchestration directly with short timeout.
-        shutdown_orchestrate(Duration::from_millis(10));
-
-        // Verify we reached DONE.
-        assert_eq!(shutdown_phase_load(Ordering::Acquire), PHASE_DONE);
-
-        reset_shutdown_state();
-    }
-
-    /// Negative test: Verify shutdown completes even if thread spawn fails.
-    /// Note: This test may be skipped if we can't actually trigger spawn failure.
-    #[test]
-    fn shutdown_spawn_failure_fallback() {
-        let _guard = shutdown_test_guard();
-        reset_shutdown_state();
-
-        // This test is challenging because we need to force spawn failure.
-        // For deterministic testing, we'll test the synchronous path directly:
-        // We'll test the synchronous fallback path by calling shutdown_orchestrate directly.
-
-        // Set to QUIESCE phase manually.
-        shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
-
-        // Call shutdown_orchestrate directly (simulating the fallback case).
-        shutdown_orchestrate(Duration::from_millis(10));
-
-        // Verify it completed.
-        assert_eq!(shutdown_phase_load(Ordering::Acquire), PHASE_DONE);
-
-        reset_shutdown_state();
-    }
-
-    // ---------------------------------------------------------------------------
-    // Sabotage Tests (manually run to verify tests actually detect the bugs)
-    // ---------------------------------------------------------------------------
-
-    /// Sabotage test for Bug #1: This test should deadlock if we revert the fix.
-    /// Run this manually after temporarily reverting the deadlock fix to verify
-    /// the test actually catches the bug.
-    #[test]
-    fn sabotage_deadlock_test() {
-        let _guard = shutdown_test_guard();
-        reset_shutdown_state();
-
-        // Create and register a supervisor.
-        // SAFETY: hew_supervisor_new is safe to call with valid parameters.
-        let mock_supervisor = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
-        // SAFETY: mock_supervisor is a valid supervisor pointer.
-        unsafe { hew_shutdown_register_supervisor(mock_supervisor) };
-
-        // Put us in QUIESCE phase.
-        shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
-
-        // This would deadlock with the old code (before the fix).
-        // If you revert the fix and run this test, it should timeout.
-        let handle = std::thread::spawn(|| {
-            shutdown_orchestrate(Duration::from_millis(10));
-        });
-
-        // This should complete without deadlock (with our fix).
-        // If you've reverted the fix, this will panic after timing out.
-        let result = handle.join();
-        assert!(result.is_ok(), "Shutdown should complete without deadlock");
-        assert_eq!(shutdown_phase_load(Ordering::Acquire), PHASE_DONE);
-
-        reset_shutdown_state();
-    }
-
-    /// When `shutdown_orchestrate` runs on a worker thread (spawn-failure
-    /// fallback), `hew_sched_shutdown` must skip joining that thread's
-    /// own handle.  This test calls `shutdown_orchestrate` from a spawned
-    /// thread to verify no deadlock occurs.
-    #[test]
-    fn shutdown_fallback_skips_self_join() {
-        let _guard = shutdown_test_guard();
-        reset_shutdown_state();
-        shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
-
-        // Capture the phase inside the thread before another test
-        // calls reset_shutdown_state().
-        let handle = std::thread::Builder::new()
-            .name("fallback-worker".into())
-            .spawn(|| {
-                shutdown_orchestrate(Duration::from_millis(10));
-                shutdown_phase_load(Ordering::Acquire)
-            })
-            .expect("test thread spawn");
-
-        let phase = handle
-            .join()
-            .expect("spawn-failure fallback must not self-join deadlock");
-        assert_eq!(phase, PHASE_DONE);
-
-        reset_shutdown_state();
     }
 
     // ---------------------------------------------------------------------------
@@ -1172,14 +802,10 @@ mod tests {
         reset_shutdown_state();
     }
 
-    /// The graceful-shutdown supervisor drain path (`lock_or_recover` +
-    /// `std::mem::take` in `shutdown_orchestrate`) must extract supervisors
-    /// even when the runtime's `supervisor_roots` lock was previously poisoned.
-    ///
-    /// This test exercises the real `shutdown_orchestrate` production path —
-    /// not an isolated helper — to verify the fix end-to-end.
+    /// The stop sequence takes the root list through `lock_or_recover`, so a
+    /// poisoned registry still yields its supervisors to be stopped.
     #[test]
-    fn shutdown_orchestrate_drain_path_recovers_from_poisoned_mutex() {
+    fn stop_program_stops_roots_even_after_mutex_poison() {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
 
@@ -1187,8 +813,6 @@ mod tests {
         let sup = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
         // SAFETY: sup is a valid pointer.
         unsafe { hew_shutdown_register_supervisor(sup) };
-
-        // Poison the mutex before the drain.
         let _ = std::panic::catch_unwind(|| {
             with_supervisor_roots(|_| panic!("intentional poison"));
         });
@@ -1197,157 +821,84 @@ mod tests {
             "mutex must be poisoned"
         );
 
-        // Enter QUIESCE phase as if shutdown was initiated.
-        shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
-
-        // Call the real production path on a helper thread.
-        // `shutdown_orchestrate` must recover from the poisoned mutex via
-        // `lock_or_recover`, drain the supervisor list, stop supervisors, and
-        // reach PHASE_DONE.  `hew_sched_shutdown` is a no-op when no scheduler
-        // has been initialised (unit-test context).
-        let handle = std::thread::spawn(|| {
-            shutdown_orchestrate(Duration::from_millis(10));
-        });
-        assert!(
-            handle.join().is_ok(),
-            "shutdown_orchestrate must complete even after mutex poison"
-        );
-
-        assert_eq!(
-            shutdown_phase_load(Ordering::Acquire),
-            PHASE_DONE,
-            "shutdown_orchestrate must reach DONE even after mutex poison"
-        );
-
-        // The supervisor must have been drained and stopped by the production path.
+        assert!(stop_program(), "an idle program stops completely");
+        assert_eq!(hew_shutdown_phase(), PHASE_DONE);
         assert!(
             !is_supervisor_registered_for_test(sup),
-            "supervisor must be drained by shutdown_orchestrate even after mutex poison"
+            "the stop sequence must stop every registered root"
         );
-
         reset_shutdown_state();
     }
 
+    /// A program whose root finished with no work left is done at once, and
+    /// the end runs Stopping then Done.
     #[test]
-    fn shutdown_orchestrate_completes_when_drain_is_already_idle() {
+    fn an_idle_program_ends_as_soon_as_its_root_finishes() {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
-        shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
-
-        // The preceding test's reactor may still be settling a waiter it woke.
-        reactor::reactor_shutdown();
-        let timeout = Duration::from_millis(250);
-        assert!(scheduler::drain_is_idle() && reactor::drain_is_idle());
-        assert!(drain_until_idle(timeout), "idle drain must converge");
-        shutdown_orchestrate(timeout);
-
-        assert_eq!(
-            shutdown_phase_load(Ordering::Acquire),
-            PHASE_DONE,
-            "shutdown_orchestrate must still complete the shutdown sequence"
-        );
-        assert!(
-            scheduler::drain_is_idle() && reactor::drain_is_idle(),
-            "completed shutdown must leave no queued or active work"
-        );
-
+        assert!(!work_remains(), "a fresh runtime holds no work");
+        assert!(finish_program(), "an idle program stops completely");
+        assert_eq!(hew_shutdown_phase(), PHASE_DONE);
         reset_shutdown_state();
     }
 
-    /// The drain answers busy while work is active and converges again once it
-    /// ends, on every round rather than latching after the first answer. The
-    /// test thread releases the work before each convergent drain, so the
-    /// outcome never depends on when the host schedules another thread.
+    /// Active work holds the program; finished work releases it, on every
+    /// round rather than latching after the first answer.
     #[test]
-    fn drain_converges_repeatedly_when_active_work_finishes_within_budget() {
-        const ITERATIONS: usize = 64;
-        // Only the convergent drain uses this budget, and it returns as soon
-        // as it sees idle: the budget bounds a hang, it is not the oracle.
-        const BUDGET: Duration = Duration::from_secs(30);
-
+    fn active_work_holds_the_program_until_it_finishes() {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
-
-        for iteration in 0..ITERATIONS {
+        for round in 0..8 {
             scheduler::ACTIVE_WORKERS.fetch_add(1, Ordering::Release);
-            assert!(
-                !drain_until_idle(DRAIN_POLL_INTERVAL),
-                "iteration {iteration}: active work must keep the drain busy"
-            );
+            assert!(work_remains(), "round {round}: a running turn is work");
+            assert!(can_progress(), "round {round}: a running turn can progress");
             scheduler::ACTIVE_WORKERS.fetch_sub(1, Ordering::Release);
-            assert!(
-                drain_until_idle(BUDGET),
-                "iteration {iteration}: finished work must drain"
-            );
+            assert!(!work_remains(), "round {round}: finished work releases it");
         }
-
-        assert_eq!(
-            scheduler::ACTIVE_WORKERS.load(Ordering::Acquire),
-            0,
-            "contention probe must leave the active-worker gauge balanced"
-        );
         reset_shutdown_state();
     }
 
-    /// When the drain window expires with a worker still active,
-    /// `shutdown_orchestrate` must publish `PHASE_FAILED` and skip the join and
-    /// every post-drain stage rather than claim success or block on the worker.
-    ///
-    /// `ACTIVE_WORKERS` is held at 1 so the drain cannot converge. The window is
-    /// measured on the simulated clock, which each drain poll advances instead
-    /// of sleeping, so the drain gives up after exactly its window of simulated
-    /// time with no host wait. A registered root left in place shows the
-    /// supervisor sweep was skipped.
+    /// The first request closes root admission and publishes the requested
+    /// phase; a repeat changes neither, and a request after cleanup began is
+    /// refused.
     #[test]
-    fn shutdown_orchestrate_reports_failure_on_drain_timeout() {
-        struct SimulatedClock;
-        impl Drop for SimulatedClock {
-            fn drop(&mut self) {
-                crate::deterministic::hew_simtime_disable();
-            }
-        }
-        const WINDOW_MS: i64 = 50;
-
+    fn a_request_closes_root_admission_once() {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
-        // SAFETY: the test owns this fresh supervisor until the reset below.
-        let sup = unsafe {
-            crate::supervisor::hew_supervisor_new(crate::supervisor::STRATEGY_ONE_FOR_ONE, 1, 1)
-        };
-        assert!(!sup.is_null());
-        // SAFETY: as above.
-        unsafe { hew_shutdown_register_supervisor(sup) };
-        shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
-
-        crate::deterministic::hew_simtime_enable(1_000);
-        let clock = SimulatedClock;
-        // Keep the drain loop from ever converging.
-        scheduler::ACTIVE_WORKERS.fetch_add(1, Ordering::Release);
-        shutdown_orchestrate(Duration::from_millis(WINDOW_MS.cast_unsigned()));
-        // Release the artificial worker count so later teardown is clean.
-        scheduler::ACTIVE_WORKERS.fetch_sub(1, Ordering::Release);
-        let elapsed_ms = crate::deterministic::hew_simtime_now_ms() - 1_000;
-        drop(clock);
-
-        assert_eq!(
-            shutdown_phase_load(Ordering::Acquire),
-            PHASE_FAILED,
-            "shutdown_orchestrate must not claim success when drain times out"
-        );
-        assert_eq!(
-            hew_shutdown_wait(),
-            -2,
-            "a timed-out drain must be observable through the shutdown ABI"
-        );
-        assert_eq!(
-            elapsed_ms, WINDOW_MS,
-            "the drain gives up once its window has passed on the runtime clock"
-        );
+        assert!(admit_external_work().is_ok());
+        crate::program_end::hew_shutdown_request(-1, 0, false);
+        assert_eq!(hew_shutdown_phase(), PHASE_REQUESTED);
+        assert!(refuses_new_root_work(), "a request refuses new root work");
         assert!(
-            is_supervisor_registered_for_test(sup),
-            "a timed-out drain must leave supervisors to the live runtime"
+            reactor::listener_admission_closed(),
+            "a request stops listeners admitting"
         );
+        crate::program_end::hew_shutdown_request(-1, 0, false);
+        assert_eq!(
+            hew_shutdown_phase(),
+            PHASE_REQUESTED,
+            "repeats are idempotent"
+        );
+        assert!(finish_for_cleanup());
+        assert!(crate::program_end::is_closed());
+        reactor::reset_listener_admission();
+        crate::timer_periodic::reset_periodic_admission();
+        rt_current().shutdown_ingress.0.store(0, Ordering::Release);
+        reset_shutdown_state();
+    }
 
+    /// Returning from `main` is not a request: admission stays open and the
+    /// phase stays running until the program's work has ended.
+    #[test]
+    fn a_finished_root_requests_nothing() {
+        let _guard = shutdown_test_guard();
+        reset_shutdown_state();
+        let end = crate::program_end::finish_root();
+        assert_eq!(end, crate::program_end::End::Done);
+        assert_eq!(hew_shutdown_phase(), PHASE_RUNNING);
+        assert!(admit_external_work().is_ok(), "admission stays open");
+        crate::program_end::settle(end);
+        assert_eq!(hew_shutdown_phase(), PHASE_STOPPING);
         reset_shutdown_state();
     }
 }

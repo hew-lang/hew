@@ -175,11 +175,7 @@ fn hew_exit_impl(code: i64, terminate: impl FnOnce(i32)) {
     crate::scheduler::quiesce_before_exit_status_read();
 
     let code = resolve_exit_code(code);
-    let Ok(code) = i32::try_from(code) else {
-        eprintln!("hew_exit: exit code {code} is outside the supported i32 range");
-        std::process::abort();
-    };
-    let code = crate::exit_status::to_process_exit_byte(i64::from(code));
+    let code = crate::exit_status::to_process_exit_byte(code);
 
     crate::output::flush();
 
@@ -637,6 +633,9 @@ pub mod file_io;
 
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod file_resources;
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+#[cfg(unix)]
+mod file_wait;
 
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod directory_resources;
@@ -675,6 +674,7 @@ pub mod mpsc;
 /// Key-derived distributed node identity and carried actor-location values.
 pub mod node_identity;
 mod node_protocol_generated;
+pub(crate) mod program_end;
 /// Runtime-instance state — the de-globalized home for process-wide
 /// authorities (native-only; the WASM cooperative scheduler keeps its own state
 /// model).

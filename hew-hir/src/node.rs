@@ -526,6 +526,9 @@ pub enum HirActorStateGuard {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirActorMethod {
     pub declaration: DefId,
+    /// The method's own type parameters. SIR requests one body per argument
+    /// list its calls select.
+    pub type_params: Vec<hew_types::ParamHead>,
     pub state_bindings: Vec<HirBinding>,
     pub name: String,
     pub params: Vec<HirBinding>,

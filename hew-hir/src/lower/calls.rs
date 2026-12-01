@@ -184,33 +184,35 @@ impl LowerCtx<'_> {
         }
     }
 
+    /// The callee of a catalogue row, which carries the row's own identity.
     pub(super) fn lower_stdlib_callee(&mut self, entry: &BuiltinEntry, span: Span) -> HirExpr {
-        let (id, param_tys, return_ty) = {
-            let registry_entry = self
-                .fn_registry
-                .get(entry.name)
-                .expect("catalog entries are seeded before expression lowering");
-            (
-                registry_entry.id,
-                registry_entry.params.clone(),
-                registry_entry.return_ty.clone(),
-            )
+        let resolved = match entry.call_target() {
+            CallTarget::Runtime(family) => ResolvedRef::Builtin(family),
+            _ => ResolvedRef::Item(entry.item()),
         };
-        let fn_ty = ResolvedTy::Function {
-            capabilities: hew_types::CallableCapabilities::FUNCTION_ITEM,
-            params: param_tys,
-            ret: Box::new(return_ty),
-        };
-        HirExpr {
-            node: self.ids.node(),
-            site: self.ids.site(),
-            ty: fn_ty,
-            intent: IntentKind::Read,
-            kind: HirExprKind::BindingRef {
+        self.make_expr(
+            HirExprKind::BindingRef {
                 name: entry.name.to_string(),
-                resolved: ResolvedRef::Item(id),
+                resolved,
             },
+            entry.callable_ty(),
+            IntentKind::Read,
             span,
+        )
+    }
+
+    /// A call of one catalogue row over lowered arguments.
+    pub(super) fn lower_catalog_call(
+        &mut self,
+        entry: &BuiltinEntry,
+        lowered: LoweredCallArgs,
+        span: &Span,
+    ) -> HirExprKind {
+        HirExprKind::Call {
+            target: entry.call_target(),
+            callee: Box::new(self.lower_stdlib_callee(entry, span.clone())),
+            args: lowered.args,
+            evaluation_order: lowered.evaluation_order,
         }
     }
 
@@ -256,44 +258,26 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// Emit a call to a stdlib catalog entry resolved by name.  Returns a
-    /// fully-typed HIR `Call` expression with the catalog entry's return
-    /// type. Used by f-string lowering to invoke `string_concat` and the
-    /// primitive `to_string_*` overloads that back the built-in `Display`
-    /// impls in stdlib.
+    /// Emit a compiler-written call of one catalogue endpoint, such as the
+    /// `string_concat` of an assertion report.
     pub(super) fn build_catalog_call(
         &mut self,
-        builtin_name: &str,
+        endpoint: &str,
         args: Vec<HirExpr>,
         span: Span,
     ) -> HirExpr {
-        let entry = crate::stdlib_catalog::CATALOG
-            .iter()
-            .find(|e| e.name == builtin_name)
-            .expect("catalog entry exists for f-string lowering");
-        let callee = self.lower_stdlib_callee(entry, span.clone());
-        let return_ty = self
-            .fn_registry
-            .get(builtin_name)
-            .map_or(ResolvedTy::String, |e| e.return_ty.clone());
-        HirExpr {
-            node: self.ids.node(),
-            site: self.ids.site(),
-            ty: return_ty,
-            intent: IntentKind::Read,
-            kind: HirExprKind::Call {
-                target: self.registered_symbol_target(builtin_name),
-                callee: Box::new(callee),
-                args,
-                evaluation_order: Vec::new(),
-            },
-            span,
-        }
+        let entry = BuiltinEntry::callable(endpoint).expect("a compiler-written endpoint");
+        let lowered = LoweredCallArgs {
+            args,
+            evaluation_order: Vec::new(),
+        };
+        let kind = self.lower_catalog_call(entry, lowered, &span);
+        self.make_expr(kind, entry.return_ty.to_resolved(), IntentKind::Read, span)
     }
 
-    /// Emit a call to a user-defined function or impl-method registered in
-    /// `fn_registry` under the given symbol.  Used by f-string interpolation
-    /// to invoke `<Type>::fmt` for user `impl Display for Type` blocks.
+    /// Emit a call to an impl method registered in `fn_registry` under the
+    /// given symbol.  Used by f-string interpolation to invoke `<Type>::fmt`
+    /// for user `impl Display for Type` blocks.
     pub(super) fn build_user_fn_call(
         &mut self,
         fn_name: &str,
@@ -376,6 +360,11 @@ impl LowerCtx<'_> {
         if let CallTarget::RecordConstructor(declaration) = &target {
             return self.lower_positional_record_constructor(*declaration, lowered_args.args, span);
         }
+        if let CallTarget::Builtin { endpoint } = &target {
+            if stdlib_catalog::is_overloaded_builtin(endpoint) {
+                return self.lower_builtin_overload(endpoint, endpoint, lowered_args.args, span);
+            }
+        }
 
         if !matches!(
             target,
@@ -429,14 +418,14 @@ impl LowerCtx<'_> {
             // Do not require a synthetic fn-registry spelling (or recover one
             // from `symbol`) merely to mark the binding as directly callable.
             CallTarget::Runtime(family) => ResolvedRef::Builtin(*family),
+            CallTarget::Builtin { endpoint } => BuiltinEntry::callable(endpoint)
+                .map_or(ResolvedRef::Unresolved, |entry| {
+                    ResolvedRef::Item(entry.item())
+                }),
             _ => self
                 .fn_registry
                 .get(&symbol)
-                .map_or(ResolvedRef::Unresolved, |entry| {
-                    entry
-                        .builtin_family
-                        .map_or(ResolvedRef::Item(entry.id), ResolvedRef::Builtin)
-                }),
+                .map_or(ResolvedRef::Unresolved, |entry| ResolvedRef::Item(entry.id)),
         };
         let callee_ty = ResolvedTy::Function {
             capabilities: hew_types::CallableCapabilities::FUNCTION_ITEM,
@@ -496,6 +485,8 @@ impl LowerCtx<'_> {
                 return Err("associated implementation call has no registered HIR body");
             };
             Ok(symbol)
+        } else if let CallTarget::Builtin { endpoint } = target {
+            Ok(crate::mangle_dotted_name(endpoint))
         } else {
             Ok(crate::mangle_dotted_name(c_symbol))
         }
@@ -685,7 +676,13 @@ impl LowerCtx<'_> {
                 site,
             );
         }
-        let callee = self.lower_expr(function, IntentKind::Read);
+        // A builtin's endpoint is its callee, whatever name an import gives it.
+        let builtin_callee = match &target {
+            CallTarget::Builtin { endpoint } => BuiltinEntry::callable(endpoint)
+                .map(|entry| self.lower_stdlib_callee(entry, function.1.clone())),
+            _ => None,
+        };
+        let callee = builtin_callee.unwrap_or_else(|| self.lower_expr(function, IntentKind::Read));
         // Record type arguments if the callee is a
         // generic top-level user fn. Direct-name callees only;
         // `record_direct_call_type_args` filters out non-generic callees, non-
@@ -774,6 +771,17 @@ impl LowerCtx<'_> {
         }
     }
 
+    /// The C symbol of the `extern` declaration a bare callee resolves to.
+    fn called_extern_symbol(&self, callee: &Span) -> Option<String> {
+        let Some(Resolution::Def(declaration)) = self.resolutions.get(&self.mk_key(callee)) else {
+            return None;
+        };
+        (self.defs.kind(*declaration) == hew_types::DeclarationKind::ExternFunction)
+            .then(|| self.source_fn_entries.get(declaration))
+            .flatten()
+            .map(|(symbol, _)| symbol.clone())
+    }
+
     pub(super) fn ordinary_call_target(&self, span: &Span) -> Option<CallTarget> {
         self.direct_call_targets.get(&self.mk_key(span)).cloned()
     }
@@ -850,22 +858,12 @@ impl LowerCtx<'_> {
         false
     }
 
-    /// Return the checker-owned target for a compiler-synthesised call to an
-    /// already registered symbol.  Synthetic lowering is not allowed to turn
-    /// that presentation string back into a declaration ID: either the
-    /// registry supplies a typed runtime/impl target or the call is explicit
+    /// Return the checker-owned target for a compiler-synthesised call to a
+    /// registered implementation symbol.  Synthetic lowering is not allowed to
+    /// turn that presentation string back into a declaration ID: either the
+    /// registry supplies a typed impl target or the call is explicit
     /// unsupported and stops at the HIR boundary.
     pub(super) fn registered_symbol_target(&self, symbol: &str) -> CallTarget {
-        if let Some(entry) = self.fn_registry.get(symbol) {
-            if let Some(family) = entry.builtin_family {
-                return CallTarget::Runtime(family);
-            }
-            if entry.linkage.is_some() {
-                return CallTarget::Builtin {
-                    endpoint: symbol.to_string(),
-                };
-            }
-        }
         if let Some(declaration) = self.impl_method_declaration_ids.get(symbol) {
             return CallTarget::ImplMethod(*declaration);
         }
@@ -891,17 +889,12 @@ impl LowerCtx<'_> {
             self.try_lower_generic_display_builtin(endpoint, args, span)
                 .expect("explicit Display implementation has one argument")
         } else if let Some(entry) = stdlib_catalog::resolve_overload(endpoint, &arg_tys) {
-            let result_ty = entry.return_ty.to_resolved();
-            let callee = self.lower_stdlib_callee(entry, span.clone());
-            (
-                HirExprKind::Call {
-                    target: self.registered_symbol_target(entry.name),
-                    callee: Box::new(callee),
-                    args,
-                    evaluation_order: Vec::new(),
-                },
-                result_ty,
-            )
+            let lowered = LoweredCallArgs {
+                args,
+                evaluation_order: Vec::new(),
+            };
+            let kind = self.lower_catalog_call(entry, lowered, span);
+            (kind, entry.return_ty.to_resolved())
         } else {
             match self.try_lower_generic_display_builtin(endpoint, args, span) {
                 Ok(lowered) => lowered,
@@ -943,19 +936,16 @@ impl LowerCtx<'_> {
         name: &str,
     ) -> (HirExprKind, ResolvedTy) {
         let key = self.mk_key(span);
-        let LoweredCallArgs {
-            args: lowered_args,
-            evaluation_order,
-        } = self.lower_call_args(args, span);
+        let lowered_args = self.lower_call_args(args, span);
         let checked_ret_ty = self
             .checked_expr_type(&key)
             .map(|ty| ty.materialize_literal_defaults())
             .and_then(|ty| ResolvedTy::from_ty(&ty).ok());
         let dispatch_ty = checked_ret_ty
             .as_ref()
-            .filter(|ty| stdlib_catalog::generic_math_intrinsic_callee(op, ty).is_some())
+            .filter(|ty| stdlib_catalog::generic_math_intrinsic(op, ty).is_some())
             .cloned()
-            .or_else(|| lowered_args.first().map(|arg| arg.ty.clone()));
+            .or_else(|| lowered_args.args.first().map(|arg| arg.ty.clone()));
         let Some(dispatch_ty) = dispatch_ty else {
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::CheckerBoundaryViolation {
@@ -972,9 +962,7 @@ impl LowerCtx<'_> {
                 ResolvedTy::Unit,
             );
         };
-        let Some((symbol, ret_ty)) =
-            stdlib_catalog::generic_math_intrinsic_callee(op, &dispatch_ty)
-        else {
+        let Some(entry) = stdlib_catalog::generic_math_intrinsic(op, &dispatch_ty) else {
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::CheckerBoundaryViolation {
                     name: format!("math.{name}"),
@@ -990,39 +978,47 @@ impl LowerCtx<'_> {
                 ResolvedTy::Unit,
             );
         };
-        let resolved_ref = self
-            .fn_registry
-            .get(symbol)
-            .map_or(ResolvedRef::Unresolved, |entry| {
-                entry
-                    .builtin_family
-                    .map_or(ResolvedRef::Item(entry.id), ResolvedRef::Builtin)
-            });
-        let callee_ty = ResolvedTy::Function {
-            capabilities: hew_types::CallableCapabilities::FUNCTION_ITEM,
-            params: Vec::new(),
-            ret: Box::new(ret_ty.clone()),
+        let kind = self.lower_catalog_call(entry, lowered_args, span);
+        (kind, entry.return_ty.to_resolved())
+    }
+
+    /// Lower a call the checker selected as `assert`. A comparison condition
+    /// reports both operands.
+    pub(super) fn lower_assert_call(
+        &mut self,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Option<(HirExprKind, ResolvedTy)> {
+        let CallTarget::Builtin { endpoint } = self.ordinary_call_target(span)? else {
+            return None;
         };
-        let callee = HirExpr {
-            node: self.ids.node(),
-            site: self.ids.site(),
-            ty: callee_ty,
-            intent: IntentKind::Read,
-            kind: HirExprKind::BindingRef {
-                name: symbol.to_string(),
-                resolved: resolved_ref,
-            },
-            span: span.clone(),
+        if endpoint != hew_types::stdlib_catalog_identity::ASSERT {
+            return None;
+        }
+        let comparison = match args.first().map(|arg| &arg.expr().0) {
+            Some(Expr::Binary { first, steps }) => steps.last().and_then(|last| {
+                matches!(
+                    last.op,
+                    BinaryOp::Equal
+                        | BinaryOp::NotEqual
+                        | BinaryOp::Less
+                        | BinaryOp::LessEqual
+                        | BinaryOp::Greater
+                        | BinaryOp::GreaterEqual
+                )
+                .then(|| {
+                    (
+                        [
+                            BinaryOperand::last_left(first, steps),
+                            BinaryOperand::Expr(&last.right),
+                        ],
+                        last.op,
+                    )
+                })
+            }),
+            _ => None,
         };
-        (
-            HirExprKind::Call {
-                target: self.registered_symbol_target(symbol),
-                callee: Box::new(callee),
-                args: lowered_args,
-                evaluation_order,
-            },
-            ret_ty,
-        )
+        Some(self.lower_assertion(args, comparison, span))
     }
 
     /// Lower a call expression. An early-complete call returns its finished
@@ -1153,36 +1149,7 @@ impl LowerCtx<'_> {
                     span,
                 }));
             }
-            if self.ordinary_call_target(&span)
-                == Some(CallTarget::Builtin {
-                    endpoint: hew_types::stdlib_catalog_identity::ASSERT.to_string(),
-                })
-            {
-                // A comparison condition reports both operands.
-                let comparison = match args.first().map(|arg| &arg.expr().0) {
-                    Some(Expr::Binary { first, steps }) => steps.last().and_then(|last| {
-                        matches!(
-                            last.op,
-                            BinaryOp::Equal
-                                | BinaryOp::NotEqual
-                                | BinaryOp::Less
-                                | BinaryOp::LessEqual
-                                | BinaryOp::Greater
-                                | BinaryOp::GreaterEqual
-                        )
-                        .then(|| {
-                            (
-                                [
-                                    BinaryOperand::last_left(first, steps),
-                                    BinaryOperand::Expr(&last.right),
-                                ],
-                                last.op,
-                            )
-                        })
-                    }),
-                    _ => None,
-                };
-                let (kind, ty) = self.lower_assertion(args, comparison, &span);
+            if let Some((kind, ty)) = self.lower_assert_call(args, &span) {
                 return Err(Box::new(HirExpr {
                     node: self.ids.node(),
                     site,
@@ -1192,16 +1159,14 @@ impl LowerCtx<'_> {
                     span,
                 }));
             }
-            let direct_extern_symbol = match &function.0 {
-                Expr::Ident(name) if self.extern_fn_names.contains(name.name.as_str()) => {
-                    Some(name.name.as_str())
-                }
+            let extern_symbol = match &function.0 {
+                Expr::Ident(_) => self.called_extern_symbol(&function.1),
                 _ => None,
             };
             let LoweredCallArgs {
                 mut args,
                 evaluation_order,
-            } = self.lower_call_args_for_callee(args, &span, direct_extern_symbol);
+            } = self.lower_call_args_for_callee(args, &span, extern_symbol.as_deref());
             if matches!(
                 self.method_call_rewrites.get(&rewrite_key),
                 Some(MethodCallRewrite::VecFrom)

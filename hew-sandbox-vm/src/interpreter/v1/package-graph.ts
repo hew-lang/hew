@@ -269,6 +269,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
     variant(actor.crash_action);
     for (const handler of actor.handlers) {
       callable(handler.callable);
+      if (handler.failure_display != null) callable(handler.failure_display);
       variant(handler.result_shape);
       managedType(handler.reply);
     }

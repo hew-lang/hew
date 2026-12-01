@@ -73,18 +73,19 @@ is identified directly; its runtime-status cell states the current behavior.
 | `streams` | Pipe operations (`stream.pipe`, `Stream<T>.*`, `Sink<T>.*`) | Pipe operations (`stream.pipe`, `Stream<T>.*`, `Sink<T>.*`) | Pass | — | Implemented on the wasm32 process driver: the same suspending queue core the native target runs, with a parked producer or consumer resumed from the driver's run queue instead of a worker thread. The file and socket backings of the same handle types are separately classified |
 | `filesystem-streams` | `std.fs.read`, `std.stream.open`, `std.fs.open_read`, `std.fs.open_write` | Ambient files and file-backed streams | Reject (`FilesystemStreams`) | ambient file constructors and file-backed streams are unavailable on wasm32; WASI directory resources are separately classified | File-backed stream runtime is native-only; path-independent fs helpers remain separately classified |
 | `directory-resources` | Host-supplied directory resources | Host-supplied directory resources | Pass | the host must explicitly supply directory authority; no ambient directory is granted by default; browser cancellation drains or aborts pending file operations, while synchronous WASI host syscalls cannot be interrupted after entry | WASI preview1 uses explicitly preopened directories; the browser VM uses explicitly supplied OPFS descendant handles with existing directional directory/file owners and asynchronous host completion; external picker handles are refused |
+| `shutdown-observation` | `std.os.wait_for_shutdown` | Shutdown observation | Pass | — | Waits for Close on the WASI driver and sandbox VM. A program can request shutdown on either engine. |
 | `termination-signals` | `std.os.shutdown_signal` | Termination signal subscriptions | Reject (`TerminationSignals`) | termination requests arrive through native signal handlers and a dispatcher thread; a wasm32 module receives no SIGTERM or console control events | Native-only signal dispatcher |
 | `descriptor-readiness` | `std.io.watch_readable`, `std.io.watch_writable` | Descriptor readiness watches | Reject (`DescriptorReadiness`) | a readiness watch waits on the native I/O reactor, which is not compiled for wasm32 | Native-only reactor watch |
 | `http-client` | `std.net.http.client.*`, `client.Response.*` | std.net.http.client operations | Reject (`HttpClient`) | the std.net.http.client wrappers are native-only and have no wasm32 networking bridge | Native-only wrapper module |
 | `smtp` | `std.net.smtp.*`, `smtp.Conn.*` | std.net.smtp operations | Reject (`Smtp`) | the std.net.smtp transport is native-only and has no wasm32 SMTP bridge | Native-only transport wrapper |
 | `websocket` | `std.net.websocket.*`, `websocket.Conn.*`, `websocket.Server.*` | std.net.websocket operations | Reject (`WebSocket`) | the std.net.websocket transport uses native sockets and OS threads and has no wasm32 WebSocket bridge | Native-only socket and reader-thread transport |
-| `http-server` | `http.listen`, `http.Server.*`, `http.Request.*` | HTTP server operations | Reject (`HttpServer`) | the std.net.http server is backed by native sockets and tiny_http and has no cooperative wasm32 implementation | Native-only runtime module |
+| `http-server` | `http.listen`, `http.Server.*`, `http.Request.*` | HTTP server operations | Reject (`HttpServer`) | the std.net.http server is backed by native sockets and an event loop and has no cooperative wasm32 implementation | Native-only runtime module |
 | `tcp-networking` | `net.listen`, `net.connect`, `net.*`, `net.Listener.*`, `net.Connection.*` | TCP networking operations | Reject (`TcpNetworking`) | hew_tcp_listen / hew_tcp_connect require the native OS socket layer; the transport runtime module is not compiled for wasm32 | Native-only runtime module |
 | `process-execution` | `process.run`, `process.start`, `process.*`, `process.Child.*` | Process execution operations | Reject (`ProcessExecution`) | hew_process_start_shell / hew_process_start require the native OS process model; the process runtime module is not compiled for wasm32 | Native-only runtime module |
 | `tls` | `std.net.tls.connect/read/write/close`, `tls.TlsStream.*` | std.net.tls operations | Reject (`Tls`) | the std.net.tls transport is backed by rustls over native sockets and has no wasm32 TLS bridge | Native TLS-over-TCP stack today; no documented wasm32 path |
 | `quic` | `std.net.quic.*`, `quic.QUICEndpoint.*`, `quic.QUICConnection.*`, `quic.QUICStream.*`, `quic.QUICEvent.*` | std.net.quic operations | Reject (`Quic`) | the std.net.quic transport is backed by quinn over native sockets and has no wasm32 QUIC bridge | native QUIC is feature-gated and not compiled for wasm32 |
 | `dns` | `std.net.dns.resolve`, `dns.lookup_host` | std.net.dns resolver operations | Reject (`Dns`) | the std.net.dns resolver uses the native OS resolver and has no wasm32 implementation | Native OS resolver; not compiled for wasm32 |
-| `std-os` | `std.os.*` (args, env, cwd, home, hostname, pid, temp-dir) | std.os environment and path operations | Reject (`OsEnv`) | the std.os helpers rely on native POSIX APIs; the os runtime layer is not compiled for wasm32 | Hew OS/env helpers are native-only today even where WASI may offer host data |
+| `std-os` | `std.os` arguments, environment, directories and host information | std.os environment and path operations | Reject (`OsEnv`) | these environment and host information functions require the native OS runtime | Hew OS/env helpers are native-only today even where WASI may offer host data |
 | `distributed` | `Node.*` (`start`, `shutdown`, `connect`, `set_transport`, `load_keys`, `identity_key`, `id`, `allow_peer`, `register`, `lookup`), `std.net.cluster` observation operations, remote actor calls, and remote monitor/link operations | Distributed node and remote-actor operations | Reject (`Distributed`) | the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32 | Key-derived identity, durable sessions, authenticated mesh routing, registry/SWIM, and cross-node lifecycle are native-only |
 | `stdin-input` | Standard input reads | Standard input reads | Pass | — | Native and WASI standard input is host-provided |
 | `crypto-random` | `std.crypto.hash.random_bytes` | std.crypto.hash.random_bytes operations | Pass | — | Implemented via OS entropy on native targets and WASI `random_get` (`getrandom`) on `wasm32-wasip1`; fails closed when entropy is unavailable |
@@ -126,6 +127,37 @@ Some unsupported rows have no dedicated checker diagnostic. Raw sockets are
 the current example: a WASI host may provide them, while Hew's stdlib
 networking surface remains native-only. Treat these rows as unsupported on
 Tier 2.
+
+---
+
+## Program end
+
+Every execution target follows the same rule (HEW-SPEC-2026 §5.9): returning
+from `main` ends the root task, and the program runs until its actors have
+finished their accepted turns, sleeps and pending one-shot timers. Nothing has
+a default time limit.
+
+- **Native and the deterministic driver** wait on the runtime clock. Under
+  `HEW_DETERMINISTIC` a program that sleeps an hour after `main` returns ends at
+  once, at virtual time one hour, and a `shutdown(within:)` deadline cuts work at
+  exactly its virtual instant.
+- **WASI** waits for timers instead of stopping sleepers, and stops actors in
+  the native order.
+- **The sandbox VM** keeps actor timers running after `main` returns, stops
+  unsupervised actors before supervisors, and honours `stop: none`,
+  `#[background]`, `shutdown` and the same reports as native.
+- **`shutdown()` and `os.wait_for_shutdown()` work on every target.**
+  WASI and the sandbox VM observe program-requested Close directly and in
+  `select`. Data streams continue to their source EOF. Termination signals and
+  `HEW_SHUTDOWN_WITHIN` are native-only (`termination-signals` above): a wasm32
+  module receives no SIGTERM or console event, so a program there ends when its
+  work is done or when it calls `shutdown` or `exit`.
+- **A closed standard output** ends a native Unix program by SIGPIPE. A wasm32
+  module has no such signal: the failed write is dropped and the program
+  carries on.
+- **A stalled program** (work remains, nothing can wake it) is reported at once
+  with the native report and exits 1 on every target. The sandbox VM reports an
+  exhausted step budget with the same held-open lines.
 
 ---
 

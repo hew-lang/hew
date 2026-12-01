@@ -134,8 +134,14 @@ pub fn open(path: string) -> Result<Stream<bytes>, string> {
 ///     }
 /// }
 /// ```
-#[intrinsic("stream.forward")]
-pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {}
+pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
+    for item in from {
+        if to.send(item).is_err() {
+            return;
+        }
+    }
+    to.finish();
+}
 
 // ── Codecs ────────────────────────────────────────────────────────────
 /// Why a frame could not be decoded.

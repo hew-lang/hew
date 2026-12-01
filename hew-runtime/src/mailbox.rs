@@ -25,8 +25,8 @@ use std::cell::UnsafeCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8};
 use std::sync::{Condvar, Mutex};
 
 use crate::internal::types::{HewError, HewOverflowPolicy};
@@ -1548,6 +1548,9 @@ const fn needs_slow_path(policy: HewOverflowPolicy) -> bool {
 /// (`Block`, `DropOld`, `Coalesce`).
 #[derive(Debug)]
 pub struct HewMailbox {
+    /// An actor published by main during Finish may take its first handler
+    /// submission from main. User messages sent by any producer consume it.
+    first_turn: AtomicU8,
     /// Lock-free user message queue (used when `!needs_slow_path`).
     user_fast: MpscQueue,
     /// Lock-free system message queue.
@@ -1612,6 +1615,10 @@ pub struct HewMailbox {
     use_slow_path: bool,
 }
 
+const FIRST_TURN_UNSENT: u8 = 0;
+const FIRST_TURN_FROM_MAIN: u8 = 1;
+const FIRST_TURN_SENT: u8 = 2;
+
 const ADMISSION_CLOSED: usize = 1 << (usize::BITS - 1);
 const ADMISSION_COUNT: usize = ADMISSION_CLOSED - 1;
 
@@ -1627,6 +1634,26 @@ pub(crate) fn terminal_losses_by_type() -> Vec<(usize, u64)> {
 }
 
 impl HewMailbox {
+    pub(crate) fn allow_first_main_turn(&self) {
+        // A producer may already have sent to the actor during construction.
+        let _ = self.first_turn.compare_exchange(
+            FIRST_TURN_UNSENT,
+            FIRST_TURN_FROM_MAIN,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    pub(crate) fn allows_first_main_turn(&self) -> bool {
+        self.first_turn.load(Ordering::Acquire) == FIRST_TURN_FROM_MAIN
+    }
+
+    fn publishing_user_message(&self) {
+        if self.first_turn.load(Ordering::Relaxed) != FIRST_TURN_SENT {
+            self.first_turn.store(FIRST_TURN_SENT, Ordering::Release);
+        }
+    }
+
     fn record_loss(&self, policy: usize) {
         if crate::observe::observe_hot_tier_enabled() {
             self.losses[policy].fetch_add(1, Ordering::Relaxed);
@@ -1846,6 +1873,7 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
     };
 
     Box::into_raw(Box::new(HewMailbox {
+        first_turn: AtomicU8::new(FIRST_TURN_UNSENT),
         user_fast,
         sys_queue,
         slow_path: Mutex::new(SlowPathQueue {
@@ -1894,6 +1922,7 @@ pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailb
 
     let policy = HewOverflowPolicy::DropNew;
     Box::into_raw(Box::new(HewMailbox {
+        first_turn: AtomicU8::new(FIRST_TURN_UNSENT),
         user_fast,
         sys_queue,
         slow_path: Mutex::new(SlowPathQueue {
@@ -1951,6 +1980,7 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
         i64::try_from(capacity).unwrap_or(i64::MAX)
     };
     Box::into_raw(Box::new(HewMailbox {
+        first_turn: AtomicU8::new(FIRST_TURN_UNSENT),
         user_fast,
         sys_queue,
         slow_path: Mutex::new(SlowPathQueue {
@@ -2374,6 +2404,7 @@ fn enqueue_bounded_slow_path_node(mb: &HewMailbox, q: &mut SlowPathQueue, node: 
     debug_assert!(mb.capacity > 0);
 
     mb.count.fetch_add(1, Ordering::Release);
+    mb.publishing_user_message();
     q.user_queue.push_back(node);
 }
 
@@ -2384,6 +2415,7 @@ fn enqueue_bounded_slow_path_node(mb: &HewMailbox, q: &mut SlowPathQueue, node: 
 /// `node` must be a valid, exclusively-owned [`HewMsgNode`] with
 /// `node.next == null`. Ownership transfers into the queue.
 unsafe fn link_user_node(mb: &HewMailbox, node: *mut HewMsgNode) {
+    mb.publishing_user_message();
     if mb.use_slow_path {
         let mut q = mb.slow_path.lock_or_recover();
         q.user_queue.push_back(node);
@@ -2422,6 +2454,7 @@ unsafe fn enqueue_user_node_inner(
 /// `node` must be a valid, exclusively-owned [`HewMsgNode`] with
 /// `node.next == null`, and the caller must own one capacity reservation.
 unsafe fn enqueue_reserved_fast_user_node(mb: &HewMailbox, node: *mut HewMsgNode) {
+    mb.publishing_user_message();
     debug_assert!(mb.capacity > 0);
     debug_assert!(!mb.use_slow_path);
 
@@ -2564,6 +2597,7 @@ impl NativeReservation<'_> {
     /// The caller has committed ownership and keeps the mailbox pinned.
     pub(crate) unsafe fn publish(mut self) -> SendOutcome {
         let mb = self.mailbox;
+        mb.publishing_user_message();
         let node = self.node;
         if mb.use_slow_path {
             let mut queue = mb.slow_path.lock_or_recover();

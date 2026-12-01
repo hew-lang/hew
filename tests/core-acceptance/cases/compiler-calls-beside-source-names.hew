@@ -1,0 +1,93 @@
+// The compiler writes calls of its own for an assertion, a rendered value and
+// a math operation. A module function that shares a name with one of them, or
+// with the runtime symbol behind it, keeps only its own calls.
+import std.builtins;
+import std.math;
+
+fn panic(x: i64) -> i64 {
+    x + 1
+}
+
+fn assertion_panic(x: i64) -> i64 {
+    x + 2
+}
+
+fn string_concat(x: i64) -> i64 {
+    x + 3
+}
+
+fn println_str(x: i64) -> i64 {
+    x + 4
+}
+
+fn to_string_i64(x: i64) -> i64 {
+    x + 5
+}
+
+fn abs(x: i64) -> i64 {
+    x + 6
+}
+
+fn sleep(x: i64) -> i64 {
+    x + 7
+}
+
+fn hew_panic_msg(x: i64) -> i64 {
+    x + 8
+}
+
+fn hew_stream_next_layout(x: i64) -> i64 {
+    x + 9
+}
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+impl Display for Point {
+    fn fmt(self) -> string {
+        f"({self.x}, {self.y})"
+    }
+}
+
+actor Checks {
+    receive fn bare(held: bool) {
+        assert(held);
+    }
+    receive fn message(held: bool) {
+        assert(held, "held " + "back");
+    }
+    receive fn compared(left: i64) {
+        assert(left == 2, "compared");
+    }
+    receive fn qualified(held: bool) {
+        builtins.assert(held);
+    }
+    receive gen fn names() -> string {
+        yield "one";
+        yield "two";
+    }
+}
+
+fn main() {
+    let bare = spawn Checks;
+    println(f"{bare.bare(true).is_ok()} {bare.bare(false).is_ok()}");
+    let message = spawn Checks;
+    println(f"{message.message(true).is_ok()} {message.message(false).is_ok()}");
+    let compared = spawn Checks;
+    println(f"{compared.compared(2).is_ok()} {compared.compared(3).is_ok()}");
+    let qualified = spawn Checks;
+    println(f"{qualified.qualified(true).is_ok()} {qualified.qualified(false).is_ok()}");
+    let streams = spawn Checks;
+    for name in streams.names() {
+        println(name);
+    }
+    println(f"{Point { x: 1, y: 2 }} {math.abs(-3)} {math.max(1.5, 2.5)}");
+    println("text");
+    let hold = builtins.assert;
+    hold(math.min(1, 2) == 1);
+    builtins.sleep(1ms);
+    println(panic(1) + assertion_panic(1) + string_concat(1) + println_str(1) + to_string_i64(1));
+    println(abs(-1) + sleep(1) + hew_panic_msg(1) + hew_stream_next_layout(1));
+}

@@ -16,6 +16,8 @@
 
 import std.net;
 
+import std.os;
+
 import std.stream;
 
 actor Events {
@@ -27,14 +29,19 @@ actor Events {
 }
 
 actor Session {
-    let conn: net.Connection;
+    let input: Stream<bytes>;
+    let output: Sink<bytes>;
     let events: Events;
 
     receive fn run() {
         loop {
-            match conn.recv() {
+            let next: Option<bytes> = select {
+                _ from os.wait_for_shutdown() => .None,
+                data from input.recv() => data,
+            };
+            match next {
                 .Some(data) => {
-                    if let .Err(_) = conn.send(data) {
+                    if let .Err(_) = output.send(data) {
                         break;
                     }
                 }
@@ -58,7 +65,8 @@ actor Acceptor {
         for index in 1..4 {
             let conn = listener.accept().expect("accept");
             if index <= 2 {
-                let session = spawn Session { conn: conn, events: events };
+                let (input, output) = conn.split();
+                let session = spawn Session { input, output, events: events };
                 // Submitting `run` starts the session's pump in its own actor
                 // without waiting for it, so this loop returns to `accept`.
                 mailbox(session, on_full: .Wait).run().expect("start session");

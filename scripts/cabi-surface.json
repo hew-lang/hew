@@ -2074,6 +2074,66 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_async_dir_read_open_file( *const HewReadDir, *const HewString, *const HewWaker, ) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_dir_read_open_file( *const HewReadDir, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_dir_read_open_file"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_dir_write_open_file( *const HewWriteDir, *const HewString, *const HewWaker, ) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_dir_write_open_file( *const HewWriteDir, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_dir_write_open_file"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_file_open_read( *const HewString, *const HewWaker, ) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_file_open_read( *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_file_open_read"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_file_open_write( *const HewString, *const HewWaker, ) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_file_open_write( *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_file_open_write"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_async_file_read( *const HewReadFile, *const HewWaker, ) -> *const HewAsyncIo",
         "wasm32-wasip1": "fn hew_async_file_read( *const HewReadFile, *const HewWaker, ) -> *const HewAsyncIo"
       },
@@ -2093,6 +2153,110 @@
         "wasm32-wasip1": "fn hew_async_file_write( *const HewWriteFile, *const BytesTriple, *const HewWaker, ) -> *const HewAsyncIo"
       },
       "symbol": "hew_async_file_write"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_http_request_body( *const HewHttpRequest, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_http_request_body"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_http_respond( *mut HewHttpRequest, i32, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_http_respond"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_http_send( *const HewString, *const HewString, *const HewString, *mut HewVec, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_http_send"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_http_server_recv( *const HewHttpServer, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_http_server_recv"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_http_take_body( *const HewAsyncIo, *mut *mut HewString, ) -> i32"
+      },
+      "symbol": "hew_async_http_take_body"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_http_take_request( *const HewAsyncIo, *mut *mut HewHttpRequest, ) -> i32"
+      },
+      "symbol": "hew_async_http_take_request"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_http_take_respond( *const HewAsyncIo, *mut i32, ) -> i32"
+      },
+      "symbol": "hew_async_http_take_respond"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_http_take_response( *const HewAsyncIo, *mut *mut HewHttpResponse, ) -> i32"
+      },
+      "symbol": "hew_async_http_take_response"
     },
     {
       "availability": [
@@ -2289,6 +2453,175 @@
     },
     {
       "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_accept( *mut HewQuicEndpoint, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_quic_accept"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_accept_stream( *mut HewQuicConn, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_quic_accept_stream"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_connect( *mut HewQuicEndpoint, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_quic_connect"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_connection_event( *mut HewQuicConn, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_quic_connection_event"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_endpoint_event( *mut HewQuicEndpoint, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_quic_endpoint_event"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_open_stream( *mut HewQuicConn, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_quic_open_stream"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_recv( *mut HewQuicStream, i32, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_quic_recv"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_send( *mut HewQuicStream, *const BytesTriple, i32, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_quic_send"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_take_connection( *const HewAsyncIo, *mut *mut HewQuicConn, ) -> i32"
+      },
+      "symbol": "hew_async_quic_take_connection"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_take_event( *const HewAsyncIo, *mut *mut HewQuicEvent, ) -> i32"
+      },
+      "symbol": "hew_async_quic_take_event"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_take_recv( *const HewAsyncIo, *mut BytesTriple, ) -> i32"
+      },
+      "symbol": "hew_async_quic_take_recv"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_take_send( *const HewAsyncIo, *mut c_int, ) -> i32"
+      },
+      "symbol": "hew_async_quic_take_send"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_quic_take_stream( *const HewAsyncIo, *mut *mut HewQuicStream, ) -> i32"
+      },
+      "symbol": "hew_async_quic_take_stream"
+    },
+    {
+      "availability": [
         "native",
         "wasm32-wasip1"
       ],
@@ -2304,6 +2637,110 @@
     },
     {
       "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_smtp_connect( *const HewString, i64, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_smtp_connect"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_smtp_connect_tls( *const HewString, i64, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_smtp_connect_tls"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_smtp_send( *const HewSmtpConn, *const HewString, *const HewString, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_smtp_send"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_smtp_send_html( *const HewSmtpConn, *const HewString, *const HewString, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_smtp_send_html"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_smtp_send_html_once( *const HewString, i64, *const HewString, *const HewString, *const HewString, *const HewString, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_smtp_send_html_once"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_smtp_send_once( *const HewString, i64, *const HewString, *const HewString, *const HewString, *const HewString, *const HewString, *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_smtp_send_once"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_smtp_take_connect( *const HewAsyncIo, *mut *mut HewSmtpConn, ) -> i32"
+      },
+      "symbol": "hew_async_smtp_take_connect"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_smtp_take_send( *const HewAsyncIo, *mut i32, ) -> i32"
+      },
+      "symbol": "hew_async_smtp_take_send"
+    },
+    {
+      "availability": [
         "native",
         "wasm32-wasip1"
       ],
@@ -2316,6 +2753,66 @@
         "wasm32-wasip1": "fn hew_async_stdin_read_line( *const HewWaker) -> *const HewAsyncIo"
       },
       "symbol": "hew_async_stdin_read_line"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_stream_open_file( *const HewString, *const HewWaker, ) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_stream_open_file( *const HewString, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_stream_open_file"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_take_file_stream( *const HewAsyncIo, *mut *mut HewStream, ) -> i32",
+        "wasm32-wasip1": "fn hew_async_take_file_stream( *const HewAsyncIo, *mut *mut HewStream, ) -> i32"
+      },
+      "symbol": "hew_async_take_file_stream"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_take_read_file( *const HewAsyncIo, *mut *mut HewReadFile, ) -> i32",
+        "wasm32-wasip1": "fn hew_async_take_read_file( *const HewAsyncIo, *mut *mut HewReadFile, ) -> i32"
+      },
+      "symbol": "hew_async_take_read_file"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_take_write_file( *const HewAsyncIo, *mut *mut HewWriteFile, ) -> i32",
+        "wasm32-wasip1": "fn hew_async_take_write_file( *const HewAsyncIo, *mut *mut HewWriteFile, ) -> i32"
+      },
+      "symbol": "hew_async_take_write_file"
     },
     {
       "availability": [
@@ -2462,6 +2959,47 @@
     },
     {
       "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_wait_for_shutdown( *const HewWaker) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_wait_for_shutdown( *const HewWaker) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_wait_for_shutdown"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_ws_connect( *const HewString, *const HewString, i32, *const BytesTriple, i64, i64, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_ws_connect"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_ws_recv( *const HewWsConn, i64, *const HewWaker, ) -> *const HewAsyncIo"
+      },
+      "symbol": "hew_async_ws_recv"
+    },
+    {
+      "availability": [
         "native"
       ],
       "classification": "non-declarable-stdlib",
@@ -2511,6 +3049,32 @@
         "native": "fn hew_async_ws_take_accept( *const HewAsyncIo, *mut *mut HewWsConn, ) -> i32"
       },
       "symbol": "hew_async_ws_take_accept"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_ws_take_connect( *const HewAsyncIo, *mut *mut HewWsConn, ) -> i32"
+      },
+      "symbol": "hew_async_ws_take_connect"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_async_ws_take_recv( *const HewAsyncIo, *mut i32, ) -> i32"
+      },
+      "symbol": "hew_async_ws_take_recv"
     },
     {
       "availability": [
@@ -4126,6 +4690,21 @@
         "wasm32-wasip1": "fn hew_checked_scope_wait_free( *mut HewCheckedScopeWait)"
       },
       "symbol": "hew_checked_scope_wait_free"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_checked_scope_wait_join_fault( *const HewCheckedScopeWait, *mut *mut HewFault, ) -> i32",
+        "wasm32-wasip1": "fn hew_checked_scope_wait_join_fault( *const HewCheckedScopeWait, *mut *mut HewFault, ) -> i32"
+      },
+      "symbol": "hew_checked_scope_wait_join_fault"
     },
     {
       "availability": [
@@ -10419,32 +10998,6 @@
       "availability": [
         "native"
       ],
-      "classification": "unclassified-stdlib",
-      "extent": "length-or-count",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_http_request_body( *mut HewHttpRequest, *mut usize, ) -> *mut u8"
-      },
-      "symbol": "hew_http_request_body"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_http_request_body_string( *mut HewHttpRequest, *const HewString, ) -> *mut HewString"
-      },
-      "symbol": "hew_http_request_body_string"
-    },
-    {
-      "availability": [
-        "native"
-      ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -10502,19 +11055,6 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_http_request_hew( *const HewString, *const HewString, *const HewString, *mut HewVec, ) -> *mut HewHttpResponse"
-      },
-      "symbol": "hew_http_request_hew"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_http_request_is_valid( *const HewHttpRequest) -> bool"
       },
       "symbol": "hew_http_request_is_valid"
@@ -10562,58 +11102,6 @@
       "availability": [
         "native"
       ],
-      "classification": "unclassified-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_http_request_string_hew( *const HewString, *const HewString, *const HewString, *mut HewVec, ) -> *mut HewString"
-      },
-      "symbol": "hew_http_request_string_hew"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "unclassified-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_http_respond( *mut HewHttpRequest, i32, *const u8, usize, *const c_char, ) -> i32"
-      },
-      "symbol": "hew_http_respond"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_http_respond_bridge( *mut HewHttpRequest, i32, *const HewString, *const HewString, ) -> i32"
-      },
-      "symbol": "hew_http_respond_bridge"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_http_respond_json( *mut HewHttpRequest, i32, *const HewString, ) -> i32"
-      },
-      "symbol": "hew_http_respond_json"
-    },
-    {
-      "availability": [
-        "native"
-      ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -10622,19 +11110,6 @@
         "native": "fn hew_http_respond_stream( *mut HewHttpRequest, i32, *const HewString, ) -> *mut HewSink"
       },
       "symbol": "hew_http_respond_stream"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_http_respond_text( *mut HewHttpRequest, i32, *const HewString, ) -> i32"
-      },
-      "symbol": "hew_http_respond_text"
     },
     {
       "availability": [
@@ -10778,19 +11253,6 @@
         "native": "fn hew_http_server_port( *const HewHttpServer) -> i32"
       },
       "symbol": "hew_http_server_port"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_http_server_recv( *mut HewHttpServer) -> *mut HewHttpRequest"
-      },
-      "symbol": "hew_http_server_recv"
     },
     {
       "availability": [
@@ -15875,19 +16337,6 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_quic_stream_recv( *mut HewQuicStream) -> BytesTriple"
-      },
-      "symbol": "hew_quic_stream_recv"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_quic_stream_recv_closed( *const HewQuicStream) -> bool"
       },
       "symbol": "hew_quic_stream_recv_closed"
@@ -15917,19 +16366,6 @@
         "native": "fn hew_quic_stream_recv_timeout_hew( *mut HewQuicStream, i32, ) -> BytesTriple"
       },
       "symbol": "hew_quic_stream_recv_timeout_hew"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_quic_stream_send( *mut HewQuicStream, *const BytesTriple, ) -> c_int"
-      },
-      "symbol": "hew_quic_stream_send"
     },
     {
       "availability": [
@@ -18495,32 +18931,6 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_shutdown_initiate( i64)"
-      },
-      "symbol": "hew_shutdown_initiate"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_shutdown_initiate_implicit( i64)"
-      },
-      "symbol": "hew_shutdown_initiate_implicit"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_shutdown_phase() -> c_int"
       },
       "symbol": "hew_shutdown_phase"
@@ -18539,6 +18949,21 @@
         "wasm32-wasip1": "fn hew_shutdown_register_supervisor( *mut HewSupervisor)"
       },
       "symbol": "hew_shutdown_register_supervisor"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_shutdown_request( i64, i64, bool)",
+        "wasm32-wasip1": "fn hew_shutdown_request( i64, i64, bool)"
+      },
+      "symbol": "hew_shutdown_request"
     },
     {
       "availability": [
@@ -18946,32 +19371,6 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_smtp_connect( *const HewString, i64, *const HewString, *const HewString, ) -> *mut HewSmtpConn"
-      },
-      "symbol": "hew_smtp_connect"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_smtp_connect_tls( *const HewString, i64, *const HewString, *const HewString, ) -> *mut HewSmtpConn"
-      },
-      "symbol": "hew_smtp_connect_tls"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_smtp_last_error() -> *mut HewString"
       },
       "symbol": "hew_smtp_last_error"
@@ -18981,52 +19380,13 @@
         "native"
       ],
       "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
+      "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_smtp_send( *mut HewSmtpConn, *const HewString, *const HewString, *const HewString, *const HewString, ) -> i32"
+        "native": "fn hew_smtp_was_cancelled() -> bool"
       },
-      "symbol": "hew_smtp_send"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_smtp_send_html( *mut HewSmtpConn, *const HewString, *const HewString, *const HewString, *const HewString, ) -> i32"
-      },
-      "symbol": "hew_smtp_send_html"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_smtp_send_html_once( *const HewString, i64, *const HewString, *const HewString, *const HewString, *const HewString, *const HewString, *const HewString, ) -> i32"
-      },
-      "symbol": "hew_smtp_send_html_once"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_smtp_send_once( *const HewString, i64, *const HewString, *const HewString, *const HewString, *const HewString, *const HewString, *const HewString, ) -> i32"
-      },
-      "symbol": "hew_smtp_send_once"
+      "symbol": "hew_smtp_was_cancelled"
     },
     {
       "availability": [
@@ -19477,21 +19837,6 @@
         "wasm32-wasip1": "fn hew_stream_pair_stream( *mut HewStreamPair) -> *mut HewStream"
       },
       "symbol": "hew_stream_pair_stream"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_stream_pipe( *mut HewStream, *mut HewSink)",
-        "wasm32-wasip1": "fn hew_stream_pipe( *mut HewStream, *mut HewSink)"
-      },
-      "symbol": "hew_stream_pipe"
     },
     {
       "availability": [
@@ -25111,6 +25456,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_watch_state_reader( *const HewStream) -> *mut HewStream",
+        "wasm32-wasip1": "fn hew_watch_state_reader( *const HewStream) -> *mut HewStream"
+      },
+      "symbol": "hew_watch_state_reader"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -25240,19 +25600,6 @@
         "native"
       ],
       "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_ws_connect( *const HewString, *const HewString, i32, *const BytesTriple, i64, i64, ) -> *mut HewWsConn"
-      },
-      "symbol": "hew_ws_connect"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
@@ -25273,19 +25620,6 @@
         "native": "fn hew_ws_last_error() -> *mut HewString"
       },
       "symbol": "hew_ws_last_error"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_ws_recv_next( *mut HewWsConn, i64) -> i32"
-      },
-      "symbol": "hew_ws_recv_next"
     },
     {
       "availability": [

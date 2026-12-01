@@ -159,10 +159,10 @@ impl ActorTimer {
 type TimerRegistry = HashMap<usize, Vec<ActorTimer>>;
 static ACTOR_TIMERS: PoisonSafe<Option<TimerRegistry>> = PoisonSafe::new(None);
 
-/// One-shot requests already admitted by handlers must finish before a guest
-/// snapshot. Periodic registrations are retained behind the guest ingress gate.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn has_pending_guest_requests() -> bool {
+/// Whether a one-shot request is pending: published and not yet started by
+/// its handler or cancelled. A pending one-shot is work the program waits
+/// for; a periodic registration is not.
+pub(crate) fn has_pending_one_shots() -> bool {
     ACTOR_TIMERS.access(|lock| {
         lock.as_ref().is_some_and(|actors| {
             actors
@@ -170,6 +170,19 @@ pub(crate) fn has_pending_guest_requests() -> bool {
                 .flatten()
                 .any(|timer| matches!(timer, ActorTimer::OneShot(_)))
         })
+    })
+}
+
+/// Whether `actor` has a pending one-shot request.
+pub(crate) fn has_pending_one_shot_for(actor: *mut HewActor) -> bool {
+    ACTOR_TIMERS.access(|lock| {
+        lock.as_ref()
+            .and_then(|actors| actors.get(&(actor as usize)))
+            .is_some_and(|timers| {
+                timers
+                    .iter()
+                    .any(|timer| matches!(timer, ActorTimer::OneShot(_)))
+            })
     })
 }
 
@@ -271,6 +284,15 @@ pub(crate) fn cancel_all_timers_for_actor(actor: *mut HewActor) {
 /// The shared timer wheel and ticker remain alive because suspended `sleep`
 /// activations still need them during the drain and parked-frame retirement.
 pub(crate) fn quiesce_periodic_timers() {
+    close_timers(None);
+}
+
+/// A one-shot due by Close has earned its delivery and any overdue guard.
+pub(crate) fn close_timer_admission() {
+    close_timers(Some(crate::timer_wheel::now_for_wheel()));
+}
+
+fn close_timers(close_at: Option<crate::timer_deadline::Deadline>) {
     let all: Vec<(usize, ActorTimer)> = {
         let _admission = PERIODIC_ADMISSION
             .write()
@@ -281,7 +303,16 @@ pub(crate) fn quiesce_periodic_timers() {
                 .map(|map| {
                     map.iter()
                         .flat_map(|(actor, timers)| {
-                            timers.iter().cloned().map(|timer| (*actor, timer))
+                            timers
+                                .iter()
+                                .filter(|timer| match timer {
+                                    ActorTimer::OneShot(timer) => {
+                                        close_at.is_none_or(|now| timer.due_at > now)
+                                    }
+                                    ActorTimer::Periodic(_) => true,
+                                })
+                                .cloned()
+                                .map(|timer| (*actor, timer))
                         })
                         .collect()
                 })

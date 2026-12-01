@@ -13,7 +13,7 @@ use strum::{EnumIter, IntoEnumIterator};
 pub enum FileReadHandleKind {
     /// Source nominal selected by the generated producer/release contract.
     Nominal,
-    /// The existing builtin readable string stream.
+    /// A file-backed stream of byte chunks.
     Stream,
 }
 
@@ -37,7 +37,7 @@ impl FileReadHandleKind {
                     is_opaque: false,
                     ..
                 },
-            ) => args.as_slice() == [ResolvedTy::String],
+            ) => args.as_slice() == [ResolvedTy::Bytes],
             _ => false,
         }
     }
@@ -59,7 +59,6 @@ pub enum FileReadOp {
     IsValid,
     Collect,
     Close,
-    StreamOpen,
     StreamIsValid,
     HasError,
     LastErrorKind,
@@ -72,7 +71,7 @@ impl FileReadOp {
     #[must_use]
     pub const fn authority(self) -> crate::runtime_call::RuntimeAuthority {
         match self {
-            Self::Open | Self::StreamOpen => crate::runtime_call::RuntimeAuthority::Ambient,
+            Self::Open => crate::runtime_call::RuntimeAuthority::Ambient,
             Self::IsValid
             | Self::Collect
             | Self::Close
@@ -92,7 +91,6 @@ impl FileReadOp {
             Self::IsValid => "hew_file_read_stream_is_valid",
             Self::Collect => "hew_file_read_stream_collect_string",
             Self::Close => "hew_file_read_stream_close",
-            Self::StreamOpen => "hew_stream_from_file_read",
             Self::StreamIsValid => "hew_stream_is_valid",
             Self::HasError => "hew_stream_has_error",
             Self::LastErrorKind => "hew_stream_last_error_kind",
@@ -138,11 +136,6 @@ impl FileReadOp {
                 FreshOwned(FileReadHandle(FileReadHandleKind::Nominal)),
                 &[],
             ),
-            Self::StreamOpen => runtime_semantic_contract(
-                &[PATH],
-                FreshOwned(FileReadHandle(FileReadHandleKind::Stream)),
-                &[],
-            ),
             Self::IsValid => runtime_semantic_contract(&[NOMINAL_READ], BitCopy(Bool), &[]),
             Self::StreamIsValid => runtime_semantic_contract(&[STREAM_READ], BitCopy(Bool), &[]),
             Self::Collect => runtime_semantic_contract(&[NOMINAL_MOVE], FreshOwned(String), &[]),
@@ -179,15 +172,14 @@ impl RuntimeCallFamily {
             Self::FileRead(
                 FileReadOp::Open | FileReadOp::IsValid | FileReadOp::Collect | FileReadOp::Close,
             ) => module == "std.fs",
-            Self::FileRead(FileReadOp::StreamOpen | FileReadOp::StreamIsValid)
-            | Self::StreamClose => module == "std.stream",
+            Self::FileRead(FileReadOp::StreamIsValid) | Self::StreamClose => module == "std.stream",
             Self::FileRead(
                 FileReadOp::HasError
                 | FileReadOp::LastErrorKind
                 | FileReadOp::LastErrno
                 | FileReadOp::LastError
                 | FileReadOp::ErrnoKind,
-            ) => matches!(module, "std.fs" | "std.stream" | "std.net"),
+            ) => matches!(module, "std.fs" | "std.io" | "std.stream" | "std.net"),
             _ => false,
         };
         owner_matches

@@ -1,0 +1,42 @@
+// A shutdown request cancels everything future-dated, including the timer an
+// accepted turn arms after the request: the turn carries on, the timer never
+// fires and its payload is released, and the actor stops with its hook.
+//
+// Negative control: without the request the poller runs until the program is
+// killed.
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(f"lease {self.id} closed");
+    }
+}
+
+actor Poller {
+    receive fn poll(n: i64) {
+        sleep(1s);
+        println(f"poll {n}");
+        let _ = mailbox(self, after: 1s).poll(n + 1);
+        let _ = mailbox(self, after: 1s).hold(Lease { id: n });
+        println("armed");
+    }
+
+    receive fn hold(lease: Lease) {
+        println(f"held {lease.id}");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("poller stop");
+    }
+}
+
+fn main() {
+    let poller = spawn Poller;
+    let _ = mailbox(poller).poll(1);
+    sleep(500ms);
+    shutdown();
+}

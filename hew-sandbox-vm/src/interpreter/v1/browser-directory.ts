@@ -71,6 +71,17 @@ export const DIRECTORY_OPERATIONS = {
 export type DirectoryOperation =
   (typeof DIRECTORY_OPERATIONS)[keyof typeof DIRECTORY_OPERATIONS];
 
+export function fileAcquisition(operation: string) {
+  switch (operation) {
+    case "DirectoryOpenReadFile":
+      return DIRECTORY_OPERATIONS.hew_dir_read_open_file;
+    case "DirectoryOpenWriteFile":
+      return DIRECTORY_OPERATIONS.hew_dir_write_open_file;
+    default:
+      return undefined;
+  }
+}
+
 function errorOf(error: unknown): BrowserIoError {
   const name = error instanceof DOMException ? error.name : "";
   return {
@@ -178,6 +189,16 @@ export class BrowserDirectories {
   constructor(private readonly roots: DirectoryRoots = {}) {}
 
   call(
+    operation: Extract<DirectoryOperation, { action: "file" }>,
+    args: VmValue[],
+    resource?: number | null,
+  ): Promise<BrowserIoResult>;
+  call(
+    operation: DirectoryOperation,
+    args: VmValue[],
+    resource?: number | null,
+  ): VmValue | Promise<BrowserIoResult>;
+  call(
     operation: DirectoryOperation,
     args: VmValue[],
     resource?: number | null,
@@ -284,10 +305,17 @@ export class BrowserDirectories {
   }
 
   io(
-    operation: "FileRead" | "FileWrite",
+    operation:
+      | "FileRead"
+      | "FileWrite"
+      | "DirectoryOpenReadFile"
+      | "DirectoryOpenWriteFile",
     args: VmValue[],
     cancelled: () => boolean,
+    resultResource?: number | null,
   ): Promise<BrowserIoResult> {
+    const acquisition = fileAcquisition(operation);
+    if (acquisition) return this.call(acquisition, args, resultResource);
     const fallback: VmValue =
       operation === "FileRead"
         ? { kind: "vector", elementType: "u8", items: [] }

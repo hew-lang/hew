@@ -232,6 +232,18 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
     let exhausted = unsafe { (*stream).exhausted() };
     let (backing, io) = if exhausted {
         (Backing::Finished, platform::host_io::StreamIoFields::EMPTY)
+    // SAFETY: the reader is lent for the full operation.
+    } else if let Some(core) = unsafe { (*stream).inner.watch_state() } {
+        // SAFETY: submission borrows this live wake descriptor.
+        let waker = Arc::new(unsafe { OwnedWaker::retain(&*waker) });
+        (
+            Backing::TypedRead(crate::channel_core::typed::TypedRead::watch(
+                Arc::clone(core),
+                layout,
+                waker,
+            )),
+            platform::host_io::StreamIoFields::EMPTY,
+        )
     } else {
         // SAFETY: stream is a live exclusive loan.
         let is_generator = unsafe { (*stream).inner.generator().is_some() };
@@ -591,6 +603,11 @@ pub unsafe extern "C" fn hew_stream_operation_fault_native(
         return fault;
     }
     // SAFETY: the caller lends the live operation.
+    if let Backing::TypedRead(read) = &state.backing {
+        if let Some(code) = read.failure_code() {
+            return crate::fault::hew_fault_new(code);
+        }
+    }
     let message = match &state.backing {
         Backing::TypedRead(read) => read
             .fault_message()
@@ -1015,6 +1032,10 @@ pub(super) use native_blocking::TestReactor;
 pub(crate) use native_blocking::{
     blocking_tcp_read, blocking_tcp_write, read_content, write_content,
 };
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "delivery_tests.rs"]
+mod delivery_tests;
 
 #[cfg(test)]
 mod tests {

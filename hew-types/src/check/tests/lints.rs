@@ -1273,6 +1273,15 @@ fn needless_range_loop_flags_index_access() {
 }
 
 #[test]
+fn needless_range_loop_flags_an_actor_init_body() {
+    let (errors, warnings) = parse_and_check(
+        "actor Sum {\n    var total: i64 = 0;\n    init(xs: Vec<i64>) {\n        for i in 0..xs.len() {\n            total += xs[i];\n        }\n    }\n    receive fn read() -> i64 {\n        total\n    }\n}\nfn main() {\n    let sum = spawn Sum { xs: [1, 2] };\n    let _ = sum.read();\n}\n",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(count_needless_range_loop(&warnings), 1, "{warnings:?}");
+}
+
+#[test]
 fn needless_range_loop_flagged_when_vec_element_lacks_semantic_clone() {
     let (errors, warnings) = parse_and_check(
         r"#[resource]
@@ -4299,6 +4308,37 @@ fn sleep_loop_blocks_mailbox_flags_and_routes() {
         denied.errors
     );
     assert_eq!(count_sleep_loop_blocks_mailbox(&denied.warnings), 0);
+}
+
+#[test]
+fn sleep_loop_blocks_mailbox_follows_the_resolved_call() {
+    for (wait, flagged) in [
+        ("nap(1ms)", 1),
+        ("builtins.sleep(1ms)", 1),
+        ("sleep(1)", 0),
+        ("sleep_until(2)", 0),
+    ] {
+        let source = format!(
+            "import std.builtins;
+import std.builtins.{{sleep as nap}};
+fn sleep(x: i64) -> i64 {{ x }}
+actor Worker {{
+    fn sleep_until(x: i64) -> i64 {{ x }}
+    receive fn run() {{ loop {{ let _ = {wait}; }} }}
+}}
+"
+        );
+        let parsed = hew_parser::parse(&source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let output = Checker::new(super::test_registry()).check_program(&parsed.program);
+        assert!(output.errors.is_empty(), "{wait}: {:?}", output.errors);
+        assert_eq!(
+            count_sleep_loop_blocks_mailbox(&output.warnings),
+            flagged,
+            "{wait}: {:?}",
+            output.warnings
+        );
+    }
 }
 
 #[test]

@@ -738,7 +738,8 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         }
         return crate::lifetime::local_handles::HewLocalPidId::INVALID;
     }
-    let Ok(_ingress) = crate::platform::executor::admit_external_work() else {
+    let ingress = crate::platform::executor::admit_external_work();
+    if ingress.is_err() && !crate::program_end::main_can_handoff() {
         // SAFETY: publication was refused; the caller drains transferred state.
         unsafe {
             release_rejected_native_state(
@@ -752,7 +753,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
             );
         }
         return crate::lifetime::local_handles::HewLocalPidId::INVALID;
-    };
+    }
     // SAFETY: constructors return an owned native mailbox or null on OOM.
     let mailbox = unsafe {
         if capacity > 0 {
@@ -974,6 +975,10 @@ pub unsafe extern "C" fn hew_actor_publish_native(
         }
     }
     registration.take();
+    if crate::program_end::main_can_handoff() {
+        // SAFETY: the construction pin retains the actor and its mailbox.
+        unsafe { &*actor.mailbox.cast::<HewMailbox>() }.allow_first_main_turn();
+    }
     actor
         .actor_state
         .swap(HewActorState::Idle as i32, Ordering::AcqRel);
@@ -1154,27 +1159,25 @@ unsafe fn submit_native_request(
 ) -> crate::mailbox::SendOutcome {
     // Attachment termination is completion of work already admitted by its
     // owner. Ordinary root/external sends must finish publication before drain.
-    let _ingress = if terminal {
-        None
-    } else {
-        match crate::platform::executor::admit_external_work() {
-            Ok(permit) => Some(permit),
-            // The destination is alive; the runtime refuses new root work.
-            Err(()) => return mailbox::SendOutcome::ShuttingDown,
-        }
-    };
+    let ingress = (!terminal).then(crate::platform::executor::admit_external_work);
+    let refused = matches!(ingress, Some(Err(())));
+    if refused && !crate::program_end::main_can_handoff() {
+        return mailbox::SendOutcome::ShuttingDown;
+    }
     crate::lifetime::local_handles::with_current_actor(token, |actor| {
         // SAFETY: this guard pins the exact actor incarnation and its mailbox.
         let a = unsafe { &*actor };
+        // SAFETY: the actor pin retains the mailbox until publication finishes.
+        let mailbox = unsafe { &*a.mailbox.cast::<HewMailbox>() };
+        if refused && !mailbox.allows_first_main_turn() {
+            return mailbox::SendOutcome::ShuttingDown;
+        }
         if let Some(slot) = target_out {
             // SAFETY: `actor` is live and pinned for this closure.
             *slot = Some(unsafe { live_actors::ActorIncarnation::of(actor) });
         }
         if let Some(waker) = capacity {
-            // SAFETY: this same pin covers registration and the admission check.
-            unsafe { &*a.mailbox.cast::<HewMailbox>() }
-                .native_capacity
-                .register(waker);
+            mailbox.native_capacity.register(waker);
         }
         if actor_send_is_terminal(a) {
             return mailbox::SendOutcome::Closed;
@@ -1199,7 +1202,11 @@ unsafe fn submit_native_request(
 
         outcome
     })
-    .unwrap_or(mailbox::SendOutcome::Closed)
+    .unwrap_or(if refused {
+        mailbox::SendOutcome::ShuttingDown
+    } else {
+        mailbox::SendOutcome::Closed
+    })
 }
 
 /// Admit a timer's already-bound payload through the ordinary mailbox rules.

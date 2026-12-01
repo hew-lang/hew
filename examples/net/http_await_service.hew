@@ -6,17 +6,31 @@ import std.encoding.utf8;
 
 import std.net;
 
+import std.os;
+
 import std.net.http.codec;
 
 fn serve(consume listener: net.Listener, requests: i64) {
     for r in 0..requests {
-        let conn = listener.accept().expect("accept");
+        let conn = match listener.accept() {
+            .Ok(connection) => connection,
+            .Err(.Cancelled(_)) => return,
+            .Err(error) => panic(f"accept: {error}"),
+        };
         var raw = "";
         var reads = 0;
         var done = false;
         while !done {
             // `None` is the peer's end of stream; an empty chunk ends the loop.
-            let chunk = match conn.recv() {
+            let incoming = if reads == 0 {
+                select {
+                    _ from os.wait_for_shutdown() => return,
+                    data from conn.recv() => data,
+                }
+            } else {
+                conn.recv()
+            };
+            let chunk = match incoming {
                 .Some(data) => utf8.decode(data) handle error {
                     println(f"invalid UTF-8: {error}");
                     return;

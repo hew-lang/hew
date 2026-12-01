@@ -1,0 +1,10 @@
+[[case]]
+id = "compiler-calls-beside-source-names"
+intent = "An assertion, a rendered value, a math operation and a stream read reach the compiler's own callables when module functions share their names and runtime symbols."
+source = "cases/compiler-calls-beside-source-names.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "true false\ntrue false\ntrue false\ntrue false\none\ntwo\n(1, 2) 3 2.5\ntext\n20\n32\n"
+exit = 1

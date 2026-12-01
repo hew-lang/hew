@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-generic-method"
+intent = "A generic actor method runs on its caller's state for each type argument its calls select, across actor instances, recursion and a module function of its name."
+source = "cases/actor-generic-method.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "mod 1\ns:2:4 s:a:5 owned s:b:2 7 s:U3:6\n24\n1 x\n0.5\ns:0.5:1\nb\n2\na\nU3\n5:2:4 5:a:5 owned 5:b:2 7 5:U3:6\n"
+exit = 0

@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-deadline-cuts-restart"
+intent = "A restart backoff armed by a crash while accepted work finishes is work, a nested supervisor's included: a deadline that arrives before the restart cuts it and the run exits 1."
+source = "cases/program-end-deadline-cuts-restart.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "worker started\nmember started\n"
+exit = 1

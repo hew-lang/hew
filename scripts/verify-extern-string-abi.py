@@ -12,7 +12,9 @@ The three TCP entry points and the standard input line read are the
 exceptions: codegen rewrites the TCP calls to the `hew_checked_tcp_*` /
 `hew_async_tcp_*` adapters, which take the managed handle and copy it for the
 raw transport call, and the stdin read to its waiting operation, whose result
-is taken as managed bytes. The closed Encoding family uses checked exports:
+is taken as managed bytes. A suspending operation without a direct export is
+realized by its submission export, which borrows the same arguments, and a
+resume adapter that writes its result. The closed Encoding family uses checked exports:
 constructors append a result layout and status pointer, and in-place mutations
 append a status pointer. Their ordinary arguments keep the managed carriers.
 """
@@ -130,11 +132,25 @@ def rust_definitions() -> dict[str, tuple[str, list[str], str]]:
     return definitions
 
 
+def submission_exports() -> dict[str, str]:
+    """The submission export of every suspending operation, by source symbol."""
+    source = (ROOT / "hew-types/src/runtime_call/async_io.rs").read_text()
+
+    def arms(function: str) -> dict[str, str]:
+        body = source.split(f"fn {function}(self)", 1)[1].split("\n    }\n", 1)[0]
+        return dict(re.findall(r'Self::(\w+) => "(\w+)"', body))
+
+    symbols, submissions = arms("c_symbol"), arms("submit_symbol")
+    return {symbols[operation]: submissions[operation] for operation in symbols}
+
+
 def check_signatures(
     declarations: dict[str, tuple[str, int, list[str], str]],
     definitions: dict[str, tuple[str, list[str], str]],
+    submissions: dict[str, str] | None = None,
 ) -> dict[str, list[str]]:
     """Compare source carriers with their direct or checked physical exports."""
+    submissions = submissions or {}
     failures: dict[str, list[str]] = defaultdict(list)
     for symbol, (hew_file, hew_line, params, result) in sorted(declarations.items()):
         carriers = [
@@ -149,6 +165,9 @@ def check_signatures(
             continue
         encoding = symbol.startswith(ENCODING_PREFIXES)
         physical = f"{symbol}_checked" if encoding else symbol
+        if physical not in definitions and symbol in submissions:
+            physical = submissions[symbol]
+            result_carrier = None
         defined = definitions.get(physical)
         if defined is None:
             failures["(no Rust definition found)"].append(
@@ -198,7 +217,7 @@ def check_signatures(
 
 def main() -> int:
     declarations = hew_declarations()
-    failures = check_signatures(declarations, rust_definitions())
+    failures = check_signatures(declarations, rust_definitions(), submission_exports())
 
     if not failures:
         print(

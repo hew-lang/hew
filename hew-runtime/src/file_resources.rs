@@ -27,11 +27,14 @@ impl HewReadFile {
         Self(Mutex::new(file))
     }
 
-    pub(crate) fn read_remaining(&self) -> io::Result<Vec<u8>> {
-        let mut file = self
-            .0
+    pub(crate) fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, File>> {
+        self.0
             .lock()
-            .map_err(|_| io::Error::other("file resource lock poisoned"))?;
+            .map_err(|_| io::Error::other("file resource lock poisoned"))
+    }
+
+    pub(crate) fn read_remaining(&self) -> io::Result<Vec<u8>> {
+        let mut file = self.lock()?;
         #[cfg(target_os = "wasi")]
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(
@@ -43,6 +46,16 @@ impl HewReadFile {
         file.read_to_end(&mut data)?;
         Ok(data)
     }
+
+    /// [`Self::read_remaining`], for a caller that can give up.
+    #[cfg(unix)]
+    pub(crate) fn read_remaining_for(
+        &self,
+        caller: &crate::async_io::library::SocketCancellation,
+    ) -> io::Result<Vec<u8>> {
+        let mut file = self.lock()?;
+        crate::file_wait::read_to_end_for(&mut file, caller)
+    }
 }
 
 impl HewWriteFile {
@@ -50,11 +63,14 @@ impl HewWriteFile {
         Self(Mutex::new(file))
     }
 
-    pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut file = self
-            .0
+    pub(crate) fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, File>> {
+        self.0
             .lock()
-            .map_err(|_| io::Error::other("file resource lock poisoned"))?;
+            .map_err(|_| io::Error::other("file resource lock poisoned"))
+    }
+
+    pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut file = self.lock()?;
         #[cfg(target_os = "wasi")]
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(
@@ -63,6 +79,17 @@ impl HewWriteFile {
             ));
         }
         file.write_all(bytes)
+    }
+
+    /// [`Self::write`], for a caller that can give up.
+    #[cfg(unix)]
+    pub(crate) fn write_for(
+        &self,
+        bytes: &[u8],
+        caller: &crate::async_io::library::SocketCancellation,
+    ) -> io::Result<()> {
+        let mut file = self.lock()?;
+        crate::file_wait::write_all_for(&mut file, bytes, caller)
     }
 }
 
@@ -76,7 +103,11 @@ pub unsafe extern "C" fn hew_file_open_read(path: *const HewString) -> *mut HewR
     let Some(path) = (unsafe { file_path(path, "open read file", Access::Read) }) else {
         return std::ptr::null_mut();
     };
-    match File::open(path) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let opened = crate::file_wait::open(&path);
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let opened = File::open(path);
+    match opened {
         Ok(file) => {
             clear_file_io_error();
             Box::into_raw(Box::new(HewReadFile::new(file)))

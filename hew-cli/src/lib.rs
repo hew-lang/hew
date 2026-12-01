@@ -1890,7 +1890,7 @@ fn cmd_run_wasi(
     ) {
         Ok(wasi_runner::WasiRunOutcome::Exited(status)) => {
             drop(artifact);
-            std::process::exit(status.code().unwrap_or(1));
+            crate::process::exit_as_program(crate::process::ProgramEnd::of(status));
         }
         Ok(wasi_runner::WasiRunOutcome::Timeout) => {
             drop(artifact);
@@ -1942,7 +1942,7 @@ fn cmd_run_native(
     // whole, descendants included.
     let shares_terminal = process::in_terminal_foreground();
     let status =
-        match crate::process::run_command_interactive(&mut command, timeout, shares_terminal) {
+        match crate::process::run_program_interactive(&mut command, timeout, shares_terminal) {
             Ok(crate::process::ChildWaitOutcome::Exited(status)) => status,
             Ok(crate::process::ChildWaitOutcome::Timeout) => {
                 drop(artifact);
@@ -1952,7 +1952,7 @@ fn cmd_run_native(
                         timeout.expect("timeout outcome requires a deadline")
                     )
                 );
-                std::process::exit(124);
+                std::process::exit(1);
             }
             Err(e) => {
                 drop(artifact);

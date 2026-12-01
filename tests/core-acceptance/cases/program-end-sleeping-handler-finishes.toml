@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-sleeping-handler-finishes"
+intent = "A handler sleeping for an hour after main returns holds the program open until it wakes; the run exits 0."
+source = "cases/program-end-sleeping-handler-finishes.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main done\nwoke after 3600000ms\n"
+exit = 0

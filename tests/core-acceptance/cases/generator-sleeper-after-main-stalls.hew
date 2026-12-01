@@ -1,0 +1,15 @@
+// A generator's clock reads zero, so its sleeping actor can never wake. Once
+// main returns the program cannot finish: the stall is reported at once and
+// the run fails, without moving the clock.
+actor Sleeper {
+    receive fn go() {
+        sleep(100ms);
+        println("woke");
+    }
+}
+
+fn main() {
+    let s = spawn Sleeper;
+    let _ = mailbox(s, on_full: .Wait).go();
+    println("main done");
+}

@@ -10,4 +10,4 @@ kind = "check"
 code = "InvalidOperation"
 line = 2
 column = 29
-file = "literal_inference_support/misfit.hew"
+file = "literal_inference_support/reject_misfit.hew"

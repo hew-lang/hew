@@ -32,7 +32,7 @@ impl Checker {
     ) {
         let mut proven_demands = HashSet::new();
         for obligation in obligations {
-            let argument = self.normalize_for_use(&obligation.argument);
+            let argument = self.finalize_type_for_handoff(&obligation.argument);
             if !argument.contains_generator() {
                 continue;
             }
@@ -84,7 +84,7 @@ impl Checker {
         for (site, types) in demands {
             for argument in types
                 .iter()
-                .map(|ty| self.normalize_for_use(ty))
+                .map(|ty| self.finalize_type_for_handoff(ty))
                 .collect::<Vec<_>>()
             {
                 if argument.contains_generator()
@@ -199,10 +199,7 @@ impl Checker {
             if !seen.insert(capture.binding_id) {
                 continue;
             }
-            capture.ty = self
-                .subst
-                .resolve(&capture.ty)
-                .materialize_literal_defaults();
+            capture.ty = self.subst.resolve(&capture.ty);
             capture.value_candidates = previous
                 .sources
                 .get(&capture.binding_id)

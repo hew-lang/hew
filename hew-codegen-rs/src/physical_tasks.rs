@@ -53,6 +53,51 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(suspend::call_value(&self.builder, function, args, name)?.into_pointer_value())
     }
 
+    /// Arm the turn's wait on its own tasks before this poll checks them.
+    fn prepare_turn_wait(&self, frame: &coro::Frame<'ctx>) -> CodegenResult<IntValue<'ctx>> {
+        let prepare = get_or_declare_external(
+            self.llvm,
+            "hew_actor_turn_wait_prepare",
+            self.ctx
+                .i64_type()
+                .fn_type(&[self.ctx.ptr_type(AddressSpace::default()).into()], false),
+        )?;
+        Ok(
+            suspend::call_value(&self.builder, prepare, &[frame.state.into()], "turn.wait")?
+                .into_int_value(),
+        )
+    }
+
+    /// Confirm the turn's wait that `prepare_turn_wait` armed. A scope drain
+    /// can also park on the cleanup of results, which registers its own waits.
+    fn confirm_turn_wait(
+        &self,
+        frame: &coro::Frame<'ctx>,
+        drain: Option<PointerValue<'ctx>>,
+        armed: IntValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let armed_ty = self.ctx.i64_type();
+        let void = self.ctx.void_type();
+        let (symbol, signature, arguments) = match drain {
+            None => (
+                "hew_actor_turn_wait_pending",
+                void.fn_type(&[pointer.into(), armed_ty.into()], false),
+                vec![frame.state.into(), armed.into()],
+            ),
+            Some(drain) => (
+                "hew_checked_scope_wait_pending",
+                void.fn_type(&[pointer.into(), pointer.into(), armed_ty.into()], false),
+                vec![drain.into(), frame.state.into(), armed.into()],
+            ),
+        };
+        let pending = get_or_declare_external(self.llvm, symbol, signature)?;
+        self.builder
+            .build_call(pending, &arguments, "")
+            .llvm_ctx("confirm a wait on tasks of the turn")?;
+        Ok(())
+    }
+
     fn task_frame(&self) -> CodegenResult<&coro::Frame<'ctx>> {
         self.frame.as_ref().ok_or_else(|| {
             CodegenError::FailClosed("task operation requires its resumable invocation".into())
@@ -530,6 +575,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll task")?;
         self.builder.position_at_end(poll);
+        let armed = self.prepare_turn_wait(frame)?;
         let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
         let cancellation = self
             .builder
@@ -563,6 +609,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, complete, pending)
             .llvm_ctx("wait for task cleanup")?;
         self.builder.position_at_end(pending);
+        self.confirm_turn_wait(frame, None, armed)?;
         frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;
@@ -697,6 +744,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll scope drain")?;
         self.builder.position_at_end(poll);
+        let armed = self.prepare_turn_wait(frame)?;
         let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
         let cancellation = self
             .builder
@@ -730,6 +778,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, complete, pending)
             .llvm_ctx("wait for all child cleanup")?;
         self.builder.position_at_end(pending);
+        self.confirm_turn_wait(frame, Some(wait), armed)?;
         frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;

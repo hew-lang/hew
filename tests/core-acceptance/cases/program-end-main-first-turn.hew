@@ -1,0 +1,35 @@
+actor Session {
+    receive fn note() {}
+    receive fn serve() -> i64 { 7 }
+}
+
+actor Relay {
+    init() { shutdown(); }
+    receive fn forward(session: Session) {
+        session.note().expect("accepted turn calls a peer");
+    }
+}
+
+fn try_fork_submission(session: Session) -> bool {
+    mailbox(session).note().is_err()
+}
+
+fn main() {
+    let old = spawn Session;
+    let relay = spawn Relay;
+
+    let session = spawn Session;
+    let attempt = fork try_fork_submission(session);
+    assert(await attempt);
+    assert(session.serve().expect("first turn") == 7);
+    assert(mailbox(session).note().is_err());
+
+    let next = spawn Session;
+    assert(mailbox(next).note().is_ok());
+    assert(next.serve().is_err());
+    assert(mailbox(old).note().is_err());
+    let relayed = spawn Session;
+    relay.forward(relayed).expect("the relay finished spawning after Close");
+    assert(mailbox(relayed).note().is_err());
+    println("served");
+}

@@ -76,29 +76,6 @@ impl Checker {
         parameters
     }
 
-    /// If `expr` is a bare identifier bound (via an unannotated `let`) to a
-    /// still-open literal-defaulting `TypeVar`, return that var.
-    ///
-    /// Only `infer_integer_literal_binding_type` creates this shape — it
-    /// gives an unannotated `let n = 6;` its own `Ty::Var` (immediately
-    /// unified with `IntLiteral`, but re-promotable later, same as any other
-    /// literal-defaulting var) rather than the plain `Ty::IntLiteral` tag a
-    /// bare literal expression carries. A range-bound identifier of this
-    /// shape needs its OWN var promoted alongside the range's fresh element
-    /// var — see the call site in `check_binary_op`'s Range arm.
-    pub(super) fn coercible_identifier_binding_var(
-        env: &crate::env::TypeEnv,
-        expr: &Expr,
-    ) -> Option<TypeVar> {
-        let Expr::Ident(name) = expr else {
-            return None;
-        };
-        match env.lookup_ref(*name)?.ty {
-            Ty::Var(v) => Some(v),
-            _ => None,
-        }
-    }
-
     pub(super) fn reject_unbounded_generic_ordering(
         &mut self,
         op: BinaryOp,

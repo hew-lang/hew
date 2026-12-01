@@ -37,11 +37,7 @@ fn collect_general_closure_captures_walk_inner(
             resolved: ResolvedRef::Binding(id),
         } if outer_bindings.contains_key(id) => {
             if seen.insert(*id) {
-                let span = outer_bindings
-                    .get(id)
-                    .map(|(_, _, span, _)| span.clone())
-                    .unwrap_or_default();
-                captures.push((*id, name.clone(), span));
+                captures.push((*id, name.clone()));
             }
         }
         HirExprKind::Closure {
@@ -49,11 +45,7 @@ fn collect_general_closure_captures_walk_inner(
         } => {
             for capture in nested {
                 if outer_bindings.contains_key(&capture.binding) && seen.insert(capture.binding) {
-                    let span = outer_bindings
-                        .get(&capture.binding)
-                        .map(|(_, _, span, _)| span.clone())
-                        .unwrap_or_default();
-                    captures.push((capture.binding, capture.name.clone(), span));
+                    captures.push((capture.binding, capture.name.clone()));
                 }
             }
         }

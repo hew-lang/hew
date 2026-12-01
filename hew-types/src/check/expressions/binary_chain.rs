@@ -17,11 +17,7 @@ pub(in crate::check) enum BinaryLeft<'a> {
     /// The chain's first operand.
     Operand(&'a Spanned<Expr>),
     /// The value of the steps before this one, already checked as `ty`.
-    Prefix {
-        first: &'a Spanned<Expr>,
-        steps: &'a [BinaryStep],
-        ty: &'a Ty,
-    },
+    Prefix { steps: &'a [BinaryStep], ty: &'a Ty },
 }
 
 impl<'a> BinaryLeft<'a> {
@@ -31,7 +27,6 @@ impl<'a> BinaryLeft<'a> {
             Self::Operand(first)
         } else {
             Self::Prefix {
-                first,
                 steps: &steps[..index],
                 ty,
             }
@@ -57,27 +52,6 @@ impl<'a> BinaryLeft<'a> {
             }
         }
     }
-}
-
-/// Integer arithmetic and bitwise operators: the operators whose value takes
-/// the contextual integer width.
-pub(in crate::check) fn integer_arithmetic_op(op: BinaryOp) -> bool {
-    matches!(
-        op,
-        BinaryOp::Add
-            | BinaryOp::Subtract
-            | BinaryOp::Multiply
-            | BinaryOp::Divide
-            | BinaryOp::Modulo
-            | BinaryOp::WrappingAdd
-            | BinaryOp::WrappingSub
-            | BinaryOp::WrappingMul
-            | BinaryOp::BitAnd
-            | BinaryOp::BitOr
-            | BinaryOp::BitXor
-            | BinaryOp::Shl
-            | BinaryOp::Shr
-    )
 }
 
 impl Checker {
@@ -204,9 +178,6 @@ impl Checker {
                 self.record_type(span, &range_ty);
                 range_ty
             }
-            (op, ty) if integer_arithmetic_op(op) && ty.is_integer() => {
-                self.check_integer_chain_against(first, steps, expected)
-            }
             // A join where `bytes` is expected checks both sides as `bytes`,
             // so `[1] + [2]` is a buffer there too.
             (BinaryOp::Add, Ty::Bytes) => self.check_bytes_chain_against(first, steps, expected),
@@ -220,87 +191,6 @@ impl Checker {
                     actual
                 }
             }
-        }
-    }
-
-    /// Integer arithmetic against a contextual integer type. The chain is
-    /// synthesized once; while its value is still an integer literal, the
-    /// literal prefixes beneath it are settled to the contextual width from
-    /// the innermost out, so every leaf and intermediate value of literal
-    /// arithmetic takes that width.
-    fn check_integer_chain_against(
-        &mut self,
-        first: &Spanned<Expr>,
-        steps: &[BinaryStep],
-        expected: &Ty,
-    ) -> Ty {
-        let count = steps.len();
-        let mut step_tys = Vec::with_capacity(count);
-        let actual = self.synthesize_binary_steps(first, steps, Some(&mut step_tys));
-        let span = &steps[count - 1].span;
-        let actual_resolved = self.subst.resolve(&actual);
-        if !actual_resolved.is_integer_literal() {
-            return self.settle_integer_step(span, actual, expected);
-        }
-        // `level` counts the steps of the prefix being settled; its left
-        // operand is settled before its right one and its own span.
-        let mut level = count;
-        loop {
-            if level == 1 {
-                let key = SpanKey::in_module(&first.1, self.current_module_idx);
-                let first_ty = self.expr_types[&key].clone();
-                self.record_concrete_integer_operand(expected, first, &first_ty);
-                break;
-            }
-            let prefix = &steps[..level - 1];
-            let prefix_span = &prefix[prefix.len() - 1].span;
-            let key = SpanKey::in_module(prefix_span, self.current_module_idx);
-            let left_ty = self.expr_types[&key].clone();
-            let literal_arithmetic = self.subst.resolve(&left_ty).is_integer_literal()
-                && integer_arithmetic_op(prefix[prefix.len() - 1].op);
-            if !literal_arithmetic {
-                let left = BinaryLeft::Prefix {
-                    first,
-                    steps: prefix,
-                    ty: &left_ty,
-                };
-                self.record_concrete_integer_left(expected, left, &left_ty);
-                break;
-            }
-            let prefix_actual = step_tys[level - 2].clone();
-            if !self.subst.resolve(&prefix_actual).is_integer_literal() {
-                let result = self.settle_integer_step(prefix_span, prefix_actual, expected);
-                self.publish_binary_value(first, prefix, result);
-                break;
-            }
-            level -= 1;
-        }
-        for settled in level..=count {
-            let step = &steps[settled - 1];
-            let key = SpanKey::in_module(&step.right.1, self.current_module_idx);
-            let right_ty = self.expr_types[&key].clone();
-            self.record_concrete_integer_operand(expected, &step.right, &right_ty);
-            self.record_type(&step.span, expected);
-            if settled < count {
-                self.publish_binary_value(first, &steps[..settled], expected.clone());
-            }
-        }
-        expected.clone()
-    }
-
-    /// A non-literal integer step checked against its contextual type.
-    fn settle_integer_step(&mut self, span: &Span, actual: Ty, expected: &Ty) -> Ty {
-        let actual_resolved = self.subst.resolve(&actual);
-        if matches!(actual_resolved, Ty::Never | Ty::Error) {
-            return actual_resolved;
-        }
-        let n = self.errors.len();
-        self.expect_type(expected, &actual, span);
-        if self.errors.len() > n {
-            Ty::Error
-        } else {
-            self.record_type(span, &actual);
-            actual
         }
     }
 
@@ -336,42 +226,5 @@ impl Checker {
             };
         }
         left_ty
-    }
-
-    /// [`Self::record_concrete_integer_operand`] for a step's left operand.
-    pub(in crate::check) fn record_concrete_integer_left(
-        &mut self,
-        common_ty: &Ty,
-        left: BinaryLeft<'_>,
-        left_ty: &Ty,
-    ) {
-        let (first, steps) = match left {
-            BinaryLeft::Operand(operand) => {
-                self.record_concrete_integer_operand(common_ty, operand, left_ty);
-                return;
-            }
-            BinaryLeft::Prefix { first, steps, .. } => (first, steps),
-        };
-        let span = left.span();
-        let resolved = self.subst.resolve(left_ty);
-        if resolved.is_integer() && !resolved.is_integer_literal() && resolved != *common_ty {
-            self.numeric_operand_coercions.insert(
-                SpanKey::in_module(span, self.current_module_idx),
-                common_ty.clone(),
-            );
-        }
-        if resolved.is_integer_literal() || matches!(resolved, Ty::Var(_)) {
-            let literal_arithmetic = resolved.is_integer_literal()
-                && steps
-                    .last()
-                    .is_some_and(|step| integer_arithmetic_op(step.op));
-            if literal_arithmetic {
-                self.check_prefix_against(first, steps, common_ty);
-            } else {
-                self.promote_literal_binding(left_ty, common_ty);
-                self.expect_type(common_ty, left_ty, span);
-                self.record_type(span, common_ty);
-            }
-        }
     }
 }

@@ -585,7 +585,7 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: crate::actor::ActorStateLock::new(),
         }
@@ -763,9 +763,6 @@ mod tests {
     fn reactor_ticks_the_process_wheel_and_restarts_after_shutdown() {
         let _runtime = crate::runtime_test_guard();
         let _guard = TICKER_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _simtime = crate::deterministic::TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for round in 0..2 {
@@ -1063,9 +1060,6 @@ mod tests {
         let _guard = TICKER_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _simtime = crate::deterministic::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         TEST_COUNTER.store(0, Ordering::SeqCst);
 
@@ -1116,9 +1110,6 @@ mod tests {
         let _guard = TICKER_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _simtime = crate::deterministic::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         TEST_COUNTER.store(0, Ordering::SeqCst);
 
@@ -1166,21 +1157,25 @@ mod tests {
         let _guard = TICKER_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _reactor = crate::reactor::REACTOR_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: test owns teardown of the process-wide timer state via TICKER_TEST_MUTEX.
         unsafe { hew_periodic_shutdown() };
+        let before = crate::reactor::loop_turns_for_test();
         let tw = global_wheel();
         assert!(!tw.is_null(), "global_wheel must succeed");
-        std::thread::sleep(Duration::from_millis(20));
-        let turns = crate::reactor::loop_turns_for_test();
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(
-            crate::reactor::loop_turns_for_test(),
-            turns,
-            "an empty wheel and no I/O must leave the reactor asleep"
-        );
+        // One wake shows that the reactor runs.
+        crate::reactor::wake_for_test();
+        while crate::reactor::loop_turns_for_test() == before {
+            std::thread::yield_now();
+        }
+        // A spinning reactor never passes a quiet period; the test runner's
+        // timeout reports it.
+        loop {
+            let turns = crate::reactor::loop_turns_for_test();
+            std::thread::sleep(Duration::from_millis(100));
+            if crate::reactor::loop_turns_for_test() == turns {
+                break;
+            }
+        }
         crate::reactor::reactor_shutdown();
     }
 

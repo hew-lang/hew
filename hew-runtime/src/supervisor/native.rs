@@ -30,7 +30,7 @@ pub(super) struct NativeInvocation {
     state: *mut HewCoroState,
     frame: *mut c_void,
     started: bool,
-    completion: Arc<crate::actor_native::NativeActorCompletion>,
+    control: Arc<local_handles::SupervisorControl>,
 }
 
 impl NativeInvocation {
@@ -49,12 +49,12 @@ impl NativeInvocation {
         unsafe {
             // SAFETY: the owner retains the supervisor throughout construction.
             let owner = (*sup).local_pid_id;
-            let completion = local_handles::current_supervisor_completion(owner)
-                .expect("a live supervisor has its completion");
+            let control = local_handles::current_supervisor_control_for_raw(owner, sup)
+                .expect("a live supervisor has its control");
             // SAFETY: the descriptor remains retained by the state.
             let state = coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
             {
-                let mut registration = completion.construction.lock_or_recover();
+                let mut registration = control.construction();
                 assert!(
                     registration.is_none(),
                     "one child invocation per supervisor"
@@ -77,13 +77,13 @@ impl NativeInvocation {
                 state,
                 frame: ptr::null_mut(),
                 started: false,
-                completion,
+                control,
             })
         }
     }
 
     pub(super) fn cancel(&self, reason: i32) {
-        self.completion.cancel_construction(reason);
+        self.control.cancel_construction(reason);
     }
 
     /// Resume only after readiness; the caller serializes every poll and keeps
@@ -103,7 +103,7 @@ impl NativeInvocation {
                 prev_context: previous,
                 ..crate::execution_context::HewExecutionContext::default()
             };
-            let owner = execution.actor_turn.actor_id();
+            let owner = execution.actor_turn;
             let _restore = RestoreExecutionContext(previous);
             let _ = crate::execution_context::set_current_context(&raw mut context);
             crate::fault::with_owning_actor(owner, || {
@@ -138,7 +138,7 @@ impl NativeInvocation {
                     self.frame = ptr::null_mut();
                 }
                 let private = coro_state::hew_coro_state_private_status(self.state);
-                self.completion.construction.lock_or_recover().take();
+                self.control.construction().take();
                 coro_state::hew_coro_state_free(self.state);
                 self.state = ptr::null_mut();
                 if private == 0 && self.result != HewLocalPidId::INVALID {
@@ -185,12 +185,10 @@ pub(super) unsafe fn discard_native_result(
         if kind == ROLE_KIND_SUPERVISOR {
             retain_nested_completion(sup, token);
             stop_local_supervisor(token, true);
-        } else if let Some(pin) = local_handles::resolve_current_actor(token)
-            .and_then(crate::lifetime::live_actors::pin_actor_by_id)
-        {
+        } else if let Some(pin) = crate::lifetime::live_actors::pin_actor(token) {
             // The unadopted actor stays runtime-owned: the runtime frees it
             // once the stop below finishes its terminal cleanup.
-            if let Some(completion) = pin.actor().native_completion.clone() {
+            if let Some(completion) = pin.actor().native_completion().cloned() {
                 retain_child_completion(sup, completion);
             }
             // SAFETY: the pin keeps the actor live across the stop request.
@@ -336,7 +334,6 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
             roster.native_code = Some(op.code.clone());
             if valid_order {
                 pool::register_native_roster(
-                    &*op.supervisor,
                     &mut roster,
                     &op.children,
                     &declarations,
@@ -627,9 +624,7 @@ impl NativePublication {
                     revision,
                     template,
                 } => {
-                    let Some(pin) = local_handles::resolve_current_actor(token)
-                        .and_then(crate::lifetime::live_actors::pin_actor_by_id)
-                    else {
+                    let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
                         return false;
                     };
                     // The pin keeps the child live until the publication below
@@ -746,7 +741,9 @@ impl NativeReconstruction {
         // SAFETY: This execution owner serializes the live invocation frame, state, result and fault slots through final cleanup.
         unsafe {
             loop {
-                if (*sup).cancelled.load(Ordering::Acquire) {
+                if (*sup).cancelled.load(Ordering::Acquire)
+                    || !crate::program_end::permits_restart()
+                {
                     return self.drain_cancelled(sup).then_some(false);
                 }
                 if self.invocation.is_none() {
@@ -1456,7 +1453,9 @@ mod tests {
             assert_eq!(CONFIG_DROPS.load(Ordering::SeqCst), 2);
 
             assert_eq!(hew_supervisor_native_spawn_poll(ptr::null_mut(), 0), 1);
-            let mut fault = crate::fault::hew_fault_new(1);
+            // The out-slot is lent empty; a dangling sentinel shows the null
+            // operation clears it without reading or freeing it.
+            let mut fault = ptr::NonNull::<HewFault>::dangling().as_ptr();
             assert_eq!(
                 hew_supervisor_native_spawn_take(ptr::null_mut(), &raw mut fault),
                 HewLocalPidId::INVALID

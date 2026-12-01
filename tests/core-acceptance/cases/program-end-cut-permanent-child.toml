@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-cut-permanent-child"
+intent = "A permanent child cancelled at the shutdown deadline finishes without a replacement."
+source = "cases/program-end-cut-permanent-child.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "started\n"
+exit = 1

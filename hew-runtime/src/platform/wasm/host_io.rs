@@ -197,11 +197,6 @@ impl ImportedActorCall {
     }
 
     #[inline]
-    pub(crate) fn has_deadline(&self) -> bool {
-        match *self {}
-    }
-
-    #[inline]
     pub(crate) unsafe fn poll(&self) -> i32 {
         match *self {}
     }

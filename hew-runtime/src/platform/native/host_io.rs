@@ -252,9 +252,6 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
             let (Some(identity), Some(mailbox)) = (&actor.identity, &actor.mailbox) else {
                 continue;
             };
-            let Some(serial) = identity.spawn_serial else {
-                continue;
-            };
             let values = [
                 mailbox.dropped_new,
                 mailbox.dropped_old,
@@ -263,8 +260,9 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
             ];
             let _ = writeln!(
                 out,
-                "{name}{{actor=\"{}\",spawn_serial=\"{serial}\"}} {}",
-                identity.actor_id, values[index]
+                "{name}{{actor=\"{}\"}} {}",
+                crate::pid::hew_pid_serial(identity.actor_id),
+                values[index]
             );
         }
     }
@@ -379,12 +377,6 @@ impl ImportedActorCall {
             ));
         }
         std::mem::replace(&mut self.request, std::ptr::null_mut())
-    }
-
-    #[inline]
-    pub(crate) fn has_deadline(&self) -> bool {
-        // SAFETY: this call owns its optional live remote operation.
-        unsafe { self.operation.as_ref() }.is_some_and(crate::hew_node::HewRemoteCall::has_deadline)
     }
 
     /// # Safety
@@ -592,10 +584,6 @@ pub(crate) unsafe fn start_async_sink_finish(
     }
     *operation.native.sink_finish.lock_or_recover() =
         Some(crate::async_io::sink::Finish::new(pending, owner, waker));
-    operation
-        .native
-        .has_sink_finish
-        .store(true, std::sync::atomic::Ordering::Release);
     true
 }
 

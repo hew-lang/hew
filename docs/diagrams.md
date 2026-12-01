@@ -127,7 +127,7 @@ sequenceDiagram
         Scheduler->>Worker: sched_try_wake()<br/>(Condvar notify)
     end
 
-    Worker->>Worker: pop from local deque (LIFO)<br/>or steal from peer (FIFO)<br/>or steal_batch_and_pop from global
+    Worker->>Worker: run the LIFO-slot actor<br/>or pop the oldest local deque entry<br/>or steal_batch_and_pop from global<br/>or steal from peer
     Worker->>Receiver: set state → Running
 
     loop up to HEW_MSG_BUDGET (256)

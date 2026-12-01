@@ -169,7 +169,6 @@ impl Checker {
                 self.check_macro_invocation(name.name.as_str(), args, span)
             }
             // Literals
-            Expr::Literal(Literal::Float(_)) => Ty::FloatLiteral,
             Expr::Literal(Literal::String(_)) => Ty::String,
             Expr::RegexLiteral(pattern) => {
                 // The implicit `use std::text::regex` injected by the CLI is the
@@ -231,7 +230,9 @@ impl Checker {
             }
             Expr::Literal(Literal::Bool(_)) => Ty::Bool,
             Expr::Literal(Literal::Char(_)) => Ty::Char,
-            Expr::Literal(Literal::Integer { .. }) => Ty::IntLiteral,
+            Expr::Literal(Literal::Integer { .. } | Literal::Float(_)) => {
+                self.synthesize_numeric_literal(expr, span)
+            }
             Expr::Literal(Literal::Duration(_)) => Ty::Duration,
 
             // Builtin `None`: synthesize `Option<fresh>` and fall through to the
@@ -742,7 +743,7 @@ impl Checker {
                         let value_ty = self.synthesize(&value.0, &value.1);
                         let unsized_literal = matches!(
                             self.subst.resolve(&value_ty),
-                            Ty::IntLiteral | Ty::FloatLiteral
+                            Ty::IntLiteral { .. } | Ty::FloatLiteral(_)
                         );
                         if unsized_literal && self.subst.resolve(&error).is_numeric() {
                             // A literal into a numeric error type is the same
@@ -839,6 +840,18 @@ impl Checker {
                 self.check_against(&operand.0, &operand.1, &Ty::Bool);
                 Ty::Bool
             }
+            UnaryOp::Negate
+                if matches!(
+                    operand.0,
+                    Expr::Literal(Literal::Integer { .. } | Literal::Float(_))
+                ) =>
+            {
+                let negated = Expr::Unary {
+                    op,
+                    operand: Box::new(operand.clone()),
+                };
+                self.synthesize_numeric_literal(&negated, span)
+            }
             UnaryOp::Negate => {
                 let ty = self.synthesize(&operand.0, &operand.1);
                 let resolved = self.normalize_for_use(&ty);
@@ -853,7 +866,7 @@ impl Checker {
                         span,
                         format!("cannot negate type `{}`", resolved.user_facing()),
                     );
-                } else if ty.has_inference_var() {
+                } else if ty.has_inference_var() || resolved.is_numeric_literal() {
                     self.record_deferred_negate_check(span, &ty);
                 }
                 ty
@@ -874,7 +887,7 @@ impl Checker {
                         ),
                     );
                 }
-                ty
+                self.integer_result(&ty)
             }
             UnaryOp::RawDeref => {
                 // Raw-pointer dereference is fail-closed.
@@ -2160,22 +2173,6 @@ impl Checker {
                 ty,
                 span,
             );
-        }
-    }
-
-    pub(in crate::check) fn record_integer_literal_type(
-        &mut self,
-        expr: &Expr,
-        span: &Span,
-        ty: &Ty,
-    ) {
-        self.record_type(span, ty);
-        if let Expr::Unary {
-            op: UnaryOp::Negate,
-            operand,
-        } = expr
-        {
-            self.record_type(&operand.1, ty);
         }
     }
 

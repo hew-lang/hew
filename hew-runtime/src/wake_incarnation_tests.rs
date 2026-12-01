@@ -48,10 +48,10 @@ fn run_timer_family(reincarnate: bool) {
         let dead = victim.incarnation();
         let reborn = victim.reincarnate_parked();
         // Pin the mechanism, not just the outcome: the replacement occupies the
-        // dead incarnation's identity slot under its next generation, so only
-        // the generation in the id refuses the dead incarnation's wake.
+        // dead incarnation's identity slot, so only its own id refuses the dead
+        // incarnation's wake.
         assert!(
-            live_actors::shares_identity_slot_for_test(dead.actor_id(), reborn.actor_id()),
+            live_actors::shares_identity_slot_for_test(dead.token(), reborn.token()),
             "the replacement must reuse the dead incarnation's identity slot"
         );
         assert_ne!(dead.actor_id(), reborn.actor_id());
@@ -61,7 +61,7 @@ fn run_timer_family(reincarnate: bool) {
         );
         assert!(
             live_actors::with_live_incarnation(dead, |_| ()).is_none(),
-            "the generation must refuse an incarnation whose slot was recycled"
+            "the id must refuse an incarnation whose slot was recycled"
         );
     }
 

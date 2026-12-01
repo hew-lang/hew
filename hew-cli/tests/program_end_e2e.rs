@@ -255,6 +255,16 @@ fn main() {
 }
 
 #[test]
+fn main_can_give_a_new_actor_its_first_turn_after_close() {
+    check(&Case {
+        intent: "only main may hand off its accepted work to a new actor",
+        source: include_str!("../../tests/core-acceptance/cases/program-end-main-first-turn.hew"),
+        stdout: "served\n",
+        ..QUIET
+    });
+}
+
+#[test]
 fn a_request_refuses_mains_later_calls_and_sends() {
     check(&Case {
         intent: "root admission closes",

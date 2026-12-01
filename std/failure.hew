@@ -91,13 +91,13 @@ pub enum CrashAction {
 
 /// Identity reported by a monitor or link notification.
 ///
-/// `Local` names an actor incarnation's process-local slot, `Remote` names a
-/// complete remote incarnation, and `Role` names a stable local supervised
-/// role when it has no current actor. Observing an occupied role selects its
-/// current incarnation; a vacant-role notification does not subscribe to a
-/// later replacement.
+/// `Local` names an actor incarnation of this process by its spawn serial,
+/// `Remote` names a complete remote incarnation, and `Role` names a stable
+/// local supervised role when it has no current actor. Observing an occupied
+/// role selects its current incarnation; a vacant-role notification does not
+/// subscribe to a later replacement.
 pub enum DownTarget {
-    /// A process-local actor slot.
+    /// A local actor's serial, the number its `ActorId` and crash report show.
     Local(u64);
     /// A complete remote actor location.
     Remote(Location);
@@ -108,7 +108,8 @@ pub enum DownTarget {
 /// Identity and class of a crash propagated to a linked actor.
 ///
 /// Delivered to the linked actor's `#[on(link)]` hook. Remote identities retain
-/// the node, actor slot and session incarnation from the authenticated notice.
+/// the node, actor serial and session incarnation from the authenticated
+/// notice.
 /// Signal numbers, fault addresses and other private crash details stay with
 /// the crashed actor and its supervisor.
 pub type CrashNotification {

@@ -888,7 +888,8 @@ pub unsafe extern "C" fn hew_node_api_register_by_pid(name: *const c_char, pid: 
     let is_live = crate::lifetime::live_actors::get_actor_ptr_by_id(pid).is_some();
     if !is_live {
         set_last_error(format!(
-            "Node::register: actor with pid {pid} not found in live-actor table"
+            "Node::register: actor {} is not live",
+            crate::pid::hew_pid_serial(pid)
         ));
         return -1;
     }

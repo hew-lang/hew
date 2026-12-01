@@ -978,6 +978,7 @@ dependencies = [
  "hew-debug-abi",
  "hew-observe-protocol",
  "libc",
+ "parking_lot",
  "rand",
  "rustc-hash",
  "serde",

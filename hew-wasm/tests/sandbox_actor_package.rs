@@ -1335,6 +1335,36 @@ fn seeded_driver_covers_serialized_and_lost_deposits() {
 }
 
 #[test]
+fn wait_cycles_end_as_the_native_manifests_state_on_every_schedule() {
+    for name in [
+        "wait-cycle-reply-chain-driver",
+        "wait-cycle-fork-stale-edge-driver",
+        "wait-cycle-fork-lost-edge",
+        "wait-cycle-fork-lost-edge-swapped",
+        "wait-cycle-fork-timed-sibling",
+        "wait-cycle-fork-shapes",
+        "wait-cycle-construction",
+        "wait-cycle-construction-answered-driver",
+        "wait-cycle-nested-waits",
+        "wait-cycle-scope-deadline",
+        "wait-cycle-select-producer",
+    ] {
+        for options in [
+            serde_json::json!({}),
+            serde_json::json!({"schedulerPolicy": "chaos", "replay": {"seed": 1}}),
+            serde_json::json!({"schedulerPolicy": "chaos", "replay": {"seed": 42}}),
+        ] {
+            assert_native_manifest_options(
+                name,
+                hew_compile::SourceSet::in_memory(),
+                &options.to_string(),
+                "ok",
+            );
+        }
+    }
+}
+
+#[test]
 fn an_owned_return_transfers_its_close_fault_to_the_caller() {
     let trace = execute_expected(
         include_str!("../../tests/core-acceptance/cases/resource-close-fault-returned-owner.hew"),
@@ -3910,29 +3940,10 @@ fn main() {
 fn main_can_give_a_new_actor_its_first_turn_after_close() {
     // Main can hand off an accepted session. Subsequent calls and calls to
     // actors it already owned still see the closed root admission gate.
-    let trace = execute(
-        r#"
-actor W {
-    receive fn work() {
-        println("worked");
-    }
-    #[on(stop)]
-    fn done() {
-        println("w stop");
-    }
-}
-
-fn main() {
-    let old = spawn W;
-    shutdown();
-    let w = spawn W;
-    assert(mailbox(w).work().is_ok());
-    assert(mailbox(w).work().is_err());
-    assert(mailbox(old).work().is_err());
-}
-"#,
-    );
-    ends(&trace, "worked\nw stop\nw stop\n", "", 0);
+    let trace = execute(include_str!(
+        "../../tests/core-acceptance/cases/program-end-main-first-turn.hew"
+    ));
+    ends(&trace, "served\n", "", 0);
     // A stream call has no outcome to report the refusal through.
     let refused = execute_expected(
         r#"

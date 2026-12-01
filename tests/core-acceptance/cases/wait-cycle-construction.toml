@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-construction"
+intent = "On the deterministic driver, a wait cycle through an actor that is being constructed is reported, also through a task its init forked."
+source = "cases/wait-cycle-construction.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "wait cycle reported\n7\n"
+exit = 1

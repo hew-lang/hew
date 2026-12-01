@@ -300,6 +300,8 @@ pub struct HewExecutionContext {
     pub actor_message_type: i32,
     /// Linked peer whose exit is being delivered in this turn, if any.
     pub actor_link_target: Option<crate::monitor::HewNotificationTarget>,
+    /// Wait record of the task being polled, or null outside a task.
+    pub task_wait: *const crate::actor_native::wait_graph::TaskWait,
 }
 
 /// The message type of an execution that handles no message. Declared handlers
@@ -327,6 +329,7 @@ impl Default for HewExecutionContext {
             value_owner: std::ptr::null(),
             actor_message_type: NO_MESSAGE,
             actor_link_target: None,
+            task_wait: std::ptr::null(),
         }
     }
 }

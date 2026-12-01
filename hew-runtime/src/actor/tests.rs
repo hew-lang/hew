@@ -497,14 +497,15 @@ fn spawned_actor_direct_identity_retires_before_reclamation() {
     let actor = unsafe { hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch)) };
     assert!(!actor.is_null());
     // SAFETY: spawn returned a live actor.
-    let (actor_id, token) = unsafe { ((*actor).id, (*actor).local_pid_id) };
+    let incarnation = unsafe { live_actors::ActorIncarnation::of(actor) };
+    let token = incarnation.token();
     assert_ne!(
         token,
         crate::lifetime::local_handles::HewLocalPidId::INVALID
     );
     assert_eq!(
         crate::lifetime::local_handles::resolve_current_actor(token),
-        Some(actor_id)
+        Some(incarnation)
     );
     assert_eq!(live_actors::identity_counts_for_test(), (1, 1));
 
@@ -520,7 +521,7 @@ fn spawned_actor_direct_identity_retires_before_reclamation() {
 #[test]
 fn identity_exhaustion_rolls_back_spawn_ownership_and_publication() {
     let _guard = crate::runtime_test_guard();
-    live_actors::seed_next_fresh_index_for_test(live_actors::exhausted_fresh_index_for_test());
+    live_actors::seed_next_serial_for_test(1 << 48);
     let mut state = 37_u64;
     // SAFETY: state is readable for its exact size; injected exhaustion is
     // expected to release both copies, the mailbox, and actor box.
@@ -1457,7 +1458,7 @@ fn make_stop_test_actor_with_id(
             parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
             checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
             pending_external_trap_code: AtomicI32::new(0),
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: ActorStateLock::new(),
         }));
@@ -4155,7 +4156,7 @@ fn ask_by_id_concurrent_with_sends_completes_without_leaking_channels() {
     assert!(!actor.is_null());
 
     // SAFETY: actor is live for the duration of the test.
-    let actor_id = unsafe { (*actor).id };
+    let (actor_id, target) = unsafe { ((*actor).id, live_actors::ActorIncarnation::of(actor)) };
     let ask_threads = 6usize;
     let send_threads = 6usize;
     let asks_per_thread = 12usize;
@@ -4169,8 +4170,8 @@ fn ask_by_id_concurrent_with_sends_completes_without_leaking_channels() {
             start.wait();
             for _ in 0..asks_per_thread {
                 // SAFETY: actor remains live until all worker threads join.
-                let reply = unsafe { hew_actor_ask_by_id(actor_id, 1, ptr::null_mut(), 0) };
-                assert!(!reply.is_null(), "by-id ask should receive a reply");
+                let reply = unsafe { ask_incarnation(target, 1, ptr::null_mut(), 0) };
+                assert!(!reply.is_null(), "the ask should receive a reply");
                 // SAFETY: successful ask replies are malloc-allocated.
                 unsafe {
                     assert_eq!(*reply.cast::<i32>(), 7);
@@ -7024,19 +7025,19 @@ fn hew_actor_free_clears_parse_error_slots() {
     }
 }
 
-// ── identity exhaustion: a serial is never issued twice ──────────────
+// ── serial exhaustion: a serial is never issued twice ────────────────
 
 #[test]
 fn spawn_with_exhausted_identity_space_returns_null() {
     let _guard = crate::runtime_test_guard();
 
     crate::hew_clear_error();
-    live_actors::seed_next_fresh_index_for_test(live_actors::exhausted_fresh_index_for_test());
+    live_actors::seed_next_serial_for_test(1 << 48);
     // SAFETY: null state with size=0 is valid; dispatch is a valid fn ptr.
     let actor = unsafe { hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch)) };
     assert!(
         actor.is_null(),
-        "spawn must refuse once no identity slot can issue a serial"
+        "spawn must refuse once no serial is left to issue"
     );
     let err = crate::hew_last_error();
     assert!(!err.is_null(), "the refusal must record a diagnostic");
@@ -7245,6 +7246,15 @@ fn actor_spawn_fails_closed_on_mailbox_oom() {
 /// Construct and publish an empty native actor as compiled code does, and
 /// return the caller's owned handle value.
 fn publish_native_test_actor() -> crate::lifetime::local_handles::HewLocalPidId {
+    publish_native_test_actor_with(noop_dispatch, 0, 0)
+}
+
+/// [`publish_native_test_actor`] with its dispatch and declared mailbox.
+fn publish_native_test_actor_with(
+    dispatch: HewDispatchFn,
+    capacity: i32,
+    overflow: i32,
+) -> crate::lifetime::local_handles::HewLocalPidId {
     unsafe extern "C" fn release_state(_state: *mut c_void) {}
     unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
         crate::mem::buf_alloc(1)
@@ -7261,12 +7271,12 @@ fn publish_native_test_actor() -> crate::lifetime::local_handles::HewLocalPidId 
         let token = hew_actor_construct_native(
             crate::mem::buf_alloc(1),
             1,
-            noop_dispatch,
+            dispatch,
             release_state,
             clone_state,
             None,
-            0,
-            0,
+            capacity,
+            overflow,
             0,
             None,
             None,
@@ -7299,21 +7309,20 @@ fn run_queued(sched: &crate::scheduler::NoWorkerSchedulerForTest) {
 #[test]
 fn stopped_unreferenced_native_actors_are_freed_and_their_slots_recycled() {
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
-    let mut slots = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
     let mut previous = None;
     for _ in 0..2_000 {
         let token = publish_native_test_actor();
         let (completion, incarnation) =
             live_actors::token_completion(token).expect("a published actor has a completion");
-        let id = incarnation.actor_id();
         if let Some(previous) = previous {
             assert!(
-                live_actors::shares_identity_slot_for_test(previous, id),
+                live_actors::shares_identity_slot_for_test(previous, token),
                 "each spawn recycles the slot its predecessor freed"
             );
-            assert_ne!(previous, id);
+            assert_ne!(previous, token);
         }
-        slots.insert(id);
+        ids.insert(incarnation.actor_id());
         crate::actor_native::hew_actor_stop_native(token);
         run_queued(&sched);
         assert!(completion.is_finished());
@@ -7329,9 +7338,146 @@ fn stopped_unreferenced_native_actors_are_freed_and_their_slots_recycled() {
         crate::lifetime::local_handles::hew_actor_handle_release(token);
         assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
         assert_eq!(std::sync::Arc::strong_count(&completion), 1);
-        previous = Some(id);
+        previous = Some(token);
     }
-    assert_eq!(slots.len(), 2_000, "no actor id is issued twice");
+    assert_eq!(ids.len(), 2_000, "no actor id is issued twice");
+}
+
+/// A handle that outlives the freed allocation keeps only the terminal
+/// result: the cleanup owners go with the allocation.
+#[test]
+fn a_held_handle_keeps_the_result_but_not_the_cleanup_owners() {
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let token = publish_native_test_actor();
+    let incarnation = live_actors::resolve_token(token).expect("live actor");
+    let rc = {
+        let pin = live_actors::pin_incarnation(incarnation).expect("live actor pins");
+        let native = pin.actor().native.as_ref().expect("a native actor");
+        std::sync::Arc::downgrade(&native.cleanup.rc)
+    };
+    crate::actor_native::hew_actor_stop_native(token);
+    run_queued(&sched);
+    assert_eq!(
+        live_actors::actor_count_for_test(),
+        0,
+        "the allocation is freed"
+    );
+    assert!(
+        rc.upgrade().is_none(),
+        "the freed allocation took its Rc owner with it"
+    );
+    let (completion, _) =
+        live_actors::token_completion(token).expect("the handle still names the identity");
+    assert!(completion.is_finished());
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
+}
+
+/// A crash is reported when it happens, and `stopped` never repeats it, so a
+/// handle that outlives the crashed actor does not keep the crash's fault.
+#[test]
+fn a_held_handle_does_not_keep_its_actors_crash() {
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    crate::exit_status::reset_process_exit_status();
+    let token = publish_native_test_actor();
+    let incarnation = live_actors::resolve_token(token).expect("live actor");
+    let crash = {
+        let pin = live_actors::pin_incarnation(incarnation).expect("live actor pins");
+        let actor = pin.actor();
+        let native = actor.native.as_ref().expect("a native actor");
+        native.record_fault(crate::fault::HewFault::with_message(
+            212,
+            "handler crash".into(),
+        ));
+        // SAFETY: the pin keeps the actor allocated across the trap.
+        unsafe { hew_actor_trap(ptr::from_ref(actor).cast_mut(), 212) };
+        std::sync::Arc::downgrade(&native.fault_snapshot().expect("the crash's snapshot"))
+    };
+    run_queued(&sched);
+    assert_eq!(
+        live_actors::actor_count_for_test(),
+        0,
+        "the allocation is freed"
+    );
+    assert!(
+        crash.upgrade().is_none(),
+        "the freed allocation took its crash with it"
+    );
+    let (completion, _) =
+        live_actors::token_completion(token).expect("the handle still names the identity");
+    assert!(completion.is_finished());
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
+    crate::exit_status::reset_process_exit_status();
+}
+
+/// Requests still queued when a pool is terminated are counted on the pool's
+/// actor type, and the count outlives the freed incarnations.
+#[cfg(feature = "profiler")]
+#[test]
+fn a_terminated_pool_keeps_its_retired_count_after_the_free() {
+    unsafe extern "C-unwind" fn pool_dispatch(
+        _ctx: *mut crate::execution_context::HewExecutionContext,
+        _state: *mut c_void,
+        _msg_type: i32,
+        _data: *mut c_void,
+        _size: usize,
+        _borrow_mode: i32,
+    ) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    struct HotTier;
+    impl Drop for HotTier {
+        fn drop(&mut self) {
+            crate::observe::set_hot_tier_enabled(false);
+        }
+    }
+    let pool_type = pool_dispatch as *const () as usize;
+    let retired = || {
+        crate::mailbox::terminal_losses_by_type()
+            .into_iter()
+            .find(|(owner, _)| *owner == pool_type)
+            .map(|(_, count)| count)
+    };
+
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let _hot = HotTier;
+    crate::observe::set_hot_tier_enabled(true);
+    crate::profiler::actor_registry::register_dispatch_type(
+        Some(pool_dispatch),
+        "RetiringPool".to_owned(),
+    );
+    let pool: Vec<_> = (0..3)
+        .map(|_| {
+            publish_native_test_actor_with(
+                pool_dispatch,
+                64,
+                crate::internal::types::HewOverflowPolicy::DropNew as i32,
+            )
+        })
+        .collect();
+    for &worker in &pool {
+        for _ in 0..5 {
+            // SAFETY: the empty payload is valid; the API validates the token.
+            let sent = unsafe { hew_local_pid_send(worker, 1, ptr::null_mut(), 0) };
+            assert_eq!(sent, 0);
+        }
+        crate::actor_native::hew_actor_terminate_native(worker);
+    }
+    run_queued(&sched);
+    assert_eq!(live_actors::actor_count_for_test(), 0, "the pool is freed");
+    assert_eq!(retired(), Some(15), "every queued request is counted once");
+    let line = format!(
+        "mailbox_dropped_on_stop_by_type_total{{dispatch=\"0x{pool_type:x}\",actor_type=\"RetiringPool\"}} 15\n"
+    );
+    assert!(
+        crate::observe::scrape_text().contains(&line),
+        "the scrape reports the pool's retired requests"
+    );
+    for worker in pool {
+        crate::lifetime::local_handles::hew_actor_handle_release(worker);
+    }
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
 }
 
 /// A handle that outlived its incarnation's slot cannot reach the actor that
@@ -7340,16 +7486,13 @@ fn stopped_unreferenced_native_actors_are_freed_and_their_slots_recycled() {
 fn stale_token_after_slot_recycle_fails_closed() {
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
     let stale = publish_native_test_actor();
-    let stale_id = live_actors::resolve_token(stale).expect("live actor");
     crate::actor_native::hew_actor_stop_native(stale);
     run_queued(&sched);
     crate::lifetime::local_handles::hew_actor_handle_release(stale);
 
     let live = publish_native_test_actor();
-    let live_id = live_actors::resolve_token(live).expect("live actor");
-    assert!(live_actors::shares_identity_slot_for_test(
-        stale_id, live_id
-    ));
+    let incarnation = live_actors::resolve_token(live).expect("live actor");
+    assert!(live_actors::shares_identity_slot_for_test(stale, live));
     assert_ne!(stale, live);
 
     // The stale token is a copied scalar with no reference: none of these may
@@ -7367,7 +7510,7 @@ fn stale_token_after_slot_recycle_fails_closed() {
     );
     crate::actor_native::hew_actor_stop_native(stale);
     run_queued(&sched);
-    assert_eq!(live_actors::resolve_token(live), Some(live_id));
+    assert_eq!(live_actors::resolve_token(live), Some(incarnation));
     assert_eq!(live_actors::identity_counts_for_test(), (1, 1));
 
     crate::actor_native::hew_actor_stop_native(live);
@@ -7384,7 +7527,7 @@ fn stopped_after_reclamation_reads_the_retained_close_fault() {
     crate::exit_status::reset_process_exit_status();
     let token = publish_native_test_actor();
     let (completion, _) = live_actors::token_completion(token).expect("completion");
-    completion.record_close_fault(crate::fault::HewFault::with_message(
+    completion.retain_close_fault(crate::fault::HewFault::with_message(
         212,
         "state close failed".into(),
     ));
@@ -7411,6 +7554,57 @@ fn stopped_after_reclamation_reads_the_retained_close_fault() {
     crate::exit_status::reset_process_exit_status();
 }
 
+/// A remote observer that arrives after a still-named actor is freed reads its
+/// retained terminal result; once nothing names the actor, the target is gone.
+#[test]
+fn a_late_remote_watcher_reads_a_freed_actors_retained_result() {
+    use crate::monitor::RemoteWatcherSetup;
+    use crate::node_identity::{Location, NodeId};
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    crate::exit_status::reset_process_exit_status();
+    let token = publish_native_test_actor();
+    let (completion, incarnation) = live_actors::token_completion(token).expect("completion");
+    completion.retain_close_fault(crate::fault::HewFault::with_message(
+        212,
+        "state close failed".into(),
+    ));
+    drop(completion);
+    crate::actor_native::hew_actor_stop_native(token);
+    run_queued(&sched);
+    assert_eq!(
+        live_actors::actor_count_for_test(),
+        0,
+        "the allocation is freed"
+    );
+
+    let serial = crate::pid::hew_pid_serial(incarnation.actor_id());
+    let destination = Location::direct(NodeId::from_bytes([94; 16]), serial, 1).unwrap();
+    let watcher = Location::direct(NodeId::from_bytes([93; 16]), 19, 1).unwrap();
+    let monitors = &crate::runtime::rt_current_opt().expect("runtime").monitors;
+    assert_eq!(
+        crate::lifetime::local_handles::observation_target(destination.target()),
+        Some(incarnation),
+        "a named identity stays observable"
+    );
+    match monitors.register_admitted_watcher(incarnation, destination, watcher, 7, false, 17, 0) {
+        RemoteWatcherSetup::Terminal(terminal) => {
+            assert_eq!(terminal.close_fault.map(|(code, _)| code), Some(212));
+        }
+        other => panic!("expected the retained terminal result, got {other:?}"),
+    }
+
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    assert_eq!(
+        crate::lifetime::local_handles::observation_target(destination.target()),
+        None
+    );
+    assert_eq!(
+        monitors.register_admitted_watcher(incarnation, destination, watcher, 8, false, 17, 0),
+        RemoteWatcherSetup::TargetGone
+    );
+    crate::exit_status::reset_process_exit_status();
+}
+
 /// A pin that outlives the terminal activation becomes the last reference:
 /// dropping it hands the free to a worker instead of running teardown under
 /// the pin holder's locks.
@@ -7418,9 +7612,9 @@ fn stopped_after_reclamation_reads_the_retained_close_fault() {
 fn a_pin_held_across_retirement_hands_the_free_to_a_worker() {
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
     let token = publish_native_test_actor();
-    let id = live_actors::resolve_token(token).expect("live actor");
+    let incarnation = live_actors::resolve_token(token).expect("live actor");
     let (completion, _) = live_actors::token_completion(token).expect("completion");
-    let pin = live_actors::pin_actor_by_id(id).expect("live actor pins");
+    let pin = live_actors::pin_incarnation(incarnation).expect("live actor pins");
     crate::actor_native::hew_actor_stop_native(token);
     run_queued(&sched);
     assert!(completion.is_finished());
@@ -7430,7 +7624,7 @@ fn a_pin_held_across_retirement_hands_the_free_to_a_worker() {
         "retirement untracked it"
     );
     assert!(
-        live_actors::pin_actor_by_id(id).is_none(),
+        live_actors::pin_incarnation(incarnation).is_none(),
         "no new pin after retirement"
     );
     assert_eq!(
@@ -7469,9 +7663,10 @@ fn a_hand_off_published_during_cleanup_is_freed_by_cleanup() {
     }
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
     let token = publish_native_test_actor();
-    let id = live_actors::resolve_token(token).expect("live actor");
+    let incarnation = live_actors::resolve_token(token).expect("live actor");
     let (completion, _) = live_actors::token_completion(token).expect("completion");
-    *HELD.lock().unwrap() = Some(live_actors::pin_actor_by_id(id).expect("live actor pins"));
+    *HELD.lock().unwrap() =
+        Some(live_actors::pin_incarnation(incarnation).expect("live actor pins"));
     crate::actor_native::hew_actor_stop_native(token);
     run_queued(&sched);
     // The stopped actor's last reference now lives in another actor's state,
@@ -7501,9 +7696,9 @@ fn a_hand_off_published_during_cleanup_is_freed_by_cleanup() {
 fn a_hand_off_left_in_the_queue_is_freed_by_cleanup() {
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
     let token = publish_native_test_actor();
-    let id = live_actors::resolve_token(token).expect("live actor");
+    let incarnation = live_actors::resolve_token(token).expect("live actor");
     let (completion, _) = live_actors::token_completion(token).expect("completion");
-    let pin = live_actors::pin_actor_by_id(id).expect("live actor pins");
+    let pin = live_actors::pin_incarnation(incarnation).expect("live actor pins");
     crate::actor_native::hew_actor_stop_native(token);
     run_queued(&sched);
     // No worker runs after this drop: the hand-off stays queued.

@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-construction-answered-driver"
+intent = "On the deterministic driver, a call back into an actor whose construction holds its reply runs without a wait-cycle fault."
+source = "cases/wait-cycle-construction-answered.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "1400 from construction, 200 call backs\n"
+exit = 0

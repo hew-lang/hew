@@ -3412,12 +3412,12 @@ unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValueLayout) {
     if !actor.is_null() {
         // SAFETY: `hew_actor_self()` returns the live actor currently installed
         // on this dispatch thread's execution context.
-        if let Some(completion) = unsafe { (*actor).native_completion.as_ref() } {
-            if completion.cleanup.register() {
-                let cleanup_owner = owner.or_else(|| completion.cleanup.value_owner.clone());
+        if let Some(native) = unsafe { (*actor).native.as_ref() } {
+            if native.cleanup.register() {
+                let cleanup_owner = owner.or_else(|| native.cleanup.value_owner.clone());
                 // SAFETY: `cursor` was detached above and is exclusively owned here.
                 unsafe { (*cursor).set_value_owner(cleanup_owner) };
-                completion.cleanup.enqueue(cursor);
+                native.cleanup.enqueue(cursor);
                 return;
             }
         }
@@ -5388,6 +5388,17 @@ mod vec_owned_tests {
     use core::sync::atomic::AtomicI64;
     use std::sync::{Mutex, MutexGuard};
 
+    /// Releases a test-owned owned-element vec when its frame exits, including
+    /// by unwind, as generated scope cleanup does for a Hew local.
+    struct VecDropGuard(*mut HewVec);
+    impl Drop for VecDropGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` came from `hew_vec_new_with_elem_layout` and is
+            // released only here.
+            unsafe { hew_vec_free_owned(self.0) };
+        }
+    }
+
     #[test]
     fn zero_sized_elements_preserve_length_without_reading_or_writing_payload() {
         let layout = HewValueLayout {
@@ -6656,6 +6667,7 @@ mod vec_owned_tests {
         // installed execution context and drops `MovedValueGuard` via the fallback driver.
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             let v = hew_vec_new_with_elem_layout(layout);
+            let _vec_guard = VecDropGuard(v);
             let replacement = make_source(55);
             let _ = hew_vec_set_owned_move_release(v, 0, (&raw const replacement).cast());
         }));
@@ -6692,14 +6704,6 @@ mod vec_owned_tests {
     )]
     #[test]
     fn supervised_actor_oob_set_move_release_with_resumable_destructor_cleans_up_and_restarts() {
-        struct VecDropGuard(*mut HewVec);
-        impl Drop for VecDropGuard {
-            fn drop(&mut self) {
-                // SAFETY: `self.0` was allocated as an empty owned vec in `child_dispatch`.
-                unsafe { hew_vec_free_owned(self.0) };
-            }
-        }
-
         unsafe extern "C-unwind" fn oob_child_dispatch(
             _ctx: *mut crate::execution_context::HewExecutionContext,
             _state: *mut c_void,
@@ -6756,9 +6760,7 @@ mod vec_owned_tests {
             assert_eq!(crate::supervisor::hew_supervisor_start(sup), 0);
             let child = crate::supervisor::hew_supervisor_get_child(sup, 0);
             assert!(!child.is_null());
-            (*child).native_completion = Some(std::sync::Arc::new(
-                crate::actor_native::NativeActorCompletion::default(),
-            ));
+            (*child).native = Some(crate::actor_native::NativeActor::default());
             let initial_child_id = (*child).id;
             assert_eq!(
                 crate::mailbox::hew_mailbox_send((*child).mailbox.cast(), 1, ptr::null_mut(), 0),
@@ -6769,7 +6771,7 @@ mod vec_owned_tests {
                 Ordering::Release,
             );
             // Activation 1: handler traps OOB, unwinds, enqueues `MovedValueGuard` cursor
-            // onto `native_completion.cleanup`, and begins terminal cleanup.
+            // onto `native.cleanup`, and begins terminal cleanup.
             crate::scheduler::activate_actor_for_test(child);
             assert_eq!(
                 (*child).error_code.load(Ordering::Acquire),

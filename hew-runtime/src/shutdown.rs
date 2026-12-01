@@ -380,10 +380,10 @@ fn has_wake_source() -> bool {
         || !external_work_is_idle()
         || crate::exit_status::has_armed_restarts()
         || timer_armed()
-        || crate::lifetime::live_actors::snapshot_live_actor_ids()
+        || crate::lifetime::live_actors::snapshot_live_incarnations()
             .into_iter()
-            .any(|id| {
-                crate::lifetime::live_actors::pin_actor_by_id(id).is_some_and(|pin| {
+            .any(|live| {
+                crate::lifetime::live_actors::pin_incarnation(live).is_some_and(|pin| {
                     let state = pin.actor().actor_state.load(Ordering::Acquire);
                     state == HewActorState::Runnable as i32
                         || state == HewActorState::Running as i32
@@ -490,23 +490,23 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
             // A completed cleanup may leave newly created peers alive. Stop
             // that next wave only after the previous cleanup and its accepted
             // descendant calls settle; never cancel a peer they still await.
-            for id in crate::lifetime::live_actors::snapshot_live_actor_ids() {
-                if requested.contains(&id) {
+            for live in crate::lifetime::live_actors::snapshot_live_incarnations() {
+                if requested.contains(&live) {
                     continue;
                 }
-                let Some(pin) = crate::lifetime::live_actors::pin_actor_by_id(id) else {
+                let Some(pin) = crate::lifetime::live_actors::pin_incarnation(live) else {
                     continue;
                 };
-                let Some(completion) = pin.actor().native_completion.clone() else {
+                let Some(completion) = pin.actor().native_completion().cloned() else {
                     continue;
                 };
-                requested.insert(id);
+                requested.insert(live);
                 if !completion.is_finished() {
                     // SAFETY: the identity pin retains this exact allocation
                     // for the request. Workers own its cleanup continuation.
                     unsafe { crate::actor::hew_actor_stop(pin.as_ptr()) };
                 }
-                stopping.push((id, completion));
+                stopping.push((live, completion));
             }
             request_wave = false;
         }
@@ -552,9 +552,9 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
             crate::program_end::report_stall();
         }
         let before = terminated.len();
-        for (id, completion) in &stopping {
-            if !completion.is_finished() && terminated.insert(*id) {
-                if let Some(pin) = crate::lifetime::live_actors::pin_actor_by_id(*id) {
+        for (live, completion) in &stopping {
+            if !completion.is_finished() && terminated.insert(*live) {
+                if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(*live) {
                     // SAFETY: the identity pin retains this exact allocation
                     // for the request.
                     unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };

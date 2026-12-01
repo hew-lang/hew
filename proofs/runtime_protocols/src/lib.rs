@@ -106,6 +106,8 @@ use environment::actor;
 use environment::bytes;
 #[cfg(any(feature = "semaphore", feature = "vector"))]
 use environment::internal;
+#[cfg(feature = "channel")]
+use environment::pid;
 #[cfg(any(
     feature = "timer",
     feature = "await_race",
@@ -174,7 +176,7 @@ pub mod vec;
 #[cfg(feature = "channel")]
 mod channel_host;
 #[cfg(feature = "channel")]
-use channel_host::{channel_common, code_owner, driver, release_walker, shutdown};
+use channel_host::{channel_common, code_owner, driver, release_walker};
 #[cfg(feature = "channel")]
 #[path = "../../../hew-runtime/src/channel_core.rs"]
 mod channel_core;

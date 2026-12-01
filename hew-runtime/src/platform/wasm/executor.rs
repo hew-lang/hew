@@ -286,7 +286,7 @@ fn await_stops(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> boo
                 // A turn that still runs can never finish: it is cancelled.
                 // SAFETY: the exact incarnation pin protects this stop request.
                 unsafe { crate::actor::hew_actor_stop(actor.as_ptr()) };
-                actor.actor().native_completion.clone()
+                actor.actor().native_completion().cloned()
             })
             .flatten()
             .map(|completion| (target, completion))

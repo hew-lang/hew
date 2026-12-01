@@ -419,11 +419,11 @@ pub struct HirActorDecl {
     /// uniqueness rules (at most one `#[on(start)]`, etc.); HIR mirrors
     /// the post-validation shape.
     pub lifecycle_hooks: Vec<HirLifecycleHook>,
-    /// Per-actor owned managed-payload budget in bytes, lifted from the
-    /// checker's `actor_max_heap` side-table when present. `None` means no
-    /// `#[max_heap]` annotation (unbounded); `Some(N)` is a budget of `N`
-    /// bytes, and `Some(0)` admits no managed payload. Codegen passes it to
-    /// the spawn options.
+    /// Per-actor owned managed-payload budget in bytes, lowered from the
+    /// declaration's parsed `#[max_heap]` attribute. `None` means no
+    /// annotation (unbounded); `Some(N)` is a budget of `N` bytes, and
+    /// `Some(0)` admits no managed payload. Codegen passes it to the spawn
+    /// options.
     pub max_heap_bytes: Option<u64>,
     /// `actor isolated <name> { ... }` — true when this actor is isolated
     /// (no shared-heap captures admitted at spawn sites). Pass-through from

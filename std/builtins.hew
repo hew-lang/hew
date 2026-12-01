@@ -50,7 +50,8 @@ import std.failure.{CrashInfo};
 pub type NodeId {
 }
 
-/// Identity of one live actor incarnation. This value grants no actor access.
+/// Identity of one actor incarnation: its place in the program's spawn order.
+/// This value grants no actor access.
 pub type ActorId {
     value: u64;
 }

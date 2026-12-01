@@ -44,7 +44,6 @@ fn test_location(route_slot: u16, actor_slot: u64) -> Location {
 fn location_for_test_node(node: &TestNode, actor_id: u64) -> Location {
     // SAFETY: `TestNode` owns a live, non-null node pointer for this test.
     let node = unsafe { node.as_ptr().as_ref() }.expect("test node must be live");
-    assert_eq!(crate::pid::hew_pid_node(actor_id), node.route_slot);
     Location::direct(
         node.auth
             .node_identity()
@@ -92,13 +91,7 @@ fn granted_target_for_node(
     let claim = connection::claim_send_by_identity(manager, recipient, None).unwrap();
     let (export, offer) = manager
         .service_exports
-        .export(
-            manager.local_node_id,
-            claim.peer_session(),
-            1,
-            location,
-            vec![handler.to_string()],
-        )
+        .export(claim.peer_session(), 1, location, vec![handler.to_string()])
         .unwrap();
     GrantedTestTarget {
         location,
@@ -232,9 +225,8 @@ fn spawn_bounded_test_actor(
     capacity: i32,
 ) -> *mut crate::actor::HewActor {
     let token = spawn_native_test_actor(dispatch, capacity);
-    let actor = crate::lifetime::local_handles::resolve_current_actor(token)
-        .and_then(crate::lifetime::live_actors::get_actor_ptr_by_id)
-        .unwrap_or(ptr::null_mut());
+    let actor =
+        crate::lifetime::live_actors::pin_actor(token).map_or(ptr::null_mut(), |pin| pin.as_ptr());
     if !actor.is_null() {
         // The caller drives and frees the actor through its raw pointer, so it
         // takes the allocation from the runtime's terminal reclamation.

@@ -111,7 +111,6 @@ impl Pair {
         manager
             .service_exports
             .export(
-                manager.local_node_id,
                 self.recipient_session(),
                 request_id,
                 location,

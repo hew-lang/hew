@@ -52,6 +52,36 @@
   reaches a later actor. A stopped supervisor's identity and the roles taken
   from it likewise go with their last handle values, including pool views, so
   spawning and stopping supervisors no longer grows memory.
+- Crash reports, runtime warnings, `std.observe` labels, traces and
+  `hew-observe` name an actor by its place in the program's spawn order, such
+  as `Worker#7` or `actor="7"`, also where a running node packed its route
+  into that number. `ActorId`, `DownTarget.Local` and wait-cycle messages show
+  the same number, and the sandbox counts supervisors in it as natively. The
+  mailbox loss series drop their redundant `spawn_serial` label, and profiles
+  and the `hew-observe` actor list drop the PID that repeated the id.
+- `observe.scrape()` adds `mailbox_dropped_on_stop_by_type_total`, the queued
+  messages each actor type's incarnations lost at stop, termination or fault.
+  It keeps counting after those actors are freed, unlike the per-actor series.
+- A literal without a contextual type takes the type its first constraining use
+  selects through every value built from it, such as a generic record, a
+  collection, arithmetic, a call result or a closure, instead of failing in
+  lowering when that use is narrower than `i64`. A literal that does not fit is
+  refused where it is written.
+- A closure, task, generator or lambda actor inside an actor can capture state
+  fields, each as an independent snapshot. Calling one of the actor's own
+  methods from such code is `E_ACTOR_METHOD_OUTSIDE`.
+- A wait cycle between local actors is judged by everything a turn waits on:
+  its handler, the tasks it forked and the actors it constructs. A call back
+  into an actor whose forked call or construction was already answered no
+  longer fails, and a cycle that only forms once other calls end is reported
+  instead of hanging. A selection inside `scope within` reports a cycle at
+  once, as a plain call does. The sandbox reports the same cycles in place of
+  an internal error.
+- Actors on different workers no longer meet at one lock on every message, so
+  independent actors scale with the workers that run them.
+- The `heap.*` counters report what reaches the allocator, as documented. A
+  coroutine frame or message envelope the runtime keeps for reuse stays live,
+  and reusing it adds to no total.
 
 ## [0.11.2] - 2026-11-23
 

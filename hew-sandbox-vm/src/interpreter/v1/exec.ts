@@ -16,7 +16,7 @@ import { encodingStorage, releaseEncoding } from "./encoding-storage.js";
 import { executeCodec } from "./codecs.js";
 import { UrlHandleTable } from "./url.js";
 import { actorIdentical } from "./actor-identity.js";
-import { ActorWaits } from "./actor-waits.js";
+import { ActorTurns, type TurnContext } from "./actor-waits.js";
 import { TraceBuilder, runtimeFailure } from "../trace.js";
 import type {
   JsonValue,
@@ -157,6 +157,8 @@ const CANCELLED_MAIN: Fault = {
 const MAX_FRAME_DEPTH = 20_000;
 
 interface FrameContext {
+  /** Set when the context's first frame is activated. */
+  turn?: TurnContext<ActorInstance>;
   activeFrame?: Activation;
   retainsTransferableFrame?: boolean;
   fileError?: BrowserIoError | null;
@@ -347,6 +349,7 @@ interface TaskEntry {
   resultInitialized?: boolean;
   invocationPending?: boolean;
   frame?: Activation;
+  turn?: TurnContext<ActorInstance>;
   callable?: VmValue;
   managedLease?: ManagedLease;
   taken?: boolean;
@@ -539,7 +542,11 @@ class ExecutorV1 {
   private readonly scheduler: FrameScheduler;
   private readonly ids: DeterministicIds;
   private readonly actors = new Map<string, ActorInstance>();
-  private readonly actorWaits = new ActorWaits<ActorInstance>();
+  private readonly turns = new ActorTurns<ActorInstance>(
+    (context) =>
+      (this.running && this.current.context.turn === context) ||
+      this.scheduler.isReady(context.id),
+  );
   private readonly supervisors = new Map<string, SupervisorInstance>();
   private readonly roles = new Map<string, RoleSlot>();
   private readonly pipes = new Pipes();
@@ -789,6 +796,7 @@ class ExecutorV1 {
   private runFrame(frame: Activation): void {
     this.current = frame;
     this.running = true;
+    frame.context.turn!.state = "running";
     while (this.running) {
       const act = this.current;
       act.context.activeFrame = act;
@@ -828,6 +836,34 @@ class ExecutorV1 {
 
   // ── frames ───────────────────────────────────────────────────────────────
 
+  /** A frame context runs for the frame that invoked it until it ends. */
+  private beginTurnContext(context: FrameContext): void {
+    const turn = this.turns.context(
+      context.id,
+      context.actor,
+      this.current?.context.turn ?? null,
+    );
+    const { returned, failed } = context;
+    context.turn = turn;
+    context.returned = (value, released) => {
+      this.turns.end(turn);
+      returned(value, released);
+    };
+    context.failed = (fault, handback) => {
+      this.turns.end(turn);
+      failed(fault, handback);
+    };
+  }
+
+  /** A frame that takes its actor's turn: a handler or a lifecycle hook. A
+   * construction's also runs for the frame that spawns the actor. */
+  private beginTurn(context: FrameContext, constructing = false): FrameContext {
+    if (!context.turn) this.beginTurnContext(context);
+    if (!constructing) this.turns.detach(context.turn!);
+    this.turns.join(context.turn!);
+    return context;
+  }
+
   private activate(
     fn: FunctionV1,
     args: VmValue[],
@@ -841,6 +877,7 @@ class ExecutorV1 {
       (resource) => "close" in resource && resource.close === fn.id,
     );
     const parentContext = caller?.context ?? context!;
+    if (!parentContext.turn) this.beginTurnContext(parentContext);
     parentContext.pollBudget ??= { remaining: 0 };
     if (mandatoryClose && args[0]) this.closingResources.add(args[0]);
     const executionContext = mandatoryClose
@@ -1953,6 +1990,7 @@ class ExecutorV1 {
         const context: FrameContext = {
           id,
           actor: act.context.actor,
+          turn: this.turns.context(id, act.context.actor, null),
           rcOwner: act.rcOwner,
           requestDeadline: this.requestDeadline(act),
           returned: (value, released) =>
@@ -2269,9 +2307,12 @@ class ExecutorV1 {
             else settle(result, fault);
           }
         };
+        task.turn = this.turns.context(task.id, act.context.actor, null);
+        this.turns.join(task.turn);
         const context: FrameContext = {
           id: task.id,
           actor: act.context.actor,
+          turn: task.turn,
           retainsTransferableFrame:
             !!act.context.generator || act.context.retainsTransferableFrame,
           rcOwner: act.rcOwner,
@@ -3172,6 +3213,7 @@ class ExecutorV1 {
     // publish the new owner before the next authored cancellation safepoint.
     this.running = false;
     act.context.parked = true;
+    act.context.turn!.state = "outside";
     act.context.cancel = (
       fault = { kind: "panic", message: "task cancelled", cancelled: true },
     ) => {
@@ -3949,6 +3991,7 @@ class ExecutorV1 {
             this.runFrame(generator.frame);
           });
         }
+        this.parkInTurn(act, "next", [], [generator]);
         return;
       }
       case "StreamSend": {
@@ -4081,13 +4124,13 @@ class ExecutorV1 {
         act.context.waitingOnTasks = [task];
         const ready = () => {
           if (!task.done) {
-            this.pendingActorWait(
-              act,
-              [task.actorTarget],
-              false,
-              "ask",
-              (fault) => wake(UNIT, fault),
-            );
+            // A completion call is the turn's wait on its actor; any other
+            // task waits for itself.
+            if (task.close)
+              this.parkInTurn(act, "ask", [task.actorTarget], [], (fault) =>
+                wake(UNIT, fault),
+              );
+            else this.parkInTurn(act, "await", [], []);
             return;
           }
           if (task.fault) wake(UNIT, task.fault);
@@ -4122,7 +4165,10 @@ class ExecutorV1 {
         if (mode !== "wait")
           for (const task of group.tasks) if (!task.done) task.cancel();
         const ready = () => {
-          if (group.tasks.some((task) => !task.done)) return;
+          if (group.tasks.some((task) => !task.done)) {
+            this.parkInTurn(act, "join", [], []);
+            return;
+          }
           if (cancellation) {
             cancel(cancellation);
             return;
@@ -4187,16 +4233,8 @@ class ExecutorV1 {
             cancelTimer?.();
             wake({ kind: "i64", value: BigInt(ready[0].index) });
           } else {
-            this.pendingActorWait(
-              act,
-              sources.map((value) =>
-                value.kind === "stream"
-                  ? undefined
-                  : this.taskFor(value).actorTarget,
-              ),
-              hasTimeout,
-              "select",
-              (fault) => wake(UNIT, fault),
+            this.parkSelection(act, sources, hasTimeout, (fault) =>
+              wake(UNIT, fault),
             );
           }
         };
@@ -4266,7 +4304,7 @@ class ExecutorV1 {
         act.context.cancel = (fault) =>
           cancelRequest((closeFault) => cancel(closeFault ?? fault));
         checkWait = () =>
-          this.pendingActorWait(act, [target], false, "ask", (fault) =>
+          this.parkInTurn(act, "ask", [target], [], (fault) =>
             cancelRequest((closeFault) => wake(UNIT, closeFault ?? fault)),
           );
         checkWait();
@@ -4488,6 +4526,7 @@ class ExecutorV1 {
   ): (complete: () => void) => void {
     this.running = false;
     act.context.parked = true;
+    act.context.turn!.state = "outside";
     const latch = act.context.cancel;
     let waiting = true;
     const claim = () => {
@@ -4495,6 +4534,7 @@ class ExecutorV1 {
       waiting = false;
       if (first) {
         act.context.parked = false;
+        act.context.turn!.state = "running";
         act.context.cancel = latch;
       }
       return first;
@@ -4503,10 +4543,11 @@ class ExecutorV1 {
     act.context.cancel = (
       fault = { kind: "panic", message: "task cancelled", cancelled: true },
     ) => {
-      if (!unwind || !claim()) return;
+      if (!claim()) return;
       withdraw((closeFault) => {
         this.raiseFault(act, combineFaults(fault, closeFault)!, unwind);
-        this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+        if (unwind)
+          this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
       });
     };
     this.deliverLatched(act);
@@ -4517,29 +4558,76 @@ class ExecutorV1 {
     };
   }
 
-  private pendingActorWait(
+  /** Register an actor or role wake and return the withdrawal for this wait. */
+  private onCallReady(
+    waiters: Array<() => void>,
+    ready: () => void,
+  ): () => void {
+    waiters.push(ready);
+    return () => {
+      const index = waiters.indexOf(ready);
+      if (index >= 0) waiters.splice(index, 1);
+    };
+  }
+
+  /** A selection waits in the graph when nothing but actors, and tasks and
+   * producers of its own turn, can resume it. */
+  private parkSelection(
     act: Activation,
-    targets: Array<ActorInstance | undefined>,
-    externalProgress: boolean,
-    operation: string,
+    sources: VmValue[],
+    timed: boolean,
     fail: (fault: Fault) => void,
   ): void {
-    const owner = act.context.actor;
-    // Independent tasks carry actor ownership for cleanup, but do not hold its turn.
-    if (!owner || owner.active !== act.context || !act.context.parked) return;
-    this.actorWaits.ready(owner);
-    if (
-      externalProgress ||
-      this.requestDeadline(act) !== undefined ||
-      targets.some((target) => !target)
-    )
-      return;
-    const path = this.actorWaits.pending(owner, targets as ActorInstance[]);
-    if (path)
-      fail({
-        kind: "panic",
-        message: `local actor wait cycle at ${operation}: ${path.map((actor) => actor.identity).join(" -> ")}`,
-      });
+    const targets: Array<ActorInstance | undefined> = [];
+    const producers: GeneratorEntry[] = [];
+    for (const source of sources) {
+      if (source.kind === "stream") {
+        const adapter = this.generatorStreams.get(source.channelId);
+        if (!adapter) timed = true;
+        else producers.push(adapter.generator);
+      } else {
+        const task = this.taskFor(source);
+        if (task.close) targets.push(task.actorTarget);
+      }
+    }
+    if (timed) return;
+    this.parkInTurn(
+      act,
+      "select",
+      targets,
+      producers,
+      targets.length + producers.length > 0 ? fail : undefined,
+    );
+  }
+
+  /** Park a suspended frame on a wait of its actor's turn. Without `fail` the
+   * wait is one on tasks or producers of the turn, which never faults. */
+  private parkInTurn(
+    act: Activation,
+    operation: string,
+    targets: Array<ActorInstance | undefined>,
+    producers: GeneratorEntry[],
+    fail?: (fault: Fault) => void,
+  ): void {
+    const turn = act.context.turn!;
+    if (turn.state === "running") return;
+    turn.state = "outside";
+    const actors = targets.filter((target) => target !== undefined);
+    if (actors.length < targets.length) return;
+    for (const producer of producers)
+      producer.frame.context.turn!.actor = act.context.actor;
+    this.turns.park(turn, {
+      operation,
+      targets: actors,
+      producers: producers.map((producer) => producer.frame.context.turn!),
+      ...(fail && {
+        fail: (path) =>
+          fail({
+            kind: "panic",
+            message: `local actor wait cycle at ${operation}: ${path.map((actor) => actor.identity).join(" -> ")}`,
+          }),
+      }),
+    });
   }
 
   private park(
@@ -4551,6 +4639,7 @@ class ExecutorV1 {
   ): (value: VmValue, fault?: Fault | null, edgeIndex?: number) => boolean {
     this.running = false;
     act.context.parked = true;
+    act.context.turn!.state = "outside";
     let pending: { value: VmValue; fault: Fault | null; edge: number } | null =
       null;
     let pendingLease: ManagedLease | undefined;
@@ -4575,8 +4664,7 @@ class ExecutorV1 {
       pending = { value, fault, edge };
       act.context.waitingOnTasks = undefined;
       act.context.parked = false;
-      if (act.context.actor?.active === act.context)
-        this.actorWaits.ready(act.context.actor);
+      act.context.turn!.state = "running";
       cleanup();
       this.scheduler.enqueue(act.context.id, () => {
         const outcome = pending!;
@@ -4852,6 +4940,7 @@ class ExecutorV1 {
         );
       };
     this.pollGeneratorStream(adapter);
+    this.parkInTurn(act, "next", [], [generator]);
   }
 
   /** Readiness drives the same producer as recv but leaves a published item
@@ -4955,6 +5044,7 @@ class ExecutorV1 {
   ): void {
     if (generator.done) return;
     generator.done = true;
+    this.turns.end(generator.frame.context.turn!);
     generator.fault = fault?.kind === "panic" && fault.cancelled ? null : fault;
     this.closeValueAsync(
       generator.callable,
@@ -5332,6 +5422,7 @@ class ExecutorV1 {
     task.budget?.changed();
     task.completedAt = ++this.completedTasks;
     for (const changed of [...task.changed]) changed();
+    if (task.turn) this.turns.end(task.turn);
   }
 
   private retainTaskResult(
@@ -5867,13 +5958,16 @@ class ExecutorV1 {
         // a real suspension queues work and advances deterministic scheduling.
         const start = () => {
           if (layout.start != null)
-            actor.active = this.invokeFrame(
-              actor,
-              layout.start,
-              [actor.state],
-              started,
-              failed,
-              actor.rcOwner,
+            actor.active = this.beginTurn(
+              this.invokeFrame(
+                actor,
+                layout.start,
+                [actor.state],
+                started,
+                failed,
+                actor.rcOwner,
+                true,
+              ),
               true,
             );
           else started();
@@ -5899,13 +5993,16 @@ class ExecutorV1 {
           }
         }
         if (layout.init != null)
-          actor.active = this.invokeFrame(
-            actor,
-            layout.init,
-            [actor.state, ...args.slice(supplied)],
-            start,
-            failed,
-            actor.rcOwner,
+          actor.active = this.beginTurn(
+            this.invokeFrame(
+              actor,
+              layout.init,
+              [actor.state, ...args.slice(supplied)],
+              start,
+              failed,
+              actor.rcOwner,
+              true,
+            ),
             true,
           );
         else start();
@@ -6051,9 +6148,12 @@ class ExecutorV1 {
         this.running = false;
         let withdrawn = false;
         let wake: ((complete: () => void) => void) | null = null;
-        const wait = () => {
+        let removeWait = () => {};
+        const wait = (waiters: Array<() => void>, actor?: ActorInstance) => {
+          removeWait = this.onCallReady(waiters, admit);
           wake ??= this.parkCall(act, term, (done) => {
             withdrawn = true;
+            removeWait();
             this.closeValueAsync(
               payload!,
               null,
@@ -6062,6 +6162,17 @@ class ExecutorV1 {
               act.rcOwner,
             );
           });
+          if (act.context.parked) {
+            act.context.turn!.state = "outside";
+            if (actor)
+              this.parkInTurn(
+                act,
+                "mailbox wait",
+                [actor],
+                [],
+                act.context.cancel,
+              );
+          }
         };
         const finish = (complete: () => void) => {
           if (wake) wake(complete);
@@ -6099,8 +6210,7 @@ class ExecutorV1 {
           }
           const role = "id" in target! ? this.roles.get(target.id) : undefined;
           if (role && this.rolePending(role)) {
-            wait();
-            role.waiting.push(admit);
+            wait(role.waiting);
             return;
           }
           const actor = this.actorFor(target!);
@@ -6118,8 +6228,7 @@ class ExecutorV1 {
               actor.layout.mailbox_capacity != null &&
               actor.mailbox.length >= actor.layout.mailbox_capacity
             ) {
-              wait();
-              actor.admission.push(admit);
+              wait(actor.admission, actor);
               return;
             }
             const handler = actor.layout.handlers.find(
@@ -6268,6 +6377,7 @@ class ExecutorV1 {
           ]);
         let wake: ((complete: () => void) => void) | null = null;
         let withdrawn = false;
+        let removeWait = () => {};
         const finish = (value: VmValue) => {
           if (wake) wake(() => this.completeShim(act, term, value));
           else this.completeShim(act, term, value);
@@ -6357,8 +6467,10 @@ class ExecutorV1 {
             }
             if (operation.policy !== "wait")
               throw new Error("submission has no admitted policy");
+            removeWait = this.onCallReady(actor.admission, submit);
             wake ??= this.parkCall(act, term, (done) => {
               withdrawn = true;
+              removeWait();
               this.closeValueAsync(
                 payload,
                 this.pipeFault(act),
@@ -6367,7 +6479,14 @@ class ExecutorV1 {
                 act.rcOwner,
               );
             });
-            actor.admission.push(submit);
+            if (act.context.parked)
+              this.parkInTurn(
+                act,
+                "mailbox wait",
+                [actor],
+                [],
+                act.context.cancel,
+              );
             return;
           }
           if (status === "closed") finish(rejected("Dead"));
@@ -6471,6 +6590,7 @@ class ExecutorV1 {
         this.trace.allocateId("supervisor", owner.id, act.context.id);
         this.trace.snapshot("supervisor.spawn", { supervisor_id: owner.id });
         this.running = false;
+        act.context.turn!.state = "outside";
         const order = this.supervisorStartupOrder(owner);
         let fault: Fault | null = null;
         const fail = (cause: Fault) => {
@@ -6552,12 +6672,15 @@ class ExecutorV1 {
           return;
         }
         if (this.roleRestartPending(role)) {
-          const wake = this.parkCall(act, term, (done) => done(null));
           const settled = () => {
             if (this.roleRestartPending(role)) role.waiting.push(settled);
             else wake(() => this.completeShim(act, term, UNIT));
           };
-          role.waiting.push(settled);
+          const remove = this.onCallReady(role.waiting, settled);
+          const wake = this.parkCall(act, term, (done) => {
+            remove();
+            done(null);
+          });
         } else this.completeShim(act, term, UNIT);
         return;
       }
@@ -6598,17 +6721,31 @@ class ExecutorV1 {
           };
           if (actor.completed) complete();
           else {
-            const wake = this.parkCall(act, term, (done) => done(null));
-            actor.closed.push(() => wake(complete));
+            const remove = this.onCallReady(actor.closed, () => wake(complete));
+            const wake = this.parkCall(act, term, (done) => {
+              remove();
+              done(null);
+            });
+            if (act.context.parked)
+              this.parkInTurn(
+                act,
+                "actor termination wait",
+                [actor],
+                [],
+                act.context.cancel,
+              );
           }
         } else if (target.kind === "supervisor") {
           const owner = this.supervisorFor(target);
           if (owner.completed) this.completeShim(act, term, UNIT);
           else {
-            const wake = this.parkCall(act, term, (done) => done(null));
-            owner.closed.push(() =>
+            const remove = this.onCallReady(owner.closed, () =>
               wake(() => this.completeShim(act, term, UNIT)),
             );
+            const wake = this.parkCall(act, term, (done) => {
+              remove();
+              done(null);
+            });
           }
         } else
           throw new Error("stopped requires an actor or supervisor handle");
@@ -7187,7 +7324,7 @@ class ExecutorV1 {
         null,
         undefined,
         null,
-        {
+        this.beginTurn({
           id: actor.id,
           actor,
           caller: message.caller,
@@ -7325,7 +7462,7 @@ class ExecutorV1 {
               message.complete(null, "Trapped", undefined, undefined, fault);
             }
           },
-        },
+        }),
       );
       actor.active = frame.context;
       actor.turn = message.handler;
@@ -7453,7 +7590,7 @@ class ExecutorV1 {
             complete("Restart");
           },
         );
-        actor.terminalHook = hook;
+        actor.terminalHook = this.beginTurn(hook);
         // The hook is bounded only by its child's written `stop:` clause.
         const parent = actor.supervisor;
         const stopNs = parent
@@ -8021,23 +8158,29 @@ class ExecutorV1 {
     const next = () => {
       const hook = actor.terminating ? undefined : hooks.shift();
       if (hook !== undefined) {
-        actor.terminalHook = this.invokeFrame(
-          actor,
-          hook,
-          [actor.state],
-          () => {
-            actor.terminalHook = null;
-            next();
-          },
-          (fault) => {
-            actor.terminalHook = null;
-            if (
-              !(actor.terminating && fault.kind === "panic" && fault.cancelled)
-            )
-              actor.closingFault = combineFaults(actor.closingFault, fault);
-            hooks.length = 0;
-            next();
-          },
+        actor.terminalHook = this.beginTurn(
+          this.invokeFrame(
+            actor,
+            hook,
+            [actor.state],
+            () => {
+              actor.terminalHook = null;
+              next();
+            },
+            (fault) => {
+              actor.terminalHook = null;
+              if (
+                !(
+                  actor.terminating &&
+                  fault.kind === "panic" &&
+                  fault.cancelled
+                )
+              )
+                actor.closingFault = combineFaults(actor.closingFault, fault);
+              hooks.length = 0;
+              next();
+            },
+          ),
         );
       } else {
         this.closeValueAsync(

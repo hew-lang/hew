@@ -100,9 +100,10 @@ fn broken(w: Wrapper<i64>) -> bool {
     );
 }
 
-// Unqualified short-name struct-variant init should also infer type args.
+// Outside its declaration a struct variant is spelled `Shape.Rect { .. }` or
+// `.Rect { .. }`; the bare name is refused with the qualified fix-it.
 #[test]
-fn struct_variant_init_unqualified_infers_type_args() {
+fn struct_variant_init_bare_name_is_refused() {
     let output = typecheck(
         r"enum Shape<T> {
     Rect { width: T; height: T;  }
@@ -110,8 +111,37 @@ fn struct_variant_init_unqualified_infers_type_args() {
 }
 
 fn main() {
-    let s: Shape<i64> = Rect { width: 5, height: 3 };
+    let s = Rect { width: 5, height: 3 };
     let _ = s;
+}
+",
+    );
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one refusal, got: {:?}", output.errors);
+    };
+    assert_eq!(error.kind, hew_types::error::TypeErrorKind::BareVariantExpr);
+    assert_eq!(error.fixes[0].edits[0].new_text, "Shape.Rect");
+}
+
+// The contextual spelling infers the type arguments from the expected type.
+#[test]
+fn struct_variant_init_contextual_infers_type_args() {
+    let output = typecheck(
+        r"enum Shape<T> {
+    Rect { width: T; height: T;  }
+    Circle;
+}
+
+fn area(s: Shape<i32>) -> i32 {
+    match s {
+        .Rect { width, height } => width * height,
+        .Circle => 0,
+    }
+}
+
+fn main() {
+    let s: Shape<i32> = .Rect { width: 5, height: 3 };
+    let _ = area(s);
 }
 ",
     );

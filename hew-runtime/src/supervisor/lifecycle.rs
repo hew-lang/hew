@@ -242,11 +242,14 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
         return;
     };
 
-    // A prior event may have exhausted the budget after this one entered the
-    // mailbox. The stopped parent cannot recover its record; close that exact
-    // handoff rather than returning with an unowned pending ruling.
+    // A queued lifecycle event can outlive its parent's restart budget or
+    // the program's deadline. In either case teardown owns the remaining
+    // roster, and this envelope still owns its fault record. SupervisorStop
+    // must reach the teardown path even while a cut is in progress.
     // SAFETY: state points to the live supervisor backing this dispatch.
-    if unsafe { (*sup).running.load(Ordering::Acquire) } == 0 {
+    if unsafe { (*sup).running.load(Ordering::Acquire) } == 0
+        || (kind != HewSysMsg::SupervisorStop && !crate::program_end::permits_restart())
+    {
         // SAFETY: this dispatch owns the validated system envelope.
         unsafe { settle_stopped_child_event(kind, data, data_size) };
         return;
@@ -413,8 +416,6 @@ pub unsafe extern "C" fn hew_supervisor_new(
             config_drop_fn: None,
             native_code: None,
         }),
-        live_slots: LiveChildSlotTable::new(),
-        child_count_atomic: std::sync::atomic::AtomicUsize::new(0),
         restart_epoch: (Mutex::new(0), Condvar::new()),
         native_restart_wakers: crate::wake::ReadinessRegistrations::default(),
     });
@@ -585,13 +586,6 @@ pub unsafe extern "C" fn hew_supervisor_add_child_spec(
         s.child_specs.push(internal_spec);
         s.children.push(ptr::null_mut());
         s.child_count += 1;
-        // SAFETY: `sup` is live and `roster` serializes slot-table growth.
-        unsafe {
-            (*sup).live_slots.ensure_slot(i);
-            (*sup)
-                .child_count_atomic
-                .store(s.child_count, Ordering::Release);
-        }
         debug_assert_eq!(s.children.len(), s.child_specs.len());
         i
     };
@@ -3141,59 +3135,6 @@ mod tests {
     /// (probed at the seam), and the ask lands in the incarnation that was
     /// current at resolve time — never a later one, never nowhere.
     #[test]
-    fn live_slot_fast_path_resolves_without_roster_lock_and_tracks_restart_and_shutdown() {
-        let _rt = crate::runtime_test_guard();
-        // SAFETY: the test owns the supervisor tree and holds `roster` on the
-        // same thread to prove the fast-path reads never acquire `roster`.
-        unsafe {
-            let (sup, old_child, _self_actor) = make_supervisor_with_child();
-            let supervisor_token = (*sup).local_pid_id;
-
-            {
-                let _roster_guard = (*sup).roster.lock_or_recover();
-                assert_eq!((*sup).child_count_atomic.load(Ordering::Acquire), 1);
-                let resolved = role::role_resolve_current_child_id(supervisor_token, 0, false);
-                assert_eq!(resolved, Ok((*old_child).id));
-                let lookup = hew_supervisor_child_get(sup, 0);
-                assert_eq!(lookup.tag, 0);
-                assert_eq!(lookup.handle, old_child);
-
-                // Exercise multi-chunk slot-table growth beyond chunk 0 (16 slots).
-                (*sup).live_slots.publish(20, old_child);
-                let high = (*sup)
-                    .live_slots
-                    .try_load(20)
-                    .expect("chunk-1 slot must be published");
-                assert_eq!(high.actor_ptr, old_child);
-                assert_eq!(high.actor_id, (*old_child).id);
-                (*sup).live_slots.publish(20, ptr::null_mut());
-                assert!((*sup).live_slots.try_load(20).is_none());
-            }
-
-            let replacement = restart_child_from_spec(sup, 0);
-            assert!(!replacement.is_null());
-            assert_ne!(replacement, old_child);
-
-            {
-                let _roster_guard = (*sup).roster.lock_or_recover();
-                let resolved = role::role_resolve_current_child_id(supervisor_token, 0, false);
-                assert_eq!(resolved, Ok((*replacement).id));
-                let lookup = hew_supervisor_child_get(sup, 0);
-                assert_eq!(lookup.tag, 0);
-                assert_eq!(lookup.handle, replacement);
-            }
-
-            (*old_child)
-                .actor_state
-                .store(HewActorState::Stopped as i32, Ordering::Release);
-            assert_eq!(actor::hew_actor_free(old_child), 0);
-            hew_supervisor_stop(sup);
-
-            assert!(role::role_resolve_current_child_id(supervisor_token, 0, false).is_err());
-        }
-    }
-
-    #[test]
     fn role_ask_submits_to_resolved_incarnation_under_slot_lock() {
         let _rt = crate::runtime_test_guard();
         // SAFETY: the test owns the supervisor tree; the seam hook probes the
@@ -3778,9 +3719,9 @@ mod tests {
 
     /// TOOTH for identity-slot reuse at the resolve→submit seam: the hook
     /// retires the resolved incarnation A, then spawns a genuine actor B that
-    /// recycles A's identity slot under the next generation. A pin that
-    /// matched the slot alone would find B and enqueue to it; the
-    /// generation-checked pin must instead refuse CLOSED and never enqueue.
+    /// recycles A's identity slot. A pin that matched the slot alone would find
+    /// B and enqueue to it; the incarnation's pin must instead refuse CLOSED and
+    /// never enqueue.
     /// Covers both entry points; run 20× to shake out any ordering dependence.
     /// Build the hook: retire and free the resolved incarnation A, then spawn
     /// B into A's recycled slot, publishing B's pointer through `alias_out`.
@@ -3803,21 +3744,24 @@ mod tests {
                 // identity slot is recycled.
                 let retired = take_child_slot(&raw mut *sup, 0);
                 assert!(!retired.is_null(), "hook must find the live incarnation");
-                let a_id = (*retired).id;
+                let (a_id, a_token) = ((*retired).id, (*retired).local_pid_id);
                 (*retired)
                     .actor_state
                     .store(HewActorState::Stopped as i32, Ordering::Release);
                 assert_eq!(actor::hew_actor_free(retired), 0);
 
                 // Spawn a genuine actor B. A's slot is the only recycled one,
-                // so B occupies it under the next generation.
+                // so B occupies it.
                 let b = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch));
                 assert!(!b.is_null(), "alias actor B must spawn");
                 assert!(
-                    crate::lifetime::live_actors::shares_identity_slot_for_test((*b).id, a_id),
+                    crate::lifetime::live_actors::shares_identity_slot_for_test(
+                        (*b).local_pid_id,
+                        a_token
+                    ),
                     "B must recycle A's identity slot"
                 );
-                assert_ne!((*b).id, a_id, "B must carry the slot's next generation");
+                assert_ne!((*b).id, a_id, "B must carry its own id");
                 alias_out.store(b as usize, Ordering::Release);
             }
         })
@@ -5740,7 +5684,7 @@ mod tests {
                 .lock_or_recover()
                 .retiring_children
                 .push(Arc::new(
-                    crate::actor_native::NativeActorCompletion::with_crash(None),
+                    crate::actor_native::NativeActorCompletion::default(),
                 ));
 
             roots::hew_shutdown_register_supervisor(parent);
@@ -5809,7 +5753,7 @@ fn supervisor_label(sup: *mut HewSupervisor) -> String {
     let name =
         crate::profiler::actor_registry::lookup_registered_dispatch_type_by_ptr_owned(dispatch)
             .unwrap_or_else(|| "supervisor".to_owned());
-    format!("{name}#{id}")
+    format!("{name}#{}", crate::pid::hew_pid_serial(id))
 }
 
 /// The role path of a supervised child, outermost supervisor first:

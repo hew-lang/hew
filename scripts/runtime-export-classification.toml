@@ -1481,6 +1481,8 @@ non-declarable = [
   "hew_actor_timer_new_inline",
   "hew_actor_timer_release",
   "hew_msg_envelope_new_inline",
+  "hew_actor_turn_wait_pending",
+  "hew_actor_turn_wait_prepare",
   "hew_actor_wait_edge_fault",
   "hew_actor_wait_edge_free",
   "hew_actor_wait_edge_new",
@@ -1534,6 +1536,7 @@ non-declarable = [
   "hew_checked_scope_wait_cancel_losers",
   "hew_checked_scope_wait_free",
   "hew_checked_scope_wait_new",
+  "hew_checked_scope_wait_pending",
   "hew_checked_scope_wait_status",
   "hew_checked_scope_wait_join_fault",
   "hew_checked_scope_wait_take_fault",
@@ -7134,7 +7137,7 @@ discharge-depth = "none"
 [[ownership.contracts]]
 symbol = "hew_fault_set_site_in_image"
 result = "none"
-params = ["borrow", "borrow", "borrow", "borrow"]
+params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

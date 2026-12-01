@@ -1,0 +1,62 @@
+// A reply chain with a call back: the head asks the middle, the middle asks
+// the tail, and the tail, having answered, calls back into the head. At that
+// moment the head still waits on the middle, but the middle already has its
+// reply, so nothing waits in a circle and no call may fault.
+actor Tail {
+    var reached: i64 = 0;
+
+    receive fn value(head: Head) -> i64 {
+        // Queued behind this reply, so it runs as soon as the reply is out.
+        let _ = mailbox(self).call_back(head);
+        7
+    }
+
+    receive fn call_back(head: Head) {
+        reached += head.ping().expect("the head answers once its turn ends");
+    }
+
+    receive fn reached() -> i64 {
+        reached
+    }
+}
+
+actor Middle {
+    let tail: Tail;
+
+    receive fn fetch(head: Head) -> i64 {
+        tail.value(head).expect("the tail answers")
+    }
+}
+
+actor Head {
+    let middle: Middle;
+
+    receive fn run() -> i64 {
+        middle.fetch(self).expect("the middle answers")
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn main() {
+    let tail = spawn Tail;
+    let middle = spawn Middle { tail: tail };
+    let head = spawn Head { middle: middle };
+    var answers = 0;
+    var reached = 0;
+    for _ in 0..200 {
+        answers += head.run().expect("the chain answers");
+        // Queued behind the call back, so the next round starts only after
+        // it: a new round while it waits would be a real wait cycle.
+        reached = tail.reached().expect("the tail answers");
+    }
+    println(f"{answers} from the chain, {reached} call backs");
+    stop(head);
+    stopped(head);
+    stop(middle);
+    stopped(middle);
+    stop(tail);
+    stopped(tail);
+}

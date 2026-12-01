@@ -1,0 +1,72 @@
+// Real wait cycles through a construction. The spawning turn waits until the
+// actor is constructed, and the actor waits on whatever its init asks, also
+// through a task of the init.
+actor Plain {
+    let a: A;
+    var got: i64 = 0;
+
+    init() {
+        got = a.ping().expect("a cannot answer while it constructs this actor");
+    }
+}
+
+actor Forking {
+    let a: A;
+    let b: B;
+    var got: i64 = 0;
+
+    init() {
+        let call = fork b.call_back(a);
+        got = match await call {
+            .Ok(v) => v,
+            .Err(_) => 7,
+        };
+    }
+
+    receive fn got() -> i64 {
+        got
+    }
+}
+
+actor A {
+    receive fn plain() -> i64 {
+        let _ = spawn Plain { a: self };
+        0
+    }
+
+    receive fn forking(b: B) -> i64 {
+        let made = spawn Forking { a: self, b: b };
+        let got = made.got().expect("constructed");
+        stop(made);
+        stopped(made);
+        got
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor B {
+    receive fn call_back(a: A) -> i64 {
+        sleep(20ms);
+        match a.ping() {
+            .Ok(v) => v,
+            .Err(_) => -2,
+        }
+    }
+}
+
+fn main() {
+    let first = spawn A;
+    match first.plain() {
+        .Ok(v) => println(f"missed {v}"),
+        .Err(_) => println("wait cycle reported"),
+    }
+    stop(first);
+    stopped(first);
+    let second = spawn A;
+    println(second.forking(spawn B).expect("constructed"));
+    stop(second);
+    stopped(second);
+}

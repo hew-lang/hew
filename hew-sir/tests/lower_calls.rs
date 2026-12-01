@@ -740,6 +740,31 @@ fn generic_scalar_instances_are_closed_cached_and_template_free() {
     );
 }
 
+/// The bound on specialization covers generic instances alone. A closure
+/// literal makes one entry, however many a program writes.
+#[test]
+fn monomorphic_closures_are_not_bounded_by_the_specialization_cap() {
+    use std::fmt::Write;
+
+    let count = 1_100;
+    let mut source = String::new();
+    for index in 0..count {
+        writeln!(source, "fn f{index}() -> i64 {{ let c = || {index}; c() }}").unwrap();
+    }
+    source.push_str("fn main() -> i64 { var total = 0;");
+    for index in 0..count {
+        write!(source, " total += f{index}();").unwrap();
+    }
+    source.push_str(" total }");
+    let (hir, type_facts) = lower_hir(&source);
+
+    let lowered = lower_module(&hir, &type_facts);
+
+    let diagnostics = verify_module(&lowered.module);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert_eq!(lowered.module.closures.len(), count);
+}
+
 /// A generic instance header must be published before its body is lowered.
 /// Otherwise the first body in this cycle could request `odd<i64>` but the
 /// second body would be unable to resolve its edge back to `even<i64>`.

@@ -320,7 +320,12 @@ mod tests {
     /// fix both routed through the fail-closed `rt_current()` and panicked.
     #[test]
     fn pid_reads_tolerate_no_runtime() {
-        // No runtime guard on this thread.
+        // Exclude every test that installs a runtime, and install none.
+        let _lock = crate::scheduler::SchedTestLock::acquire();
+        assert!(
+            crate::runtime::rt_default().is_none(),
+            "test requires the runtime slot to be empty"
+        );
         assert_eq!(
             hew_pid_local_node(),
             0,

@@ -295,10 +295,6 @@ pub struct HewRemoteCall {
 }
 
 impl HewRemoteCall {
-    pub(crate) fn has_deadline(&self) -> bool {
-        self.deadline.raw() >= 0
-    }
-
     fn ready(&mut self) -> bool {
         let pending = match &self.route {
             RemoteCallRoute::Wire(pending, _, _, _)

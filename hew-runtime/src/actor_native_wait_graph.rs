@@ -1,191 +1,814 @@
 //! Proven dependencies of strict local actor turns.
 //!
-//! Direct nested invocations retain their actor turn identity. Independent task
-//! invocations do not: executing a forked ask alone does not block its actor.
-//! A readiness wake invalidates the outgoing dependency before scheduling the
-//! actor, so a satisfied wait cannot participate in a later false cycle.
+//! A turn waits through its handler and through every task it forked. Each of
+//! those continuations registers the wait it parks on in its own slot, and a
+//! readiness wake withdraws that registration before it makes the continuation
+//! runnable, so a satisfied wait cannot take part in a later false cycle. A
+//! turn is stuck once all its continuations are pending here: one parked on a
+//! timer, a channel or any other source outside the graph registers nothing.
+//! A wait cycle is a set of stuck turns whose dependencies all lie in it.
+//!
+//! The last step that closes a cycle finds it. A continuation that pends on an
+//! actor is that step itself and faults. One that pends on tasks of its own
+//! turn, or a task that ends, instead resumes a wait of its turn on an actor,
+//! and that wait's next poll faults.
 
-use crate::coro_state::HewCoroState;
+use crate::coro_state::{HewCoroState, InvocationContext};
 use crate::lifetime::{live_actors, local_handles};
 use crate::util::MutexExt;
+use crate::wake::{HewWaker, OwnedWaker};
 use live_actors::ActorIncarnation;
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::VecDeque;
-use std::ptr;
-use std::sync::{Mutex, OnceLock};
+use std::cell::Cell;
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-/// The primitives the wait slot is built from; the Loom models compile the
-/// same slot against Loom's.
+/// The primitives the wait graph is built from; the Loom models compile the
+/// same slot and turn against Loom's.
 mod sync {
     pub(super) use std::hint::spin_loop;
-    pub(super) use std::sync::atomic::{fence, AtomicU64, AtomicU8, Ordering};
-    pub(super) use std::sync::Mutex;
+    pub(super) use std::sync::atomic::{
+        fence, AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+    };
+    pub(super) use std::sync::{Mutex, MutexGuard};
 }
 
 #[path = "actor_native_wait_graph_slot.rs"]
 mod slot;
-pub(crate) use slot::ActorWaitSlot;
-use slot::PendingNode;
+#[path = "actor_native_wait_graph_turn.rs"]
+mod turn;
+use slot::Wait;
+pub(crate) use turn::ActorTurn;
+pub use turn::TaskWait;
+use turn::{refuted, ClosedSet, Continuation, Report, Turns};
 
-/// Serializes rare potential-cycle graph snapshots so two actors closing the
-/// same knot simultaneously do not race diagnostic publication.
+/// Resumes a task's executor, which holds the task's wait record itself.
+pub(crate) type TaskRoot = std::sync::Weak<crate::task_scope::checked::TaskExecution>;
+
+/// The operation of a wait that finishes mandatory cleanup: it takes part in
+/// cycles, but another member reports them.
+const MANDATORY_CLEANUP: i32 = 4;
+
+/// Serializes confirming a closed set, so two actors closing the same cycle
+/// simultaneously do not both fault.
 static CYCLE_CHECK_LOCK: Mutex<()> = Mutex::new(());
+
+/// The turns of the process's live actors.
+struct LiveTurns;
+
+impl Turns for LiveTurns {
+    #[inline]
+    fn with_turn<R>(&self, actor: ActorIncarnation, f: impl FnOnce(&ActorTurn) -> R) -> Option<R> {
+        live_actors::with_live_incarnation(actor, |pin| f(pin.actor().turn()))
+    }
+}
+
+/// Run `f` against `actor`'s turn, without a registry lookup when this thread
+/// polls that turn's handler.
+#[inline]
+fn with_turn<R>(actor: ActorIncarnation, f: impl FnOnce(&ActorTurn) -> R) -> Option<R> {
+    if let Current::Handler { actor: own, turn } = Current::get() {
+        if own == actor {
+            // SAFETY: the active execution context pins its actor.
+            return Some(f(unsafe { turn.as_ref() }));
+        }
+    }
+    LiveTurns.with_turn(actor, f)
+}
+
+/// The continuation this thread is polling, pinned by its execution context.
+#[derive(Clone, Copy, Debug)]
+enum Current {
+    Handler {
+        actor: ActorIncarnation,
+        turn: NonNull<ActorTurn>,
+    },
+    Task(NonNull<TaskWait>),
+    /// No actor turn: the process root, or a supervisor starting a child.
+    Outside,
+}
+
+impl Current {
+    #[inline]
+    fn get() -> Self {
+        // SAFETY: an installed context stays live, and pins its actor or its
+        // task's executor, until this thread replaces it.
+        unsafe {
+            let Some(context) = crate::execution_context::current_context().as_ref() else {
+                return Self::Outside;
+            };
+            if let Some(task) = NonNull::new(context.task_wait.cast_mut()) {
+                return if task.as_ref().in_turn() {
+                    Self::Task(task)
+                } else {
+                    Self::Outside
+                };
+            }
+            match context.actor.as_ref() {
+                Some(actor) => Self::Handler {
+                    actor: ActorIncarnation::of(context.actor),
+                    turn: NonNull::from(actor.turn()),
+                },
+                None => Self::Outside,
+            }
+        }
+    }
+
+    /// Whether some actor turn may wait on the operations `execution` polls.
+    #[inline]
+    fn registers(execution: &InvocationContext) -> bool {
+        // A producer's inner invocations keep the turn they were made in.
+        !execution.actor_turn.is_none()
+            || execution.construction.is_some()
+            || !matches!(Self::get(), Self::Outside)
+    }
+
+    fn is_task(self, other: &Arc<TaskWait>) -> bool {
+        matches!(self, Self::Task(task) if ptr::eq(task.as_ptr(), Arc::as_ptr(other)))
+    }
+
+    fn same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Handler { actor, .. }, Self::Handler { actor: other, .. }) => actor == other,
+            (Self::Task(task), Self::Task(other)) => task == other,
+            _ => false,
+        }
+    }
+
+    fn retain(self) -> Option<Continuation> {
+        match self {
+            Self::Handler { actor, .. } => Some(Continuation::Handler(actor)),
+            // SAFETY: the running executor holds one reference to the record
+            // its context names.
+            Self::Task(task) => Some(Continuation::Task(unsafe {
+                Arc::increment_strong_count(task.as_ptr().cast_const());
+                Arc::from_raw(task.as_ptr().cast_const())
+            })),
+            Self::Outside => None,
+        }
+    }
+
+    /// Publish a wait, replacing the continuation's last one.
+    #[inline]
+    fn install(self, wait: &Wait<'_>) -> u64 {
+        // SAFETY: this thread's context pins both for the poll it runs.
+        unsafe {
+            match self {
+                Self::Handler { turn, .. } => turn.as_ref().handler.install(wait),
+                Self::Task(task) => task.as_ref().slot.install(wait),
+                Self::Outside => 0,
+            }
+        }
+    }
+
+    #[inline]
+    fn prepare(self, seq: u64) {
+        // SAFETY: as for `install`.
+        unsafe {
+            match self {
+                Self::Handler { turn, .. } => turn.as_ref().handler.prepare(seq),
+                Self::Task(task) => task.as_ref().slot.prepare(seq),
+                Self::Outside => {}
+            }
+        }
+    }
+
+    /// Confirm the wait as pending. Returns the actor whose turn may now be
+    /// stuck, unless a wake disarmed the wait first or a task still runs.
+    #[inline]
+    fn try_mark_pending(self, seq: u64) -> Option<ActorIncarnation> {
+        // SAFETY: as for `install`.
+        unsafe {
+            match self {
+                Self::Handler { actor, turn } => {
+                    turn.as_ref().handler.try_mark_pending(seq).then_some(actor)
+                }
+                Self::Task(task) => task.as_ref().try_mark_pending(seq),
+                Self::Outside => None,
+            }
+        }
+    }
+}
+
+/// One actor's construction, which runs on the continuation that spawns it.
+/// That continuation waits on the actor until it is constructed, and the
+/// actor's own turn waits on whatever its construction parks on.
+#[derive(Debug)]
+pub(crate) struct Construction {
+    /// The actor being constructed; zero until it exists.
+    actor: AtomicU64,
+    /// The token that locates `actor`, published by its store.
+    token: AtomicUsize,
+    ended: AtomicBool,
+    constructing: OwnedWaker,
+    outer: Option<Arc<Construction>>,
+}
+
+impl Construction {
+    pub(crate) fn new(constructing: &OwnedWaker, outer: Option<&Arc<Self>>) -> Arc<Self> {
+        Arc::new(Self {
+            actor: AtomicU64::new(0),
+            token: AtomicUsize::new(0),
+            ended: AtomicBool::new(false),
+            constructing: constructing.clone(),
+            outer: outer.cloned(),
+        })
+    }
+
+    /// A wake target that withdraws the constructed actor's wait before it
+    /// wakes the constructing continuation.
+    pub(crate) fn waker(this: &Arc<Self>) -> OwnedWaker {
+        unsafe extern "C" fn wake(context: *mut std::ffi::c_void) {
+            // SAFETY: the descriptor's owner retains this construction.
+            let construction = unsafe { &*context.cast::<Construction>() };
+            if let Some(actor) = construction.actor() {
+                ready(actor);
+            }
+            construction.constructing.wake();
+        }
+        unsafe extern "C" fn retain(context: *mut std::ffi::c_void) {
+            // SAFETY: the descriptor's owner keeps a reference during retain.
+            unsafe { Arc::increment_strong_count(context.cast::<Construction>()) };
+        }
+        unsafe extern "C" fn release(context: *mut std::ffi::c_void) {
+            // SAFETY: consumes exactly one reference acquired by retention.
+            unsafe { Arc::decrement_strong_count(context.cast::<Construction>()) };
+        }
+        let descriptor = HewWaker {
+            context: Arc::as_ptr(this).cast_mut().cast(),
+            wake,
+            retain,
+            release,
+        };
+        // SAFETY: the callbacks own exactly the references they count.
+        unsafe { OwnedWaker::retain(&descriptor) }
+    }
+
+    pub(crate) fn begin(&self, actor: ActorIncarnation) {
+        self.token
+            .store(actor.token().as_usize(), Ordering::Relaxed);
+        self.actor.store(actor.actor_id(), Ordering::Release);
+    }
+
+    pub(crate) fn end(&self) {
+        self.ended.store(true, Ordering::Release);
+        self.actor.store(0, Ordering::Release);
+    }
+
+    fn actor(&self) -> Option<ActorIncarnation> {
+        let actor = self.actor.load(Ordering::Acquire);
+        (actor != 0).then(|| {
+            let token = self.token.load(Ordering::Relaxed);
+            ActorIncarnation::from_parts(actor, local_handles::HewLocalPidId::from_usize(token))
+        })
+    }
+
+    /// The actors `execution` is constructing, innermost first. An invocation
+    /// can outlive the construction that created it.
+    fn actors(execution: &InvocationContext) -> Vec<ActorIncarnation> {
+        let mut actors = Vec::new();
+        let mut next = execution.construction.as_ref();
+        while let Some(construction) = next {
+            if construction.ended.load(Ordering::Acquire) {
+                return Vec::new();
+            }
+            actors.extend(construction.actor());
+            next = construction.outer.as_ref();
+        }
+        actors
+    }
+}
+
+/// A registration that is not simply one continuation's own.
+#[derive(Debug)]
+enum Binding {
+    Constructing(Constructing),
+    /// A selection polled this wait inside one of its arms, and registered it
+    /// among its own alternatives.
+    Alternative,
+}
+
+/// The wait of an operation that runs while actors are being constructed.
+#[derive(Debug)]
+struct Constructing {
+    /// The continuation that runs the constructions, in an actor's turn.
+    continuation: Option<Continuation>,
+    seq: u64,
+    /// The actors, innermost first, and the sequences of their registrations.
+    actors: Vec<(ActorIncarnation, u64)>,
+}
 
 #[derive(Debug)]
 pub struct HewActorWaitEdge {
-    owner: ActorIncarnation,
     /// Inline first target avoids a heap `Vec` on single-target asks and waits.
     primary_target: Option<ActorIncarnation>,
     /// Additional targets for multi-arm `select` registrations.
     extra_targets: Box<[ActorIncarnation]>,
-    external_progress: bool,
     operation: i32,
-    reg_seq: u64,
-    diagnostic: OnceLock<String>,
+    /// The handler or task that polled it last, and its registration there.
+    /// Only one of these and `binding` is set.
+    handler: ActorIncarnation,
+    task: Option<Arc<TaskWait>>,
+    seq: u64,
+    binding: Option<Box<Binding>>,
+    diagnostic: Option<Box<str>>,
 }
 
-use crate::util::TlsBoxPoolKey as _;
-
 std::thread_local! {
-    static WAIT_EDGE_POOL: crate::util::TlsBoxPool<HewActorWaitEdge> =
-        const { crate::util::TlsBoxPool::new() };
+    /// The innermost selection polling its arms on this thread.
+    static SELECTING: Cell<*mut Arm> = const { Cell::new(ptr::null_mut()) };
+}
+
+/// The waits that operations inside a selection's arm leave pending. They park
+/// the selecting continuation among the selection's alternatives.
+#[derive(Debug)]
+pub(crate) struct Alternatives(NonNull<Arm>);
+
+/// One arm of a selection that this thread polls.
+#[derive(Debug)]
+struct Arm {
+    selecting: Current,
+    outer: *mut Arm,
+    parked: Option<Vec<ActorIncarnation>>,
+}
+
+impl Drop for Alternatives {
+    fn drop(&mut self) {
+        // SAFETY: `begin` allocated the arm, which only this thread reads
+        // until it is withdrawn here.
+        let arm = unsafe { Box::from_raw(self.0.as_ptr()) };
+        SELECTING.set(arm.outer);
+    }
+}
+
+impl Alternatives {
+    /// Start collecting the waits of an arm that `state`'s invocation polls.
+    ///
+    /// # Safety
+    /// `state` is live, and this thread drops the collection before the poll
+    /// returns.
+    pub(crate) unsafe fn begin(state: *const HewCoroState) -> Option<Self> {
+        // SAFETY: the caller retains its state for this call.
+        if !Current::registers(unsafe { &*state }.execution()) {
+            return None;
+        }
+        let selecting = Current::get();
+        let arm = NonNull::from(Box::leak(Box::new(Arm {
+            selecting,
+            outer: SELECTING.get(),
+            parked: None,
+        })));
+        SELECTING.set(arm.as_ptr());
+        Some(Self(arm))
+    }
+
+    /// The actors the arm waits on, and tasks of the turn. `None` when it
+    /// waits outside the graph.
+    pub(crate) fn end(self) -> Option<Vec<ActorIncarnation>> {
+        // SAFETY: the arm's poll has returned, and the arm is still allocated.
+        unsafe { (*self.0.as_ptr()).parked.take() }
+    }
+
+    /// Whether this thread polls inside an arm of a selection.
+    pub(crate) fn collecting() -> bool {
+        Self::collect(Current::get())
+    }
+
+    /// Whether `current` is polling an arm of the innermost selection.
+    #[inline]
+    fn collect(current: Current) -> bool {
+        let selecting = SELECTING.get();
+        // SAFETY: a selection on this thread's stack published itself for the
+        // duration of its arm's poll.
+        !selecting.is_null() && unsafe { &*selecting }.selecting.same(current)
+    }
+
+    /// Only a wait being collected parks here.
+    pub(crate) fn park(targets: impl IntoIterator<Item = ActorIncarnation>) {
+        // SAFETY: the collecting arm's poll is on this thread's stack and does
+        // not touch its record until that poll returns.
+        unsafe {
+            (*SELECTING.get())
+                .parked
+                .get_or_insert_default()
+                .extend(targets);
+        }
+    }
+}
+
+impl Constructing {
+    /// Publish a wait of the operation `execution` polls and arm it. The
+    /// innermost actor under construction waits on its targets, each of the
+    /// others on the one whose construction it awaits, and the constructing
+    /// continuation on the outermost.
+    fn prepare(current: Current, execution: &InvocationContext, wait: &Wait<'_>) -> Self {
+        let mut wait = *wait;
+        let mut actors = Vec::new();
+        for actor in Construction::actors(execution) {
+            let seq = LiveTurns.with_turn(actor, |turn| {
+                let seq = turn.handler.install(&wait);
+                turn.handler.prepare(seq);
+                seq
+            });
+            actors.extend(seq.map(|seq| (actor, seq)));
+            wait = Wait {
+                primary: Some(actor),
+                extra: &[],
+                waker: wait.waker,
+                shielded: wait.shielded || wait.primary.is_none(),
+            };
+        }
+        let seq = current.install(&wait);
+        current.prepare(seq);
+        Self {
+            continuation: current.retain(),
+            seq,
+            actors,
+        }
+    }
+
+    /// Confirm the wait as pending, like [`Current::try_mark_pending`].
+    fn try_mark_pending(&self, current: Current) -> Option<ActorIncarnation> {
+        let constructing = current.try_mark_pending(self.seq);
+        for (actor, seq) in &self.actors {
+            let _ = LiveTurns.with_turn(*actor, |turn| turn.handler.try_mark_pending(*seq));
+        }
+        self.actors
+            .first()
+            .map(|(innermost, _)| *innermost)
+            .or(constructing)
+    }
+
+    /// The continuation whose wait a report claims.
+    fn own(&self) -> Option<Continuation> {
+        match self.actors.first() {
+            Some((innermost, _)) => Some(Continuation::Handler(*innermost)),
+            None => self.continuation.clone(),
+        }
+    }
+}
+
+impl Constructing {
+    fn retire(self) {
+        match self.continuation {
+            Some(Continuation::Handler(actor)) => {
+                let _ = with_turn(actor, |turn| turn.handler.retire(self.seq));
+            }
+            Some(Continuation::Task(task)) => task.retire(self.seq),
+            None => {}
+        }
+        for (actor, seq) in self.actors {
+            let _ = LiveTurns.with_turn(actor, |turn| turn.handler.retire(seq));
+        }
+    }
 }
 
 impl HewActorWaitEdge {
+    #[inline]
+    fn alloc(
+        primary_target: Option<ActorIncarnation>,
+        extra_targets: Box<[ActorIncarnation]>,
+        operation: i32,
+    ) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            primary_target,
+            extra_targets,
+            operation,
+            handler: ActorIncarnation::NONE,
+            task: None,
+            seq: 0,
+            binding: None,
+            diagnostic: None,
+        }))
+    }
+
     fn targets(&self) -> impl Iterator<Item = ActorIncarnation> + '_ {
         self.primary_target
             .into_iter()
             .chain(self.extra_targets.iter().copied())
     }
 
-    fn can_block(&self) -> bool {
-        !self.external_progress && self.primary_target.is_some()
+    pub(crate) fn waits_on(&self, targets: &[ActorIncarnation]) -> bool {
+        self.targets().eq(targets.iter().copied())
     }
-}
 
-/// Run `f` against `owner`'s inline [`ActorWaitSlot`] using the current
-/// thread's active dispatch context when it matches `owner` (zero registry
-/// lookups), falling back to `live_actors::with_live_incarnation`.
-#[inline]
-fn with_actor_wait_slot<R>(
-    owner: ActorIncarnation,
-    f: impl FnOnce(&ActorWaitSlot) -> R,
-) -> Option<R> {
-    let current = crate::actor::current_actor_silent();
-    if !current.is_null() {
-        // SAFETY: `current_actor_silent()` returns a non-null pointer only
-        // while the current stack frame's `HewExecutionContext` pins `current`.
-        let current_incarnation = unsafe { ActorIncarnation::of(current) };
-        if current_incarnation == owner {
-            // SAFETY: `current` is pinned by the active execution context.
-            return Some(f(unsafe { &*current }.active_wait_edge()));
+    #[inline]
+    fn wait<'a>(&'a self, execution: &'a InvocationContext) -> Wait<'a> {
+        Wait {
+            primary: self.primary_target,
+            extra: &self.extra_targets,
+            waker: execution.produces.then(|| execution.waker()),
+            shielded: self.operation == MANDATORY_CLEANUP,
         }
     }
-    live_actors::with_live_incarnation(owner, |pin| f(pin.actor().active_wait_edge()))
-}
 
-/// A retired or untracked target never blocks: its asks and waits fail.
-#[inline]
-fn is_target_pending(target: ActorIncarnation) -> bool {
-    live_actors::with_live_incarnation(target, |pin| pin.actor().active_wait_edge().is_pending())
-        .unwrap_or(false)
-}
-
-fn snapshot_pending_actor(owner: ActorIncarnation) -> Option<PendingNode> {
-    live_actors::with_live_incarnation(owner, |pin| {
-        pin.actor().active_wait_edge().snapshot_if_pending()
-    })
-    .flatten()
-}
-
-fn still_pending(owner: ActorIncarnation, node: &PendingNode) -> bool {
-    live_actors::with_live_incarnation(owner, |pin| {
-        pin.actor().active_wait_edge().pending_since(node)
-    })
-    .unwrap_or(false)
-}
-
-impl HewActorWaitEdge {
-    fn alloc_pooled(value: Self) -> *const Self {
-        WAIT_EDGE_POOL.alloc(value).cast_const()
+    /// Register with the continuation that polls this operation now, and arm
+    /// the registration: a generator suspended in its wait can change
+    /// consumers.
+    #[inline]
+    fn prepare(&mut self, execution: &InvocationContext) {
+        let current = Current::get();
+        match current {
+            Current::Handler { actor, turn } if SELECTING.get().is_null() => {
+                // SAFETY: this thread's context pins the actor it polls.
+                let handler = unsafe { &turn.as_ref().handler };
+                if self.handler == actor {
+                    handler.prepare(self.seq);
+                } else {
+                    self.register(actor, handler, current, execution);
+                }
+            }
+            _ => self.bind(current, execution),
+        }
     }
 
-    /// Null when `owner` is no longer a live incarnation: a retired turn
-    /// cannot take part in a wait cycle.
-    fn register(owner: ActorIncarnation, target: ActorIncarnation, operation: i32) -> *const Self {
-        let primary_target = Some(target);
-        let Some(reg_seq) =
-            with_actor_wait_slot(owner, |slot| slot.install(primary_target, &[], false))
-        else {
-            return ptr::null();
-        };
-        Self::alloc_pooled(Self {
-            owner,
-            primary_target,
-            extra_targets: Box::default(),
-            external_progress: false,
-            operation,
-            reg_seq,
-            diagnostic: OnceLock::new(),
-        })
+    #[inline(never)]
+    fn register(
+        &mut self,
+        actor: ActorIncarnation,
+        handler: &slot::WaitSlot,
+        current: Current,
+        execution: &InvocationContext,
+    ) {
+        if self.binding.is_some()
+            || self.task.is_some()
+            || !self.handler.is_none()
+            || execution.construction.is_some()
+        {
+            self.bind(current, execution);
+            return;
+        }
+        self.seq = handler.install(&self.wait(execution));
+        self.handler = actor;
+        handler.prepare(self.seq);
     }
 
-    fn register_alternatives(
-        owner: ActorIncarnation,
-        targets: Vec<ActorIncarnation>,
-        external_progress: bool,
-        operation: i32,
-    ) -> *const Self {
-        let mut iter = targets.into_iter();
-        let primary_target = iter.next();
-        let extra_targets: Box<[ActorIncarnation]> = iter.collect();
-        let Some(reg_seq) = with_actor_wait_slot(owner, |slot| {
-            slot.install(primary_target, &extra_targets, external_progress)
-        }) else {
-            return ptr::null();
+    #[cold]
+    #[inline(never)]
+    fn bind(&mut self, current: Current, execution: &InvocationContext) {
+        if Alternatives::collect(current) {
+            self.retire();
+            self.binding = Some(Box::new(Binding::Alternative));
+            return;
+        }
+        if let Some(task) = &self.task {
+            if execution.construction.is_none() && current.is_task(task) {
+                current.prepare(self.seq);
+                return;
+            }
+        }
+        self.retire();
+        if execution.construction.is_some() {
+            let wait = Constructing::prepare(current, execution, &self.wait(execution));
+            self.binding = Some(Box::new(Binding::Constructing(wait)));
+            return;
+        }
+        self.seq = current.install(&self.wait(execution));
+        current.prepare(self.seq);
+        match current.retain() {
+            Some(Continuation::Handler(actor)) => self.handler = actor,
+            Some(Continuation::Task(task)) => self.task = Some(task),
+            None => {}
+        }
+    }
+
+    /// Withdraw the registration, wherever the last poll left it.
+    #[cold]
+    fn retire(&mut self) {
+        let handler = std::mem::replace(&mut self.handler, ActorIncarnation::NONE);
+        if !handler.is_none() {
+            let _ = with_turn(handler, |turn| turn.handler.retire(self.seq));
+        }
+        if let Some(task) = self.task.take() {
+            task.retire(self.seq);
+        }
+        match self.binding.take().map(|binding| *binding) {
+            Some(Binding::Constructing(wait)) => wait.retire(),
+            Some(Binding::Alternative) | None => {}
+        }
+    }
+
+    #[inline]
+    fn pending(&mut self) -> i32 {
+        let current = Current::get();
+        let actor = match self.binding.as_deref() {
+            None => current.try_mark_pending(self.seq),
+            Some(Binding::Constructing(wait)) => wait.try_mark_pending(current),
+            Some(Binding::Alternative) => {
+                Alternatives::park(self.targets());
+                None
+            }
         };
-        Self::alloc_pooled(Self {
-            owner,
-            primary_target,
-            extra_targets,
-            external_progress,
-            operation,
-            reg_seq,
-            diagnostic: OnceLock::new(),
-        })
+        let Some(actor) = actor else {
+            return 0;
+        };
+        // A target whose handler is not parked refutes the usual case before
+        // any walk. A retired one never blocks: waits on it fail.
+        let blocked = |target| {
+            LiveTurns
+                .with_turn(target, |turn| turn.handler.is_pending())
+                .unwrap_or(false)
+        };
+        if !self.targets().all(blocked) {
+            return 0;
+        }
+        self.detect(actor)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn detect(&mut self, actor: ActorIncarnation) -> i32 {
+        if self.primary_target.is_none() || self.operation == MANDATORY_CLEANUP {
+            // Neither a selection of the turn's own tasks nor cleanup faults.
+            report_closed(actor);
+            return 0;
+        }
+        if ClosedSet::from(actor, &LiveTurns).is_none() {
+            return 0;
+        }
+        let _confirming = CYCLE_CHECK_LOCK.lock_or_recover();
+        self.confirm(actor, &LiveTurns)
+    }
+
+    /// Whether this wait, whose continuation runs this check and parks on it
+    /// otherwise, belongs to a wait cycle through `actor`'s turn.
+    fn confirm(&mut self, actor: ActorIncarnation, turns: &impl Turns) -> i32 {
+        let own = match (self.binding.as_deref(), &self.task) {
+            (None, None) => Some(Continuation::Handler(self.handler)),
+            (None, Some(task)) => Some(Continuation::Task(task.clone())),
+            (Some(Binding::Constructing(wait)), _) => wait.own(),
+            (Some(Binding::Alternative), _) => None,
+        };
+        let Some(set) = ClosedSet::from(actor, turns) else {
+            return 0;
+        };
+        if own.is_none() || !set.confirm(turns, own.as_ref()) {
+            return 0;
+        }
+        let operation = match self.operation {
+            0 => "ask",
+            1 => "mailbox wait",
+            2 => "actor termination wait",
+            _ => "select",
+        };
+        let path = set
+            .path(self.primary_target)
+            .iter()
+            .map(|actor| crate::pid::hew_pid_serial(actor.actor_id()).to_string())
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        self.diagnostic =
+            Some(format!("local actor wait cycle at {operation}: {path}").into_boxed_str());
+        1
     }
 }
 
 /// Invalidate before readiness makes the actor runnable. The operation arms
 /// its candidate again before the next poll, then confirms only a pending poll.
 #[inline]
-pub(crate) fn ready(owner: ActorIncarnation) {
-    let _ = live_actors::with_live_incarnation(owner, |pin| {
-        pin.actor().active_wait_edge().disarm();
-    });
+pub(crate) fn ready(actor: ActorIncarnation) {
+    let _ = LiveTurns.with_turn(actor, |turn| turn.handler.disarm());
 }
 
-pub(crate) fn resolve_target(target: local_handles::HewLocalPidId) -> Option<ActorIncarnation> {
-    local_handles::resolve_current_actor(target).and_then(|id| {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: this guard pins the exact destination during capture.
-            unsafe { ActorIncarnation::of(actor) }
-        })
-    })
-}
-
-/// Select dependencies are alternatives. A timer or an independently driven
-/// source is a possible escape, so that turn cannot prove a closed actor knot.
-/// This registration replaces the owner's single strict dependency atomically.
-pub(crate) fn select_alternatives(
-    owner: ActorIncarnation,
-    targets: Vec<ActorIncarnation>,
-    external_progress: bool,
-) -> *const HewActorWaitEdge {
-    if owner.is_none() {
-        return ptr::null();
+/// A step that cannot fault may have left `actor`'s turn stuck. Resume a wait
+/// of the cycle that closed, if it did: that wait's next poll checks again and
+/// faults.
+fn report_closed(actor: ActorIncarnation) {
+    if refuted(actor, &LiveTurns) || ClosedSet::from(actor, &LiveTurns).is_none() {
+        return;
     }
-    HewActorWaitEdge::register_alternatives(owner, targets, external_progress, 3)
+    let report = {
+        let _confirming = CYCLE_CHECK_LOCK.lock_or_recover();
+        match ClosedSet::from(actor, &LiveTurns) {
+            Some(set) if set.confirm(&LiveTurns, None) => set.reportable(&LiveTurns),
+            _ => return,
+        }
+    };
+    match report {
+        Some(Report::Handler(actor)) => super::wake_turn(actor),
+        Some(Report::Task(task)) => {
+            if let Some(execution) = task.root.get().and_then(TaskRoot::upgrade) {
+                execution.notify();
+            }
+        }
+        Some(Report::Operation(waker)) => waker.wake(),
+        None => {}
+    }
+}
+
+/// The wait record of a task, joined to the turn of `actor` if it is live.
+pub(crate) fn fork(actor: ActorIncarnation) -> Arc<TaskWait> {
+    let task = Arc::<TaskWait>::default();
+    if let Some(turn) = with_turn(actor, |turn| turn.share_tasks(actor)) {
+        task.join(turn);
+    }
+    task
+}
+
+/// Move a frozen task to the turn of the actor that took over its frame.
+pub(crate) fn rehome(task: &Arc<TaskWait>, actor: ActorIncarnation) {
+    let turn = with_turn(actor, |turn| turn.share_tasks(actor));
+    if let Some(left) = turn.and_then(|turn| task.rehome(turn)) {
+        report_closed(left);
+    }
+}
+
+/// Withdraw an ended task from its turn, after its observers were woken.
+pub(crate) fn finish(task: &TaskWait) {
+    if let Some(left) = task.leave() {
+        report_closed(left);
+    }
+}
+
+/// Arm a wait on tasks of the current turn before the operation checks them.
+///
+/// # Safety
+/// `state` is the live state of the invocation that waits.
+#[no_mangle]
+pub unsafe extern "C" fn hew_actor_turn_wait_prepare(state: *const HewCoroState) -> u64 {
+    // SAFETY: the caller holds its invocation state throughout this call.
+    let execution = unsafe { &*state }.execution();
+    let current = Current::get();
+    if Alternatives::collect(current) {
+        return 0;
+    }
+    if execution.construction.is_some() {
+        return Constructing::prepare(current, execution, &Wait::default()).seq;
+    }
+    let seq = current.install(&Wait::default());
+    current.prepare(seq);
+    seq
+}
+
+/// Confirm a wait on tasks of the current turn as pending. It can be the step
+/// that closes a cycle, but never faults itself.
+///
+/// # Safety
+/// `state` is the live state of the invocation that prepared `seq` in this
+/// poll.
+#[no_mangle]
+pub unsafe extern "C" fn hew_actor_turn_wait_pending(state: *const HewCoroState, seq: u64) {
+    // SAFETY: the caller holds its invocation state throughout this call.
+    let execution = unsafe { &*state }.execution();
+    let current = Current::get();
+    if Alternatives::collect(current) {
+        Alternatives::park([]);
+        return;
+    }
+    let actor = if execution.construction.is_some() {
+        // Only the polling continuation registers for the actors it
+        // constructs: their current registrations are the ones it prepared.
+        let current_seq = |actor| {
+            let seq = LiveTurns.with_turn(actor, |turn| turn.handler.current())?;
+            Some((actor, seq))
+        };
+        Constructing {
+            continuation: None,
+            seq,
+            actors: Construction::actors(execution)
+                .into_iter()
+                .filter_map(current_seq)
+                .collect(),
+        }
+        .try_mark_pending(current)
+    } else {
+        current.try_mark_pending(seq)
+    };
+    if let Some(actor) = actor {
+        report_closed(actor);
+    }
+}
+
+/// Whether some actor turn may wait on the operations of `state`'s invocation.
+///
+/// # Safety
+/// `state` is live.
+pub(crate) unsafe fn polled_in_turn(state: *const HewCoroState) -> bool {
+    // SAFETY: the caller retains its state for this call.
+    Current::registers(unsafe { &*state }.execution())
+}
+
+/// Create a wait on every one of `targets` as an alternative. Without targets
+/// it waits on tasks of its own turn alone.
+pub(crate) fn select_alternatives(targets: Vec<ActorIncarnation>) -> *mut HewActorWaitEdge {
+    let mut targets = targets.into_iter();
+    HewActorWaitEdge::alloc(targets.next(), targets.collect(), 3)
+}
+
+#[inline]
+fn new_edge(
+    state: *const HewCoroState,
+    target: Option<ActorIncarnation>,
+    operation: i32,
+) -> *mut HewActorWaitEdge {
+    // SAFETY: the caller holds its invocation state throughout construction.
+    let execution = unsafe { &*state }.execution();
+    match target.filter(|target| !target.is_none()) {
+        Some(target) if Current::registers(execution) => {
+            HewActorWaitEdge::alloc(Some(target), Box::default(), operation)
+        }
+        _ => ptr::null_mut(),
+    }
 }
 
 /// Create a candidate for an exact local actor dependency; null means the
@@ -198,76 +821,68 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new(
     state: *const HewCoroState,
     target: local_handles::HewLocalPidId,
     operation: i32,
-) -> *const HewActorWaitEdge {
+) -> *mut HewActorWaitEdge {
     // SAFETY: the caller holds its invocation state throughout construction.
-    let owner = unsafe { &*state }.execution().actor_turn;
-    if owner.is_none() {
-        return ptr::null();
+    if !Current::registers(unsafe { &*state }.execution()) {
+        return ptr::null_mut();
     }
-    let target = resolve_target(target);
-    target.map_or(ptr::null(), |target| {
-        HewActorWaitEdge::register(owner, target, operation)
-    })
+    new_edge(
+        state,
+        local_handles::resolve_current_actor(target),
+        operation,
+    )
 }
 
-/// Register a dependency on the target incarnation already captured by a
+/// Create a dependency on the target incarnation already captured by a
 /// local actor call during submission, avoiding a redundant handle and
 /// live-actor registry lookup.
 ///
 /// # Safety
-/// `state` and `call` remain live through this registration.
+/// `state` and `call` remain live through this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_wait_edge_new_for_call(
     state: *const HewCoroState,
     call: *const crate::actor_call_native::HewActorCall,
     operation: i32,
-) -> *const HewActorWaitEdge {
-    // SAFETY: the caller retains both pointers for this call.
-    let owner = unsafe { &*state }.execution().actor_turn;
-    if owner.is_none() || call.is_null() {
-        return ptr::null();
-    }
+) -> *mut HewActorWaitEdge {
     // SAFETY: the caller exclusively owns this live call operation.
-    let Some(target) = unsafe { &*call }.target else {
-        return ptr::null();
-    };
-    HewActorWaitEdge::register(owner, target, operation)
+    let target = unsafe { call.as_ref() }.and_then(|call| call.target);
+    new_edge(state, target, operation)
 }
 
-/// Register a dependency on the incarnation selected by a terminal observer.
+/// Create a dependency on the incarnation selected by a terminal observer.
 /// A role's owner token is a supervisor, so resolving that token independently
 /// cannot prove an actor wait cycle and can select a different child after a
 /// restart.
 ///
 /// # Safety
-/// `state` and `wait` remain live through this registration.
+/// `state` and `wait` remain live through this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_wait_edge_new_for_wait(
     state: *const HewCoroState,
     wait: *const crate::actor_native::HewNativeActorWait,
     operation: i32,
-) -> *const HewActorWaitEdge {
-    // SAFETY: the caller retains both pointers for this call.
-    let owner = unsafe { &*state }.execution().actor_turn;
-    // SAFETY: the same caller retains this wait until registration returns.
-    let target = unsafe { &*wait }.target;
-    if owner.is_none() || target.is_none() {
-        return ptr::null();
-    }
-    HewActorWaitEdge::register(owner, target, operation)
+) -> *mut HewActorWaitEdge {
+    // SAFETY: the caller retains this wait until the edge is created.
+    new_edge(state, Some(unsafe { &*wait }.target), operation)
 }
 
 /// Arm before checking the operation predicate, closing registration/wake races.
 ///
 /// # Safety
-/// The pointer is null or one live operation-owned edge.
+/// `edge` is null or one live operation-owned edge; `state` is the live state
+/// of the invocation polling that operation.
 #[no_mangle]
-pub unsafe extern "C" fn hew_actor_wait_edge_prepare(edge: *const HewActorWaitEdge) {
-    // SAFETY: the caller retains this optional immutable edge.
-    let Some(edge) = (unsafe { edge.as_ref() }) else {
-        return;
-    };
-    let _ = with_actor_wait_slot(edge.owner, |slot| slot.prepare(edge.reg_seq));
+pub unsafe extern "C" fn hew_actor_wait_edge_prepare(
+    edge: *mut HewActorWaitEdge,
+    state: *const HewCoroState,
+) {
+    // SAFETY: the operation exclusively drives its edge under a live state.
+    unsafe {
+        if let Some(edge) = edge.as_mut() {
+            edge.prepare((*state).execution());
+        }
+    }
 }
 
 /// Confirm a pending predicate and return 1 only when it closes a local cycle.
@@ -277,143 +892,20 @@ pub unsafe extern "C" fn hew_actor_wait_edge_prepare(edge: *const HewActorWaitEd
 /// miss each other's pending state.
 ///
 /// # Safety
-/// The pointer is null or a live edge prepared before the last pending poll.
+/// `edge` is null or a live edge prepared before the last pending poll.
 #[no_mangle]
-pub unsafe extern "C" fn hew_actor_wait_edge_pending(edge: *const HewActorWaitEdge) -> i32 {
-    // SAFETY: the operation holds its edge for this confirmation.
-    let Some(edge) = (unsafe { edge.as_ref() }) else {
-        return 0;
-    };
-    let marked = with_actor_wait_slot(edge.owner, |slot| slot.try_mark_pending(edge.reg_seq))
-        .unwrap_or(false);
-    if !marked {
-        return 0;
-    }
-
-    // An independent or non-pending alternative rules out this edge before
-    // the graph walk. Keep the edge pending so a later confirmation can close
-    // a cycle through it.
-    if !edge.can_block() || edge.targets().any(|target| !is_target_pending(target)) {
-        return 0;
-    }
-
-    detect_cycle_slow(edge)
-}
-
-#[cold]
-#[inline(never)]
-fn detect_cycle_slow(edge: &HewActorWaitEdge) -> i32 {
-    detect_cycle(edge, snapshot_pending_actor)
-}
-
-/// `read` snapshots one actor's pending registration. The walk reads each
-/// actor once, so an actor can be woken and move on between two reads; a
-/// knot is reported only after every member is shown to have stayed pending.
-fn detect_cycle(
-    edge: &HewActorWaitEdge,
-    mut read: impl FnMut(ActorIncarnation) -> Option<PendingNode>,
-) -> i32 {
-    let _cycle_guard = CYCLE_CHECK_LOCK.lock_or_recover();
-
-    // Walk only the subgraph reachable from `edge.owner` through `live_actors`
-    // rather than scanning a global table. A turn is proven blocked only when
-    // every alternative is another proven blocked turn.
-    let mut active: FxHashMap<ActorIncarnation, PendingNode> = FxHashMap::default();
-    let mut queue: VecDeque<ActorIncarnation> = VecDeque::new();
-    let mut enqueued: FxHashSet<ActorIncarnation> = FxHashSet::default();
-
-    queue.push_back(edge.owner);
-    enqueued.insert(edge.owner);
-
-    while let Some(curr) = queue.pop_front() {
-        let Some(node) = read(curr) else {
-            continue;
-        };
-        if !node.can_block {
-            continue;
-        }
-        for target in node.targets() {
-            if enqueued.insert(target) {
-                queue.push_back(target);
-            }
-        }
-        active.insert(curr, node);
-    }
-    if active
-        .get(&edge.owner)
-        .is_none_or(|owner| owner.seq != edge.reg_seq)
-    {
-        return 0;
-    }
-
-    let mut blocked: FxHashSet<ActorIncarnation> = active.keys().copied().collect();
-    loop {
-        let escaped: Vec<_> = blocked
-            .iter()
-            .filter(|owner| {
-                active[owner]
-                    .targets()
-                    .any(|target| !blocked.contains(&target))
-            })
-            .copied()
-            .collect();
-        if escaped.is_empty() {
-            break;
-        }
-        for owner in escaped {
-            blocked.remove(&owner);
-        }
-    }
-    if !blocked.contains(&edge.owner) {
-        return 0;
-    }
-    // Every member was read before any is validated here, so members that
-    // stayed pending from their read to this check were all pending at once:
-    // a closed knot. A member that moved on refutes it; if it blocks again,
-    // its own pending poll walks the graph again. The owner cannot re-arm
-    // while it runs this check, so claiming its registration below proves it
-    // stayed pending too.
-    if blocked
-        .iter()
-        .any(|member| *member != edge.owner && !still_pending(*member, &active[member]))
-    {
-        return 0;
-    }
-
-    let mut path = Vec::new();
-    let mut next = edge.owner;
-    let mut visited = FxHashSet::default();
-    while visited.insert(next) {
-        path.push(next.actor_id());
-        next = active[&next].primary_target.expect("blocked edge target");
-    }
-    path.push(next.actor_id());
-    let operation = match edge.operation {
-        0 => "ask",
-        1 => "mailbox wait",
-        2 => "actor termination wait",
-        _ => "select",
-    };
-    let path = path
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(" -> ");
-    if !with_actor_wait_slot(edge.owner, |slot| slot.claim_pending(&active[&edge.owner]))
-        .unwrap_or(false)
-    {
-        return 0;
-    }
-    let _ = edge
-        .diagnostic
-        .set(format!("local actor wait cycle at {operation}: {path}"));
-    1
+pub unsafe extern "C" fn hew_actor_wait_edge_pending(edge: *mut HewActorWaitEdge) -> i32 {
+    // SAFETY: the operation exclusively drives its edge.
+    unsafe { edge.as_mut() }.map_or(0, HewActorWaitEdge::pending)
 }
 
 /// Materialize the diagnosed cycle as an ordinary owned logical fault.
 ///
 /// # Safety
 /// `edge` is live and its pending confirmation reported a cycle.
+///
+/// # Panics
+/// Panics when the edge reported no cycle.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_wait_edge_fault(
     edge: *const HewActorWaitEdge,
@@ -423,9 +915,9 @@ pub unsafe extern "C" fn hew_actor_wait_edge_fault(
     Box::into_raw(Box::new(crate::fault::HewFault::with_message(
         crate::internal::types::HEW_TRAP_USER_PANIC,
         edge.diagnostic
-            .get()
+            .as_deref()
             .expect("confirmed actor cycle")
-            .clone(),
+            .to_owned(),
     )))
 }
 
@@ -434,23 +926,20 @@ pub unsafe extern "C" fn hew_actor_wait_edge_fault(
 /// # Safety
 /// The pointer is null or the unique edge pointer returned at construction.
 #[no_mangle]
-pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *const HewActorWaitEdge) {
+pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *mut HewActorWaitEdge) {
     if edge.is_null() {
         return;
     }
-    let raw = edge.cast_mut();
-    {
-        // SAFETY: this call consumes the operation's unique edge ownership; borrow
-        // metadata only before `free` drops the value in place.
-        let edge_ref = unsafe { &*raw };
-        let had_extra = !edge_ref.extra_targets.is_empty();
-        let _ = with_actor_wait_slot(edge_ref.owner, |slot| {
-            slot.clear_on_free(edge_ref.reg_seq, had_extra);
-        });
+    // SAFETY: this call consumes the operation's unique boxed edge.
+    unsafe {
+        let handler = (*edge).handler;
+        if handler.is_none() {
+            (*edge).retire();
+        } else {
+            let _ = with_turn(handler, |turn| turn.handler.retire((*edge).seq));
+        }
+        drop(Box::from_raw(edge));
     }
-    // SAFETY: `raw` was allocated by `WAIT_EDGE_POOL` and is no longer
-    // referenced anywhere else.
-    unsafe { WAIT_EDGE_POOL.free(raw) };
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -460,17 +949,25 @@ mod loom_models;
 /// The slot's own protocol, without live actors, on every target.
 #[cfg(test)]
 mod slot_tests {
+    use super::slot::WaitSlot;
     use super::*;
 
     fn target(id: u64) -> ActorIncarnation {
-        ActorIncarnation::from_id(id)
+        ActorIncarnation::from_parts(id, local_handles::HewLocalPidId::for_actor_address(id))
+    }
+
+    fn on(id: u64) -> Wait<'static> {
+        Wait {
+            primary: Some(target(id)),
+            ..Wait::default()
+        }
     }
 
     #[test]
     fn a_wake_or_a_re_pend_ends_the_pending_period_a_walk_read() {
-        let slot = ActorWaitSlot::default();
+        let slot = WaitSlot::default();
         assert!(slot.snapshot_if_pending().is_none(), "never installed");
-        let first = slot.install(Some(target(10)), &[], false);
+        let first = slot.install(&on(10));
         assert!(
             slot.snapshot_if_pending().is_none(),
             "installed, not pending"
@@ -481,7 +978,7 @@ mod slot_tests {
         let node = slot.snapshot_if_pending().expect("pending");
         assert_eq!(node.seq, first);
         assert_eq!(node.primary_target, Some(target(10)));
-        assert!(node.can_block);
+        assert!(node.can_fault());
         assert!(slot.pending_since(&node));
         // A wake that loses its race re-pends the same registration.
         assert!(slot.disarm());
@@ -493,15 +990,20 @@ mod slot_tests {
         let again = slot.snapshot_if_pending().expect("pending again");
         assert!(slot.claim_pending(&again));
         assert!(!slot.is_pending());
-        slot.clear_on_free(first, false);
+        assert!(!slot.retire(first), "the claim ended the pending period");
         assert!(slot.snapshot_if_pending().is_none());
     }
 
     #[test]
     fn a_newer_registration_replaces_an_older_one() {
-        let slot = ActorWaitSlot::default();
-        let older = slot.install(Some(target(10)), &[target(30)], true);
-        let newer = slot.install(Some(target(20)), &[], false);
+        let slot = WaitSlot::default();
+        let extra = [target(30)];
+        let select = Wait {
+            extra: &extra,
+            ..on(10)
+        };
+        let older = slot.install(&select);
+        let newer = slot.install(&on(20));
         assert!(newer > older);
         slot.prepare(older);
         assert!(
@@ -510,255 +1012,28 @@ mod slot_tests {
         );
         slot.prepare(newer);
         assert!(slot.try_mark_pending(newer));
-        slot.clear_on_free(older, true);
+        assert!(!slot.retire(older));
         let node = slot.snapshot_if_pending().expect("the newer wait survives");
-        assert_eq!(node.targets().collect::<Vec<_>>(), [target(20)]);
-        slot.clear_on_free(newer, false);
-        let select = slot.install(Some(target(10)), &[target(30)], true);
+        assert_eq!(node.targets(), [target(20)]);
+        assert!(slot.retire(newer), "a destroyed wait was still pending");
+        let select = slot.install(&select);
         slot.prepare(select);
         assert!(slot.try_mark_pending(select));
         let node = slot.snapshot_if_pending().expect("pending select");
-        assert!(!node.can_block, "external progress can escape");
-        assert_eq!(node.targets().collect::<Vec<_>>(), [target(10), target(30)]);
-        slot.clear_on_free(select, true);
+        assert_eq!(node.targets(), [target(10), target(30)]);
+        assert!(slot.retire(select));
+        let cleanup = slot.install(&Wait {
+            shielded: true,
+            ..on(10)
+        });
+        slot.prepare(cleanup);
+        assert!(slot.try_mark_pending(cleanup));
+        let node = slot.snapshot_if_pending().expect("pending cleanup");
+        assert!(!node.can_fault());
+        assert_eq!(node.targets(), [target(10)]);
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::*;
-    use crate::scheduler::NoWorkerSchedulerForTest;
-    use crate::test_actor::TrackedTestActor;
-
-    /// Live owners: the wait graph reads only tracked incarnations.
-    struct Actors {
-        tracked: Vec<TrackedTestActor>,
-        _scheduler: NoWorkerSchedulerForTest,
-        _runtime: crate::RuntimeTestGuard,
-    }
-
-    impl Actors {
-        fn install(count: usize) -> Self {
-            let runtime = crate::runtime_test_guard();
-            let scheduler = NoWorkerSchedulerForTest::install();
-            Self {
-                tracked: (0..count)
-                    .map(|_| TrackedTestActor::install_parked())
-                    .collect(),
-                _scheduler: scheduler,
-                _runtime: runtime,
-            }
-        }
-
-        fn incarnation(&self, index: usize) -> ActorIncarnation {
-            self.tracked[index].incarnation()
-        }
-    }
-
-    /// An incarnation of `actor`'s identity that is not live.
-    fn retired(actor: ActorIncarnation) -> ActorIncarnation {
-        ActorIncarnation::from_id(crate::lifetime::live_actors::successor_id_for_test(
-            actor.actor_id(),
-        ))
-    }
-
-    #[test]
-    fn select_requires_every_alternative_to_close_the_actor_knot() {
-        let actors = Actors::install(3);
-        let (a, b, c) = (
-            actors.incarnation(0),
-            actors.incarnation(1),
-            actors.incarnation(2),
-        );
-        for (external_progress, escaping_actor) in [(false, false), (true, false), (false, true)] {
-            let outside = retired(a);
-            let select = select_alternatives(a, vec![b, c], external_progress);
-            let first = HewActorWaitEdge::register(b, a, 0);
-            let second = HewActorWaitEdge::register(c, if escaping_actor { outside } else { a }, 0);
-            // SAFETY: the fixture exclusively drives each live registration.
-            unsafe {
-                hew_actor_wait_edge_prepare(first);
-                assert_eq!(hew_actor_wait_edge_pending(first), 0);
-                hew_actor_wait_edge_prepare(second);
-                assert_eq!(hew_actor_wait_edge_pending(second), 0);
-                hew_actor_wait_edge_prepare(select);
-                let cycle = hew_actor_wait_edge_pending(select);
-                assert_eq!(cycle != 0, !external_progress && !escaping_actor);
-                if cycle != 0 {
-                    let fault = hew_actor_wait_edge_fault(select);
-                    crate::fault::hew_fault_drop(fault);
-                }
-                hew_actor_wait_edge_free(select);
-                hew_actor_wait_edge_free(first);
-                hew_actor_wait_edge_free(second);
-            }
-        }
-    }
-
-    #[test]
-    fn readiness_breaks_old_dependencies_before_actor_resumption() {
-        let actors = Actors::install(2);
-        let (a, b) = (actors.incarnation(0), actors.incarnation(1));
-        let first = HewActorWaitEdge::register(a, b, 0);
-        let second = HewActorWaitEdge::register(b, a, 2);
-        // SAFETY: each pointer is an exclusively driven, live registration.
-        unsafe {
-            hew_actor_wait_edge_prepare(first);
-            assert_eq!(hew_actor_wait_edge_pending(first), 0);
-            ready(a);
-            hew_actor_wait_edge_prepare(second);
-            assert_eq!(hew_actor_wait_edge_pending(second), 0);
-            hew_actor_wait_edge_prepare(first);
-            assert_eq!(hew_actor_wait_edge_pending(first), 1);
-            let fault = hew_actor_wait_edge_fault(first);
-            crate::fault::hew_fault_drop(fault);
-            hew_actor_wait_edge_free(first);
-            hew_actor_wait_edge_free(second);
-            let first = HewActorWaitEdge::register(a, b, 1);
-            let second = HewActorWaitEdge::register(b, retired(a), 1);
-            hew_actor_wait_edge_prepare(first);
-            assert_eq!(hew_actor_wait_edge_pending(first), 0);
-            hew_actor_wait_edge_prepare(second);
-            assert_eq!(hew_actor_wait_edge_pending(second), 0);
-            hew_actor_wait_edge_free(first);
-            hew_actor_wait_edge_free(second);
-        }
-    }
-
-    /// Arm and confirm a registration as its owner's pending poll does,
-    /// without the cycle walk.
-    unsafe fn mark_pending(edge: *const HewActorWaitEdge) {
-        // SAFETY: the caller drives this live registration.
-        let edge = unsafe { &*edge };
-        assert!(with_actor_wait_slot(edge.owner, |slot| {
-            slot.prepare(edge.reg_seq);
-            slot.try_mark_pending(edge.reg_seq)
-        })
-        .unwrap());
-    }
-
-    #[test]
-    fn stable_knot_is_reported_with_its_path() {
-        let actors = Actors::install(3);
-        let (x, y, z) = (
-            actors.incarnation(0),
-            actors.incarnation(1),
-            actors.incarnation(2),
-        );
-        // SAFETY: the fixture exclusively drives each live registration.
-        unsafe {
-            let y_on_z = HewActorWaitEdge::register(y, z, 0);
-            mark_pending(y_on_z);
-            let z_on_x = HewActorWaitEdge::register(z, x, 0);
-            mark_pending(z_on_x);
-            let x_on_y = HewActorWaitEdge::register(x, y, 0);
-            hew_actor_wait_edge_prepare(x_on_y);
-            assert_eq!(hew_actor_wait_edge_pending(x_on_y), 1);
-            let ids = [x, y, z, x].map(|actor| actor.actor_id().to_string());
-            assert_eq!(
-                (*x_on_y).diagnostic.get().unwrap(),
-                &format!("local actor wait cycle at ask: {}", ids.join(" -> "))
-            );
-            for edge in [x_on_y, y_on_z, z_on_x] {
-                hew_actor_wait_edge_free(edge);
-            }
-        }
-    }
-
-    #[test]
-    fn owner_woken_during_the_walk_is_not_faulted() {
-        let actors = Actors::install(3);
-        let (x, y, w) = (
-            actors.incarnation(0),
-            actors.incarnation(1),
-            actors.incarnation(2),
-        );
-        // SAFETY: the fixture exclusively drives each live registration.
-        unsafe {
-            let y_on_w = HewActorWaitEdge::register(y, w, 0);
-            mark_pending(y_on_w);
-            let x_on_y = HewActorWaitEdge::register(x, y, 0);
-            mark_pending(x_on_y);
-            let mut y_on_x: *const HewActorWaitEdge = ptr::null();
-            let cycle = detect_cycle(&*x_on_y, |curr| {
-                if curr == y && y_on_x.is_null() {
-                    // W replies to Y, Y's handler finishes and replies to X,
-                    // and Y's next handler asks X.
-                    ready(y);
-                    hew_actor_wait_edge_free(y_on_w);
-                    ready(x);
-                    y_on_x = HewActorWaitEdge::register(y, x, 0);
-                    mark_pending(y_on_x);
-                }
-                snapshot_pending_actor(curr)
-            });
-            assert_eq!(cycle, 0, "a satisfied ask closed no cycle");
-            assert!((*x_on_y).diagnostic.get().is_none());
-            hew_actor_wait_edge_free(x_on_y);
-            hew_actor_wait_edge_free(y_on_x);
-        }
-    }
-
-    #[test]
-    fn actor_woken_after_its_read_is_not_part_of_a_later_knot() {
-        let actors = Actors::install(3);
-        let (x, y, z) = (
-            actors.incarnation(0),
-            actors.incarnation(1),
-            actors.incarnation(2),
-        );
-        // SAFETY: the fixture exclusively drives each live registration.
-        unsafe {
-            let y_on_z = HewActorWaitEdge::register(y, z, 0);
-            mark_pending(y_on_z);
-            let x_on_y = HewActorWaitEdge::register(x, y, 0);
-            mark_pending(x_on_y);
-            let mut z_on_x: *const HewActorWaitEdge = ptr::null();
-            let cycle = detect_cycle(&*x_on_y, |curr| {
-                if curr == z && z_on_x.is_null() {
-                    // Z replies to Y after Y was read; Y's handler finishes
-                    // and Y runs on while Z's next handler asks X.
-                    ready(y);
-                    hew_actor_wait_edge_free(y_on_z);
-                    z_on_x = HewActorWaitEdge::register(z, x, 0);
-                    mark_pending(z_on_x);
-                }
-                snapshot_pending_actor(curr)
-            });
-            assert_eq!(cycle, 0, "Y was runnable when Z closed the loop");
-            assert!(with_actor_wait_slot(x, ActorWaitSlot::is_pending).unwrap());
-            hew_actor_wait_edge_free(x_on_y);
-            hew_actor_wait_edge_free(z_on_x);
-        }
-    }
-
-    #[test]
-    fn re_pended_registration_was_not_pending_throughout() {
-        let actors = Actors::install(2);
-        let (a, b) = (actors.incarnation(0), actors.incarnation(1));
-        // SAFETY: the fixture exclusively drives this live registration.
-        unsafe {
-            let edge = HewActorWaitEdge::register(a, b, 1);
-            mark_pending(edge);
-            let first = snapshot_pending_actor(a).expect("pending");
-            assert!(still_pending(a, &first));
-            // A capacity wake that loses the race re-pends the same wait.
-            ready(a);
-            mark_pending(edge);
-            let second = snapshot_pending_actor(a).expect("pending again");
-            assert_eq!(second.seq, first.seq);
-            assert_eq!(second.primary_target, first.primary_target);
-            assert!(!still_pending(a, &first));
-            assert!(still_pending(a, &second));
-            hew_actor_wait_edge_free(edge);
-        }
-    }
-
-    #[test]
-    fn retired_owner_registers_no_dependency() {
-        let actors = Actors::install(1);
-        let live = actors.incarnation(0);
-        assert!(HewActorWaitEdge::register(retired(live), live, 0).is_null());
-        assert!(select_alternatives(retired(live), vec![live], false).is_null());
-    }
-}
+#[path = "actor_native_wait_graph_tests.rs"]
+mod tests;

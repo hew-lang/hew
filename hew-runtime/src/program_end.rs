@@ -167,7 +167,7 @@ struct State {
 // SAFETY: the timer handle names a wheel entry by address and generation, and
 // is only passed back to the process wheel, which validates it under its lock.
 // The token pointer is a retained reference to a thread-safe token, and the
-// latch address is only compared.
+// latch and execution-context addresses are only compared.
 unsafe impl Send for State {}
 
 impl State {
@@ -254,6 +254,12 @@ pub(crate) fn is_ending() -> bool {
     state.admission != Admission::Open || !matches!(state.stage, Stage::Running | Stage::Closed)
 }
 
+/// A supervisor may replace children while accepted work finishes. Once a cut
+/// begins, termination notifications belong to cleanup, even for permanent roles.
+pub(crate) fn permits_restart() -> bool {
+    lock().stage == Stage::Running
+}
+
 /// Whether runtime cleanup has begun and requests are refused.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn is_closed() -> bool {
@@ -301,8 +307,23 @@ fn now_ns() -> u64 {
 /// retained token, and the latch that wakes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MainRoot {
+    context: *mut crate::execution_context::HewExecutionContext,
     token: *mut HewCancellationToken,
     readiness: *const Readiness,
+}
+
+/// Only the live process main may hand accepted work to a new actor during
+/// Finish. Its forks, nested host invocations and external producers have
+/// distinct execution contexts, even when driven on the same thread.
+pub(crate) fn main_can_handoff() -> bool {
+    if !crate::coro_root::current_context_is_process_root() {
+        return false;
+    }
+    let context = crate::execution_context::current_context();
+    let state = lock();
+    state.stage == Stage::Running
+        && state.admission != Admission::Open
+        && matches!(state.main, MainTask::Live(main) if main.context == context)
 }
 
 impl MainRoot {
@@ -322,7 +343,11 @@ impl MainRoot {
         }
         // SAFETY: the caller lends a live token; the registration keeps it.
         unsafe { hew_cancel_token_retain(token) };
-        let main = Self { token, readiness };
+        let main = Self {
+            token,
+            readiness,
+            context: crate::execution_context::current_context(),
+        };
         state.main = MainTask::Live(main);
         Some(main)
     }
@@ -963,7 +988,8 @@ fn exit_unresponsive(main: bool, turns: &[ActorWork]) -> ! {
         let _ = writeln!(
             out,
             "hew: {}#{} did not yield after cancellation{handler}; exiting without its cleanup",
-            line.type_name, line.id
+            line.type_name,
+            crate::pid::hew_pid_serial(line.id)
         );
     }
     crate::output::write(crate::output::Stream::Err, out.as_bytes());
@@ -1093,7 +1119,7 @@ impl ActorWork {
 
     /// `Type#id[ handler name]: activity[, N queued][, timer pending]`.
     fn line(&self) -> String {
-        let mut line = format!("{}#{}", self.type_name, self.id);
+        let mut line = format!("{}#{}", self.type_name, crate::pid::hew_pid_serial(self.id));
         if let Some(handler) = &self.handler {
             let _ = write!(line, " handler {handler}");
         }
@@ -1140,10 +1166,10 @@ fn render_report(heading: &str, main: Option<&str>, work: &Census) -> String {
 /// Everything besides `main` that holds the program. Empty without a runtime.
 pub(crate) fn census() -> Census {
     let running = crate::platform::executor::running_turns();
-    let mut actors: Vec<ActorWork> = live_actor_ids()
+    let mut actors: Vec<ActorWork> = crate::lifetime::live_actors::snapshot_live_incarnations()
         .into_iter()
-        .filter_map(|id| {
-            let pin = crate::lifetime::live_actors::pin_actor_by_id(id)?;
+        .filter_map(|live| {
+            let pin = crate::lifetime::live_actors::pin_incarnation(live)?;
             let actor = pin.actor();
             describe(actor, &running)
         })
@@ -1153,19 +1179,6 @@ pub(crate) fn census() -> Census {
         actors,
         restarts: crate::exit_status::armed_restart_roles(),
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn live_actor_ids() -> Vec<u64> {
-    crate::lifetime::live_actors::snapshot_live_actor_ids()
-}
-
-#[cfg(target_arch = "wasm32")]
-fn live_actor_ids() -> Vec<u64> {
-    crate::lifetime::live_actors::snapshot_live_incarnations()
-        .into_iter()
-        .map(crate::lifetime::live_actors::ActorIncarnation::actor_id)
-        .collect()
 }
 
 /// Describe one actor if it holds work: a turn queued, running or suspended,

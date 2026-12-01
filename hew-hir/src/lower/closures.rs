@@ -62,17 +62,11 @@ impl LowerCtx<'_> {
         };
         let mut captures = Vec::with_capacity(facts.len());
         for fact in facts {
-            let binding = self
-                .lookup_checked(fact.binding_id)
-                .or_else(|| {
-                    let (owner, index) = self.checked_actor_fields.get(&fact.binding_id)?;
-                    self.lookup_checked_field(*owner, *index)
-                })
-                .and_then(|(id, ty)| {
-                    outer_bindings
-                        .get(&id)
-                        .map(|(_, _, _, mutable)| (id, ty, *mutable))
-                });
+            let binding = self.lookup_captured(fact.binding_id).and_then(|(id, ty)| {
+                outer_bindings
+                    .get(&id)
+                    .map(|(_, mutable)| (id, ty, *mutable))
+            });
             if let Some((binding, ty, mutable)) = binding {
                 captures.push(HirGenCapture {
                     binding,
@@ -332,13 +326,10 @@ impl LowerCtx<'_> {
     ) -> Vec<HirClosureCapture> {
         let mut remaining_facts = facts;
         let mut captures = Vec::with_capacity(ordered.len());
-        for (binding, name, def_span) in ordered {
+        for (binding, name) in ordered {
             let fact_idx = remaining_facts.iter().position(|fact| {
-                fact.name == name
-                    && fact
-                        .def_span
-                        .as_ref()
-                        .is_some_and(|fact_def_span| *fact_def_span == def_span)
+                self.lookup_captured(fact.binding_id)
+                    .is_some_and(|(captured, _)| captured == binding)
             });
             let Some(fact_idx) = fact_idx else {
                 self.diagnostics.push(HirDiagnostic::new(

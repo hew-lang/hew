@@ -4,6 +4,7 @@
 //! edges own cancellation and drain; synchronous release is legal only after
 //! that drain (or before the lazy body has ever been invoked).
 
+use crate::actor_native::wait_graph::Alternatives;
 use crate::callable::HewCallableValue;
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
 use crate::coro_state::{
@@ -12,6 +13,7 @@ use crate::coro_state::{
 };
 use crate::execution_context::{current_context, set_current_context, HewExecutionContext};
 use crate::fault::{hew_fault_drop, HewFault};
+use crate::lifetime::live_actors::ActorIncarnation;
 use crate::release_walker::{HewReleaseCursor, ReleaseDriver};
 use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker};
@@ -94,6 +96,8 @@ pub struct HewCheckedGenerator {
     producer_fault: *mut HewFault,
     closed: bool,
     release: Option<Box<ReleaseDriver>>,
+    /// The actors its pending body waits on, when a selection polled it there.
+    parked: Option<Vec<ActorIncarnation>>,
     _code: [crate::code_owner::CodeRoot; 4],
 }
 
@@ -207,6 +211,7 @@ pub unsafe extern "C" fn hew_checked_generator_new(
         producer_fault: ptr::null_mut(),
         closed: false,
         release: None,
+        parked: None,
     }))
 }
 
@@ -351,11 +356,7 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     // The generator executes in its current consumer's actor turn, including
     // after ownership moves to another actor between yields.
     // SAFETY: both invocation states remain live throughout this poll.
-    unsafe {
-        (*generator.state).execution_mut().actor_turn = (*parent).execution().actor_turn;
-        (*generator.state).execution_mut().actor_message_type =
-            (*parent).execution().actor_message_type;
-    }
+    unsafe { crate::coro_state::rebind_consumer(generator.state, parent) };
     if closing {
         // SAFETY: this owner retains the child invocation state.
         unsafe { hew_coro_state_cancel(generator.state) };
@@ -378,6 +379,12 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     }
     let ready = std::mem::take(&mut generator.relay.inner.lock_or_recover().0);
     if starting || resuming_yield || (before == CoroStatus::Pending as i32 && ready) {
+        // SAFETY: the consumer's state is retained for this poll.
+        let collecting = unsafe {
+            Alternatives::collecting()
+                .then(|| Alternatives::begin(parent))
+                .flatten()
+        };
         let previous = current_context();
         let mut context = HewExecutionContext {
             // SAFETY: child state retains its cancellation token.
@@ -400,6 +407,7 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
             context.actor_message_type = parent_context.actor_message_type;
             context.trace = parent_context.trace;
             context.partition_policy = parent_context.partition_policy;
+            context.task_wait = parent_context.task_wait;
         }
         let _previous = set_current_context(&raw mut context);
         if let (Some(owner), Some(callable)) = (&generator.value_owner, &generator.callable) {
@@ -431,6 +439,7 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
             unsafe { hew_cont_resume(generator.frame) };
         }
         let _installed = set_current_context(previous);
+        generator.parked = collecting.and_then(Alternatives::end);
         // SAFETY: execution returned; publication precedes this status read.
         let status = unsafe { hew_coro_state_status(generator.state) };
         if status == CoroStatus::Yielded as i32 {
@@ -441,6 +450,11 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     }
     // SAFETY: the frame is no longer executing.
     let status = unsafe { hew_coro_state_status(generator.state) };
+    if let Some(targets) = &generator.parked {
+        if status == CoroStatus::Pending as i32 && Alternatives::collecting() {
+            Alternatives::park(targets.iter().copied());
+        }
+    }
     if status != CoroStatus::Pending as i32 && status != CoroStatus::Yielded as i32 {
         if !generator.frame.is_null() {
             // SAFETY: terminal publication must precede LLVM final suspension.

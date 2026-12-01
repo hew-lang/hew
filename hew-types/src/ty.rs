@@ -539,10 +539,19 @@ pub enum Ty {
     F32,
     /// 64-bit floating point
     F64,
-    /// Integer literal kind awaiting contextual coercion/defaulting
-    IntLiteral,
-    /// Floating-point literal kind awaiting contextual coercion/defaulting
-    FloatLiteral,
+    /// An integer literal's type while no use has fixed its width. Every type
+    /// that mentions `var` takes the width its first constraining use selects,
+    /// and `i64` if none does.
+    IntLiteral {
+        /// The inference identity the literal's uses share.
+        var: TypeVar,
+        /// Whether a float context may select the type: a literal widens to a
+        /// float, the integer result of literal arithmetic does not.
+        widens: bool,
+    },
+    /// A float literal's type while no use has fixed its width; `f64` if none
+    /// does.
+    FloatLiteral(TypeVar),
     /// Boolean
     Bool,
     /// Unicode character
@@ -827,17 +836,19 @@ impl Substitution {
 
     fn resolve_inner(&self, ty: &Ty, visited: &mut HashSet<TypeVar>) -> Ty {
         match ty {
-            Ty::Var(v) => match self.lookup(*v) {
-                Some(resolved) => {
-                    if !visited.insert(*v) {
-                        return Ty::Error;
+            Ty::Var(v) | Ty::IntLiteral { var: v, .. } | Ty::FloatLiteral(v) => {
+                match self.lookup(*v) {
+                    Some(resolved) => {
+                        if !visited.insert(*v) {
+                            return Ty::Error;
+                        }
+                        let resolved = self.resolve_inner(resolved, visited);
+                        visited.remove(v);
+                        resolved
                     }
-                    let resolved = self.resolve_inner(resolved, visited);
-                    visited.remove(v);
-                    resolved
+                    None => ty.clone(),
                 }
-                None => ty.clone(),
-            },
+            }
             _ => ty.apply_subst_inner(self, visited),
         }
     }
@@ -1069,8 +1080,8 @@ impl Ty {
             Ty::Usize => write!(f, "usize"),
             Ty::F32 => write!(f, "f32"),
             Ty::F64 => write!(f, "f64"),
-            Ty::IntLiteral => write!(f, "<int literal>"),
-            Ty::FloatLiteral => write!(f, "<float literal>"),
+            Ty::IntLiteral { .. } => write!(f, "<int literal>"),
+            Ty::FloatLiteral(_) => write!(f, "<float literal>"),
             Ty::Bool => write!(f, "bool"),
             Ty::Char => write!(f, "char"),
             Ty::String => write!(f, "string"),
@@ -1813,19 +1824,49 @@ impl Ty {
     /// Check if this is a numeric literal kind awaiting coercion/defaulting.
     #[must_use]
     pub fn is_numeric_literal(&self) -> bool {
-        matches!(self, Ty::IntLiteral | Ty::FloatLiteral)
+        matches!(self, Ty::IntLiteral { .. } | Ty::FloatLiteral(_))
     }
 
     /// Check if this is an integer literal kind awaiting coercion/defaulting.
     #[must_use]
     pub fn is_integer_literal(&self) -> bool {
-        matches!(self, Ty::IntLiteral)
+        matches!(self, Ty::IntLiteral { .. })
+    }
+
+    /// A fresh open integer literal type.
+    #[must_use]
+    pub fn int_literal() -> Self {
+        Ty::IntLiteral {
+            var: TypeVar::fresh(),
+            widens: true,
+        }
+    }
+
+    /// A fresh open float literal type.
+    #[must_use]
+    pub fn float_literal() -> Self {
+        Ty::FloatLiteral(TypeVar::fresh())
+    }
+
+    /// Whether an open literal type occurs in this type.
+    #[must_use]
+    pub fn contains_open_literal(&self) -> bool {
+        self.is_numeric_literal() || self.any_child(&Self::contains_open_literal)
+    }
+
+    /// The inference identity of an open literal type.
+    #[must_use]
+    pub fn literal_var(&self) -> Option<TypeVar> {
+        match self {
+            Ty::IntLiteral { var, .. } | Ty::FloatLiteral(var) => Some(*var),
+            _ => None,
+        }
     }
 
     /// Check if this is a float literal kind awaiting coercion/defaulting.
     #[must_use]
     pub fn is_float_literal(&self) -> bool {
-        matches!(self, Ty::FloatLiteral)
+        matches!(self, Ty::FloatLiteral(_))
     }
 
     /// Whether a resolved type has a structural rendering: a value `f"{v:?}"`
@@ -1850,8 +1891,8 @@ impl Ty {
             | Ty::Usize
             | Ty::F32
             | Ty::F64
-            | Ty::IntLiteral
-            | Ty::FloatLiteral
+            | Ty::IntLiteral { .. }
+            | Ty::FloatLiteral(_)
             | Ty::Bool
             | Ty::Char
             | Ty::String
@@ -1871,8 +1912,8 @@ impl Ty {
     #[must_use]
     pub fn materialize_literal_defaults(&self) -> Ty {
         match self {
-            Ty::IntLiteral => Ty::I64,
-            Ty::FloatLiteral => Ty::F64,
+            Ty::IntLiteral { .. } => Ty::I64,
+            Ty::FloatLiteral(_) => Ty::F64,
             _ => self.map_children(&mut |child| child.materialize_literal_defaults()),
         }
     }
@@ -1922,14 +1963,14 @@ impl Ty {
                 | Ty::U64
                 | Ty::Isize
                 | Ty::Usize
-                | Ty::IntLiteral
+                | Ty::IntLiteral { .. }
         )
     }
 
     #[must_use]
     pub(crate) fn hashset_lowering_type_key(&self) -> Option<HashSetLoweringTypeKey> {
         match self {
-            Ty::IntLiteral | Ty::I64 => Some(HashSetLoweringTypeKey::I64),
+            Ty::IntLiteral { .. } | Ty::I64 => Some(HashSetLoweringTypeKey::I64),
             Ty::U64 => Some(HashSetLoweringTypeKey::U64),
             Ty::String => Some(HashSetLoweringTypeKey::String),
             _ => None,
@@ -1945,7 +1986,7 @@ impl Ty {
     /// Check if this is a floating-point type.
     #[must_use]
     pub fn is_float(&self) -> bool {
-        matches!(self, Ty::F32 | Ty::F64 | Ty::FloatLiteral)
+        matches!(self, Ty::F32 | Ty::F64 | Ty::FloatLiteral(_))
     }
 
     /// Check if this is a primitive type.
@@ -2001,7 +2042,7 @@ impl Ty {
     /// Check if this type contains a specific type variable (occurs check).
     #[must_use]
     pub fn contains_var(&self, v: TypeVar) -> bool {
-        if let Ty::Var(tv) = self {
+        if let Ty::Var(tv) | Ty::IntLiteral { var: tv, .. } | Ty::FloatLiteral(tv) = self {
             return *tv == v;
         }
         self.any_child(&|child| child.contains_var(v))
@@ -2010,7 +2051,7 @@ impl Ty {
     /// Substitute a single type variable with a replacement type.
     #[must_use]
     pub fn substitute(&self, var: TypeVar, replacement: &Ty) -> Ty {
-        if let Ty::Var(tv) = self {
+        if let Ty::Var(tv) | Ty::IntLiteral { var: tv, .. } | Ty::FloatLiteral(tv) = self {
             if *tv == var {
                 return replacement.clone();
             }
@@ -2028,7 +2069,7 @@ impl Ty {
         if subst.mappings().is_empty() {
             return self.clone();
         }
-        if let Ty::Var(var) = self {
+        if let Ty::Var(var) | Ty::IntLiteral { var, .. } | Ty::FloatLiteral(var) = self {
             let Some(resolved) = subst.lookup(*var) else {
                 return self.clone();
             };
@@ -2528,8 +2569,8 @@ mod tests {
     fn test_is_numeric() {
         assert!(Ty::I32.is_numeric());
         assert!(Ty::F64.is_numeric());
-        assert!(Ty::IntLiteral.is_numeric());
-        assert!(Ty::FloatLiteral.is_numeric());
+        assert!(Ty::int_literal().is_numeric());
+        assert!(Ty::float_literal().is_numeric());
         assert!(!Ty::Bool.is_numeric());
         assert!(!Ty::String.is_numeric());
     }
@@ -2677,14 +2718,14 @@ mod tests {
 
     #[test]
     fn test_user_facing_display_materializes_literal_kinds() {
-        assert_eq!(Ty::IntLiteral.user_facing().to_string(), "i64");
-        assert_eq!(Ty::FloatLiteral.user_facing().to_string(), "f64");
+        assert_eq!(Ty::int_literal().user_facing().to_string(), "i64");
+        assert_eq!(Ty::float_literal().user_facing().to_string(), "f64");
     }
 
     #[test]
     fn test_canonical_lowering_name_rejects_literal_kinds() {
-        assert_eq!(Ty::IntLiteral.canonical_lowering_name(), None);
-        assert_eq!(Ty::FloatLiteral.canonical_lowering_name(), None);
+        assert_eq!(Ty::int_literal().canonical_lowering_name(), None);
+        assert_eq!(Ty::float_literal().canonical_lowering_name(), None);
     }
 
     #[test]
@@ -2721,7 +2762,7 @@ mod tests {
         assert!(Ty::U16.is_integer());
         assert!(Ty::U32.is_integer());
         assert!(Ty::U64.is_integer());
-        assert!(Ty::IntLiteral.is_integer());
+        assert!(Ty::int_literal().is_integer());
         assert!(!Ty::F32.is_integer());
         assert!(!Ty::F64.is_integer());
         assert!(!Ty::Bool.is_integer());
@@ -2731,7 +2772,7 @@ mod tests {
     fn test_is_float() {
         assert!(Ty::F32.is_float());
         assert!(Ty::F64.is_float());
-        assert!(Ty::FloatLiteral.is_float());
+        assert!(Ty::float_literal().is_float());
         assert!(!Ty::I32.is_float());
         assert!(!Ty::Bool.is_float());
     }
@@ -2739,8 +2780,8 @@ mod tests {
     #[test]
     fn test_materialize_literal_defaults() {
         let ty = Ty::Tuple(vec![
-            Ty::IntLiteral,
-            Ty::named_for_test("Option", vec![Ty::FloatLiteral]),
+            Ty::int_literal(),
+            Ty::named_for_test("Option", vec![Ty::float_literal()]),
         ]);
         assert_eq!(
             ty.materialize_literal_defaults(),

@@ -16,6 +16,7 @@ use hew_cabi::string::{string_as_str, HewString};
 
 use crate::failure_record::{Backtrace, FailureRecord};
 use crate::internal::types::HEW_TRAP_USER_PANIC;
+use crate::lifetime::live_actors::ActorIncarnation;
 
 /// Private completion codes kept distinct from source panic and trap codes.
 pub const HEW_FAULT_CANCELLED: i32 = -1;
@@ -357,7 +358,8 @@ thread_local! {
     /// but a resource the task releases still belongs to that actor. Without
     /// this, a sink cancelled out of a forked task closed cleanly while its
     /// owner was unwinding a crash.
-    static OWNING_ACTOR: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static OWNING_ACTOR: std::cell::Cell<ActorIncarnation> =
+        const { std::cell::Cell::new(ActorIncarnation::NONE) };
 }
 
 /// The actor that owns the work being spawned from this thread: the actor
@@ -366,19 +368,19 @@ thread_local! {
 /// Called at the spawn site, on the spawning thread, and carried into the new
 /// task's thread with [`with_owning_actor`].
 #[must_use]
-pub(crate) fn owning_actor_at_spawn() -> u64 {
+pub(crate) fn owning_actor_at_spawn() -> ActorIncarnation {
     let actor = crate::actor::hew_actor_self();
     if actor.is_null() {
         return OWNING_ACTOR.with(std::cell::Cell::get);
     }
     // SAFETY: the current context's actor is live for the current turn.
-    unsafe { (*actor).id }
+    unsafe { ActorIncarnation::of(actor) }
 }
 
-/// Run `body` as work owned by actor `id`, so a release inside it discloses
-/// that actor's crash. Restores the previous owner, for nested task threads.
-pub(crate) fn with_owning_actor<T>(id: u64, body: impl FnOnce() -> T) -> T {
-    let previous = OWNING_ACTOR.with(|cell| cell.replace(id));
+/// Run `body` as work owned by `owner`, so a release inside it discloses that
+/// actor's crash. Restores the previous owner, for nested task threads.
+pub(crate) fn with_owning_actor<T>(owner: ActorIncarnation, body: impl FnOnce() -> T) -> T {
+    let previous = OWNING_ACTOR.with(|cell| cell.replace(owner));
     let result = body();
     OWNING_ACTOR.with(|cell| cell.set(previous));
     result
@@ -427,7 +429,7 @@ pub(crate) fn crashing_owner() -> Option<u64> {
         // Not an actor turn. A task forked by an actor still releases that
         // actor's resources, and its scope is joined inside the crashing
         // turn, so the owner is still recorded as crashed here.
-        OWNING_ACTOR.with(std::cell::Cell::get)
+        OWNING_ACTOR.with(std::cell::Cell::get).actor_id()
     } else {
         // SAFETY: the current context's actor is live for the current turn.
         unsafe { (*actor).id }

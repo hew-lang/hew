@@ -389,7 +389,7 @@ impl Checker {
         Some(match ty {
             Ty::I8 => "i8",
             Ty::I16 => "i16",
-            Ty::I32 | Ty::IntLiteral => "i32",
+            Ty::I32 | Ty::IntLiteral { .. } => "i32",
             Ty::I64 => "i64",
             Ty::U8 => "u8",
             Ty::U16 => "u16",
@@ -398,7 +398,7 @@ impl Checker {
             Ty::Isize => "isize",
             Ty::Usize => "usize",
             Ty::F32 => "f32",
-            Ty::F64 | Ty::FloatLiteral => "f64",
+            Ty::F64 | Ty::FloatLiteral(_) => "f64",
             Ty::Bool => "bool",
             Ty::Char => "char",
             Ty::String => "String",
@@ -854,18 +854,14 @@ impl Checker {
         let vec_ty = self.make_vec_type(elem_ty.clone(), &clone_span);
         self.record_type(&clone_span, &vec_ty);
         self.record_resolved_vec_call("clone", elem_ty, &clone_span);
-        let elem = ResolvedTy::from_ty(&elem_ty.clone().materialize_literal_defaults());
-        let out = ResolvedTy::from_ty(&out_ty.clone().materialize_literal_defaults());
-        if let (Ok(elem_ty), Ok(out_ty)) = (elem, out) {
-            self.record_method_call_rewrite(
-                span,
-                MethodCallRewrite::BuiltinVecHigherOrder {
-                    op,
-                    elem_ty,
-                    out_ty,
-                },
-            );
-        }
+        self.record_typed_rewrite(span, &[elem_ty.clone(), out_ty.clone()], |types| {
+            let [elem_ty, out_ty] = types.try_into().expect("an element and a result type");
+            MethodCallRewrite::BuiltinVecHigherOrder {
+                op,
+                elem_ty,
+                out_ty,
+            }
+        });
     }
 
     /// Instantiate an [`ArgTemplate`] against the receiver's concrete types.
@@ -914,7 +910,7 @@ impl Checker {
     /// Returns `true` when `ty` is a concrete signed integer type strictly
     /// narrower than `i64` (i.e. `i8`, `i16`, or `i32`).  Used as the guard
     /// for implicit index-site widening — we do NOT widen unsigned types,
-    /// float literals, or `IntLiteral` (integer literals are already accepted
+    /// float literals, or open integer literals (they are already accepted
     /// by the `check_against` literal-coercion arm).
     pub(in crate::check) fn is_narrower_signed_int(ty: &Ty) -> bool {
         matches!(ty, Ty::I8 | Ty::I16 | Ty::I32)

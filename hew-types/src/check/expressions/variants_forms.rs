@@ -23,13 +23,20 @@ use crate::BuiltinType;
 use std::collections::VecDeque;
 
 impl Checker {
+    /// The type whose `Display` renders a value of `ty`, when it has one. An
+    /// open literal stays open: every numeric type renders.
     pub(in crate::check) fn display_impl_type(&mut self, ty: &Ty) -> Option<Ty> {
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        let open = self.subst.resolve(ty);
+        self.implements_display(&open.materialize_literal_defaults())
+            .then_some(open)
+    }
+
+    fn implements_display(&mut self, resolved: &Ty) -> bool {
         if matches!(resolved, Ty::String) {
-            return Some(resolved);
+            return true;
         }
         if matches!(resolved, Ty::Var(_) | Ty::Error) {
-            return None;
+            return false;
         }
         // `instant` is a monotonic timestamp that canonicalises to a bare i64 at
         // the MIR boundary; HIR's Display dispatch routes it through the i64
@@ -37,7 +44,7 @@ impl Checker {
         // dedicated `impl Display for instant` body. A monotonic timestamp has
         // no wall-clock meaning, so raw nanos is the honest rendering.
         if resolved.is_instant() {
-            return Some(resolved);
+            return true;
         }
         // These compiler carriers have a closed Display ABI selected by their
         // builtin discriminator in HIR/codegen (`hew_*_display`), with the
@@ -57,36 +64,37 @@ impl Checker {
                 ..
             }
         ) {
-            return Some(resolved);
+            return true;
         }
         // Display is the prelude's lang-item trait. A program with no
         // `#[lang_item("display")]` declaration has no Display at all, and
         // f-string interpolation accepts only the cases handled above.
-        let display = self.lang_trait(crate::LangItem::Display)?;
-        if self.type_implements_trait(&resolved, display) {
-            return Some(resolved);
+        let Some(display) = self.lang_trait(crate::LangItem::Display) else {
+            return false;
+        };
+        if self.type_implements_trait(resolved, display) {
+            return true;
         }
         // R6: a trait object is Display when Display is in its bounds'
         // supertrait closure; HIR renders it through that layout slot.
-        if let Ty::TraitObject { traits } = &resolved {
-            let renders = traits.iter().any(|bound| {
+        if let Ty::TraitObject { traits } = resolved {
+            return traits.iter().any(|bound| {
                 bound
                     .trait_id
                     .is_some_and(|id| id == display || self.trait_extends(id, display))
             });
-            return renders.then_some(resolved);
         }
         // A bare type parameter (e.g. `T` in `fn f<T: Display>(x: T)`)
         // carries no registered impl of its own, but the enclosing item's
         // where-clause may declare a `Display` bound that satisfies the
         // obligation abstractly. The concrete `Display` impl is selected per
         // monomorphisation by HIR's static trait-dispatch lowering.
-        if let Some(param) = self.bound_parameter(&resolved) {
+        if let Some(param) = self.bound_parameter(resolved) {
             if self.param_carries_trait(param.id, display) {
-                return Some(resolved);
+                return true;
             }
         }
-        None
+        false
     }
 
     /// Whether `ty` has a structural rendering: a value `f"{v:?}"` can spell
@@ -154,97 +162,6 @@ else needs `impl Display for {rendered}`)"
         );
     }
 
-    pub(super) fn expect_concrete_integer_operands(
-        &mut self,
-        common_ty: &Ty,
-        left: BinaryLeft<'_>,
-        left_ty: &Ty,
-        right: &Spanned<Expr>,
-        right_ty: &Ty,
-    ) {
-        if integer_type_info(common_ty, self.pointer_width()).is_some() {
-            // Preserve the source types and publish explicit widening targets
-            // for HIR. Literal and inference operands use contextual unification.
-            self.record_concrete_integer_left(common_ty, left, left_ty);
-            self.record_concrete_integer_operand(common_ty, right, right_ty);
-        }
-    }
-
-    pub(super) fn record_concrete_integer_operand(
-        &mut self,
-        common_ty: &Ty,
-        operand: &Spanned<Expr>,
-        operand_ty: &Ty,
-    ) {
-        let resolved = self.subst.resolve(operand_ty);
-        if resolved.is_integer() && !resolved.is_integer_literal() && resolved != *common_ty {
-            self.numeric_operand_coercions.insert(
-                SpanKey::in_module(&operand.1, self.current_module_idx),
-                common_ty.clone(),
-            );
-        }
-        if resolved.is_integer_literal() || matches!(resolved, Ty::Var(_)) {
-            if self.is_coercible_numeric(&operand.0)
-                || (resolved.is_integer_literal()
-                    && Self::is_literal_integer_arithmetic(&operand.0))
-            {
-                self.check_against(&operand.0, &operand.1, common_ty);
-            } else {
-                // The operand has already been checked. Rechecking an await
-                // or call would repeat its ownership effects.
-                self.promote_literal_binding(operand_ty, common_ty);
-                self.expect_type(common_ty, operand_ty, &operand.1);
-                self.record_type(&operand.1, common_ty);
-            }
-        }
-    }
-
-    /// Give a binding whose type is still a defaulting integer literal the
-    /// concrete width its arithmetic requires.
-    ///
-    /// `expect_type` cannot do this: `IntLiteral` already unifies with every
-    /// integer type, so the variable keeps the literal kind, the operand site
-    /// alone records the narrower width, and the declaration exports the
-    /// `i64` default. HIR then reads an `i64` binding under an `i32`
-    /// expression, which no later stage can reconcile. Promoting the variable
-    /// keeps the declaration and every reference on one type.
-    pub(super) fn promote_literal_binding(&mut self, operand_ty: &Ty, common_ty: &Ty) {
-        let Ty::Var(var) = operand_ty else {
-            return;
-        };
-        if !common_ty.is_integer() || common_ty.is_integer_literal() {
-            return;
-        }
-        if !self.subst.resolve(&Ty::Var(*var)).is_integer_literal() {
-            return;
-        }
-        self.subst.insert(*var, common_ty).expect(
-            "promoting a literal-defaulting binding to a concrete integer width stays acyclic",
-        );
-    }
-
-    /// Integer arithmetic whose own checked type is still a literal type, so
-    /// every leaf under it is a literal or an untyped const.
-    ///
-    /// Recording only the top node's contextual width would leave those leaves
-    /// to default independently (`a == 0 - 1` with `a: i32` recorded the
-    /// subtraction as `i32` while both literals defaulted to `i64`, which SIR
-    /// then rejected as a mismatched checked-arithmetic terminator). Rechecking
-    /// such a subtree against the contextual width repeats no ownership effect
-    /// because it contains no call, await or resource use.
-    pub(super) fn is_literal_integer_arithmetic(expr: &Expr) -> bool {
-        match expr {
-            Expr::Binary { .. } => expr
-                .binary_last_op()
-                .is_some_and(binary_chain::integer_arithmetic_op),
-            Expr::Unary {
-                op: UnaryOp::BitNot | UnaryOp::Negate,
-                ..
-            } => true,
-            _ => false,
-        }
-    }
-
     pub(super) fn concrete_integer_float_mismatch(left: &Ty, right: &Ty, ptr_width: u8) -> bool {
         (integer_type_info(left, ptr_width).is_some()
             && right.is_float()
@@ -252,32 +169,6 @@ else needs `impl Display for {rendered}`)"
             || (integer_type_info(right, ptr_width).is_some()
                 && left.is_float()
                 && !left.is_float_literal())
-    }
-
-    pub(super) fn expect_inferable_literal_binding(
-        &mut self,
-        name: Ident,
-        expected: &Ty,
-        span: &Span,
-    ) {
-        let Some(binding) = self.env.lookup_ref(name) else {
-            return;
-        };
-        if binding.def_span.is_none() {
-            return;
-        }
-        let actual = binding.ty.clone();
-        // Keep the binding variable intact for unification. `expect_type`
-        // normalizes first, which resolves this `Var` to `IntLiteral` and
-        // loses the root that `unify` must promote to the concrete contextual
-        // width. This is the use-site inference path for `let n = 7; f(n)`.
-        if self.subst.resolve(&actual).is_numeric_literal()
-            && expected.is_numeric()
-            && self.try_unify_inference_with_owner_identity(expected, &actual)
-        {
-            return;
-        }
-        self.expect_type(expected, &actual, span);
     }
 
     /// Reject a bare constant binding that is ill-formed for this file: one a
@@ -884,53 +775,26 @@ else needs `impl Display for {rendered}`)"
         }
     }
 
+    /// The struct variant a resolved constructor path names, read from the
+    /// owner the resolver selected. Two declarations that share a leaf
+    /// spelling, such as a root `Gate.Opened` and a module's `Gate.Opened`,
+    /// never compete here.
     #[expect(
         clippy::type_complexity,
         reason = "exact variant-owner lookup carries the owner, fields, and type parameters together"
     )]
-    pub(super) fn lookup_struct_variant_init(
+    pub(super) fn resolved_struct_variant_init(
         &self,
-        surface_name: &str,
+        owner: crate::TypeHead,
+        path: &hew_parser::ast::Path,
     ) -> Option<(crate::NominalId, Vec<(String, Ty)>, Vec<crate::ParamHead>)> {
-        let variant_name = surface_name.rsplit("::").next().unwrap_or(surface_name);
-        let candidates: Vec<_> = self
-            .type_defs
-            .iter()
-            .filter_map(|(&owner, td)| {
-                let expected = self.variant_nominal_ty(owner, Vec::new());
-                if !self.variant_surface_owner_matches(surface_name, &expected) {
-                    return None;
-                }
-                match td
-                    .variants
-                    .get(variant_name)
-                    .or_else(|| td.variants.get(surface_name))
-                {
-                    Some(VariantDef::Struct(fields)) => {
-                        Some((owner, fields.clone(), td.type_params.clone()))
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
-
-        if !surface_name.contains("::") {
-            let mut local = candidates
-                .iter()
-                .filter(|(owner, _, _)| {
-                    let type_name = self.defs.path(owner.declaration());
-                    self.local_type_defs.contains(type_name)
-                        || self.source_type_defs.contains(type_name)
-                })
-                .cloned();
-            let first = local.next();
-            if first.is_some() && local.next().is_none() {
-                return first;
+        let owner = owner.declaration(&self.defs)?;
+        let variant = path.last()?;
+        let type_def = self.type_defs.get(&owner)?;
+        match type_def.variants.get(variant.name.as_str())? {
+            VariantDef::Struct(fields) => {
+                Some((owner, fields.clone(), type_def.type_params.clone()))
             }
-        }
-
-        match candidates.as_slice() {
-            [only] => Some(only.clone()),
             _ => None,
         }
     }

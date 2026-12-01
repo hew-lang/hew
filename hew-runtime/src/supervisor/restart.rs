@@ -195,7 +195,7 @@ unsafe fn stop_group_role(
                 return;
             }
             // SAFETY: the extracted slot transfers this live incarnation here.
-            match unsafe { (*child).native_completion.clone() } {
+            match unsafe { (*child).native_completion().cloned() } {
                 Some(completion) => {
                     retain_child_completion(sup, Arc::clone(&completion));
                     completion.wake_on_finish(&group.waker);
@@ -295,6 +295,9 @@ fn stop_detached_nested_supervisor(
 unsafe fn restart_group(sup: *mut HewSupervisor, roles: &[RestartChildRole]) -> bool {
     let mut complete = true;
     for &role in roles {
+        if !crate::program_end::permits_restart() {
+            return false;
+        }
         complete &= match role {
             RestartChildRole::Actor(identity) => {
                 // SAFETY: the stable identity refuses any concurrent retirement.
@@ -859,9 +862,9 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
     } else {
         // SAFETY: the retired slot still pins this quiescent actor.
         unsafe { &*child }
-            .native_completion
+            .native
             .as_ref()
-            .and_then(|c| c.crash_action())
+            .and_then(crate::actor_native::NativeActor::crash_action)
     };
 
     // Free the old child.

@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1820u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1823u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1820] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1823] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -754,6 +754,18 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1820] = {
      "usize, ) -> i32\"}",
      "native", "stable", "not-applicable", "length-or-count",
      HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_turn_wait_pending",
+     "{\"native\": \"fn hew_actor_turn_wait_pending( *const HewCoroState, "
+     "u64)\", \"wasm32-wasip1\": \"fn hew_actor_turn_wait_pending( *const "
+     "HewCoroState, u64)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_turn_wait_prepare",
+     "{\"native\": \"fn hew_actor_turn_wait_prepare( *const HewCoroState) -> "
+     "u64\", \"wasm32-wasip1\": \"fn hew_actor_turn_wait_prepare( *const "
+     "HewCoroState) -> u64\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_unlink",
      "{\"native\": \"fn hew_actor_unlink( *mut HewActor, *mut HewActor)\", "
      "\"wasm32-wasip1\": \"fn hew_actor_unlink( *mut HewActor, *mut "
@@ -767,43 +779,44 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1820] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_free",
-     "{\"native\": \"fn hew_actor_wait_edge_free( *const HewActorWaitEdge)\", "
-     "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_free( *const "
+     "{\"native\": \"fn hew_actor_wait_edge_free( *mut HewActorWaitEdge)\", "
+     "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_free( *mut "
      "HewActorWaitEdge)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_new",
      "{\"native\": \"fn hew_actor_wait_edge_new( *const HewCoroState, "
-     "local_handles::HewLocalPidId, i32, ) -> *const HewActorWaitEdge\", "
+     "local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge\", "
      "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new( *const HewCoroState, "
-     "local_handles::HewLocalPidId, i32, ) -> *const HewActorWaitEdge\"}",
+     "local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_new_for_call",
      "{\"native\": \"fn hew_actor_wait_edge_new_for_call( *const HewCoroState, "
-     "*const HewActorCall, i32, ) -> *const HewActorWaitEdge\", "
+     "*const HewActorCall, i32, ) -> *mut HewActorWaitEdge\", "
      "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new_for_call( *const "
-     "HewCoroState, *const HewActorCall, i32, ) -> *const HewActorWaitEdge\"}",
+     "HewCoroState, *const HewActorCall, i32, ) -> *mut HewActorWaitEdge\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_new_for_wait",
      "{\"native\": \"fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, "
-     "*const HewNativeActorWait, i32, ) -> *const HewActorWaitEdge\", "
+     "*const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge\", "
      "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new_for_wait( *const "
-     "HewCoroState, *const HewNativeActorWait, i32, ) -> *const "
+     "HewCoroState, *const HewNativeActorWait, i32, ) -> *mut "
      "HewActorWaitEdge\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_pending",
-     "{\"native\": \"fn hew_actor_wait_edge_pending( *const HewActorWaitEdge) "
-     "-> i32\", \"wasm32-wasip1\": \"fn hew_actor_wait_edge_pending( *const "
+     "{\"native\": \"fn hew_actor_wait_edge_pending( *mut HewActorWaitEdge) -> "
+     "i32\", \"wasm32-wasip1\": \"fn hew_actor_wait_edge_pending( *mut "
      "HewActorWaitEdge) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_prepare",
-     "{\"native\": \"fn hew_actor_wait_edge_prepare( *const "
-     "HewActorWaitEdge)\", \"wasm32-wasip1\": \"fn "
-     "hew_actor_wait_edge_prepare( *const HewActorWaitEdge)\"}",
+     "{\"native\": \"fn hew_actor_wait_edge_prepare( *mut HewActorWaitEdge, "
+     "*const HewCoroState, )\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_wait_edge_prepare( *mut HewActorWaitEdge, *const HewCoroState, "
+     ")\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_free",
@@ -1970,6 +1983,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1820] = {
      "HewWaker, *const HewCoroState, ) -> *mut HewCheckedScopeWait\", "
      "\"wasm32-wasip1\": \"fn hew_checked_scope_wait_new( *mut HewTaskScope, "
      "*const HewWaker, *const HewCoroState, ) -> *mut HewCheckedScopeWait\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_checked_scope_wait_pending",
+     "{\"native\": \"fn hew_checked_scope_wait_pending( *const "
+     "HewCheckedScopeWait, *const HewCoroState, u64, )\", \"wasm32-wasip1\": "
+     "\"fn hew_checked_scope_wait_pending( *const HewCheckedScopeWait, *const "
+     "HewCoroState, u64, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_checked_scope_wait_status",

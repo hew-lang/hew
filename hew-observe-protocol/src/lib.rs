@@ -67,6 +67,13 @@ pub fn envelope_json_raw(body: &str) -> String {
     out
 }
 
+/// The serial a packed actor id carries: the number that programs, crash
+/// reports and traces show for the actor.
+#[must_use]
+pub const fn actor_serial(actor_id: u64) -> u64 {
+    actor_id & ((1 << 48) - 1)
+}
+
 impl ActorInfo {
     #[must_use]
     pub fn state_name(&self) -> &str {

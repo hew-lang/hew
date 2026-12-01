@@ -761,7 +761,9 @@ its parameters. `handler_name()` returns the handler's name. `caller()`
 returns `Caller.Task`, `Caller.Actor(ActorId)`, `Caller.Timer` or
 `Caller.Node(NodeId)` for an authenticated peer delivery. `ActorId` is an
 opaque incarnation identity with equality, hashing and display; it does not
-grant access to the actor.
+grant access to the actor. It displays as a number that each started actor or
+supervisor takes in order and none reuses, which crash reports, wait-cycle
+messages and `DownTarget.Local` also show.
 
 The interceptor must consume its call exactly once with `proceed()` or
 `refuse(reason)` and return the resulting `Outcome<A>`. Neither token may
@@ -2591,7 +2593,10 @@ own state with no receiver. Its body is checked against the actor's fields by
 bare name like a handler's, and it is callable by bare name from that actor's
 handlers, lifecycle hooks, `init`, and sibling methods. It takes no mailbox
 slot: from outside the actor it is unreachable, and naming it there is
-`E_ACTOR_METHOD_OUTSIDE` — send a message instead.
+`E_ACTOR_METHOD_OUTSIDE` — send a message instead. A closure, forked call or
+body, generator, lambda actor, `race` branch or `select` source written inside
+the actor runs apart from its turn with captured values alone, so it cannot call
+one either.
 
 Inside those bodies the bare name denotes the method even when the module
 declares or imports a function of the same spelling. A call runs in the actor's
@@ -3683,8 +3688,9 @@ fn main() {
 }
 ```
 
-Captured values are independent snapshots. Assignments and mutating calls in
-the body infer mutable private capture state:
+Captured values are independent snapshots. Inside an actor a capture of a state
+field, spelled bare or through `self`, is a snapshot of that field. Assignments
+and mutating calls in the body infer mutable private capture state:
 
 ```hew
 fn main() {
@@ -8616,6 +8622,10 @@ Compute-only loops and recursive calls share a 4000-poll scheduling budget
 This physical scheduling does not change a function's written suspension effect.
 The deterministic native driver and sandbox advance virtual time by one tick
 per spent budget, allowing deadlines to interrupt compute-only work.
+Message traffic between other actors never starves a runnable actor: the
+actor a turn has just woken runs next on that worker, every other runnable
+actor waits in arrival order, and actors woken from outside the worker pool
+get a turn at a bounded interval.
 
 **Memory management:**
 
@@ -9055,7 +9065,37 @@ not make them recommended alternatives.
 
 > **No active aliases.** There is no `byte` alias — using `byte` as a type name is a compile-time error. Use `u8` directly.
 
-Integer literals default to `i64`. Float literals default to `f64`.
+**Literal types (normative).** A literal checked against a numeric type takes
+it. Any other literal has an open type that its first constraining use selects,
+through every binding, aggregate, call, closure, generator and task that carries
+it; the width fixed there is the width of every other use. An open integer
+literal may become any integer or float type, an open float literal any float
+type. A literal no use constrains is an `i64` or an `f64`. A value that does
+not fit the type its literal ends with is refused at the literal.
+
+Integer arithmetic and bitwise operators on open literals are integer arithmetic
+whatever their context: the result takes an integer width, and where a float is
+expected the integer result is converted, so `let half: f64 = 7 / 2;` is `3.0`.
+Selecting a method or a `dyn` conversion by the receiver's width, and inferring
+a `-> _` result, fix an open literal at its default. A constant declared `i64`
+or `f64` from a literal converts to a contextual type its value fits.
+
+```hew
+type Cell<T> {
+    value: T;
+}
+
+fn cell() -> Cell<i32> {
+    let cell = Cell { value: 42 };   // Cell<i32>, from the return type
+    cell
+}
+
+fn main() {
+    let total = 40 + 2;              // i32, from the use below
+    let narrow: i32 = total;
+    println(f"{cell().value + narrow}");
+}
+```
 
 **Mixed-width arithmetic requires an explicit cast.** The type checker rejects expressions
 that mix distinct integer widths without a cast. Example:

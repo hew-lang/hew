@@ -1,0 +1,53 @@
+// A forked call, then a call back: `a` forks a call to `b` and awaits it;
+// `b` answers and then calls back into `a`. At that moment `a`'s task has its
+// reply, so nothing waits in a circle: `a` finishes its turn and then
+// answers. No call may fault.
+actor A {
+    receive fn run(b: B) -> i64 {
+        let task = fork b.get(self);
+        match await task {
+            .Ok(v) => v,
+            .Err(_) => -1,
+        }
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor B {
+    var reached: i64 = 0;
+
+    receive fn get(a: A) -> i64 {
+        // Queued behind this reply, so it runs as soon as the reply is out.
+        let _ = mailbox(self).call_back(a);
+        7
+    }
+
+    receive fn call_back(a: A) {
+        reached += a.ping().expect("a answers once its turn ends");
+    }
+
+    receive fn reached() -> i64 {
+        reached
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    let b = spawn B;
+    var answers = 0;
+    var reached = 0;
+    for _ in 0..200 {
+        answers += a.run(b).expect("a answers");
+        // Queued behind the call back, so the next round starts only after
+        // it: a new round while it waits would be a real wait cycle.
+        reached = b.reached().expect("b answers");
+    }
+    println(f"{answers} from the fork, {reached} call backs");
+    stop(a);
+    stopped(a);
+    stop(b);
+    stopped(b);
+}

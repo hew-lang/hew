@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-identity-wait-cycle"
+intent = "The wait-cycle message a program reads names the members by their place in spawn order after earlier actors' identity slots are reused."
+source = "cases/actor-identity-wait-cycle.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "local actor wait cycle at ask: 5 -> 4 -> 5\n"
+exit = 1

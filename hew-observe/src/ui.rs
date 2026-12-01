@@ -14,6 +14,7 @@ use crate::app::{App, SortColumn, Tab};
 use crate::client::{ConnectionInfo, ConnectionStatus, RouteEntry};
 use crate::events::{trace_event_lane_label, trace_event_matches_actor, trace_event_meta};
 use crate::theme;
+use hew_observe_protocol::actor_serial;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
@@ -629,7 +630,10 @@ fn make_vertical_lane_bar(segment_width: usize) -> String {
 )]
 fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
     let subtitle = if let Some(actor) = app.trace_filter_actor.as_ref() {
-        format!(" Messages  [filtered: actor {}] ", actor.actor_id)
+        format!(
+            " Messages  [filtered: actor {}] ",
+            actor_serial(actor.actor_id)
+        )
     } else {
         " Messages ".to_owned()
     };
@@ -789,7 +793,7 @@ fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
 fn draw_message_controls(f: &mut Frame, app: &App, area: Rect) {
     let paused_str = if app.trace_paused { "yes" } else { "no" };
     let filter_str = if let Some(actor) = app.trace_filter_actor.as_ref() {
-        format!("  │  Filter: actor {}", actor.actor_id)
+        format!("  │  Filter: actor {}", actor_serial(actor.actor_id))
     } else {
         String::new()
     };
@@ -1302,7 +1306,11 @@ fn draw_overview_top_actors(f: &mut Frame, app: &App, area: Rect) {
         .iter()
         .map(|a| {
             Bar::default()
-                .label(Line::from(format!("{}:{}", a.type_label(), a.id)))
+                .label(Line::from(format!(
+                    "{}:{}",
+                    a.type_label(),
+                    actor_serial(a.id)
+                )))
                 .value(a.msgs)
                 .style(Style::default().fg(theme::ACCENT))
         })
@@ -1353,7 +1361,6 @@ fn draw_actors(f: &mut Frame, app: &mut App, area: Rect) {
     // Actor table
     let header = Row::new(vec![
         Cell::from("ID"),
-        Cell::from("PID"),
         Cell::from("Type"),
         Cell::from("State"),
         Cell::from("Messages"),
@@ -1376,8 +1383,7 @@ fn draw_actors(f: &mut Frame, app: &mut App, area: Rect) {
                 Style::default()
             };
             Row::new(vec![
-                Cell::from(format!("{}", a.id)),
-                Cell::from(format!("{}", a.pid)),
+                Cell::from(actor_serial(a.id).to_string()),
                 Cell::from(a.type_label().to_owned()),
                 Cell::from(a.state_name()).style(Style::default().fg(state_colour)),
                 Cell::from(format!("{}", a.msgs)),
@@ -1398,8 +1404,7 @@ fn draw_actors(f: &mut Frame, app: &mut App, area: Rect) {
     let table = Table::new(
         rows,
         [
-            Constraint::Length(8),
-            Constraint::Length(8),
+            Constraint::Length(12),
             Constraint::Length(14),
             Constraint::Length(12),
             Constraint::Length(12),
@@ -1431,12 +1436,7 @@ fn draw_supervisors(f: &mut Frame, app: &App, area: Rect) {
     let text = if let Some(details) = details {
         let actor = details.actor.as_ref().map_or_else(
             || "unavailable".to_owned(),
-            |actor| {
-                let serial = actor
-                    .spawn_serial
-                    .map_or_else(|| "unavailable".to_owned(), |serial| serial.to_string());
-                format!("{} / incarnation {serial}", actor.actor_id)
-            },
+            |actor| actor_serial(actor.actor_id).to_string(),
         );
         let mailbox = details
             .actor
@@ -1551,7 +1551,7 @@ fn draw_crashes(f: &mut Frame, app: &App, area: Rect) {
             let sig_raw = format!("{}", c.signal);
             Row::new(vec![
                 Cell::from(format!("{:.1}s", c.time_s)),
-                Cell::from(format!("actor:{}", c.actor_id)),
+                Cell::from(format!("actor:{}", actor_serial(c.actor_id))),
                 Cell::from(cause).style(Style::default().fg(theme::STATE_ERROR)),
                 Cell::from(sig_raw),
                 Cell::from(format!("{}", c.msg_type)),

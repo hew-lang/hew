@@ -574,6 +574,10 @@ const MAILBOX_LOSS_SERIES: [&str; 4] = [
     "mailbox.dropped_on_stop_total",
 ];
 
+/// Canonical name of the terminal-loss series labelled by actor type, which
+/// outlives the incarnations it counts.
+const MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES: &str = "mailbox.dropped_on_stop_by_type_total";
+
 /// Rendered Prometheus series names of the user-metric registry self-metrics
 /// the scrape emits from [`push_user_metric_self_series`]. Already in rendered
 /// form. A user metric that shadowed one of these would mask the very
@@ -624,6 +628,7 @@ fn reserved_rendered_names() -> impl Iterator<Item = String> {
         .chain(
             MAILBOX_LOSS_SERIES
                 .iter()
+                .chain([&MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES])
                 .map(|name| render_prometheus_name(name)),
         )
         .chain(SELF_METRIC_NAMES.iter().map(|s| (*s).to_string()))
@@ -837,6 +842,19 @@ fn push_user_metric_self_series(out: &mut String) {
 
 fn push_mailbox_loss_series(out: &mut String) {
     crate::platform::host_io::append_mailbox_loss_series(out, &MAILBOX_LOSS_SERIES);
+    let name = render_prometheus_name(MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES);
+    let mut counts = crate::mailbox::terminal_losses_by_type();
+    counts.sort_unstable();
+    let _ = writeln!(out, "# TYPE {name} counter");
+    for (dispatch, retired) in counts {
+        let actor_type =
+            crate::profiler::actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch);
+        let _ = writeln!(
+            out,
+            "{name}{{dispatch=\"0x{dispatch:x}\",actor_type=\"{}\"}} {retired}",
+            prometheus_label_value(&actor_type),
+        );
+    }
 }
 
 #[must_use]
@@ -882,7 +900,10 @@ pub fn series_text() -> String {
         out.push_str(name);
         out.push('\n');
     }
-    for name in MAILBOX_LOSS_SERIES {
+    for name in MAILBOX_LOSS_SERIES
+        .iter()
+        .chain([&MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES])
+    {
         out.push_str(name);
         out.push('\n');
     }
@@ -1346,6 +1367,9 @@ mod tests {
         ));
         assert!(rendered_name_collides_with_builtin(
             "hew_metrics_collision_rejected_total"
+        ));
+        assert!(rendered_name_collides_with_builtin(
+            MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES
         ));
         // A genuinely user-owned name is not reserved.
         assert!(!rendered_name_collides_with_builtin("app.requests"));

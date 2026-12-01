@@ -1692,13 +1692,13 @@ fn common_integer_type_platform_sized_combine_only_with_self() {
         common_integer_type(&Ty::Usize, &Ty::Usize, PTR_WIDTH_64),
         Some(Ty::Usize)
     );
-    // Platform type + IntLiteral resolves to the platform type.
+    // A platform type and an open literal resolve to the platform type.
     assert_eq!(
-        common_integer_type(&Ty::Isize, &Ty::IntLiteral, PTR_WIDTH_64),
+        common_integer_type(&Ty::Isize, &Ty::int_literal(), PTR_WIDTH_64),
         Some(Ty::Isize)
     );
     assert_eq!(
-        common_integer_type(&Ty::IntLiteral, &Ty::Usize, PTR_WIDTH_64),
+        common_integer_type(&Ty::int_literal(), &Ty::Usize, PTR_WIDTH_64),
         Some(Ty::Usize)
     );
     // Mixed sign and mixed platform-vs-fixed are rejected (no implicit coerce),
@@ -1742,7 +1742,7 @@ fn common_integer_type_fixed_width_unchanged_by_isize_arms() {
     );
     assert_eq!(common_integer_type(&Ty::I32, &Ty::U32, PTR_WIDTH_64), None);
     assert_eq!(
-        common_integer_type(&Ty::IntLiteral, &Ty::I32, PTR_WIDTH_64),
+        common_integer_type(&Ty::int_literal(), &Ty::I32, PTR_WIDTH_64),
         Some(Ty::I32)
     );
 }
@@ -1829,12 +1829,16 @@ fn array_literal_synthesizes_vec() {
     ];
     let arr = (Expr::Array(elems), 0..9);
     let ty = checker.synthesize(&arr.0, &arr.1);
-    assert_eq!(
-        ty,
-        Ty::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::Vec),
-            args: vec![Ty::IntLiteral]
-        }
+    let Ty::Named {
+        head: crate::TypeHead::Builtin(BuiltinType::Vec),
+        args,
+    } = checker.subst.resolve(&ty)
+    else {
+        panic!("{ty:?}");
+    };
+    assert!(
+        matches!(&args[..], [element] if element.is_integer_literal()),
+        "{args:?}"
     );
     assert!(
         checker.errors.is_empty(),
@@ -1992,7 +1996,7 @@ fn let_bound_literal_coercion() {
     // Now check: let x: i32 = n
     let ident = (Expr::Ident(Ident::new("n")), 15..16);
     let ty = checker.check_against(&ident.0, &ident.1, &Ty::I32);
-    assert_eq!(ty, Ty::I32);
+    assert_eq!(checker.subst.resolve(&ty), Ty::I32);
     assert!(
         checker.errors.is_empty(),
         "unexpected errors: {:?}",
@@ -2001,32 +2005,50 @@ fn let_bound_literal_coercion() {
 }
 
 #[test]
-fn let_bound_literal_overflow() {
-    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    // Simulate: let n = 2147483648 (exceeds i32 max)
-    let let_stmt = Stmt::Let {
-        pattern: (Pattern::Identifier(Ident::new("n")), 4..5),
-        ty: None,
-        value: Some(make_int_literal(2_147_483_648, 8..18)),
-        else_block: None,
-    };
-    checker.check_stmt(&let_stmt, &(0..19));
-    // Now check: let x: i32 = n — should fail with range error
-    let ident = (Expr::Ident(Ident::new("n")), 24..25);
-    let ty = checker.check_against(&ident.0, &ident.1, &Ty::I32);
-    assert_eq!(ty, Ty::Error);
-    assert!(
-        checker
-            .errors
-            .iter()
-            .any(|e| e.message.contains("does not fit")),
-        "expected range error: {:?}",
-        checker.errors
-    );
+fn open_literals_are_checked_against_the_width_they_settle_on() {
+    for (source, literal, message) in [
+        (
+            "fn main() { let n = 2147483648; let x: i32 = n; let _ = x; }",
+            "2147483648",
+            "integer literal `2147483648` does not fit in `i32`",
+        ),
+        (
+            "fn make() -> Option<i8> { let o = Option.Some(300); o } fn main() { let _ = make(); }",
+            "300",
+            "integer literal `300` does not fit in `i8`",
+        ),
+        (
+            "fn make() -> Vec<u8> { var v = Vec.new(); v.push(-1); v } fn main() { let _ = make(); }",
+            "-1",
+            "negative literal `-1` cannot be assigned to unsigned type `u8`",
+        ),
+        (
+            "fn make() -> i8 { let n = 200 + 1; n } fn main() { let _ = make(); }",
+            "200",
+            "integer literal `200` does not fit in `i8`",
+        ),
+        (
+            "fn make() -> (f32, i64) { let t = (340282350000000000000000000000000000000000.0, 1); t } fn main() { let _ = make(); }",
+            "340282350000000000000000000000000000000000.0",
+            "does not fit in `f32`",
+        ),
+        (
+            "fn main() { let n = 9223372036854775808; println(n); }",
+            "9223372036854775808",
+            "integer literal `9223372036854775808` does not fit in `i64`",
+        ),
+    ] {
+        let output = check_source(source);
+        let [error] = &output.errors[..] else {
+            panic!("{source}: {:#?}", output.errors);
+        };
+        assert!(error.message.contains(message), "{source}: {error:?}");
+        assert_eq!(&source[error.span.clone()], literal, "{source}");
+    }
 }
 
 #[test]
-fn derived_intliteral_identifier_coerces_without_const_values() {
+fn derived_literal_binding_takes_its_first_width() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let source_stmt = Stmt::Let {
         pattern: (Pattern::Identifier(Ident::new("n")), 4..5),
@@ -2043,11 +2065,6 @@ fn derived_intliteral_identifier_coerces_without_const_values() {
         else_block: None,
     };
     checker.check_stmt(&source_stmt, &(0..14));
-
-    assert!(
-        !checker.const_values.contains_key(&Ident::new("n")),
-        "derived literals should not register const_values"
-    );
 
     let target_stmt = Stmt::Let {
         pattern: (Pattern::Identifier(Ident::new("y")), 20..21),
@@ -2068,6 +2085,10 @@ fn derived_intliteral_identifier_coerces_without_const_values() {
         "unexpected errors: {:?}",
         checker.errors
     );
+    for operand in [8..9, 12..13, 8..13] {
+        let recorded = &checker.expr_types[&SpanKey::in_module(&operand, 0)];
+        assert_eq!(checker.subst.resolve(recorded), Ty::I32, "{operand:?}");
+    }
 }
 
 #[test]
@@ -2089,7 +2110,7 @@ fn negated_literal_let_binding_coerces_signed() {
 
     let ident = (Expr::Ident(Ident::new("n")), 16..17);
     let ty = checker.check_against(&ident.0, &ident.1, &Ty::I8);
-    assert_eq!(ty, Ty::I8);
+    assert_eq!(checker.subst.resolve(&ty), Ty::I8);
     assert!(
         checker.errors.is_empty(),
         "unexpected errors: {:?}",
@@ -2137,8 +2158,7 @@ fn mutable_var_initializer_keeps_integer_literal_inferable() {
         .env
         .lookup_ref(Ident::new("n"))
         .expect("mutable binding should be defined");
-    assert!(matches!(binding.ty, Ty::Var(_)));
-    assert_eq!(checker.subst.resolve(&binding.ty), Ty::IntLiteral);
+    assert!(checker.subst.resolve(&binding.ty).is_integer_literal());
     assert_eq!(
         checker
             .expr_types
@@ -2216,7 +2236,7 @@ fn bind_pattern_struct_fields_substitute_generic_type_args() {
 
 #[test]
 fn or_pattern_binding_helper_rejects_mutability_mismatch() {
-    let checker = Checker::new(ModuleRegistry::new(vec![]));
+    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let names = HashSet::from(["x".to_string()]);
     let mut left_env = crate::env::TypeEnv::new();
     let mut right_env = crate::env::TypeEnv::new();
@@ -2718,62 +2738,34 @@ fn main() {
 
 #[test]
 fn struct_init_explicit_type_arg_on_enum_variant_synthesize_seeds_correctly() {
-    // `Keeper::Holding<i64> { value: 42 }` in the synthesize path — the explicit
-    // `i64` annotation should pre-seed the type_arg_map so the synthesised type
-    // is `Keeper<i64>`, not `Keeper<i64>` or an unconstrained type var.
-    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    // Register `Keeper<T>` enum with struct variant `Holding { value: T }`
-    let mut variant_fields_map = HashMap::new();
-    variant_fields_map.insert(
-        "Keeper::Holding".to_string(),
-        VariantDef::Struct(vec![(
-            "value".to_string(),
-            Ty::param(crate::ParamHead::for_test("T")),
-        )]),
-    );
-    let __id = checker.test_declaration("Keeper");
-    checker.type_defs.insert(
-        __id,
-        TypeDef {
-            kind: TypeDefKind::Enum,
-            name: "Keeper".to_string(),
-            type_params: vec![crate::ParamHead::for_test("T")],
-            bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::new(),
-            variants: variant_fields_map,
-            implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
-            doc_comment: None,
-            field_order: vec![],
-            is_indirect: false,
-        },
-    );
+    // Without an expected type, `Keeper.Holding<i32> { .. }` takes its
+    // argument from the explicit `i32`, not from the literal's default `i64`.
+    let source = |result: &str| {
+        r"enum Keeper<T> {
+    Holding { value: T; }
+}
 
-    let span = 0..30_usize;
-    let type_args = Some(vec![(
-        TypeExpr::Named {
-            path: hew_parser::ast::Path::single(hew_parser::ast::Ident::new("i64"), 0..0),
-            type_args: None,
-        },
-        0..3_usize,
-    )]);
-    let init = Expr::StructInit {
-        path: hew_parser::ast::Path::single(hew_parser::ast::Ident::new("Keeper::Holding"), 0..0),
-        fields: vec![(Ident::new("value"), make_int_literal(42, 10..12))],
-        field_labels: Vec::new(),
-        type_args,
-        base: None,
+fn make() -> Keeper<RESULT> {
+    let k = Keeper.Holding<i32> { value: 42 };
+    k
+}
+"
+        .replace("RESULT", result)
     };
-    let result = checker.synthesize(&init, &span);
+    let seeded = check_source(&source("i32"));
     assert!(
-        checker.errors.is_empty(),
+        seeded.errors.is_empty(),
         "enum variant explicit type arg should synthesize without errors: {:?}",
-        checker.errors
+        seeded.errors
     );
-    // The synthesised type should be Keeper<i64> (IntLiteral coerces to i64 / i64)
+    let widened = check_source(&source("i64"));
     assert!(
-        matches!(result, Ty::Named { head: name_head, .. } if name_head.spelling() == "Keeper"),
-        "synthesised type should be Keeper<…>, got: {result}"
+        widened
+            .errors
+            .iter()
+            .any(|error| error.message.contains("found `Keeper<i32>`")),
+        "the explicit argument must fix the variant's type: {:?}",
+        widened.errors
     );
 }
 

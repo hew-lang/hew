@@ -345,16 +345,15 @@ unsafe fn timer_new_with_envelope(
         crate::cow_envelope::set_layout(envelope, payload_layout);
     };
     let schedule = |arm: bool| {
-        let id = crate::lifetime::local_handles::resolve_current_actor(token)?;
+        let target = crate::lifetime::local_handles::resolve_current_actor(token)?;
         // SAFETY: generated code retains this checked invocation through scheduling.
-        if unsafe { invocation.as_ref() }
-            .is_none_or(|state| state.execution().actor_turn.actor_id() != id)
+        if unsafe { invocation.as_ref() }.is_none_or(|state| state.execution().actor_turn != target)
         {
             return None;
         }
-        crate::lifetime::live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the send guard pins the actor through registration.
-            let target = unsafe { &*actor };
+        crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
+            let actor = pin.as_ptr();
+            let target = pin.actor();
             // SAFETY: the pinned actor keeps its mailbox live.
             if !arm && unsafe { crate::mailbox::mailbox_is_closed(target.mailbox.cast()) } {
                 return None;

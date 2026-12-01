@@ -90,6 +90,9 @@ libc.workspace = true
 tracing.workspace = true
 # Most cancellation tokens have one subscriber; keep that registration inline.
 smallvec = "1.16.2"
+# Every Rc allocation and release takes its actor's membership lock, where a
+# std mutex's poison checks are measurable.
+parking_lot = "0.12"
 # Registries keyed by runtime-minted actor ids and addresses are looked up on
 # every request; those keys are not attacker-chosen, so a fast hasher is safe.
 rustc-hash = "2.1.3"

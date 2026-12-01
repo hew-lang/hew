@@ -5,6 +5,7 @@
 //! address. Result and fault out-pointers remain owned by the invocation's
 //! caller; publishing a terminal status follows initialization of those slots.
 
+use crate::actor_native::wait_graph::Construction;
 use crate::cancel_token::{
     cancel_token_reason, hew_cancel_observe, hew_cancel_token_cancel,
     hew_cancel_token_is_requested, hew_cancel_token_new_child, hew_cancel_token_release,
@@ -65,6 +66,17 @@ pub(crate) struct InvocationContext {
     observer: *mut HewCancelObserver,
     previous: *mut InvocationContext,
     pub(crate) actor_stream: Option<ActorStreamBinding>,
+    /// The actor construction this invocation belongs to.
+    pub(crate) construction: Option<std::sync::Arc<Construction>>,
+    /// Whether a producer runs this invocation, which its consumer resumes
+    /// only after a wake of the operation the producer waits on.
+    pub(crate) produces: bool,
+}
+
+impl InvocationContext {
+    pub(crate) fn waker(&self) -> &OwnedWaker {
+        &self.waker
+    }
 }
 
 /// Rebind a provider-frozen invocation after checked destination adoption.
@@ -81,6 +93,22 @@ pub(crate) unsafe fn rebind_value_owner(
     if let Some(binding) = binding {
         execution.actor_turn = binding.actor_turn;
         execution.rc_owner = binding.rc_owner;
+    }
+}
+
+/// Bind an owned producer to the turn of the consumer that polls it now.
+/// # Safety
+/// The caller exclusively owns the suspended producer, and its consumer is
+/// live throughout this call.
+pub(crate) unsafe fn rebind_consumer(state: *mut HewCoroState, consumer: *const HewCoroState) {
+    // SAFETY: the caller holds both invocations as its contract states.
+    unsafe {
+        let consumer = (*consumer).execution();
+        let execution = (*state).execution_mut();
+        execution.actor_turn = consumer.actor_turn;
+        execution.actor_message_type = consumer.actor_message_type;
+        execution.construction.clone_from(&consumer.construction);
+        execution.produces = true;
     }
 }
 
@@ -291,6 +319,8 @@ unsafe fn context_with_token(
         observer,
         previous,
         actor_stream: None,
+        construction: None,
+        produces: false,
     }
 }
 
@@ -385,18 +415,21 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
     // SAFETY: the suspended caller retains its execution context and token.
     let parent = unsafe { &*parent };
     let execution = parent.execution();
+    let construction = Construction::new(&execution.waker, execution.construction.as_ref());
+    let waker = Construction::waker(&construction);
     // SAFETY: construction can be cancelled independently of its spawning caller.
     let token = unsafe { hew_cancel_token_new_child(execution.token) };
-    // SAFETY: parent retains the descriptor through initialization.
+    // SAFETY: the waker stays live through initialization.
     let mut context = unsafe {
         context_with_token(
-            execution.waker.descriptor(),
+            waker.descriptor(),
             token,
             execution.budget.clone(),
             std::ptr::null_mut(),
         )
     };
-    context.actor_turn = crate::lifetime::live_actors::ActorIncarnation::NONE;
+    context.construction = Some(construction);
+    context.produces = execution.produces;
     context.actor_message_type = execution.actor_message_type;
     context.actor_link_target = execution.actor_link_target;
     context.actor_caller = execution.actor_caller;
@@ -509,6 +542,8 @@ unsafe fn owned_child(
         )
     };
     context.actor_turn = execution.actor_turn;
+    context.construction.clone_from(&execution.construction);
+    context.produces = execution.produces;
     context.rc_owner.clone_from(&execution.rc_owner);
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;
@@ -675,6 +710,8 @@ pub unsafe extern "C" fn hew_coro_state_enter_token(
         )
     };
     context.actor_turn = execution.actor_turn;
+    context.construction.clone_from(&execution.construction);
+    context.produces = execution.produces;
     context.rc_owner.clone_from(&execution.rc_owner);
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;

@@ -426,7 +426,7 @@ pub(crate) use native_test_hooks::{
 
 thread_local! {
     /// Error discriminant for the most recent `hew_actor_ask` /
-    /// `hew_actor_ask_timeout` / `hew_actor_ask_by_id` call on this thread.
+    /// `hew_actor_ask_timeout` / `ask_incarnation` call on this thread.
     ///
     /// Set to an [`AskError`] value on every NULL return; reset to
     /// `AskError::None` on every non-NULL return and after being read via
@@ -570,12 +570,12 @@ pub(crate) struct ActorStateLock {
     /// Slow-path waiter count and condvar synchronization (only touched under contention or poison).
     waiters: Mutex<usize>,
     available: Condvar,
-    /// Inline outgoing strict-turn wait-graph slot for this actor incarnation.
+    /// Wait-graph state of this actor incarnation's strict turn.
     /// Embedded at the tail of `ActorStateLock` (which itself sits at the tail
     /// of `HewActor`) so every `HewActor` constructor initializes it via
     /// `ActorStateLock::new()` without touching external struct literals or
     /// shifting codegen-mirrored offsets (`id`, `state`).
-    pub(crate) active_wait_edge: crate::actor_native::wait_graph::ActorWaitSlot,
+    pub(crate) turn: crate::actor_native::wait_graph::ActorTurn,
 }
 
 impl ActorStateLock {
@@ -585,7 +585,7 @@ impl ActorStateLock {
             fast_owner: AtomicU64::new(STATE_LOCK_UNLOCKED),
             waiters: Mutex::new(0),
             available: Condvar::new(),
-            active_wait_edge: crate::actor_native::wait_graph::ActorWaitSlot::default(),
+            turn: crate::actor_native::wait_graph::ActorTurn::default(),
         }
     }
 }
@@ -1353,8 +1353,9 @@ pub struct HewActor {
     /// activation ownership. Stop requests cancel and drain this invocation
     /// before its frame can be destroyed. Null between checked turns.
     pub checked_invocation: AtomicPtr<c_void>,
-    /// Retained terminal cleanup result for checked native actor observers.
-    pub native_completion: Option<std::sync::Arc<crate::actor_native::NativeActorCompletion>>,
+    /// The native actor's cleanup owners and its terminal completion; `None`
+    /// for an actor built through the raw spawn API.
+    pub(crate) native: Option<crate::actor_native::NativeActor>,
     /// An externally requested crash deferred until a parked checked turn has
     /// drained its coroutine-owned state. Zero means no deferred terminal.
     ///
@@ -1488,19 +1489,26 @@ pub const HEW_ACTOR_OFFSET_ID: usize = std::mem::offset_of!(HewActor, id);
 pub const HEW_ACTOR_OFFSET_STATE: usize = std::mem::offset_of!(HewActor, state);
 
 impl HewActor {
-    /// The serial naming this incarnation's identity slot and generation
-    /// (`live_actors`): the serial half of `id`, never issued twice in a
-    /// process.
+    /// The terminal completion of a native actor, shared with its observers.
+    #[inline]
+    pub(crate) fn native_completion(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::actor_native::NativeActorCompletion>> {
+        self.native.as_ref().map(|native| &native.completion)
+    }
+
+    /// The place this incarnation's spawn took in the process: the serial half
+    /// of `id`, never issued twice.
     #[inline]
     #[must_use]
     pub fn spawn_serial(&self) -> u64 {
         crate::pid::hew_pid_serial(self.id)
     }
 
-    /// Inline lock-free outgoing wait-graph slot for this actor incarnation.
+    /// What this actor incarnation's turn waits on.
     #[inline]
-    pub(crate) fn active_wait_edge(&self) -> &crate::actor_native::wait_graph::ActorWaitSlot {
-        &self.state_lock.active_wait_edge
+    pub(crate) fn turn(&self) -> &crate::actor_native::wait_graph::ActorTurn {
+        &self.state_lock.turn
     }
 }
 

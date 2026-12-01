@@ -1,0 +1,72 @@
+// An actor method runs on the actor's own state. A closure, task, generator,
+// lambda actor, race branch or select source runs apart from the turn, so none
+// of them can call one.
+actor Counter {
+    var count: i64 = 1;
+
+    fn helper() -> i64 {
+        count
+    }
+
+    receive fn direct() -> i64 {
+        defer println(helper());
+        scope {
+            helper()
+        }
+    }
+
+    receive fn closure() -> i64 {
+        let call = || helper();
+        call()
+    }
+
+    receive fn task() -> i64 {
+        scope {
+            let forked = fork helper();
+            let body = fork {
+                helper()
+            };
+            let _ = await forked;
+            await body
+        }
+    }
+
+    receive fn generated() -> i64 {
+        var total = 0;
+        let values = gen { yield helper(); };
+        for value in values {
+            total += value;
+        }
+        total
+    }
+
+    receive fn lambda() -> i64 {
+        let add = actor |n: i64| -> i64 {
+            n + helper()
+        };
+        add(1).expect("lambda")
+    }
+
+    receive fn raced() -> i64 {
+        await race [
+            helper(),
+            count_of(1),
+        ]
+    }
+
+    receive fn selected() -> i64 {
+        select {
+            value from helper() => value,
+            after 1s => 0,
+        }
+    }
+}
+
+fn count_of(n: i64) -> i64 {
+    n
+}
+
+fn main() {
+    let counter = spawn Counter;
+    let _ = counter.direct();
+}

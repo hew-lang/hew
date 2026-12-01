@@ -674,8 +674,9 @@ impl Checker {
                 .filter(|(site, _)| *site == key)
                 .map(|(_, ty)| ty.clone())
             {
+                let expected = self.normalize_for_use(&expected);
                 let snapshot = self.subst.snapshot();
-                if !self.try_unify_inference_with_owner_identity(&expected, &freshened_ret) {
+                if crate::unify::unify(&mut self.subst, &expected, &freshened_ret).is_err() {
                     self.subst.restore(snapshot);
                 }
             }
@@ -2846,15 +2847,14 @@ impl Checker {
                         .materialize_literal_defaults();
                     self.validate_rc_payload_type(&resolved_payload, arg_span);
                     self.reject_borrowed_parameter_consumption(arg_expr, arg_span, "Rc.new");
-                    if let Ok(payload_ty) = ResolvedTy::from_ty(&resolved_payload) {
-                        self.method_call_rewrites.insert(
-                            SpanKey::in_module(span, self.current_module_idx),
-                            MethodCallRewrite::RcIntrinsic {
-                                op: RcIntrinsicOp::New,
-                                payload_ty,
-                            },
-                        );
-                    }
+                    let payload_ty = payload_ty.clone();
+                    self.record_typed_rewrite(span, &[payload_ty], |types| {
+                        let [payload_ty] = types.try_into().expect("one payload type");
+                        MethodCallRewrite::RcIntrinsic {
+                            op: RcIntrinsicOp::New,
+                            payload_ty,
+                        }
+                    });
                 }
             }
 

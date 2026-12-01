@@ -1,0 +1,4 @@
+pub fn wrapped() -> Option<i8> {
+    let value = Option.Some(300);
+    value
+}

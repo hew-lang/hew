@@ -748,10 +748,11 @@ mod tests {
 
     /// Create a unique temp directory for a single test, cleaning up any prior run.
     fn test_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hew_fio_{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        tempfile::Builder::new()
+            .prefix(&format!("hew_fio_{name}_"))
+            .tempdir()
+            .unwrap()
+            .keep()
     }
 
     /// Build a managed string from a path.
@@ -1552,8 +1553,7 @@ mod tests {
 
     #[test]
     fn mkdir_all_creates_nested_directories() {
-        let base = std::env::temp_dir().join("hew_fio_mkdirall");
-        let _ = std::fs::remove_dir_all(&base);
+        let base = test_dir("mkdirall");
         let nested = base.join("a/b/c");
         let p = cpath(&nested);
         // SAFETY: p is a live managed string.

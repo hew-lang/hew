@@ -1152,7 +1152,7 @@ The return value of `main() -> i32` (or `main() -> i64`) becomes the process exi
 
 One thing overrides a zero: an actor fault that no supervisor recovered. The full rule, applied on every way a program can end (returning from `main`, `shutdown`, or calling `exit`), is:
 
-- a non-zero code you chose — returned from `main`, passed to `exit` or to `shutdown(code:)` — is the exit code, unchanged;
+- a non-zero code you choose takes precedence. The process reports its low byte, using 1 if that byte would be zero (so `exit(256)` reports 1).
 - otherwise, if any actor crashed and no supervisor recovered it, if the program stalled, or if a `shutdown(within:)` deadline cut work, the exit code is 1;
 - otherwise 0.
 
@@ -2046,9 +2046,10 @@ fn main() {
 }
 ```
 
-An ordinary `Err` is a value, not a scope fault. A child fault or cancellation
-uses structured cleanup; `scope within d { ... } handle failure { ... }`
-can recover only after that cleanup. Parent cancellation continues outward.
+A fork that returns `Err` completes with that value. If the fork faults,
+the scope cancels its other children and its body, even when the body is
+parked in a read. Deferred actions run before `handle failure` receives
+the original fault. Parent cancellation continues outward.
 
 ### A failing ask inside a failing fn
 
@@ -2226,10 +2227,19 @@ what was cut, so a zero never hides lost work. `shutdown(code: 2)` sets the
 exit status. The call returns at once and can be made from `main` or any
 handler. A termination signal is the same request, so a server that loops on
 `listener.incoming()` leaves the loop when SIGTERM arrives and can finish with
-`shutdown(within: 25s)`. The request also ends the stream waits that are parked
-at that moment: a `recv` on a socket or on `os.shutdown_signal()` returns
-`None`, so a loop that ends on `None` ends cleanly. `exit(code)` is the
-immediate exit: it runs no stop hooks and loses queued work.
+`shutdown(within: 25s)`. A request leaves data transfers in progress.
+To end an idle session, select between `item from input.recv()` and
+`_ from os.wait_for_shutdown()` before starting the next request.
+Once you take a request, read its body and write the reply normally.
+The standard HTTP server does this for keep-alive connections. WebSocket
+servers finish a partly received message before starting the closing handshake.
+
+A daemon can call `os.wait_for_shutdown()` in `main` to wait for a signal or
+a call to `shutdown()`. The call returns immediately once Close takes effect.
+It leaves default signal handling active. A task or actor waiting only to
+observe Close allows the program to finish after `main` has returned.
+`exit(code)` exits immediately and skips queued work and stop hooks. Both
+`exit` and `shutdown(code:)` take an `i64`.
 
 An actor that should never keep the program open, such as a cache refresher
 that sleeps forever, is marked `#[background]`. When everything else is done it
@@ -5587,9 +5597,9 @@ setters accept a negative duration to clear the timeout. DNS and QUIC per-call
 timeouts disable their deadline for non-positive durations. Positive fractional
 milliseconds round upward at native APIs that use millisecond deadlines.
 
-If explicit runtime shutdown begins while a read or accept is already parked,
-it resumes as `Err(NetError.Cancelled(0))`. A socket timeout reports
-`Err(NetError.TimedOut(_))`.
+Close ends listener admission. A socket read still waits for data, EOF or its
+own timeout, which reports `Err(NetError.TimedOut(_))` for operations that
+return a network error.
 
 A deadline starts cancellation; it does not skip child or resource cleanup.
 Use a value-producing scope and recover its structured failure after cleanup:

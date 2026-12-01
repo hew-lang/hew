@@ -5818,6 +5818,8 @@ stream iteration uses plain `for` (§4.10, §4.12).
 
 Cancellation is cooperative. A scope cancels affected children when a child
 faults, an enclosing lifetime is cancelled, or its `within` deadline expires.
+A fault in a fork cancels the scope body too, including a body parked on a
+wait. Its deferred actions run before the scope delivers the fault.
 A race also cancels its losing operands (§4.11.2). Ordinary `Err` values do not
 trigger these transitions.
 
@@ -5854,7 +5856,7 @@ Application errors and structured failures are different:
 
 - A child returning `Result<T, E>` completes normally with that value, even
   when it is `Err(e)`. `await` delivers it unchanged.
-- A child fault initiates structured cleanup and cancellation of its siblings.
+- A child fault initiates structured cleanup and cancellation of the scope body and its siblings.
   It propagates unless a scope failure handler recovers it.
 - Cancellation does not create an `Err` variant in an arbitrary task's result
   type. A scope handler can recover its own deadline or fault after cleanup;
@@ -6927,7 +6929,8 @@ final     = user_code      if user_code != 0
           = 0              otherwise
 ```
 
-A unit `main` returns 0. A non-zero code the program chose is never
+The process status is the low byte of `final`, with 1 substituted when a
+non-zero value would otherwise yield 0. A unit `main` returns 0. A non-zero code the program chose is never
 overwritten: it is already a failure and carries more information than `1`. A
 zero never masks a fault. This rule combines the chosen code with faults
 already recorded on termination. An explicit `exit(0)` does not erase an
@@ -6972,7 +6975,7 @@ failed child is alive again. Not when one was intended: a non-null parent
 pointer, a message that was sent, a timer that was requested are all plans that
 can fail after they are made.
 
-Two rulings do not settle a record; they TRANSFER it:
+Two rulings transfer a record:
 
 - **escalation** to a parent that ACCEPTS it (§5.5). The record stays open and
   the parent's own ruling settles it. A subtree the parent then restarts CLEARS
@@ -6992,9 +6995,10 @@ authority left:
   circuit breaker), the restart itself produces no child, an `#[on(crash)]` hook
   answers `Kill`, or it answers `Escalate` at a supervisor with no parent;
 - a TRANSFER fails: the parent is stopped or closed and never receives the
-  escalation, the restart timer cannot be armed, or shutdown CANCELS an armed
-  timer before it fires. Handing a record to an authority that never receives
-  it — or cancelling that authority before it acts — is not a recovery;
+  escalation, the restart timer cannot be armed, or a deadline cuts an armed
+  restart before it takes effect. Handing a record to an authority that never
+  receives it, or cancelling that authority before it acts, leaves the fault
+  unrecovered;
 - a supervised crash whose supervisor never rules at all — its supervisor was
   already stopping, its mailbox was closed, or shutdown joined the workers
   before the queued decision ran. An undelivered decision is not a recovery.
@@ -7043,7 +7047,7 @@ supervisors restart children within their budgets.
 - A program whose actors are all idle ends when `main` returns.
 - An actor with only an `#[every]` handler does not hold a program open. A
   periodic-only daemon waits for its termination request at the end of `main`
-  with `let _ = os.shutdown_signal().recv();`.
+  with `os.wait_for_shutdown();`. This keeps signal handling with the runtime.
 
 **Background actors.** `#[background]` on an actor declaration marks an actor
 whose turns, waits and timers are not work. It runs normally while other work
@@ -7051,9 +7055,9 @@ holds the program open. When the program is done it is cancelled with
 `terminate` semantics before the stop sequence: its `#[resource]` fields are
 closed, its `#[on(stop)]` hooks do not run, nothing is reported and the exit
 status is unaffected. Its restart backoffs are not work either. Use it for
-helpers that wait by design: a watcher, a cache refresher, a log tail. An
-unmarked actor that parks inside a handler holds the program open, and the
-report in §5.9.5 names its type.
+helpers that wait by design, such as watchers and cache refreshers. An
+unmarked actor parked inside a handler holds the program open unless the
+turn only observes Close (§5.9.3). The report in §5.9.5 names each holder.
 
 #### 5.9.2 Shutdown requests
 
@@ -7070,8 +7074,10 @@ fn main() {
 }
 ```
 
-`within:` takes a `duration` and `code:` an `i32`. Both are optional and
-labelled; an unknown, repeated or positional argument is a compile-time error.
+`shutdown` accepts two optional labelled arguments. `within:` takes a
+`duration` and `code:` takes an `i64` with the same portable process status
+mapping as `exit` (§5.8). An unknown, repeated or positional argument to
+`shutdown` is a compile-time error.
 A negative `within` is a deadline that has already passed and acts as `0s`.
 
 `shutdown` returns unit at once and never suspends: like `stop(a)`, it only
@@ -7090,11 +7096,10 @@ leaves that rule alone.
 
 A request moves the program through three phases.
 
-1. **Close.** New outside work is refused: listeners stop admitting
-   connections, root calls report `SendError.LocalShutdown`, and the I/O waits
-   already parked are cancelled (below). Everything future-dated is cancelled
-   as well: periodic handlers, one-shot timers that have not fired and armed
-   restart backoffs. A cancelled backoff leaves its fault unrecovered (§5.8).
+1. **Close.** Listeners end admission, root calls report `SendError.LocalShutdown`
+   and shutdown observers wake. Periodic ticks and one-shot timers that are
+   not yet due are cancelled. Armed restart backoffs run under their existing
+   policy, budget and deadline.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
    and connections they start. Supervisors keep restarting children within
    their budgets, so a call queued behind a crash still reports `Restarting`
@@ -7102,7 +7107,9 @@ A request moves the program through three phases.
    the operator's kill timer and a second signal remain the outer bound.
 3. **Stop.** The sequence in §5.9.4.
 
-A program that is done without a request goes straight to Stop.
+When only shutdown observers remain after `main` returns, Close wakes them
+and Finish runs their continuations. A program with no work or observers
+goes straight to Stop.
 
 **Cut.** When a `within` deadline arrives with work remaining, the remaining
 work is cut. Each busy actor gets `terminate` semantics: its turn is cancelled
@@ -7132,28 +7139,34 @@ Request deadlines retain the same queued/claimed boundary during shutdown.
 An expired queued ask does not begin merely because the runtime is shutting
 down; a claimed handler stays subject to the actor and shutdown lifetimes.
 
-**Handles and waits.** During a request `main` keeps the handles it already
-holds, and a wait that starts after Close, in `main` or in an accepted turn,
-starts and completes as it did before the request: a socket `recv` or `send`,
-`io.read_line`, `Child.wait`, a pipe. New root work is refused with a typed
-error: `process.start`, `process.run` and `process.run_argv` report
-`ProcessError.LaunchFailed`, and `net.connect`, `net.connect_timeout` and
-`net.listen` report `NetError.Cancelled`. Listeners stop admitting connections
-everywhere, so an `incoming` stream ends.
+**Handles and waits.** Close preserves data operations in accepted work,
+including in-flight client requests and connection attempts. Reads, writes
+and waits on sockets, pipes, FIFOs, standard input, child processes, HTTP
+bodies and actor streams keep their ordinary outcomes whether they start
+before or after Close. A stream reaches EOF when its source ends. Caller
+cancellation and an expired shutdown deadline can still cancel the operation.
 
-**Waits parked when Close takes effect.** Close cancels every socket, pipe and
-standard-input wait, and every wait on `os.shutdown_signal()`, that is parked at
-that moment, in `main` and in actors alike. A cancelled wait ends the way its
-operation reports an end:
+New root work is refused: `process.start`, `process.run` and
+`process.run_argv` report `ProcessError.LaunchFailed`. New root
+`net.connect`, `net.connect_timeout` and `net.listen` calls report
+`NetError.Cancelled`. Listeners stop admitting connections everywhere and
+their `incoming` streams end. To finish work already accepted, `main` may
+spawn an actor and submit its first handler turn after Close, for example to
+serve a connection just returned by `accept`. Later root calls to that actor
+follow the ordinary admission rule.
 
-- A `Stream<T>` receive returns `None`, as at end of input, and traps no one.
-  This covers `Connection.recv`, a child's output pipes, in-memory pipes and
-  `incoming`. A loop that ends on `None` therefore ends cleanly.
-- An operation that reports failure as a `Result` or with `fails` reports its
-  `Cancelled` error: `io.read_line` fails with `IoError.Cancelled` and a `send`
-  returns `Err(SendError.Cancelled)`. A `main` that does not handle it ends
-  with that failure.
-- A parked `Child.wait` is not cancelled; it returns when the child exits.
+**Observing Close.** `os.wait_for_shutdown() -> ()` suspends until Close takes
+effect. All observers wake, including for a program's own `shutdown()`.
+Later calls return immediately. Tasks, handlers and `main` can wait directly
+or use the call as a `select` source. A losing arm withdraws its wait. Scope
+cancellation and deadline cuts unwind observers like other suspending calls.
+Observing Close leaves default signal handling in effect.
+
+The wait itself contributes no work. Once `main` returns, a turn parked only
+on this wait can let the program finish if it has no queued calls or other
+work. A `main` parked on this wait is still live: a daemon may wait this way
+until a handler or termination signal requests shutdown. This also applies
+while `main` is joining its own observer tasks before returning.
 
 A request made by `shutdown`, or by a signal with no subscriber, also ends
 every `os.shutdown_signal()` stream: a parked receive returns `None`, and a
@@ -7161,10 +7174,9 @@ later receive returns `None` at once, because the request it waits for has
 been made. A `main` that ends with `let _ = os.shutdown_signal().recv();`
 therefore returns when a handler calls `shutdown`.
 
-A receive that starts after Close is not cancelled. A session that finishes the
-request it was serving and then waits for the next one is waiting on work that
-may never arrive: it holds the program open until its peer closes or a `within`
-cuts it.
+A plain session read can hold the program open until its peer sends data or
+closes, or a deadline cuts the work. Select on `os.wait_for_shutdown()` at
+the boundary between requests when an idle session should finish at Close.
 
 #### 5.9.4 Stop order
 
@@ -7197,14 +7209,16 @@ failure: a server waiting on a socket is running, not stuck.
 
 | Condition | Detection | Outcome |
 | --- | --- | --- |
-| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no open signal subscription | the program reports it at once, runs Stop and exits 1 |
+| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, runs Stop and exits 1 |
 | **Cut**: a `within` deadline arrived with work remaining | the deadline is an ordinary runtime-clock timer | the cut report (§5.9.3), exit 1 |
 | **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work | the program reports it and exits 1 without freeing that actor |
 
 A stall is only visible when no timer of any kind is armed, so a program with a
 live `#[every]` handler, or with work that keeps re-sending to itself, is not
 stalled. It runs until something ends it, and the held-open report names what
-it is doing.
+it is doing. A native daemon whose `main` waits on `os.wait_for_shutdown()`
+can receive a termination signal even without a signal subscriber. It
+continues waiting.
 
 **Report format.** Every report goes to stderr. Each line, a continuation line
 included, begins `hew: `, and a continuation line adds two further spaces after
@@ -7437,16 +7451,21 @@ fn main() {
 }
 ```
 
-**A server with a graceful SIGTERM.** `incoming` ends when the request closes
-listener admission, so `main` leaves its loop. Close cancels the receive of
-every session parked between requests, and `recv` returns `None` for it, so
-those sessions finish their loop, finish their sink and stop at once. A session
-in the middle of a request completes it. One that then waits for another
-request is cut by the deadline at 25 seconds, which exits 1 with a report;
-without the last line it has no limit of its own.
+**A server with a graceful SIGTERM.** Closing listener admission ends
+`incoming`. Each echo session selects between the next chunk and Close.
+Once the session takes a chunk, it finishes writing it before waiting again.
+The deadline bounds the time allowed for that write.
+
+The standard HTTP server releases idle keep-alive connections at Close.
+It finishes admitted requests, including reading their bodies and delivering
+their responses, and sends `connection: close` when the response headers
+are still open. It declines the next request. A WebSocket server begins
+the closing handshake at a message boundary. If a message has started,
+the session finishes receiving it first.
 
 ```hew,no_run
 import std.net;
+import std.os;
 import std.stream.{Sink, Stream};
 
 actor Session {
@@ -7456,7 +7475,11 @@ actor Session {
     receive fn serve() {
         var open = true;
         while open {
-            match input.recv() {
+            let next = select {
+                _ from os.wait_for_shutdown() => .None,
+                chunk from input.recv() => chunk,
+            };
+            match next {
                 .Some(request) => {
                     let _ = output.send(request);
                 }
@@ -7477,8 +7500,7 @@ fn main() {
         let session = spawn Session { input: input, output: output };
         let _ = mailbox(session, on_full: .Wait).serve();
     }
-    // A termination request arrived: no new connections, and the reads parked
-    // between requests ended with None. Requests in flight get 25 seconds.
+    // Bound any writes still in flight.
     shutdown(within: 25s);
 }
 ```
@@ -7689,11 +7711,9 @@ conn.split()                  -> (Stream<bytes>, Sink<bytes>)   // std.net
 The element type of `pipe` comes from use or from the binding's
 annotation. `open` reads a file as chunks of bytes. `forward` drains
 `from` into `to` and finishes `to` at EOF; it stops early once `to` takes
-no more. It has no outcome to report an ended send through, so a shutdown
-request (§5.9) leaves its sends alone; one that ends its wait on `from`
-ends it once it has delivered what it read. It then releases `to` without
-finishing it, and the client of an HTTP response body released that way
-sees an incomplete response.
+no more. Bytes already read are forwarded even if Close takes effect while
+either end is waiting. A deadline cut still aborts an unfinished transfer.
+
 `split` consumes a `Connection` and gives its two directions
 separate owners.
 
@@ -7778,7 +7798,9 @@ stream takes nothing: a losing arm leaves every element, and every byte
 of a socket, for the next receive. A regular file stream is ready at
 once, since its next read never waits.
 
-Three runtime sources give waits on things other than data the same stream
+`_ from os.wait_for_shutdown() => ...` observes Close (§5.9.3) and binds unit.
+
+Runtime sources give waits on things other than data the same stream
 shape:
 
 ```
@@ -7876,8 +7898,8 @@ length-prefixed stream cannot resynchronize), and `Slip { max }` (RFC
 END and never errors. Because `encode` returns `bytes`, an item past a
 codec's bound panics and names the codec. The `lines()` convenience
 retains its existing line-normalization and EOF behaviour; `frames(Lines {})`
-delivers typed codec errors. A shutdown request can end the source inside a
-character, which the last line then goes without.
+delivers typed codec errors. If real EOF arrives partway through a UTF-8
+character, `lines()` faults. A character split across Close decodes normally.
 
 `input.frames(codec)` consumes a `Stream<bytes>` and a `Codec<T> + Send`
 value, returning `Stream<Result<T, CodecError>>` for `T: Send`. The adapter
@@ -7929,9 +7951,7 @@ fn main() {
 
 `std.net.Connection` speaks the same contract: `recv() -> Option<bytes>`,
 `send(bytes) -> Result<(), SendError>`, `finish()`, `close()` and
-`split()`. A transport failure on `recv` traps. A `recv` that a shutdown
-request cancels while it is parked returns `None`, as at end of input
-(§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
+`split()`. A transport failure on `recv` traps. A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
 timeout is `SendError.WriteTimedOut(n)` on `send`, on the connection and on its
 split sink alike (§6.4.4). The write timeout is `set_write_timeout` on the connection before `split()`.
 A socket send cancelled by `scope within` also leaves the stream position

@@ -129,7 +129,15 @@ fn serve(consume connection: net.Connection) {
     var raw = "";
     // recv exposes orderly EOF as None; transport errors trap in the public API.
     while !codec.request_complete(raw) {
-        match connection.recv() {
+        let next: Option<bytes> = if raw.is_empty() {
+            select {
+                _ from os.wait_for_shutdown() => .None,
+                chunk from connection.recv() => chunk,
+            }
+        } else {
+            connection.recv()
+        };
+        match next {
             .Some(chunk) => {
                 match utf8.decode(chunk) {
                     .Ok(text) => {
@@ -146,6 +154,9 @@ fn serve(consume connection: net.Connection) {
                 }
             }
             .None => {
+                if raw.is_empty() {
+                    return;
+                }
                 // EOF before a complete request is parsed as incomplete below.
                 // Sending its 400 response is best-effort when the peer has left.
                 break;
@@ -188,9 +199,12 @@ fn main() {
     }
     println(f"READY {address}");
     var next = 0;
-    loop {
-        let connection = listener.accept().expect("accept");
+    for connection in listener.incoming() {
         sinks[next].send(connection).expect("worker admission");
         next = (next + 1) % 32;
     }
+    for sink in sinks {
+        sink.finish();
+    }
+    shutdown(within: 10s);
 }

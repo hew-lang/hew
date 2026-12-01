@@ -8,8 +8,6 @@
 //
 // Usage: hew build static_server.hew -o serve && ./serve [port] [root]
 // Defaults: port 8080, root "."
-import std.net;
-
 import std.net.http.server as http;
 
 import std.fs;
@@ -38,7 +36,7 @@ fn serve_forever(root: string, server: http.Server) {
     loop {
         match server.accept() {
             .Ok(req) => serve_request(root, req),
-            .Err(net.NetError.Cancelled(_)) => return,
+            .Err(.Cancelled(_)) => return,
             .Err(error) => panic(f"accept request: {error}"),
         }
     }
@@ -91,7 +89,11 @@ fn main() {
     println(f"Serving {root} on http://{addr}");
     match http.listen(addr) {
         .Ok(server) => {
-            serve_forever(root, server);
+            let serving = fork serve_forever(root, server);
+            select {
+                _ from serving => {}
+                _ from os.wait_for_shutdown() => shutdown(within: 10s),
+            };
         }
         .Err(detail) => {
             println(f"cannot listen on {addr}: {detail}");

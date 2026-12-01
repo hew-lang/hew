@@ -15,10 +15,14 @@
   A deadline that cuts unfinished work, `main` included, writes a report and
   exits 1. A program that cannot finish because nothing can wake the remaining
   work is reported at once and exits 1.
-- A shutdown request cancels the stream waits already parked: a socket,
-  pipe or standard-input `recv` returns `None` instead of trapping, and a
-  parked `os.shutdown_signal().recv()` returns `None`, so a daemon that waits
-  on it ends when a handler calls `shutdown`.
+- Preserve data transfers across shutdown, including pipes, sockets, child
+  output and HTTP bodies. Idle HTTP and WebSocket sessions close at request
+  and message boundaries. Armed restart backoffs continue during Finish.
+- Add `os.wait_for_shutdown()` for code that waits for Close, including
+  `select` arms. A daemon can wait in `main` and retain default signal
+  handling. Both `exit` and `shutdown(code:)` accept an `i64` status.
+- A fault in a fork cancels its scope's parked body and drains cleanup before
+  delivering the fault.
 - Add `#[background]` for actors that should never hold a program open, and
   `hew: ... held open by` reports (SIGQUIT, SIGINFO, Ctrl-Break, stalls, cuts
   and `hew test` timeouts) that name what keeps a program running. An actor

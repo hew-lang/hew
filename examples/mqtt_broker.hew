@@ -224,7 +224,7 @@ actor ClientHandler {
     receive fn deliver(packet: bytes) {
         let _ = sink.send(packet);
     }
-    receive fn on_data(chunk: bytes) -> bool {
+    receive fn on_data(chunk: bytes) -> (bool, bool) {
         var connected = true;
         buf.append(chunk);
         loop {
@@ -454,7 +454,7 @@ actor ClientHandler {
             sink.finish();
             stop(self);
         }
-        connected
+        (connected, !buf.is_empty())
     }
     receive fn on_close() {
         if registered {
@@ -475,13 +475,27 @@ actor ClientReader {
     let client: ClientHandler;
     receive fn start() {
         var reading = true;
+        var partial = false;
         while reading {
-            match input.recv() {
+            let next: Option<bytes> = if partial {
+                input.recv()
+            } else {
+                select {
+                    _ from os.wait_for_shutdown() => .None,
+                    chunk from input.recv() => chunk,
+                }
+            };
+            match next {
                 .Some(chunk) => {
-                    reading = match client.on_data(chunk) {
-                        .Ok(keep_reading) => keep_reading,
-                        .Err(_) => false,
-                    };
+                    match client.on_data(chunk) {
+                        .Ok((keep_reading, incomplete)) => {
+                            reading = keep_reading;
+                            partial = incomplete;
+                        }
+                        .Err(_) => {
+                            reading = false;
+                        }
+                    }
                 }
                 .None => {
                     let _ = client.on_close();
@@ -637,8 +651,7 @@ actor Acceptor {
         };
         println(f"[listener] MQTT broker ready on {addr}");
         var next_id: i32 = 1;
-        // A termination request ends the loop, and the parked reads with it; a
-        // message in progress gets ten seconds.
+        // Closing the listener ends admission. Active packets get ten seconds.
         for conn in lst.incoming() {
             let cid = f"client-{next_id}";
             let (input, sink) = conn.split();

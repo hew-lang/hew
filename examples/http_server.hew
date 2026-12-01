@@ -7,8 +7,6 @@
 //
 // Usage: http_server [port] [root_dir]
 // Defaults: port=8080, root_dir="."
-import std.net;
-
 import std.net.http.server as http;
 
 import std.fs;
@@ -22,7 +20,7 @@ fn serve_forever(root: string, srv: http.Server) {
     loop {
         match srv.accept() {
             .Ok(req) => serve_request(root, req),
-            .Err(net.NetError.Cancelled(_)) => return,
+            .Err(.Cancelled(_)) => return,
             .Err(error) => panic(f"accept request: {error}"),
         }
     }
@@ -92,7 +90,11 @@ fn main() {
     println(f"Listening on http://{addr}  root={root}");
     match http.listen(addr) {
         .Ok(srv) => {
-            serve_forever(root, srv);
+            let serving = fork serve_forever(root, srv);
+            select {
+                _ from serving => {}
+                _ from os.wait_for_shutdown() => shutdown(within: 10s),
+            };
         }
         .Err(detail) => {
             println(f"cannot listen on {addr}: {detail}");

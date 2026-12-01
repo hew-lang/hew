@@ -124,6 +124,27 @@ for (const dir of fs.readdirSync(path.join(root, "fixtures"))) {
   });
 }
 
+test("runProgram returns the shutdown deadline report on stderr", async () => {
+  const source = fs.readFileSync(
+    path.join(root, "../tests/core-acceptance/cases/program-end-cut-permanent-child.hew"),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(result.exit_code, 1);
+  assert.equal(result.stdout, "started\n");
+  assert.match(result.stderr, /shutdown deadline \(10ms\) reached; cancelled 1 actor/);
+});
+
+test("runProgram respects the host replay budget", async () => {
+  const result = await runProgram(
+    "fn main() { for i in 0..3 { println(i); } }",
+    "",
+    undefined,
+    { replay: { step_budget: 1 } },
+  );
+  assert.equal(result.status, "budget_exhausted");
+});
+
 test("runProgram hello_world returns stdout and zero exit code", async () => {
   const source = fs.readFileSync(
     path.join(root, "fixtures/01-hello-world/main.hew"),
@@ -960,6 +981,7 @@ test("runProgram parse errors return diagnostics and do not execute cached bytec
 
   assert.notEqual(result.exit_code, 0);
   assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "");
   assert.ok(result.diagnostics.length > 0);
   assert.ok(
     result.diagnostics.some((diagnostic) => diagnostic.phase === "parse"),

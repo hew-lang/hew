@@ -115,6 +115,8 @@
   and deterministic hash and HMAC operations as native Hew. Browser hosts can
   pass the options returned by `bridgesFromWasmModule(compiler)` to `runBytecode`
   to connect the VM to the initialized `@hew-lang/wasm` module.
+  `runProgram` returns program stderr, including shutdown reports, and
+  honours the host’s replay settings.
 
 ### Performance and reliability
 

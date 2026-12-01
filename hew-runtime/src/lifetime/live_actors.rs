@@ -465,9 +465,8 @@ impl LiveActors {
         self.slot(token.actor_address()?)
     }
 
-    /// The direct token of the identity `actor_id` names.
-    fn token_of_id(&self, actor_id: u64) -> Option<HewLocalPidId> {
-        let serial = id_serial(actor_id);
+    /// The direct token of the identity `serial` names.
+    fn token_of_serial(&self, serial: u64) -> Option<HewLocalPidId> {
         let address = self
             .occupancy
             .access(|occupancy| occupancy.addresses.get(&serial).copied())?;
@@ -477,7 +476,7 @@ impl LiveActors {
     /// The slot of the identity `actor_id` names; its `id` says whether that
     /// identity is still the occupant.
     fn id_slot(&self, actor_id: u64) -> Option<&IdentitySlot> {
-        let (slot, _) = self.token_slot(self.token_of_id(actor_id)?)?;
+        let (slot, _) = self.token_slot(self.token_of_serial(id_serial(actor_id))?)?;
         Some(slot)
     }
 
@@ -750,11 +749,11 @@ impl LiveActors {
         slot.lease_live(target.actor_id)
     }
 
-    /// The incarnation `actor_id` names while it has an identity, live or
+    /// The incarnation `serial` names while it has an identity, live or
     /// retired.
-    fn identity(&self, actor_id: u64) -> Option<ActorIncarnation> {
-        self.observe_token(self.token_of_id(actor_id)?)
-            .filter(|incarnation| incarnation.actor_id == actor_id)
+    fn identity_of_serial(&self, serial: u64) -> Option<ActorIncarnation> {
+        self.observe_token(self.token_of_serial(serial)?)
+            .filter(|incarnation| id_serial(incarnation.actor_id) == serial)
     }
 
     /// The terminal completion and incarnation `token` names.
@@ -928,7 +927,7 @@ pub(crate) fn untrack_actor(actor: *mut HewActor) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn take_actor_by_id(actor_id: u64, expected: *mut HewActor) -> Option<*mut HewActor> {
     let actors = current()?;
-    let token = actors.token_of_id(actor_id)?;
+    let token = actors.token_of_serial(id_serial(actor_id))?;
     actors
         .untrack(token, actor_id, expected)
         .then_some(expected)
@@ -950,10 +949,10 @@ pub(crate) fn has_identity(target: ActorIncarnation) -> bool {
     observe_token(target.token) == Some(target)
 }
 
-/// The incarnation `actor_id` names while it has an identity, live or retired,
-/// in the current runtime.
-pub(crate) fn identity(actor_id: u64) -> Option<ActorIncarnation> {
-    current()?.identity(actor_id)
+/// The incarnation `serial` names while it has an identity, live or retired,
+/// in the current runtime, whichever route its id carries.
+pub(crate) fn identity_of_serial(serial: u64) -> Option<ActorIncarnation> {
+    current()?.identity_of_serial(serial)
 }
 
 /// Name `target`'s identity as a handle value does, so it and its terminal
@@ -1585,7 +1584,7 @@ mod tests {
         assert_eq!(next.actor_address(), Some(layout::encode(slot, 1)));
         assert_ne!(next_id, id);
         assert_eq!(observed_id(&actors, token), None);
-        assert!(actors.identity(id).is_none());
+        assert!(actors.identity_of_serial(id).is_none());
         assert_eq!(observed_id(&actors, next), Some(next_id));
     }
 
@@ -1602,11 +1601,13 @@ mod tests {
         assert_ne!(position(third), position(first));
         assert!(first_id < second_id && second_id < third_id);
         for (id, token) in [(second_id, second), (third_id, third)] {
-            let incarnation = actors.identity(id).expect("a registered identity");
+            let incarnation = actors
+                .identity_of_serial(id)
+                .expect("a registered identity");
             assert_eq!(incarnation, ActorIncarnation::from_parts(id, token));
             assert_eq!(actors.resolve_token(token), Some(incarnation));
         }
-        assert!(actors.identity(first_id).is_none());
+        assert!(actors.identity_of_serial(first_id).is_none());
     }
 
     #[test]
@@ -1665,7 +1666,7 @@ mod tests {
         assert_eq!(take_actor_by_id(stale_id, second_raw), None);
         assert_eq!(resolve_token(stale_token), None);
         assert_eq!(observe_token(stale_token), None);
-        assert!(identity(stale_id).is_none());
+        assert!(identity_of_serial(id_serial(stale_id)).is_none());
         let live = current().unwrap();
         assert!(!live.retain_token(stale_token));
         assert_eq!(live.release_token(stale_token), IdentityRelease::NotHeld);
@@ -1699,13 +1700,13 @@ mod tests {
 
         assert_eq!(actors.resolve_token(token), None);
         assert_eq!(observed_id(&actors, token), Some(id));
-        assert!(actors.identity(id).is_some());
+        assert!(actors.identity_of_serial(id).is_some());
         assert_eq!(actors.counts(), (1, 0));
         assert_eq!(actors.release_token(token), IdentityRelease::Released);
         assert_eq!(observed_id(&actors, token), Some(id));
         assert_eq!(actors.release_token(token), IdentityRelease::Reclaimed(id));
         assert_eq!(actors.observe_token(token), None);
-        assert!(actors.identity(id).is_none());
+        assert!(actors.identity_of_serial(id).is_none());
         assert_eq!(actors.release_token(token), IdentityRelease::NotHeld);
         assert_eq!(actors.counts(), (0, 0));
 
@@ -1739,7 +1740,7 @@ mod tests {
         assert_ne!(new_id, old_id);
         assert_eq!(second.resolve_token(old), None);
         assert_eq!(observed_id(&second, new), Some(new_id));
-        assert!(second.identity(old_id).is_none());
+        assert!(second.identity_of_serial(old_id).is_none());
 
         // A token from a concurrent registry never resolves in another one.
         let third = LiveActors::new();

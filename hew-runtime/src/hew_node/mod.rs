@@ -2362,7 +2362,7 @@ unsafe fn register_location(
     // Checking liveness under it prevents a completed actor/control from
     // acquiring a name after its exact retirement pass.
     let live = match location.target() {
-        crate::node_identity::Target::Direct(_) => crate::lifetime::local_handles::with_current_target_actor(location.target(), node.route_slot, |actor| {
+        crate::node_identity::Target::Direct(_) => crate::lifetime::local_handles::with_current_target_actor(location.target(), |actor| {
             // SAFETY: the target helper pins the exact actor allocation.
             let state = unsafe { (*actor).actor_state.load(Ordering::Acquire) };
             !matches!(state, value if value == crate::internal::types::HewActorState::Stopping as i32

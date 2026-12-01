@@ -306,13 +306,6 @@ pub(super) fn location_matches_local_session(mgr: &HewConnMgr, location: Locatio
             .is_none_or(crate::pid::actor_slot_fits_internal_alias)
 }
 
-fn select_observation_target(
-    mgr: &HewConnMgr,
-    destination: Location,
-) -> Option<crate::lifetime::live_actors::ActorIncarnation> {
-    crate::lifetime::local_handles::observation_target(destination.target(), mgr.local_node_id)
-}
-
 fn send_empty_role_terminal(
     mgr: *mut HewConnMgr,
     connection: c_int,
@@ -422,7 +415,7 @@ fn handle_monitor_req_frame(
         set_last_error("connection reader monitor req: no runtime installed");
         return;
     };
-    let selected = select_observation_target(mgr_ref, payload.target);
+    let selected = crate::lifetime::local_handles::observation_target(payload.target.target());
     if let Some(target) = selected {
         crate::hew_node::remote_setup_race_probe_wait(
             crate::hew_node::RemoteSetupKind::Monitor,
@@ -668,7 +661,7 @@ fn handle_link_req_frame(
         set_last_error("connection reader link req Location mismatch");
         return;
     }
-    let selected = select_observation_target(mgr_ref, payload.target);
+    let selected = crate::lifetime::local_handles::observation_target(payload.target.target());
     if payload.reciprocate == 1 {
         if let Some(target) = selected {
             crate::hew_node::remote_setup_race_probe_wait(

@@ -1324,28 +1324,27 @@ pub(crate) fn current_actor_role_root(token: HewLocalPidId) -> Option<HewLocalPi
     })
 }
 
+/// The incarnation a carried target names now. A direct target's serial is its
+/// own, so it names the actor whichever route slot the process had when it
+/// spawned: a node that starts later, or again, still reaches it.
+fn target_incarnation(target: crate::node_identity::Target) -> Option<ActorIncarnation> {
+    match target {
+        crate::node_identity::Target::Direct(serial) => {
+            crate::lifetime::live_actors::identity_of_serial(serial.get())
+        }
+        crate::node_identity::Target::Role(token) => {
+            crate::supervisor::current_actor_role_identity(carried_role(token.get())?)
+        }
+    }
+}
+
 /// Pin exactly the worker selected once by a carried semantic target.
 /// The returned pin seam never resolves a replacement after selection.
 pub(crate) fn with_current_target_actor<R>(
     target: crate::node_identity::Target,
-    local_route: u16,
     run: impl FnOnce(*mut crate::actor::HewActor) -> R,
 ) -> Option<R> {
-    let pin = match target {
-        crate::node_identity::Target::Direct(serial) => {
-            let serial = serial.get();
-            if !crate::pid::actor_slot_fits_internal_alias(serial) {
-                return None;
-            }
-            crate::lifetime::live_actors::pin_actor_by_id(crate::pid::hew_pid_make(
-                local_route,
-                serial,
-            ))
-        }
-        crate::node_identity::Target::Role(token) => crate::lifetime::live_actors::pin_incarnation(
-            crate::supervisor::current_actor_role_identity(carried_role(token.get())?)?,
-        ),
-    }?;
+    let pin = crate::lifetime::live_actors::pin_incarnation(target_incarnation(target)?)?;
     Some(run(pin.as_ptr()))
 }
 
@@ -1353,19 +1352,12 @@ pub(crate) fn with_current_target_actor<R>(
 /// a direct target's retired identity while handle values still name it, so a
 /// remote observer reads its terminal result after the allocation is freed.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn observation_target(
-    target: crate::node_identity::Target,
-    local_route: u16,
-) -> Option<ActorIncarnation> {
-    with_current_target_actor(target, local_route, |actor| {
-        // SAFETY: canonical target resolution pins this exact incarnation.
-        unsafe { ActorIncarnation::of(actor) }
-    })
-    .or_else(|| match target {
-        crate::node_identity::Target::Direct(serial) => crate::lifetime::live_actors::identity(
-            crate::pid::hew_pid_make(local_route, serial.get()),
-        ),
-        crate::node_identity::Target::Role(_) => None,
+pub(crate) fn observation_target(target: crate::node_identity::Target) -> Option<ActorIncarnation> {
+    target_incarnation(target).filter(|&incarnation| match target {
+        crate::node_identity::Target::Direct(_) => true,
+        crate::node_identity::Target::Role(_) => {
+            crate::lifetime::live_actors::pin_incarnation(incarnation).is_some()
+        }
     })
 }
 

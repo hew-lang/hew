@@ -305,6 +305,21 @@ fn two_node_remote_void_ask_returns_sentinel() {
 #[cfg(feature = "quic")]
 #[test]
 fn two_node_remote_ask_reply() {
+    remote_ask_reply_from_an_actor_on_route(312);
+}
+
+/// An actor spawned before its node started, or under an earlier start, kept
+/// another route slot; a `Location` names it by its serial all the same.
+#[cfg(feature = "quic")]
+#[test]
+fn remote_ask_reaches_an_actor_spawned_under_another_route() {
+    for spawn_route in [0, 7] {
+        remote_ask_reply_from_an_actor_on_route(spawn_route);
+    }
+}
+
+#[cfg(feature = "quic")]
+fn remote_ask_reply_from_an_actor_on_route(spawn_route: u16) {
     let _guard = crate::runtime_test_guard();
     let _real_sched;
     crate::registry::hew_registry_clear();
@@ -320,19 +335,15 @@ fn two_node_remote_ask_reply() {
     // Ensure the scheduler is running so actor dispatches work.
     _real_sched = init_real_scheduler();
 
-    // Temporarily set LOCAL_NODE_ID = 312 to assign a node-2 PID to the actor.
-    crate::pid::hew_pid_set_local_node(312);
+    // The actor's PID carries the route slot its process had at its spawn.
+    crate::pid::hew_pid_set_local_node(spawn_route);
     let echo_actor = spawn_remote_test_actor(ask_probe_dispatch);
     // Restore node1 as the local node before any routing decisions.
     crate::pid::hew_pid_set_local_node(311);
     assert!(!echo_actor.is_null(), "actor spawn failed");
     // SAFETY: actor was just spawned and is valid.
     let actor_id = unsafe { (*echo_actor).id };
-    assert_eq!(
-        crate::pid::hew_pid_node(actor_id),
-        312,
-        "actor PID must encode node2's ID"
-    );
+    assert_eq!(crate::pid::hew_pid_node(actor_id), spawn_route);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
     // SAFETY: node1 and connect_addr are valid for this call.

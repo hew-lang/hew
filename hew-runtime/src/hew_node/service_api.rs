@@ -290,13 +290,9 @@ fn start_export(
             .ok_or(AskError::StaleRef)?;
         connection::local_location_for_actor(manager, actor.actor_id()).ok_or(AskError::StaleRef)?
     };
-    let (lease, offer) = manager.service_exports.export(
-        manager.local_node_id,
-        peer.peer,
-        request_id,
-        location,
-        handlers,
-    )?;
+    let (lease, offer) = manager
+        .service_exports
+        .export(peer.peer, request_id, location, handlers)?;
     if claim.service_sessions() {
         // The recorded grant is offered on the session's current publication
         // and again on each successor until the recipient acknowledges it.

@@ -761,7 +761,6 @@ fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
         let (_export, offer) = manager
             .service_exports
             .export(
-                manager.local_node_id,
                 claim.peer_session(),
                 42,
                 location,
@@ -881,7 +880,6 @@ fn service_revocation_refuses_an_already_queued_dispatch_claim() {
     let (export, offer) = manager
         .service_exports
         .export(
-            manager.local_node_id,
             claim.peer_session(),
             99,
             location,
@@ -1050,7 +1048,6 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
             let (export, offer) = manager
                 .service_exports
                 .export(
-                    manager.local_node_id,
                     claim.peer_session(),
                     99,
                     location,
@@ -1215,7 +1212,6 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         let (export, offer) = server_manager
             .service_exports
             .export(
-                server_manager.local_node_id,
                 claim.peer_session(),
                 1,
                 location,

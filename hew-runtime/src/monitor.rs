@@ -1847,8 +1847,9 @@ pub(crate) fn notify_monitors_on_end(
 
 #[cfg(test)]
 pub(crate) fn notify_monitors_on_death(actor_id: u64, reason: i32, crash_kind: u32) {
-    let target = crate::lifetime::live_actors::identity(actor_id)
-        .unwrap_or_else(|| ActorIncarnation::from_parts(actor_id, HewLocalPidId::INVALID));
+    let target =
+        crate::lifetime::live_actors::identity_of_serial(crate::pid::hew_pid_serial(actor_id))
+            .unwrap_or_else(|| ActorIncarnation::from_parts(actor_id, HewLocalPidId::INVALID));
     notify_monitors_on_end(
         target,
         reason,

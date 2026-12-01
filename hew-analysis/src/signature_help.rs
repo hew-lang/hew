@@ -466,7 +466,7 @@ mod tests {
         for (label, active) in [("code", 1), ("within", 0)] {
             let offset = source.find(label).expect("a written label") + label.len() + 1;
             let help = build_signature_help(source, &output, offset).expect("signature help");
-            assert_eq!(parameter_labels(&help), ["within: duration", "code: i32"]);
+            assert_eq!(parameter_labels(&help), ["within: duration", "code: i64"]);
             assert_eq!(help.active_parameter, Some(active), "{label}");
         }
     }

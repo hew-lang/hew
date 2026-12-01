@@ -11,20 +11,8 @@ const compilerPath = resolve(process.env.HEW_PROJECT_COMPILER || 'hew-wasm/pkg/h
 const vmPath = resolve(process.env.HEW_PROJECT_VM || 'hew-sandbox-vm/dist/interpreter/index.js');
 const compiler = await import(pathToFileURL(compilerPath));
 compiler.initSync({module: readFileSync(join(dirname(compilerPath), 'hew_wasm_bg.wasm'))});
-const {runBytecode} = await import(pathToFileURL(vmPath));
-const wasmBridges = {
-  codecBridge: compiler.executeCodec,
-  calendarBridge: compiler.executeCalendar,
-  regexBridge: compiler.compileSandboxRegex,
-  unicodeBridge: {
-    charProperties: compiler.charProperties,
-    charToUpper: compiler.charToUpper,
-    charToLower: compiler.charToLower,
-    charToTitle: compiler.charToTitle,
-  },
-  cryptoBridge: compiler.executeCrypto,
-  urlBridge: compiler.executeUrl,
-};
+const {runBytecode, bridgesFromWasmModule} = await import(pathToFileURL(vmPath));
+const wasmBridges = bridgesFromWasmModule(compiler);
 const compile = (entry, files) => JSON.parse(compiler.compileProjectToSandboxBytecode(JSON.stringify({entry, files}), 'sandbox-vm-export'));
 const source = (path, source) => ({path, source});
 const manifest = source('user/hew.toml', '[package]\nname = "user"\n');

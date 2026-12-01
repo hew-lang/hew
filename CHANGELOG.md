@@ -112,7 +112,9 @@
   MessagePack, Protobuf and XML. IP network parsing and UUID validation
   share their Hew implementations across native, WASI and the sandbox.
 - The browser sandbox uses the same Unicode character properties, URL parsing
-  and deterministic hash and HMAC operations as native Hew.
+  and deterministic hash and HMAC operations as native Hew. Browser hosts can
+  pass the options returned by `bridgesFromWasmModule(compiler)` to `runBytecode`
+  to connect the VM to the initialized `@hew-lang/wasm` module.
 
 ### Performance and reliability
 

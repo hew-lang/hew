@@ -4,6 +4,7 @@ mod support;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -1443,13 +1444,14 @@ fn main() {{
                 if cleanup_fails {
                     assert!(stderr.contains("shutdown cleanup failed"), "{stderr}");
                 } else {
-                    // Only a request that finds `main` still on its way to the
-                    // accept has work to report.
+                    // The signal may sample main before, during or after the accept.
                     let running = "hew: stopping; finishing 0 actors (no deadline). Signal \
                                    again to end now.\nhew:   main: running\n";
                     assert!(
-                        stderr.is_empty() || stderr == running,
-                        "a clean end says nothing: {stderr}"
+                        stderr.is_empty()
+                            || stderr == running
+                            || stderr == running.replace("main: running", "main: suspended"),
+                        "unexpected shutdown report: {stderr}"
                     );
                 }
             }
@@ -1457,253 +1459,18 @@ fn main() {{
     }
 }
 
-/// `main` parked on a connection reads `None` when a request ends its wait,
-/// and its parked standard-input read fails; neither is a fault.
-#[test]
-fn a_request_ends_mains_parked_reads() {
-    require_codegen();
-    let recv = r#"
-import std.net;
-
-actor Idle {
-    receive fn ping() {}
-}
-
-fn main() {
-    let idle = spawn Idle;
-    let listener = net.listen("127.0.0.1:0").expect("listen");
-    let client = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
-    let conn = listener.accept().expect("accept");
-    println("READY");
-    match conn.recv() {
-        .Some(_) => println("DATA"),
-        .None => println("ENDED"),
-    }
-    client.close();
-    conn.close();
-    listener.close();
-}
-"#;
-    let split = r#"
-import std.net;
-
-actor Session {
-    receive fn serve() -> i64 {
-        let listener = net.listen("127.0.0.1:0").expect("listen");
-        let client = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
-        let conn = listener.accept().expect("accept");
-        let (input, output) = conn.split();
-        println("READY");
-        var chunks = 0;
-        for chunk in input {
-            chunks += 1;
-        }
-        println("ENDED");
-        output.finish();
-        client.close();
-        chunks
-    }
-}
-
-fn main() {
-    let session = spawn Session;
-    let _ = session.serve();
-}
-"#;
-    for opt_level in [0, 2] {
-        for source in [recv, split] {
-            let (status, stdout, stderr) = run_until_signalled(source, opt_level);
-            assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
-            assert_eq!(stdout, ["READY", "ENDED"], "O{opt_level} {stderr}");
-        }
-    }
-}
-
-/// The request the `shutdown` builtin makes, as the runtime's embedders spell
-/// it, made by an actor once whatever runs before it has parked.
-const STOPPER: &str = r#"
-extern "C" {
-    fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
-}
-
-actor Stopper {
-    receive fn stop() {
-        unsafe { hew_shutdown_request(0 - 1, 0, false) };
-    }
-}
-"#;
-
-/// Waits parked when a request takes effect, each on a resource of the
-/// process. The driver runs the stopper once everything before it has parked.
-const PARKED_WAITS: &[(&str, &str, &[&str])] = &[
-    (
-        "a standard-input read reports its cancellation",
-        r#"
-import std.io;
-
-fn main() {
-    let stopper = spawn Stopper;
-    let _ = mailbox(stopper).stop();
-    match io.read_line() {
-        .Ok(_) => println("a line"),
-        .Err(io.IoError.Cancelled) => println("cancelled"),
-        .Err(error) => println(f"{error}"),
-    }
-}
-"#,
-        &["cancelled"],
-    ),
-    (
-        "a connection's send reports its cancellation",
-        r#"
-import std.net;
-
-fn main() {
-    let listener = net.listen("127.0.0.1:0").expect("listen");
-    let client = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
-    let server = listener.accept().expect("accept");
-    let stopper = spawn Stopper;
-    var unread = bytes.new();
-    for _ in 0..16000000 {
-        unread.push(7);
-    }
-    let _ = mailbox(stopper).stop();
-    match server.send(unread) {
-        .Ok(_) => println("sent"),
-        .Err(SendError.Cancelled) => println("cancelled"),
-        .Err(error) => println(f"{error}"),
-    }
-    client.close();
-    server.close();
-    listener.close();
-}
-"#,
-        &["cancelled"],
-    ),
-    (
-        "a selection over connections ends with one, and the other is read on",
-        r#"
-import std.net;
-import std.stream;
-
-actor Feeder {
-    let port: i64;
-    let parked: Stream<i64>;
-    let read: Stream<i64>;
-    receive fn go() {
-        let quiet = net.connect(f"127.0.0.1:{port}").expect("connect");
-        let busy = net.connect(f"127.0.0.1:{port}").expect("connect");
-        let _ = parked.recv();
-        unsafe { hew_shutdown_request(0 - 1, 0, false) };
-        busy.send(b"late-request").expect("send");
-        let _ = read.recv();
-        quiet.close();
-        busy.close();
-    }
-}
-
-fn show(data: Option<bytes>) -> string {
-    match data {
-        .Some(chunk) => f"{chunk.len()} bytes",
-        .None => "ended",
-    }
-}
-
-fn main() {
-    let listener = net.listen("127.0.0.1:0").expect("listen");
-    let (parking, parked): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    let (reading, read): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    let feeder = spawn Feeder { port: listener.local_port(), parked: parked, read: read };
-    let _ = mailbox(feeder).go();
-    let (quiet, quiet_out) = listener.accept().expect("accept").split();
-    let (busy, busy_out) = listener.accept().expect("accept").split();
-    parking.send(1).expect("the feeder waits");
-    let chosen = select {
-        data from quiet.recv() => f"quiet {show(data)}",
-        data from busy.recv() => f"busy {show(data)}",
-    };
-    println(chosen);
-    println(f"busy {show(busy.recv())}");
-    reading.send(1).expect("the feeder waits");
-    quiet_out.close();
-    busy_out.close();
-}
-"#,
-        &["quiet ended", "busy 12 bytes"],
-    ),
-    (
-        "the program's own child stream ends; a capture and `Child.wait` do not",
-        r#"
-import std.process;
-
-actor Capture {
-    receive fn go() {
-        match process.run("sleep 0.3; printf captured") {
-            .Ok(output) => println(output.stdout),
-            .Err(error) => println(f"{error}"),
-        }
-    }
-}
-
-actor Own {
-    receive fn go() {
-        let command = process.Command {
-            program: "sh",
-            args: ["-c", "sleep 0.2; printf mine"],
-            stdin: process.Stdio.Null,
-            stdout: process.Stdio.Piped,
-            stderr: process.Stdio.Null,
-        };
-        let child = process.start(command).expect("start");
-        match child.stdout().expect("piped").recv() {
-            .Some(_) => println("own output"),
-            .None => println("own ended"),
-        }
-        let status = child.wait().expect("wait");
-        println(f"{status}");
-    }
-}
-
-fn main() {
-    let capture = spawn Capture;
-    let _ = mailbox(capture).go();
-    let own = spawn Own;
-    let _ = mailbox(own).go();
-    let stopper = spawn Stopper;
-    let _ = mailbox(stopper).stop();
-}
-"#,
-        &["own ended", "Exited(0)", "captured"],
-    ),
-];
-
-#[test]
-fn a_request_ends_what_is_parked_on_the_process_and_nothing_else() {
-    require_codegen();
-    for (intent, source, stdout) in PARKED_WAITS {
-        for opt_level in [0, 2] {
-            let dir = tempfile::tempdir().expect("create parked-wait directory");
-            let binary = compile_fixture(&format!("{source}{STOPPER}"), dir.path(), opt_level);
-            let fixture = spawn_fixture_with_env(&binary, &[("HEW_DETERMINISTIC", "")]);
-            let (status, lines, stderr) = finish_fixture(fixture);
-            assert_eq!(lines, *stdout, "O{opt_level}: {intent}: {stderr}");
-            assert!(
-                status.success(),
-                "O{opt_level}: {intent}: {status} {stderr}"
-            );
-            assert!(stderr.is_empty(), "O{opt_level}: {intent}: {stderr}");
-        }
-    }
-}
-
-/// A FIFO opened both ways, so opening either end in the program never waits
-/// and the reader never sees end of file.
-fn open_fifo(dir: &Path, name: &str) -> (PathBuf, std::fs::File) {
+/// Create a fresh FIFO in the test directory.
+fn create_fifo(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let c_path =
         std::ffi::CString::new(path.to_str().expect("UTF-8 path")).expect("a path has no NUL");
     // SAFETY: the path is a valid NUL-terminated string.
     assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    path
+}
+
+fn open_fifo(dir: &Path, name: &str) -> (PathBuf, std::fs::File) {
+    let path = create_fifo(dir, name);
     let fifo = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1712,92 +1479,276 @@ fn open_fifo(dir: &Path, name: &str) -> (PathBuf, std::fs::File) {
     (path, fifo)
 }
 
-/// A file stream over a FIFO waits like any other stream: a request ends the
-/// receives parked on it, one that begins later reads what comes, and a
-/// deadline cuts one that nothing feeds.
+/// Wait for the actual suspended turn before signalling Close.
+fn await_suspended(fixture: &RunningFixture, actor: &str) {
+    let prefix = format!("hew:   {actor}");
+    let deadline = Instant::now() + PROCESS_TIMEOUT;
+    loop {
+        signal(fixture, libc::SIGQUIT);
+        let reader = wait_for_line(&fixture.err_lines, &prefix);
+        if reader.ends_with(": suspended") {
+            return;
+        }
+        assert!(Instant::now() < deadline, "reader never parked: {reader}");
+    }
+}
+
 #[test]
-fn a_request_ends_a_file_stream_receive_parked_on_a_fifo() {
+fn close_preserves_fifo_stdin_and_child_transfers() {
     require_codegen();
+    for (resource, setup, read) in [
+        (
+            "FIFO",
+            r#"let input = stream.open("PATH").expect("open").lines();"#,
+            r#"input.recv().expect("line")"#,
+        ),
+        (
+            "child stdout",
+            r#"
+            let cmd = process.Command {
+                program: "cat", args: ["PATH"], stdin: .Null, stdout: .Piped, stderr: .Null,
+            };
+            let child = process.start(cmd).expect("start");
+            let input = child.stdout().expect("stdout").lines();
+"#,
+            r#"input.recv().expect("line")"#,
+        ),
+        (
+            "stdin",
+            "",
+            r#"io.read_line().expect("read").expect("line")"#,
+        ),
+    ] {
+        let source = r#"
+import std.io;
+import std.os;
+import std.process;
+import std.stream;
+
+actor Reader {
+    receive fn run() {
+        SETUP
+        println("ready");
+        assert(READ == "one");
+        println("reading");
+        assert(READ == "before and after");
+        os.wait_for_shutdown();
+        assert(READ == "later");
+        println("complete");
+    }
+}
+
+fn main() {
+    let reader = spawn Reader;
+    let _ = mailbox(reader).run();
+    os.wait_for_shutdown();
+    println("closed");
+}
+"#;
+        let dir = tempfile::tempdir().expect("transfer directory");
+        let (path, mut fifo) = open_fifo(dir.path(), "input");
+        let source = source
+            .replace("SETUP", setup)
+            .replace("PATH", path.to_str().expect("UTF-8 path"))
+            .replace("READ", read);
+        for opt_level in [0, 2] {
+            let binary = compile_fixture(&source, dir.path(), opt_level);
+            for engine in [&[][..], &[("HEW_DETERMINISTIC", "")]] {
+                let mut fixture = spawn_fixture_with_env(&binary, engine);
+                let mut stdin = fixture.child.0.stdin.take().expect("stdin");
+                let writer: &mut dyn Write = if resource == "stdin" {
+                    &mut stdin
+                } else {
+                    &mut fifo
+                };
+                wait_for_line(&fixture.lines, "ready");
+                writer.write_all(b"one\nbefore ").expect("write prefix");
+                wait_for_line(&fixture.lines, "reading");
+                await_suspended(&fixture, "Reader#");
+                signal(&fixture, libc::SIGTERM);
+                wait_for_line(&fixture.lines, "closed");
+                writer
+                    .write_all(b"and after\nlater\n")
+                    .expect("write suffix");
+                let (status, lines, stderr) = finish_fixture(fixture);
+                assert!(
+                    status.success(),
+                    "{resource} O{opt_level} {engine:?}: {status}: {stderr}"
+                );
+                assert_eq!(lines.last().map(String::as_str), Some("complete"));
+            }
+        }
+    }
+}
+
+/// The writer can reach a FIFO before its reader. The driver must be free
+/// to run the reader that opens the other end and completes the transfer.
+#[test]
+fn a_parked_fifo_open_survives_close_and_yields_to_its_peer() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("FIFO directory");
+    let path = create_fifo(dir.path(), "rendezvous");
+    let source = r#"
+import std.fs;
+import std.os;
+
+actor Writer {
+    receive fn send() {
+        println("opening");
+        let file = fs.open_write("PATH").expect("open writer");
+        file.write(b"delivered").expect("write");
+    }
+}
+
+fn main() {
+    let writer = spawn Writer;
+    let _ = mailbox(writer).send();
+    os.wait_for_shutdown();
+    let file = fs.open_read("PATH").expect("open reader");
+    assert(file.read().expect("read") == b"delivered");
+    println("complete");
+}
+"#
+    .replace("PATH", path.to_str().expect("UTF-8 path"));
+    for opt in [0, 2] {
+        let binary = compile_fixture(&source, dir.path(), opt);
+        for engine in [&[][..], &[("HEW_DETERMINISTIC", "")]] {
+            let fixture = spawn_fixture_with_env(&binary, engine);
+            wait_for_line(&fixture.lines, "opening");
+            await_suspended(&fixture, "Writer#");
+            signal(&fixture, libc::SIGTERM);
+            let (status, lines, stderr) = finish_fixture(fixture);
+            assert!(status.success(), "{engine:?} O{opt}: {status}: {stderr}");
+            assert_eq!(lines, ["opening", "complete"]);
+        }
+    }
+}
+
+#[test]
+fn a_deadline_cuts_a_fifo_wait_without_fabricating_eof() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("FIFO directory");
+    let (path, _keep_open) = open_fifo(dir.path(), "quiet");
     let source = r#"
 import std.stream;
-
-fn show(data: Option<bytes>) -> string {
-    match data {
-        .Some(chunk) => f"{chunk.len()} bytes",
-        .None => "ended",
-    }
-}
-
 actor Reader {
-    let path: string;
     receive fn read() {
-        let input = stream.open(path).expect("open");
-        println(f"actor {show(input.recv())}");
-    }
-}
-
-fn main() {
-    let reader = spawn Reader { path: "ACTOR_FIFO" };
-    let _ = mailbox(reader).read();
-    let input = stream.open("MAIN_FIFO").expect("open");
-    let stopper = spawn Stopper;
-    let _ = mailbox(stopper).stop();
-    println(f"main {show(input.recv())}");
-    println(f"main {show(input.recv())}");
-}
-"#;
-    let cut = r#"
-import std.stream;
-
-actor Reader {
-    let path: string;
-    receive fn read() {
-        unsafe { hew_shutdown_request(50ms.nanos(), 0, false) };
-        let input = stream.open(path).expect("open");
+        let input = stream.open("PATH").expect("open");
+        println("reading");
         let _ = input.recv();
-        println("read");
+        println("unexpected end");
+    }
+}
+fn main() {
+    let reader = spawn Reader;
+    let _ = mailbox(reader).read();
+}
+"#
+    .replace("PATH", path.to_str().expect("UTF-8 path"));
+    let binary = compile_fixture(&source, dir.path(), 0);
+    for driver in [&[][..], &[("HEW_DETERMINISTIC", "")]] {
+        let env = [driver, &[("HEW_SHUTDOWN_WITHIN", "5ms")]].concat();
+        let fixture = spawn_fixture_with_env(&binary, &env);
+        wait_for_line(&fixture.lines, "reading");
+        await_suspended(&fixture, "Reader#");
+        signal(&fixture, libc::SIGTERM);
+        let (status, lines, stderr) = finish_fixture(fixture);
+        assert_eq!(status.code(), Some(1), "{driver:?}: {status}: {stderr}");
+        assert_eq!(lines, ["reading"]);
+        assert!(
+            stderr.contains("shutdown deadline (5ms) reached; cancelled 1 actor"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn close_preserves_a_parked_process_capture() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("capture directory");
+    let path = create_fifo(dir.path(), "capture");
+    let source = r#"
+import std.os;
+import std.process;
+
+actor Reader {
+    receive fn run() {
+        let output = process.run("cat 'PATH'").expect("capture");
+        assert(output.stdout == "before and after");
+        println("captured");
     }
 }
 
 fn main() {
-    let reader = spawn Reader { path: "ACTOR_FIFO" };
-    let _ = mailbox(reader).read();
+    let reader = spawn Reader;
+    let _ = mailbox(reader).run();
+    println("ready");
+    os.wait_for_shutdown();
+    println("closed");
+}
+"#
+    .replace("PATH", path.to_str().expect("UTF-8 path"));
+    let binary = compile_fixture(&source, dir.path(), 0);
+    let fixture = spawn_fixture(&binary);
+    wait_for_line(&fixture.lines, "ready");
+    let deadline = Instant::now() + PROCESS_TIMEOUT;
+    let mut writer = loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Ok(writer) => break writer,
+            Err(err) if err.raw_os_error() == Some(libc::ENXIO) && Instant::now() < deadline => {
+                thread::yield_now();
+            }
+            Err(err) => panic!("opening the capture FIFO: {err}"),
+        }
+    };
+    writer.write_all(b"before ").expect("prefix");
+    await_suspended(&fixture, "Reader#");
+    signal(&fixture, libc::SIGTERM);
+    wait_for_line(&fixture.lines, "closed");
+    writer.write_all(b"and after").expect("suffix");
+    drop(writer);
+    let (status, lines, stderr) = finish_fixture(fixture);
+    assert!(status.success(), "{status}: {stderr}");
+    assert_eq!(lines.last().map(String::as_str), Some("captured"));
+}
+
+#[test]
+fn a_daemon_main_observes_signals_without_subscribing() {
+    require_codegen();
+    let source = r#"
+import std.os;
+fn main() {
+    println("ready");
+    os.wait_for_shutdown();
+    os.wait_for_shutdown();
+    println("closed");
 }
 "#;
-    for opt_level in [0, 2] {
-        let dir = tempfile::tempdir().expect("create FIFO directory");
-        let (main_path, mut main_fifo) = open_fifo(dir.path(), "main");
-        let (actor_path, _actor_fifo) = open_fifo(dir.path(), "actor");
-        let compile = |source: &str, name: &str| {
-            let source = format!("{source}{STOPPER}")
-                .replace("MAIN_FIFO", main_path.to_str().expect("UTF-8 path"))
-                .replace("ACTOR_FIFO", actor_path.to_str().expect("UTF-8 path"));
-            let dir = dir.path().join(name);
-            std::fs::create_dir(&dir).expect("create fixture directory");
-            compile_fixture(&source, &dir, opt_level)
-        };
-        let fixture =
-            spawn_fixture_with_env(&compile(source, "ended"), &[("HEW_DETERMINISTIC", "")]);
-        wait_for_line(&fixture.lines, "main ended");
-        main_fifo.write_all(b"late").expect("write FIFO");
-        let (status, mut lines, stderr) = finish_fixture(fixture);
-        lines.sort();
-        assert_eq!(
-            lines,
-            ["actor ended", "main 4 bytes", "main ended"],
-            "O{opt_level}: {stderr}"
-        );
-        assert!(status.success(), "O{opt_level}: {status} {stderr}");
-        assert!(stderr.is_empty(), "O{opt_level}: {stderr}");
-
-        let fixture = spawn_fixture(&compile(cut, "cut"));
-        let (status, lines, stderr) = finish_fixture(fixture);
-        assert_eq!(status.code(), Some(1), "O{opt_level}: {stderr}");
-        assert!(lines.is_empty(), "O{opt_level}: {lines:?}");
-        assert!(
-            stderr.contains("cancelled 1 actor"),
-            "O{opt_level}: {stderr}"
-        );
+    let dir = tempfile::tempdir().expect("daemon directory");
+    let binary = compile_fixture(source, dir.path(), 0);
+    for engine in [&[][..], &[("HEW_DETERMINISTIC", "")]] {
+        for termination in [libc::SIGTERM, libc::SIGINT] {
+            let fixture = spawn_fixture_with_env(&binary, engine);
+            wait_for_line(&fixture.lines, "ready");
+            signal(&fixture, libc::SIGQUIT);
+            wait_for_line(
+                &fixture.err_lines,
+                "hew: main is running; 0 actors hold work",
+            );
+            signal(&fixture, termination);
+            let (status, stdout, stderr) = finish_fixture(fixture);
+            if termination == libc::SIGINT {
+                assert_eq!(status.signal(), Some(libc::SIGINT), "{engine:?}: {stderr}");
+            } else {
+                assert!(status.success(), "{engine:?}: {status}: {stderr}");
+            }
+            assert_eq!(stdout, ["ready", "closed"]);
+            assert!(!stderr.contains("cannot finish"), "{stderr}");
+        }
     }
 }
 
@@ -1945,85 +1896,6 @@ fn main() {{
     }
 }
 
-/// `main` keeps the library connections it holds: only new ones are refused.
-#[test]
-fn a_held_websocket_works_after_the_request() {
-    require_codegen();
-    let source = format!(
-        r#"
-import std.net.websocket;
-import std.stream;
-
-actor Server {{
-    let listener: websocket.Server;
-    let accepted: Sink<i64>;
-    let requested: Stream<i64>;
-    receive fn run() {{
-        let conn = listener.accept().expect("accept");
-        accepted.send(1).expect("main waits");
-        let _ = requested.recv();
-        match conn.recv() {{
-            .Ok(.Some(websocket.Message.Text(text))) => println(f"server {{text}}"),
-            .Ok(_) => println("server ended"),
-            .Err(error) => println(f"server {{error}}"),
-        }}
-        let sent = conn.send_text("bye").is_ok();
-        println(f"server sent {{sent}}");
-        conn.close();
-    }}
-}}
-
-fn main() {{
-    let listener = websocket.listen("127.0.0.1:0").expect("listen");
-    let port = listener.port();
-    let (accepting, accepted): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    let (requesting, requested): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    let server = spawn Server {{ listener: listener, accepted: accepting, requested: requested }};
-    let _ = mailbox(server).run();
-    let conn = websocket.connect(f"ws://127.0.0.1:{{port}}/", websocket.options()).expect("connect");
-    let _ = accepted.recv();
-    unsafe {{ hew_shutdown_request(0 - 1, 0, false) }};
-    let sent = conn.send_text("late").is_ok();
-    println(f"main sent {{sent}}");
-    let _ = requesting.send(1);
-    match conn.recv() {{
-        .Ok(.Some(websocket.Message.Text(text))) => println(f"main {{text}}"),
-        .Ok(_) => println("main ended"),
-        .Err(error) => println(f"main {{error}}"),
-    }}
-    match websocket.connect(f"ws://127.0.0.1:{{port}}/", websocket.options()) {{
-        .Ok(_) => println("main connected"),
-        .Err(error) => println(f"main {{error}}"),
-    }}
-    conn.close();
-}}
-{STOPPER}"#
-    );
-    for opt_level in [0, 2] {
-        let dir = tempfile::tempdir().expect("create websocket directory");
-        let binary = compile_fixture(&source, dir.path(), opt_level);
-        let (status, mut stdout, stderr) = finish_fixture(spawn_fixture(&binary));
-        // `main` and the server print on their own threads.
-        stdout.sort();
-        let refused = stdout
-            .iter()
-            .position(|line| line.starts_with("main Cancelled("))
-            .map(|index| stdout.remove(index));
-        assert!(refused.is_some(), "{stdout:?} {stderr}");
-        assert_eq!(
-            stdout,
-            [
-                "main bye",
-                "main sent true",
-                "server late",
-                "server sent true"
-            ],
-            "{stderr}"
-        );
-        assert!(status.success(), "O{opt_level} {status} {stderr}");
-    }
-}
-
 /// A reader attached to a connection can still wake the program: waiting for
 /// what it delivers is not a stall.
 #[test]
@@ -2152,7 +2024,7 @@ fn main() {{
         )
     };
     let running = compile_fixture(&source(""), dir.path(), 0);
-    let fixture = spawn_fixture(&running);
+    let fixture = spawn_fixture_with_env(&running, &[("HEW_SHUTDOWN_WITHIN", "0s")]);
     wait_for_line(&fixture.lines, "MAIN_DONE");
     // Two reports in a row are the program's end loop finding it held open.
     let mut waits = 0;
@@ -2168,8 +2040,12 @@ fn main() {{
     }
     signal(&fixture, libc::SIGTERM);
     let (status, stdout, stderr) = finish_fixture(fixture);
-    assert!(status.success(), "{status} {stderr}");
-    assert_eq!(stdout, ["MAIN_DONE", "ended"], "{stderr}");
+    assert_eq!(status.code(), Some(1), "{status} {stderr}");
+    assert!(
+        stderr.contains("shutdown deadline (0s) reached"),
+        "{stderr}"
+    );
+    assert_eq!(stdout, ["MAIN_DONE"], "{stderr}");
     assert!(!stderr.contains("cannot finish"), "{stderr}");
 
     let shut = compile_fixture(&source("Node.shutdown();"), dir.path(), 0);
@@ -2207,7 +2083,7 @@ fn main() {
 "#;
     let dir = tempfile::tempdir().expect("create backoff directory");
     let binary = compile_fixture(source, dir.path(), 0);
-    let fixture = spawn_fixture(&binary);
+    let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "0s")]);
     wait_for_line(&fixture.lines, "MAIN_DONE");
     // The supervisor arms the restart on a turn of its own.
     loop {
@@ -2223,6 +2099,10 @@ fn main() {
     signal(&fixture, libc::SIGTERM);
     let (status, _stdout, stderr) = finish_fixture(fixture);
     assert_eq!(status.code(), Some(1), "{status} {stderr}");
+    assert!(
+        stderr.contains("shutdown deadline (0s) reached"),
+        "{stderr}"
+    );
 }
 
 /// A cut cancels `main` while it waits for the children it started: they are

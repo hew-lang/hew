@@ -3135,18 +3135,17 @@ fn main() {
 "#;
 
 #[test]
-fn an_armed_restart_backoff_is_work_until_a_shutdown_cancels_it() {
+fn an_armed_restart_backoff_finishes_across_a_shutdown_request() {
     // The restart takes effect after `main` returns.
     let trace = execute(&BACKOFF_RESTART.replace("REQUEST", ""));
     assert_eq!(stdout(&trace), "flaky started\nflaky started\n");
     assert_eq!(exit_code(&trace), 0);
     assert_eq!(virtual_ms(&trace), 2_000);
-    // A request before the backoff fires cancels it, and the crash it would
-    // have recovered stays unrecovered (§5.8).
+    // Close preserves an already armed restart and its recovery budget.
     let trace = execute(&BACKOFF_RESTART.replace("REQUEST", "sleep(1s); shutdown();"));
-    assert_eq!(stdout(&trace), "flaky started\n");
-    assert_eq!(exit_code(&trace), 1);
-    assert_eq!(virtual_ms(&trace), 1_000);
+    assert_eq!(stdout(&trace), "flaky started\nflaky started\n");
+    assert_eq!(exit_code(&trace), 0);
+    assert_eq!(virtual_ms(&trace), 2_000);
 }
 
 #[test]
@@ -3630,257 +3629,10 @@ fn main() {
     );
 }
 
-const PARKED_AT_CLOSE: &str = r#"
-import std.stream;
-
-actor Keep {
-    let o: stream.Sink<i64>;
-}
-
-actor Stopper {
-    receive fn go() {
-        sleep(1s);
-        shutdown();
-    }
-}
-
-actor Feeder {
-    let o: stream.Sink<i64>;
-    receive fn go() {
-        sleep(2s);
-        let _ = o.send(5);
-    }
-}
-
-actor Drain {
-    receive fn run(i: stream.Stream<i64>) {
-        sleep(2s);
-        for n in i {
-            println(n);
-        }
-    }
-}
-
-actor Reader {
-    let input: stream.Stream<i64>;
-    receive fn run() {
-        match input.recv() {
-            .Some(n) => println(f"got {n}"),
-            .None => println("ended"),
-        }
-    }
-    #[on(stop)]
-    fn done() {
-        println("reader stop");
-    }
-}
-
-actor Writer {
-    let o: stream.Sink<i64>;
-    receive fn run() {
-        for n in 0..2 {
-            match o.send(n) {
-                .Ok(_) => println(f"sent {n}"),
-                .Err(e) => println(f"{e}"),
-            }
-        }
-    }
-}
-
-actor Holder {
-    let i: stream.Stream<i64>;
-}
-
-fn main() {
-    let (o, i): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    let (p, j): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    let stopper = spawn Stopper;
-    let _ = mailbox(stopper).go();
-    MAIN
-}
-"#;
-
-#[test]
-fn a_shutdown_request_ends_the_stream_waits_already_parked() {
-    let quiet = |main: &str, out: &str| {
-        let trace = execute(&PARKED_AT_CLOSE.replace("MAIN", main));
-        ends(&trace, out, "", 0);
-        trace
-    };
-    // A receive ends with `None`, in an actor and in `main`.
-    quiet(
-        "let _k = spawn Keep { o: o }; let r = spawn Reader { input: i }; let _ = mailbox(r).run();",
-        "ended\nreader stop\n",
-    );
-    quiet(
-        "let _k = spawn Keep { o: o }; println(match i.recv() { .Some(_) => \"item\", .None => \"ended\" });",
-        "ended\n",
-    );
-    // A send reports that it was cancelled.
-    quiet(
-        "let _h = spawn Holder { i: i }; let w = spawn Writer { o: o }; let _ = mailbox(w).run();",
-        "sent 0\nCancelled: the send was cancelled before it completed\n",
-    );
-    // A forwarder delivers what it has read, and ends with its source.
-    quiet(
-        r#"let d = spawn Drain;
-    let _ = mailbox(d).run(j);
-    o.send(1).expect("send");
-    o.close();
-    p.send(0).expect("send");
-    stream.forward(i, p);"#,
-        "0\n1\n",
-    );
-    quiet(
-        r#"let _k = spawn Keep { o: o };
-    let d = spawn Drain;
-    let _ = mailbox(d).run(j);
-    stream.forward(i, p);
-    println("ended");"#,
-        "ended\n",
-    );
-    // An adapter of an ended source has ended with it.
-    quiet(
-        r#"let (b, c): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(1).expect("pipe");
-    b.send(b"one\nhal\xc3").expect("send");
-    for line in c.chunks(16).lines() {
-        println(line);
-    }
-    b.close();
-    o.close();"#,
-        "one\nhal\n",
-    );
-    // A selection ends with one of its streams, and only that one.
-    let picked = quiet(
-        r#"let _k = spawn Keep { o: o };
-    let _l = spawn Keep { o: p };
-    for _ in 0..2 {
-        println(select {
-            x from i.recv() => match x { .Some(_) => "i item", .None => "i ended" },
-            x from j.recv() => match x { .Some(_) => "j item", .None => "j ended" },
-            after 1h => "timeout",
-        });
-    }"#,
-        "i ended\ntimeout\n",
-    );
-    assert_eq!(virtual_ms(&picked), 3_601_000);
-    // A wait that begins after the request runs as before.
-    let later = quiet(
-        r#"let f = spawn Feeder { o: o };
-    let _ = mailbox(f).go();
-    println(match i.recv() { .Some(_) => "item", .None => "ended" });
-    println(match i.recv() { .Some(n) => f"then {n}", .None => "ended" });"#,
-        "ended\nthen 5\n",
-    );
-    assert_eq!(virtual_ms(&later), 2_000);
-}
-
-#[test]
-fn only_a_parking_send_that_reports_its_outcome_can_be_ended() {
-    let compiled = hew_wasm::sandbox::compile_to_sandbox_bytecode_with_inputs(
-        r#"
-import std.stream;
-
-actor Counter {
-    receive gen fn items() -> i64 {
-        yield 1;
-    }
-}
-
-fn wait_to_send(o: stream.Sink<i64>) {
-    let _ = o.send(1);
-}
-
-fn offer(o: stream.Sink<i64>) {
-    let _ = o.try_send(1);
-}
-
-fn main() {
-    let (o, _i): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(4).expect("pipe");
-    wait_to_send(o);
-    offer(o);
-    let c = spawn Counter;
-    for n in c.items() {
-        println(f"{n}");
-    }
-}
-"#,
-        Some("sandbox-vm-export"),
-        hew_compile::SourceSet::in_memory(),
-    )
-    .expect("compile through the public browser entry point");
-    let package = serde_json::to_value(compiled.bytecode.expect("a package")).unwrap();
-    let resumes = |function: &str| {
-        let function = package["functions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|each| each["name"].as_str().unwrap().contains(function));
-        let mut sends = function
-            .flat_map(|each| each["blocks"].as_array().unwrap())
-            .map(|block| &block["term"])
-            .filter(|term| term["kind"] == "StreamSend");
-        let send = sends.next().expect("one send");
-        assert!(sends.next().is_none(), "one send");
-        send["resumes"].as_array().unwrap().len()
-    };
-    assert_eq!(
-        (resumes("wait_to_send"), resumes("offer"), resumes("items")),
-        (4, 3, 3)
-    );
-}
-
-#[test]
-fn a_request_ends_sends_that_wait_for_a_shared_encoder() {
-    // One send fills the pipe, one parks on it and one waits for the codec.
-    let trace = execute(
-        r#"
-import std.stream;
-
-actor Keep {
-    let i: stream.Stream<bytes>;
-}
-
-actor Sender {
-    let o: stream.Sink<string>;
-    receive fn push(n: i64) {
-        match o.send(f"line {n}") {
-            .Ok(_) => println(f"sent {n}"),
-            .Err(SendError.Cancelled) => println("cancelled"),
-            .Err(e) => println(f"{e}"),
-        }
-    }
-}
-
-actor Stopper {
-    receive fn go() {
-        sleep(1s);
-        shutdown();
-    }
-}
-
-fn main() {
-    let (o, i): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(1).expect("pipe");
-    let _k = spawn Keep { i: i };
-    let lines: stream.Sink<string> = o.framed(stream.Lines {});
-    let one = spawn Sender { o: lines.clone() };
-    let two = spawn Sender { o: lines.clone() };
-    let three = spawn Sender { o: lines };
-    let _ = mailbox(one).push(1);
-    let _ = mailbox(two).push(2);
-    let _ = mailbox(three).push(3);
-    let s = spawn Stopper;
-    let _ = mailbox(s).go();
-}
-"#,
-    );
-    ends(&trace, "sent 1\ncancelled\ncancelled\n", "", 0);
-}
-
 #[test]
 fn a_request_lets_a_producer_turn_finish_its_parked_yield() {
-    // A yield has no outcome to report a cancelled wait through: it belongs
-    // to an accepted turn, whose reader still takes every item.
+    // The virtual clock advances through Close while the accepted consumer
+    // drains the producer's bounded stream.
     let trace = execute(
         r#"
 actor Counter {
@@ -4100,6 +3852,7 @@ fn a_requested_status_is_one_byte_and_never_reads_as_success() {
         ("exit(0 - 256);", 1),
         ("exit(300);", 44),
         ("shutdown(code: 256);", 1),
+        ("shutdown(code: 4294967296);", 1),
         ("shutdown(code: 0 - 1);", 255),
         (
             "shutdown(code: 0); shutdown(code: 512); shutdown(code: 2);",
@@ -4154,9 +3907,9 @@ fn main() {
 }
 
 #[test]
-fn main_may_spawn_after_a_request_but_not_call() {
-    // `main` observes a request only through refused calls and cancelled
-    // waits; an actor it spawns late stops with the rest.
+fn main_can_give_a_new_actor_its_first_turn_after_close() {
+    // Main can hand off an accepted session. Subsequent calls and calls to
+    // actors it already owned still see the closed root admission gate.
     let trace = execute(
         r#"
 actor W {
@@ -4170,22 +3923,16 @@ actor W {
 }
 
 fn main() {
+    let old = spawn W;
     shutdown();
     let w = spawn W;
-    match mailbox(w).work() {
-        .Ok(_) => println("sent"),
-        .Err(ActorError.Rejected(failure)) => println(f"{failure.reason}"),
-        .Err(_) => println("failed"),
-    }
+    assert(mailbox(w).work().is_ok());
+    assert(mailbox(w).work().is_err());
+    assert(mailbox(old).work().is_err());
 }
 "#,
     );
-    ends(
-        &trace,
-        "LocalShutdown: the local node is shutting down before the send could complete\nw stop\n",
-        "",
-        0,
-    );
+    ends(&trace, "worked\nw stop\nw stop\n", "", 0);
     // A stream call has no outcome to report the refusal through.
     let refused = execute_expected(
         r#"

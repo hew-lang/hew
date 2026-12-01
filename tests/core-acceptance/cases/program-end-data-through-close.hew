@@ -1,0 +1,28 @@
+import std.stream;
+
+actor Source {
+    let input: Stream<bytes>;
+    receive gen fn chunks() -> bytes {
+        while let .Some(chunk) = input.recv() {
+            yield chunk;
+        }
+    }
+}
+
+fn main() {
+    let (out, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("input");
+    let source = spawn Source { input: input };
+    let chunks = source.chunks();
+    let (sink, result): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("output");
+    fork stream.forward(chunks, sink);
+    out.send(b"one\nca\xc3").expect("prefix");
+    let lines = result.lines();
+    assert(lines.recv().expect("first line") == "one");
+    shutdown();
+    out.send(b"\xa9\nlast").expect("suffix");
+    out.close();
+    assert(lines.recv().expect("split character") == "caé");
+    assert(lines.recv().expect("last line") == "last");
+    assert(lines.recv().is_none());
+    println("complete");
+}

@@ -17,8 +17,7 @@ fn main() {
         .Ok(status) => println(f"signaller {status}"),
         .Err(e) => println(f"signaller wait failed {e}"),
     }
-    while counter.bump().is_ok() {
-        sleep(1ms);
-    }
+    os.wait_for_shutdown();
+    assert(counter.bump().is_err());
     println("call refused");
 }

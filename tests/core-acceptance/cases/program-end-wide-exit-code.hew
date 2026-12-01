@@ -1,0 +1,4 @@
+fn main() {
+    let status: i64 = 4294967296;
+    exit(status);
+}

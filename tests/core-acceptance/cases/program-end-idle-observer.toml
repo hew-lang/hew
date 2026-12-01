@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-idle-observer"
+intent = "A turn waiting only for Close allows natural completion and runs its continuation before its stop hook."
+source = "cases/program-end-idle-observer.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "closed\nstopped\n"
+exit = 0

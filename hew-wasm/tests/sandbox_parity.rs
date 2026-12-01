@@ -1015,6 +1015,60 @@ enum ProgramEndReport {
 #[cfg(unix)]
 const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
     (
+        "program-end-cut-shutdown-observer",
+        "tests/core-acceptance/cases/program-end-cut-shutdown-observer.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (0s) reached; cancelled 0 actors",
+            listed: &[("hew:   main:", "running")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-cancel-shutdown-observer",
+        "tests/core-acceptance/cases/program-end-cancel-shutdown-observer.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-observe-shutdown",
+        "tests/core-acceptance/cases/program-end-observe-shutdown.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-wide-exit-code",
+        "tests/core-acceptance/cases/program-end-wide-exit-code.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-wide-shutdown-code",
+        "tests/core-acceptance/cases/program-end-wide-shutdown-code.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-observer-with-live-fork",
+        "tests/core-acceptance/cases/program-end-observer-with-live-fork.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-select-only-observer",
+        "tests/core-acceptance/cases/program-end-select-only-observer.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-idle-observer",
+        "tests/core-acceptance/cases/program-end-idle-observer.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-data-through-close",
+        "tests/core-acceptance/cases/program-end-data-through-close.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-scope-fault-cancels-observer",
+        "tests/core-acceptance/cases/program-end-scope-fault-cancels-observer.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
         "program-end-queued-work-finishes",
         "tests/core-acceptance/cases/program-end-queued-work-finishes.hew",
         ProgramEndReport::Quiet,
@@ -1022,6 +1076,11 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
     (
         "program-end-sleeping-handler-finishes",
         "tests/core-acceptance/cases/program-end-sleeping-handler-finishes.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-due-timer-survives-close",
+        "tests/core-acceptance/cases/program-end-due-timer-survives-close.hew",
         ProgramEndReport::Quiet,
     ),
     (
@@ -1114,6 +1173,11 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "program-end-stream-producer-finishes",
         "tests/core-acceptance/cases/program-end-stream-producer-finishes.hew",
         ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-close-preserves-backoff",
+        "tests/core-acceptance/cases/program-end-close-preserves-backoff.hew",
+        ProgramEndReport::Unchecked,
     ),
     (
         "program-end-restart-backoff-completes",

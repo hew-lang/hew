@@ -10,22 +10,6 @@ use std::process::{Command, Output};
 
 use support::{describe_output, hew_binary, repo_root, require_codegen, require_wasi_runner};
 
-/// The request the `shutdown` builtin makes, as the runtime's embedders spell
-/// it.
-const REQUEST: &str = r#"
-extern "C" {
-    fn hew_shutdown_request(within_ns: i64, code: i32, has_code: bool);
-}
-
-fn request() {
-    unsafe { hew_shutdown_request(0 - 1, 0, false) };
-}
-
-fn request_within(deadline: duration) {
-    unsafe { hew_shutdown_request(deadline.nanos(), 0, false) };
-}
-"#;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Engine {
     Threads,
@@ -45,7 +29,7 @@ struct Case {
     /// The program-end reports, in the native runtime's text.
     report: &'static str,
     /// The reports on worker threads, where a turn runs while others do.
-    threads_report: Option<&'static str>,
+    threaded_reports: &'static [&'static str],
     exit: i32,
 }
 
@@ -56,7 +40,7 @@ const QUIET: Case = Case {
     source: "",
     stdout: "",
     report: "",
-    threads_report: None,
+    threaded_reports: &[],
     exit: 0,
 };
 
@@ -138,7 +122,7 @@ fn check(case: &Case) {
     require_codegen();
     let dir = support::tempdir();
     let source = dir.path().join("program_end.hew");
-    std::fs::write(&source, format!("{}{REQUEST}", case.source)).expect("write the program");
+    std::fs::write(&source, case.source).expect("write the program");
     for opt_level in ["0", "2"] {
         let binary = hew_testutil::compiled_binary_path(dir.path(), "program_end");
         let built = Command::new(hew_binary())
@@ -159,17 +143,22 @@ fn check(case: &Case) {
                 case.intent,
                 describe_output(&output)
             );
-            let report = match (engine, case.threads_report) {
-                (Engine::Threads, Some(report)) => report.to_owned(),
-                (Engine::Wasi, _) => without_types(case.report),
-                _ => case.report.to_owned(),
-            };
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout),
                 case.stdout,
                 "{context}"
             );
-            assert_eq!(reports(&output.stderr, engine), report, "{context}");
+            let actual = reports(&output.stderr, engine);
+            if engine == Engine::Threads && !case.threaded_reports.is_empty() {
+                assert!(
+                    case.threaded_reports.contains(&actual.as_str()),
+                    "{context}"
+                );
+            } else if engine == Engine::Wasi {
+                assert_eq!(actual, without_types(case.report), "{context}");
+            } else {
+                assert_eq!(actual, case.report, "{context}");
+            }
             assert_eq!(output.status.code(), Some(case.exit), "{context}");
         }
     }
@@ -187,7 +176,7 @@ actor Peer {
 actor Worker {
     let peer: Peer;
     receive fn go() {
-        request();
+        shutdown();
         let mine = peer;
         scope {
             fork {
@@ -239,7 +228,7 @@ supervisor Tree {
 actor Client {
     let fragile: Fragile;
     receive fn go() {
-        request();
+        shutdown();
         let _ = fragile.crash();
         for _ in 0..1000 {
             match fragile.answer() {
@@ -279,7 +268,7 @@ actor Late {
 
 fn main() {
     let late = spawn Late;
-    request();
+    shutdown();
     match mailbox(late).note() {
         .Ok(_) => println("sent"),
         .Err(refused) => println(f"{refused}"),
@@ -302,7 +291,7 @@ fn a_deadline_cuts_a_main_that_only_reaches_safepoints() {
     const SPIN: &str = r#"
 fn main() {
     START
-    request_within(20ms);
+    shutdown(within: 20ms);
     var count = 0;
     while count >= 0 {
         count += 1;
@@ -359,15 +348,13 @@ actor Spin {
 fn main() {
     let spin = spawn Spin;
     let _ = mailbox(spin).turn();
-    request_within(20ms);
+    shutdown(within: 20ms);
 }
 "#,
         report: "hew: shutdown deadline (20ms) reached; cancelled 1 actor\n\
                  hew:   Spin#1: runnable\n",
-        threads_report: Some(
-            "hew: shutdown deadline (20ms) reached; cancelled 1 actor\n\
-             hew:   Spin#1 handler turn: running on worker N\n",
-        ),
+        threaded_reports: &["hew: shutdown deadline (20ms) reached; cancelled 1 actor\n\
+             hew:   Spin#1 handler turn: running on worker N\n"],
         exit: 1,
         ..QUIET
     });
@@ -389,7 +376,7 @@ fn main() {
     let worker = spawn Worker;
     let _ = mailbox(worker).work();
     let _ = mailbox(worker).work();
-    request_within(0ms);
+    shutdown(within: 0ms);
 }
 "#,
         report: "hew: shutdown deadline (0s) reached; cancelled 1 actor\n\
@@ -404,7 +391,7 @@ fn main() {
 actor Worker {
     receive fn work() {
         let _ = mailbox(self).work();
-        request_within(0ms);
+        shutdown(within: 0ms);
     }
 }
 
@@ -464,92 +451,80 @@ fn main() {
 }
 
 #[test]
-fn a_request_does_not_wait_for_an_armed_restart() {
+fn close_honours_an_armed_restart() {
     check(&Case {
-        intent: "Stop cancels the backoff, and its fault stays unrecovered",
-        source: r#"
-import std.restart;
-
-actor Fragile {
-    receive fn crash() { panic("fragile"); }
-}
-
-supervisor Tree {
-    backoff: restart.exponential(initial: 1h, maximum: 2h);
-    child fragile: Fragile;
-}
-
-fn main() {
-    let tree = spawn Tree;
-    let _ = tree.fragile.crash();
-    request();
-    println("main returns");
-}
-"#,
-        stdout: "main returns\n",
-        exit: 1,
+        intent: "Close preserves an armed backoff",
+        engines: SERIAL,
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-close-preserves-backoff.hew"
+        ),
+        stdout: "started\nstarted\n",
         ..QUIET
     });
 }
 
 #[test]
-fn a_request_ends_the_pipe_waits_already_parked() {
+fn programs_observe_close_on_every_engine() {
+    for (source, stdout) in [
+        (
+            include_str!(
+                "../../tests/core-acceptance/cases/program-end-cancel-shutdown-observer.hew"
+            ),
+            "observer released\ndeadline\nobserved\n",
+        ),
+        (
+            include_str!("../../tests/core-acceptance/cases/program-end-observe-shutdown.hew"),
+            "all observed\n",
+        ),
+        (
+            include_str!("../../tests/core-acceptance/cases/program-end-idle-observer.hew"),
+            "closed\nstopped\n",
+        ),
+        (
+            include_str!(
+                "../../tests/core-acceptance/cases/program-end-observer-with-live-fork.hew"
+            ),
+            "work done\nclosed\n",
+        ),
+        (
+            include_str!("../../tests/core-acceptance/cases/program-end-select-only-observer.hew"),
+            "closed\n",
+        ),
+        (
+            include_str!("../../tests/core-acceptance/cases/program-end-data-through-close.hew"),
+            "complete\n",
+        ),
+        (
+            include_str!(
+                "../../tests/core-acceptance/cases/program-end-scope-fault-cancels-observer.hew"
+            ),
+            "cleaned\nchild failed\n",
+        ),
+    ] {
+        check(&Case {
+            intent: "observe Close and preserve data on every engine",
+            source,
+            stdout,
+            ..QUIET
+        });
+    }
+}
+
+#[test]
+fn an_expired_cut_cancels_a_sticky_shutdown_observer() {
     check(&Case {
-        intent: "a receive ends, a selection with its first stream, and later waits run",
-        engines: SERIAL,
-        source: r#"
-import std.stream;
-
-actor Keep {
-    let out: Sink<i64>;
-    receive fn hold() {}
-}
-
-actor Reader {
-    let input: Stream<i64>;
-    receive fn run() {
-        println(f"reader {show(input.recv())}");
-    }
-}
-
-actor Feeder {
-    let out: Sink<i64>;
-    receive fn go() {
-        sleep(20ms);
-        request();
-        sleep(20ms);
-        let _ = out.send(5);
-    }
-}
-
-fn show(item: Option<i64>) -> string {
-    match item {
-        .Some(value) => f"{value}",
-        .None => "ended",
-    }
-}
-
-fn main() {
-    let (read_out, read_in): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    let read_keep = spawn Keep { out: read_out };
-    let reader = spawn Reader { input: read_in };
-    let _ = mailbox(reader).run();
-    let (first_out, first): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    let first_keep = spawn Keep { out: first_out };
-    let (second_out, second): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    let feeder = spawn Feeder { out: second_out };
-    let _ = mailbox(feeder).go();
-    let chosen = select {
-        item from first.recv() => f"first {show(item)}",
-        item from second.recv() => f"second {show(item)}",
-    };
-    println(chosen);
-    println(f"second {show(second.recv())}");
-    let _ = read_keep;
-    let _ = first_keep;
-}
-"#,
-        stdout: "first ended\nreader ended\nsecond 5\n",
+        intent: "a due cut cancels main at its next wait and releases its scope",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-cut-shutdown-observer.hew"
+        ),
+        stdout: "released\n",
+        report: "hew: shutdown deadline (0s) reached; cancelled 0 actors\nhew:   main: running\n",
+        // The worker may snapshot main as it reaches the wait or once it has parked.
+        threaded_reports: &[
+            "hew: shutdown deadline (0s) reached; cancelled 0 actors\nhew:   main: running\n",
+            "hew: shutdown deadline (0s) reached; cancelled 0 actors\nhew:   main: suspended\n",
+        ],
+        exit: 1,
         ..QUIET
     });
 }
@@ -562,7 +537,7 @@ fn an_accepted_turns_timer_is_cancelled_rather_than_refused() {
 actor Poller {
     receive fn fired() { println("fired"); }
     receive fn poll() {
-        request();
+        shutdown();
         let _ = mailbox(self, after: 1ms).fired();
         sleep(20ms);
         println("polled");
@@ -583,9 +558,7 @@ fn main() {
 
 #[test]
 fn a_pipeline_finishes_the_items_an_accepted_turn_gave_it() {
-    // The step that makes the request, and the pipeline it is a step of. On one
-    // thread a sleep ends once everything else waits, so every wait inside the
-    // pipeline is parked as the request takes effect.
+    // Request Close from the source or a map worker partway through the input.
     let pipelines = [
         "pipeline.prefetch(upto(20, true), capacity: 2)",
         "pipeline.map(upto(20, true), |v: i64| -> i64 { v }, concurrency: 3)",
@@ -596,9 +569,8 @@ fn a_pipeline_finishes_the_items_an_accepted_turn_gave_it() {
 import std.pipeline;
 
 fn step(i: i64) {
-    sleep(1ms);
     if i == 10 {
-        request();
+        shutdown();
     }
 }
 
@@ -613,11 +585,12 @@ gen fn upto(n: i64, requests: bool) -> i64 {
 
 actor Batch {
     receive fn run() {
-        var total = 0;
+        var count: i64 = 0;
         for v in PIPELINE {
-            total += v;
+            assert(v == count);
+            count += 1;
         }
-        println(total);
+        println(count);
     }
 }
 
@@ -630,144 +603,33 @@ fn main() {
             intent: "the waits inside std.pipeline lose nothing",
             engines: SERIAL,
             source: source.replace("PIPELINE", pipeline).leak(),
-            stdout: "190\n",
+            stdout: "20\n",
             ..QUIET
         });
     }
 }
 
 #[test]
-fn stream_adapters_end_with_the_receive_a_request_ended() {
-    // The adapter one actor drains, what its source held, and what it yields.
-    let adapters = [
-        (
-            "for line in input.lines() { println(line); }",
-            r#"b"one\nhal\xc3""#,
-            "one\nhal\n",
-        ),
-        (
-            "for line in input.chunks(16).lines() { println(line); }",
-            r#"b"one\nhal\xc3""#,
-            "one\nhal\n",
-        ),
-        (
-            "for chunk in input.chunks(4) { println(chunk.len()); }",
-            r#"b"abcdef""#,
-            "4\n2\n",
-        ),
-        (
-            r#"
-        let codec = stream.LengthPrefixed { width: 1, order: binary.ByteOrder.Big, max: 9 };
-        let frames: Stream<Result<bytes, stream.CodecError>> = input.frames(codec);
-        for frame in frames {
-            match frame {
-                .Ok(frame) => println(frame.len()),
-                .Err(error) => println(f"{error}"),
-            }
-        }
-"#,
-            r#"b"\x01a\x03b""#,
-            "1\nmalformed frame: incomplete frame at end of stream\n",
-        ),
-        (
-            r#"
-        let (copy_out, copy_in): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("pipe");
-        fork stream.forward(input, copy_out);
-        for copied in copy_in {
-            println(copied.len());
-        }
-"#,
-            r#"b"abc""#,
-            "3\n",
-        ),
-    ];
-    for (drain, item, yielded) in adapters {
-        let source = r#"
-import std.encoding.binary;
-import std.stream;
-
-actor Reader {
-    receive fn run(input: Stream<bytes>) {
-        DRAIN
-        println("ended");
-    }
-}
-
-fn main() {
-    let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("pipe");
-    let reader = spawn Reader;
-    let _ = mailbox(reader).run(input);
-    output.send(ITEM).expect("send");
-    sleep(20ms);
-    request();
-    sleep(20ms);
-    output.close();
-}
-"#;
-        check(&Case {
-            intent: "an adapter ends as at the end of its source",
-            engines: SERIAL,
-            source: source.replace("DRAIN", drain).replace("ITEM", item).leak(),
-            stdout: format!("{yielded}ended\n").leak(),
-            ..QUIET
-        });
-    }
-}
-
-#[test]
-fn an_observed_feed_ends_for_main_and_waits_again_for_an_actor() {
+fn a_feed_delivers_its_next_transition_after_close() {
     check(&Case {
-        intent: "a feed's parked wait ends, and a later one hears the next step",
-        engines: SERIAL,
+        intent: "an observed machine feed stays open until its owner closes it",
         source: r#"
 import std.concurrency.lifecycle.{Lifecycle};
 import std.machine.watch;
 
-actor Observer {
-    receive fn run() {
-        let initial: Lifecycle<i64> = .Created;
-        let (owner, feed) = watch.observe(initial, capacity: 4, subscribers: 1).expect("observe");
-        var lifecycle = owner;
-        let updates = feed.subscribe().expect("subscribe");
-        println(f"actor {show(updates.recv())}");
-        let _ = lifecycle.step(.Initialise);
-        println(f"actor {show(updates.recv())}");
-        lifecycle.close();
-    }
-}
-
-fn show(notice: Result<Option<watch.Notice<Lifecycle<i64>>>, watch.Lag>) -> string {
-    match notice {
-        .Ok(.Some(notice)) => notice.state.state_name(),
-        .Ok(.None) => "ended",
-        .Err(lag) => f"{lag}",
-    }
-}
-
-actor Late {
-    receive fn stop() {
-        sleep(20ms);
-        request();
-    }
-}
-
 fn main() {
-    let observer = spawn Observer;
-    let _ = mailbox(observer).run();
     let initial: Lifecycle<i64> = .Created;
     let (owner, feed) = watch.observe(initial, capacity: 4, subscribers: 1).expect("observe");
-    let updates = feed.subscribe().expect("subscribe");
-    let late = spawn Late;
-    let _ = mailbox(late).stop();
-    println(f"main {show(updates.recv())}");
-    println(f"main {show(updates.recv())}");
     var lifecycle = owner;
+    let updates = feed.subscribe().expect("subscribe");
+    shutdown();
     let _ = lifecycle.step(.Initialise);
-    println("main stepped on");
+    println(updates.recv().expect("transition").expect("open feed").state.state_name());
     lifecycle.close();
+    assert(updates.recv().expect("closed feed").is_none());
 }
 "#,
-        stdout: "main ended\nmain ended\nmain stepped on\nactor ended\nactor Initialising\n",
+        stdout: "Initialising\n",
         ..QUIET
     });
 }

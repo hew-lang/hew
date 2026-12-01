@@ -202,9 +202,9 @@ test("managed stream admission faults the recipient without consuming refused in
   const accepted = stringValue("a");
   const second = stringValue("b");
   const refused = stringValue("c");
-  pipes.send(sink, accepted, false, false, (status) => statuses.push(status));
-  pipes.send(sink, second, false, false, (status) => statuses.push(status));
-  pipes.send(sink, refused, false, false, (status) => statuses.push(status));
+  pipes.send(sink, accepted, false, (status) => statuses.push(status));
+  pipes.send(sink, second, false, (status) => statuses.push(status));
+  pipes.send(sink, refused, false, (status) => statuses.push(status));
   assert.deepEqual(statuses, [0, 0, 1]);
   assert.equal(faults, 1);
   assert.equal(refused.value, "c");
@@ -238,12 +238,8 @@ test("managed stream waiting admission keeps producer ownership until a slot ope
     refused: () => assert.fail("admitted values fit the receiver"),
   });
   const statuses = [];
-  pipes.send(sink, stringValue("a"), true, true, (status) =>
-    statuses.push(status),
-  );
-  pipes.send(sink, stringValue("b"), true, true, (status) =>
-    statuses.push(status),
-  );
+  pipes.send(sink, stringValue("a"), true, (status) => statuses.push(status));
+  pipes.send(sink, stringValue("b"), true, (status) => statuses.push(status));
   assert.deepEqual(statuses, [0]);
   assert.equal(acquisitions, 1);
   assert.equal(budget.liveBytes, 9n);
@@ -261,4 +257,36 @@ test("managed stream waiting admission keeps producer ownership until a slot ope
   pipes.close(stream);
   pipes.finishClose(stream);
   assert.equal(budget.liveBytes, 0n);
+});
+
+test("a refused machine-state claim preserves the queued state and its receipt", () => {
+  const pipes = new Pipes();
+  const pair = pipes.create("watch", 1);
+  const sink = pipes.extract(pair, "sink");
+  const source = pipes.extract(pair, "stream");
+  pipes.freePair(pair);
+  let releases = 0;
+  pipes.bind(source, {
+    owner: {},
+    acquire: () => () => releases++,
+    refused: () => assert.fail("the state fits its owner"),
+  });
+  const state = integer(7);
+  pipes.send(sink, state, false, (status) => assert.equal(status, 0));
+  const first = pipes.watchStateReader(source);
+  assert.throws(
+    () =>
+      pipes.claimWatchState(first, true, () => {
+        throw new HeapExceeded();
+      }),
+    HeapExceeded,
+  );
+  pipes.close(first);
+  pipes.finishClose(first);
+  assert.equal(releases, 0);
+  const second = pipes.watchStateReader(source);
+  assert.ok(
+    pipes.claimWatchState(second, true, (item) => assert.equal(item, state)),
+  );
+  assert.equal(releases, 1);
 });

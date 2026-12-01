@@ -1,0 +1,10 @@
+[[case]]
+id = "machine-observed-feed-budget"
+intent = "A subscriber that exceeds its heap budget leaves the retained machine history and remaining subscription capacity available to its peers."
+source = "cases/machine-observed-feed-budget.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "history intact and subscription released\n"
+exit = 1

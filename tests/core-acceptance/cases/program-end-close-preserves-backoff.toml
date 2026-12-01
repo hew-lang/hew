@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-close-preserves-backoff"
+intent = "Close honours an armed restart and recovers the crashed child."
+source = "cases/program-end-close-preserves-backoff.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "started\nstarted\n"
+exit = 0

@@ -1,0 +1,28 @@
+import std.machine.watch;
+import std.machines.toggle.{Toggle};
+
+#[max_heap(4096)]
+actor Limited {
+    receive fn read(feed: watch.Feed<Toggle>) {
+        let updates = feed.subscribe().expect("limited subscriber");
+        let _notice = updates.recv();
+    }
+}
+
+fn main() {
+    let (owner, feed) = watch.observe(Toggle.Off, capacity: 256, subscribers: 2).expect("observe");
+    var live = owner;
+    let reader = feed.subscribe().expect("independent subscriber");
+    let limited = spawn Limited;
+    for _i in 0..128 {
+        let _ = live.step(.Flip);
+    }
+    match limited.read(feed) {
+        .Err(.Trapped(_)) => {}
+        _ => panic("expected heap refusal"),
+    }
+    assert(reader.recv().expect("history").expect("retained notice").revision == 1);
+    assert(feed.subscribe().is_ok());
+    println("history intact and subscription released");
+    live.close();
+}

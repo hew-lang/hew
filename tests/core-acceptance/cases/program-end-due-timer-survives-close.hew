@@ -1,0 +1,15 @@
+actor Alarm {
+    receive fn arm() {
+        let _ = mailbox(self, after: 0ns).ring();
+        let _ = mailbox(self, after: 1h).unexpected();
+        shutdown();
+    }
+
+    receive fn ring() { println("rang"); }
+    receive fn unexpected() { panic("future timer delivered"); }
+}
+
+fn main() {
+    let alarm = spawn Alarm;
+    alarm.arm().expect("armed");
+}

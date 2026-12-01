@@ -7,6 +7,7 @@ mod support;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
@@ -20,6 +21,7 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 /// The §5.9.7 server.
 const SERVER: &str = r#"
 import std.net;
+import std.os;
 import std.stream.{Sink, Stream};
 
 actor Session {
@@ -29,7 +31,11 @@ actor Session {
     receive fn serve() {
         var open = true;
         while open {
-            match input.recv() {
+            let next: Option<bytes> = select {
+                _ from os.wait_for_shutdown() => .None,
+                chunk from input.recv() => chunk,
+            };
+            match next {
                 .Some(request) => {
                     let _ = output.send(request);
                 }
@@ -109,7 +115,7 @@ impl Server {
             .args(args)
             .env("HEW_ACTOR_LEAK_CHECK", "1")
             .envs(env.iter().copied())
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -653,7 +659,6 @@ fn a_cut_turn_leaves_its_response_unfinished() {
             r#"
         let (_out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
         let _ = input.recv();
-        let _ = input.recv();
         body.finish();
 "#,
         ),
@@ -694,109 +699,25 @@ fn main() {
     );
 }
 
-/// What a framed source had when a request ended its wait is not all of it,
-/// though its last, partial item arrives by a later receive.
 #[test]
-fn an_ended_source_leaves_its_response_unfinished() {
-    let source = responder(
-        r#"
-        let (out, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("pipe");
-        out.send("partial".to_bytes()).expect("send");
-        stream.forward(input.lines(), body);
-        out.close();
-"#,
-    );
+fn a_request_body_and_response_finish_across_close() {
     each_server(
-        "a source is ended",
-        &source,
-        &[],
-        |server, mut client, context| {
-            client.write_all(GET).expect("request");
-            server.output("begun");
-            server.await_parked("Responder#", 1);
-            server.signal(libc::SIGTERM);
-            assert_eq!(
-                read_body(client),
-                ("begunpartial".len(), false),
-                "{context}"
-            );
-            let (status, output, stderr) = server.finish();
-            assert_clean(status, &stderr, context);
-            assert_eq!(output, ["idle stopped"], "{context}");
-        },
-    );
-}
-
-/// The item of an ended send went nowhere, so the body has a hole; one that a
-/// later send accepts fills it.
-#[test]
-fn an_ended_send_leaves_its_response_unfinished() {
-    for (name, then, ends) in [
-        ("a send is ended", "", false),
-        (
-            "a send is ended, and another accepted",
-            r#"body.send("last").expect("send");"#,
-            true,
-        ),
-    ] {
-        // The second chunk is more than the connection holds: once its client
-        // has some of it, the server takes no other until the client reads on.
-        let source = responder(&format!(
-            r#"
-        body.send("0123456789abcdef".repeat(1 << 21)).expect("send");
-        loop {{
-            match body.send("more") {{
-                .Ok(_) => {{}}
-                .Err(error) => {{
-                    println(f"{{error}}");
-                    break;
-                }}
-            }}
-        }}
-        {then}
-        body.finish();
-"#
-        ));
-        each_server(name, &source, &[], |server, mut client, context| {
-            client.write_all(GET).expect("request");
-            server.output("begun");
-            let mut body = begin_body(client);
-            assert_eq!(read_chunk(&mut body), Some("begun".len()));
-            assert!(!body.fill_buf().expect("the second chunk").is_empty());
-            server.await_parked("Responder#", 1);
-            server.signal(libc::SIGTERM);
-            server.output("Cancelled: ");
-            let (size, ended) = read_rest(&mut body);
-            assert_eq!(ended, ends, "{context}: {size} bytes");
-            let (status, output, stderr) = server.finish();
-            assert_clean(status, &stderr, context);
-            assert_eq!(output, ["idle stopped"], "{context}");
-        });
-    }
-}
-
-#[test]
-fn a_request_body_still_arriving_is_given_up() {
-    each_server(
-        "a partial body",
+        "request body across Close",
         r#"
+import std.os;
+
 actor Reader {
     receive fn serve() {
         let server = http.listen("127.0.0.1:0").expect("listen");
         println(f"PORT {server.port()}");
         let request = server.accept().expect("accept");
         println("reading");
-        match request.body("") {
-            .Ok(body) => println(body),
-            .Err(.Cancelled(_)) => println("ended"),
-            .Err(error) => println(f"{error}"),
-        }
-        // A read that begins now waits as before, and goes on from there.
-        println(request.body("").expect("the rest of the body"));
-        request.respond_text(200, "read").expect("respond");
+        let text = request.body("").expect("whole body");
+        assert(text == "abcdef");
+        request.respond_text(200, text).expect("respond");
         match server.accept() {
             .Err(.Cancelled(_)) => println("no more requests"),
-            _ => panic("accepted after the request"),
+            _ => panic("admitted another request"),
         }
     }
 }
@@ -804,6 +725,8 @@ actor Reader {
 fn main() {
     let reader = spawn Reader;
     let _ = mailbox(reader).serve();
+    os.wait_for_shutdown();
+    println("closed");
 }
 "#,
         &[],
@@ -814,23 +737,253 @@ fn main() {
             server.output("reading");
             server.await_parked("Reader#", 1);
             server.signal(libc::SIGTERM);
-            server.output("ended");
+            server.output("closed");
             client.write_all(b"def").expect("send the rest");
-            server.output("abcdef");
+            let mut response = String::new();
+            client
+                .read_to_string(&mut response)
+                .expect("read through EOF");
+            let (head, body) = response.split_once("\r\n\r\n").expect("HTTP head");
+            assert!(head.starts_with("HTTP/1.1 200"), "{context}: {head}");
+            assert!(
+                head.lines()
+                    .any(|line| line.eq_ignore_ascii_case("connection: close")),
+                "{context}: {head}"
+            );
+            assert_eq!(body, "abcdef", "{context}");
             let (status, stdout, stderr) = server.finish();
             assert_clean(status, &stderr, context);
             assert_eq!(stdout, ["no more requests"], "{context}");
-            assert!(
-                receive(&mut client).starts_with("HTTP/1.1 200"),
-                "{context}"
-            );
         },
     );
 }
 
+#[test]
+fn close_releases_an_idle_keep_alive_while_the_program_still_has_work() {
+    each_server(
+        "idle keep-alive",
+        r#"
+import std.io;
+import std.os;
+fn main() {
+    let listener = http.listen("127.0.0.1:0").expect("listen");
+    println(f"PORT {listener.port()}");
+    let request = listener.accept().expect("request");
+    request.respond_text(200, "ok").expect("response");
+    os.wait_for_shutdown();
+    println("closed");
+    io.read_line().expect("release");
+    listener.close();
+}
+"#,
+        &[],
+        |mut server, mut client, context| {
+            client.write_all(GET).expect("request");
+            let mut response = begin_body(client);
+            let mut body = [0; 2];
+            response.read_exact(&mut body).expect("first response");
+            assert_eq!(&body, b"ok");
+            server.signal(libc::SIGTERM);
+            server.output("closed");
+            assert!(
+                response.fill_buf().expect("connection closed").is_empty(),
+                "{context}"
+            );
+            writeln!(server.child.stdin.as_mut().expect("stdin"), "done").expect("release program");
+            let (status, _, stderr) = server.finish();
+            assert_clean(status, &stderr, context);
+        },
+    );
+}
+
+/// Send a short masked client frame. Reading its Pong proves that the
+/// server has parsed every preceding fragment.
+fn write_frame(client: &mut TcpStream, opcode: u8, data: &[u8]) {
+    let mask = [1, 2, 3, 4];
+    let mut frame = vec![
+        opcode,
+        0x80 | u8::try_from(data.len()).expect("short frame"),
+    ];
+    frame.extend_from_slice(&mask);
+    frame.extend(data.iter().enumerate().map(|(i, byte)| byte ^ mask[i % 4]));
+    client.write_all(&frame).expect("client frame");
+}
+
+fn read_frame(reader: &mut impl Read) -> (u8, Vec<u8>) {
+    let mut head = [0; 2];
+    reader.read_exact(&mut head).expect("server frame header");
+    assert!(head[1] < 126, "short unmasked server frame");
+    let mut payload = vec![0; usize::from(head[1])];
+    reader
+        .read_exact(&mut payload)
+        .expect("server frame payload");
+    (head[0], payload)
+}
+
+#[test]
+fn websocket_close_respects_the_message_boundary() {
+    for fragmented in [false, true] {
+        each_program(
+            "WebSocket Close",
+            r#"
+import std.os;
+import std.net.websocket;
+actor Reader {
+    receive fn serve() {
+        let server = websocket.listen("127.0.0.1:0").expect("listen");
+        println(f"PORT {server.port()}");
+        let conn = server.accept().expect("upgrade");
+        while let .Some(msg) = conn.recv().expect("receive") {
+            match msg {
+                .Text(text) => println(text),
+                .Binary(_) => panic("unexpected binary message"),
+            }
+        }
+    }
+}
+fn main() {
+    let reader = spawn Reader;
+    let _ = mailbox(reader).serve();
+    os.wait_for_shutdown();
+    println("closed");
+}
+"#,
+            &[],
+            |server, mut client, context| {
+                client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nSec-WebSocket-Version: 13\r\n\r\n").expect("upgrade");
+                let mut reader = begin_body(client);
+                if fragmented {
+                    write_frame(reader.get_mut(), 0x01, b"part ");
+                }
+                write_frame(reader.get_mut(), 0x89, b"sync");
+                assert_eq!(read_frame(&mut reader), (0x8a, b"sync".to_vec()));
+                server.signal(libc::SIGTERM);
+                server.output("closed");
+                if fragmented {
+                    write_frame(reader.get_mut(), 0x80, b"two");
+                    server.output("part two");
+                }
+                let (op, _) = read_frame(&mut reader);
+                assert_eq!(op, 0x88, "{context}");
+                // A server may have already released its end after writing Close.
+                drop(reader);
+                let (status, _, stderr) = server.finish();
+                assert_clean(status, &stderr, context);
+            },
+        );
+    }
+}
+
+#[test]
+fn socket_reads_deliver_the_same_bytes_across_close() {
+    each_program(
+        "TCP transfer",
+        r#"
+import std.net;
+import std.os;
+actor Reader {
+    receive fn serve() {
+        let server = net.listen("127.0.0.1:0").expect("listen");
+        println(f"PORT {server.local_port()}");
+        let conn = server.accept().expect("accept");
+        let (input, output) = conn.split();
+        let lines = input.lines();
+        assert(lines.recv().expect("first") == "first");
+        println("reading");
+        assert(lines.recv().expect("split") == "before and after");
+        os.wait_for_shutdown();
+        assert(lines.recv().expect("later") == "later");
+        assert(lines.recv().is_none());
+        output.send(b"complete").expect("write");
+    }
+}
+fn main() {
+    let reader = spawn Reader;
+    let _ = mailbox(reader).serve();
+    os.wait_for_shutdown();
+    println("closed");
+}
+"#,
+        &[],
+        |server, mut client, context| {
+            client.write_all(b"first\nbefore ").expect("prefix");
+            server.output("reading");
+            server.await_parked("Reader#", 1);
+            server.signal(libc::SIGTERM);
+            server.output("closed");
+            client.write_all(b"and after\nlater\n").expect("suffix");
+            client.shutdown(std::net::Shutdown::Write).expect("EOF");
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).expect("reply");
+            assert_eq!(reply, "complete");
+            let (status, _, stderr) = server.finish();
+            assert_clean(status, &stderr, context);
+        },
+    );
+}
+
+#[test]
+fn close_preserves_an_in_flight_client_request() {
+    require_codegen();
+    let dir = support::tempdir();
+    let source = dir.path().join("client.hew");
+    std::fs::write(
+        &source,
+        r#"
+import std.net.http.client;
+import std.os;
+
+fn announce() {
+    os.wait_for_shutdown();
+    println("closed");
+}
+
+fn main() {
+    fork announce();
+    let url = os.args()[1];
+    println(client.get_string(url).expect("response"));
+}
+"#,
+    )
+    .expect("write client");
+    for opt in [0, 2] {
+        let binary = build(&source, dir.path(), opt);
+        for engine in [&[][..], &[("HEW_DETERMINISTIC", "")]] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+            let url = format!("http://{}/", listener.local_addr().expect("address"));
+            let child = Server::start_with(&binary, &[&url], engine);
+            let mut ready = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: ready describes a live listener and is writable for one entry.
+            let accepted = unsafe {
+                libc::poll(
+                    &raw mut ready,
+                    1,
+                    i32::try_from(TIMEOUT.as_millis()).unwrap(),
+                )
+            };
+            assert_eq!(accepted, 1, "HTTP client did not connect: {engine:?}");
+            let mut connection = listener.accept().expect("client connected").0;
+            support::http_canned::drain_http_request(&mut connection);
+            connection
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc")
+                .expect("start response");
+            child.signal(libc::SIGTERM);
+            child.output("closed");
+            connection.write_all(b"def").expect("finish response");
+            let (status, stdout, stderr) = child.finish();
+            assert_clean(status, &stderr, &url);
+            assert_eq!(stdout, ["abcdef"]);
+        }
+    }
+}
+
 /// A module whose waits hold no thread, what begins a wait for a client, and
 /// the wait.
-const LIBRARY_WAITS: [(&str, &str, &str, &str); 3] = [
+const LIBRARY_WAITS: [(&str, &str, &str, &str); 2] = [
     (
         "http.server",
         "import std.net.http.server as http;\n",
@@ -852,19 +1005,9 @@ const LIBRARY_WAITS: [(&str, &str, &str, &str); 3] = [
 "#,
         r#"let _ = client.get(f"http://127.0.0.1:{port}/");"#,
     ),
-    (
-        "websocket",
-        "import std.net.websocket;\n",
-        r#"
-        let server = websocket.listen("127.0.0.1:0").expect("listen");
-        println(f"PORT {server.port()}");
-        let conn = server.accept().expect("accept");
-"#,
-        "let _ = conn.recv();",
-    ),
 ];
 
-/// A program whose actor makes one wait twice.
+/// A program whose actor is still waiting when its deadline arrives.
 fn waiter(imports: &str, begin: &str, wait: &str) -> String {
     format!(
         r#"
@@ -874,8 +1017,7 @@ actor Waiter {{
         {begin}
         println("waiting");
         {wait}
-        println("ended");
-        {wait}
+        println("unexpected completion");
     }}
 }}
 
@@ -905,18 +1047,13 @@ fn a_deadline_cuts_waits_on_a_library() {
         let env = [("HEW_SHUTDOWN_WITHIN", "50ms")];
         each_program(name, &source, &env, |server, mut client, context| {
             client
-                .write_all(
-                    b"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\
-                      Upgrade: websocket\r\nConnection: Upgrade\r\n\
-                      Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\
-                      Sec-WebSocket-Version: 13\r\n\r\n",
-                )
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\n")
                 .expect("request");
             server.output("waiting");
             server.await_parked("Waiter#", 1);
             let (status, stdout, stderr) = server.terminate();
             assert_eq!(status.code(), Some(1), "{context}: {stderr:?}");
-            assert_eq!(stdout, ["ended", "idle stopped"], "{context}: {stderr:?}");
+            assert_eq!(stdout, ["idle stopped"], "{context}: {stderr:?}");
             let report = "hew: shutdown deadline (50ms) reached; cancelled 1 actor";
             assert!(
                 stderr.iter().any(|line| line == report),
@@ -929,8 +1066,6 @@ fn a_deadline_cuts_waits_on_a_library() {
 /// A listener that leaves connection attempts unanswered, as its queue is full.
 #[cfg(target_os = "linux")]
 fn unanswering_listener() -> (std::net::TcpListener, Vec<TcpStream>) {
-    use std::os::fd::AsRawFd;
-
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
     // SAFETY: the descriptor is a live listener.
     assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
@@ -940,6 +1075,64 @@ fn unanswering_listener() -> (std::net::TcpListener, Vec<TcpStream>) {
         queued.push(client);
     }
     (listener, queued)
+}
+
+/// The full listen queue keeps connect pending across Close. Accepting those
+/// queued connections then makes room for the original attempt to complete.
+#[cfg(target_os = "linux")]
+#[test]
+fn close_preserves_a_pending_connect() {
+    require_codegen();
+    let dir = support::tempdir();
+    let source = dir.path().join("connect.hew");
+    std::fs::write(
+        &source,
+        r#"
+import std.net;
+import std.os;
+actor Connector {
+    receive fn run(address: string) {
+        println("connecting");
+        let conn = net.connect(address).expect("admitted connect");
+        conn.send(b"connected").expect("send");
+        println("complete");
+    }
+}
+fn main() {
+    let connector = spawn Connector;
+    let _ = mailbox(connector).run(os.args()[1]);
+    os.wait_for_shutdown();
+    println("closed");
+}
+"#,
+    )
+    .expect("write connector");
+    for opt in [0, 2] {
+        let binary = build(&source, dir.path(), opt);
+        for engine in [&[][..], &[("HEW_DETERMINISTIC", "")]] {
+            let (listener, queued) = unanswering_listener();
+            let address = listener.local_addr().expect("address").to_string();
+            let connector = Server::start_with(&binary, &[&address], engine);
+            connector.output("connecting");
+            connector.await_parked("Connector#", 1);
+            connector.signal(libc::SIGTERM);
+            connector.output("closed");
+            for _ in queued {
+                drop(listener.accept().expect("release queued connection"));
+            }
+            let (status, stdout, stderr) = connector.finish();
+            assert_clean(status, &stderr, &address);
+            assert_eq!(stdout, ["complete"]);
+            let mut text = String::new();
+            listener
+                .accept()
+                .expect("admitted peer")
+                .0
+                .read_to_string(&mut text)
+                .expect("payload");
+            assert_eq!(text, "connected");
+        }
+    }
 }
 
 /// An attempt that nothing answers holds no thread a cut needs.

@@ -167,6 +167,93 @@ pub(super) fn get_or_declare_external_widened<'ctx>(
     Ok(function)
 }
 
+fn enum_attribute(function: FunctionValue<'_>, name: &str, value: u64) -> Attribute {
+    function
+        .get_type()
+        .get_context()
+        .create_enum_attribute(Attribute::get_named_enum_kind_id(name), value)
+}
+
+/// The arguments of one C call, marking the storage the callee only borrows.
+#[derive(Clone, Debug, Default)]
+pub(super) struct CallArgs<'ctx> {
+    values: Vec<BasicMetadataValueEnum<'ctx>>,
+    lent: Vec<u32>,
+}
+
+impl<'ctx> CallArgs<'ctx> {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn values(&self) -> &[BasicMetadataValueEnum<'ctx>] {
+        &self.values
+    }
+
+    /// Pass an argument whose ownership or address the callee may keep.
+    pub(super) fn push(&mut self, value: impl Into<BasicMetadataValueEnum<'ctx>>) {
+        self.values.push(value.into());
+    }
+
+    /// Pass storage the callee reads or fills during the call and never keeps,
+    /// so the call site records `captures(none)` for it.
+    pub(super) fn lend(&mut self, storage: PointerValue<'ctx>) {
+        self.lent.push(self.len());
+        self.values.push(storage.into());
+    }
+
+    /// Pass `wrapper` lent when it is call-scoped inline storage, or owned.
+    pub(super) fn pass_wrapper(&mut self, wrapper: PointerValue<'ctx>, inline: bool) {
+        if inline {
+            self.lend(wrapper);
+        } else {
+            self.push(wrapper);
+        }
+    }
+
+    /// Append `other`, keeping what it lends.
+    pub(super) fn append(&mut self, other: &Self) {
+        let offset = self.len();
+        self.lent
+            .extend(other.lent.iter().map(|index| offset + index));
+        self.values.extend_from_slice(&other.values);
+    }
+
+    fn len(&self) -> u32 {
+        u32::try_from(self.values.len()).expect("a C call has fewer than 2^32 arguments")
+    }
+
+    /// Emit the call through [`emit_call`] and record what it borrows.
+    pub(super) fn emit(
+        &self,
+        builder: &Builder<'ctx>,
+        function: FunctionValue<'ctx>,
+        name: &str,
+    ) -> CodegenResult<CallSiteValue<'ctx>> {
+        let call = emit_call(builder, function, &self.values, name)?;
+        for &index in &self.lent {
+            call.add_attribute(
+                AttributeLoc::Param(index),
+                enum_attribute(function, "captures", 0),
+            );
+        }
+        Ok(call)
+    }
+
+    /// Emit a call that returns a value.
+    pub(super) fn value(
+        &self,
+        builder: &Builder<'ctx>,
+        function: FunctionValue<'ctx>,
+        name: &str,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        self.emit(builder, function, name)?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| CodegenError::FailClosed(format!("C call `{name}` returned no value")))
+    }
+}
+
 fn param_widening(function: FunctionValue<'_>, index: u32) -> Option<Widen> {
     Widen::KINDS.into_iter().find(|kind| {
         function
@@ -464,5 +551,46 @@ mod tests {
         assert!(call
             .get_enum_attribute(AttributeLoc::Param(0), Widen::Zero.kind_id())
             .is_some());
+    }
+
+    /// Lent storage is marked at the call that borrows it; the declaration
+    /// and the owned arguments promise nothing about capture.
+    #[test]
+    fn lent_storage_is_marked_only_at_its_call() {
+        let ctx = Context::create();
+        let module = ctx.create_module("lend");
+        let ptr = ctx.ptr_type(AddressSpace::default());
+        let callee = get_or_declare_external(
+            &module,
+            "c_fill",
+            ctx.void_type().fn_type(&[ptr.into(), ptr.into()], false),
+        )
+        .expect("declare");
+        let caller = module.add_function(
+            "caller",
+            ctx.void_type().fn_type(&[ptr.into()], false),
+            None,
+        );
+        let builder = ctx.create_builder();
+        builder.position_at_end(ctx.append_basic_block(caller, "entry"));
+        let slot = builder.build_alloca(ctx.i64_type(), "slot").expect("slot");
+        let mut owned = CallArgs::new();
+        owned.push(caller.get_nth_param(0).expect("owned").into_pointer_value());
+        let mut arguments = CallArgs::new();
+        arguments.append(&owned);
+        arguments.lend(slot);
+        let call = arguments.emit(&builder, callee, "").expect("call");
+        builder.build_return(None).expect("return");
+        module.verify().expect("valid call");
+        let captures = Attribute::get_named_enum_kind_id("captures");
+        assert!(call
+            .get_enum_attribute(AttributeLoc::Param(0), captures)
+            .is_none());
+        assert!(call
+            .get_enum_attribute(AttributeLoc::Param(1), captures)
+            .is_some_and(|attribute| attribute.get_enum_value() == 0));
+        assert!((0..2).all(|index| callee
+            .get_enum_attribute(AttributeLoc::Param(index), captures)
+            .is_none()));
     }
 }

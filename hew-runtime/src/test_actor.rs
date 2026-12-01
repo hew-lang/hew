@@ -51,7 +51,6 @@ pub(crate) fn stub_actor() -> HewActor {
         hibernating: AtomicI32::new(0),
         prof_messages_processed: AtomicU64::new(0),
         prof_processing_time_ns: AtomicU64::new(0),
-        arena: ptr::null_mut(),
         suspended_cont: AtomicPtr::new(ptr::null_mut()),
         cont_tag: AtomicI32::new(ContTag::Empty as i32),
         pending_wake: AtomicBool::new(false),
@@ -61,7 +60,6 @@ pub(crate) fn stub_actor() -> HewActor {
         runtime: crate::platform::executor::RuntimeHandle::null(),
         send_pin_count: AtomicU32::new(0),
         local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-        spawn_serial: 1,
         sys_dispatch: None,
         state_drop_consumed: AtomicBool::new(false),
         state_drop_borrowed: AtomicBool::new(false),
@@ -70,44 +68,10 @@ pub(crate) fn stub_actor() -> HewActor {
         #[cfg(not(target_arch = "wasm32"))]
         pending_external_trap_code: AtomicI32::new(0),
         #[cfg(not(target_arch = "wasm32"))]
-        native_completion: None,
+        native: None,
         parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
+        state_lock: crate::actor::ActorStateLock::new(),
     }
-}
-
-/// Distinct ids for stub actors so tests sharing a registry cannot collide.
-///
-/// The live-actor registry is keyed by actor id, and `track_actor` REFUSES a
-/// duplicate. A test that installs a stub alongside really-spawned actors (a
-/// supervisor tree, say) therefore has to keep the two id spaces apart: the
-/// spawn allocator counts up from 1, so a stub counter that also starts at 1
-/// collides as soon as both appear in one test.
-///
-/// SHORTCUT: the separation is a disjoint high base rather than a shared
-/// allocator. WHY: the production allocator needs an installed runtime, and
-/// stubs are built before one exists in several tests. WHEN OBSOLETE: if stub
-/// construction ever runs only under an installed runtime, take ids from
-/// `crate::pid::next_actor_id` and delete the base. WHAT THE REAL FIX IS: one
-/// id allocator for every tracked actor, stub or spawned.
-const STUB_ACTOR_ID_BASE: u64 = 1 << 40;
-
-fn next_stub_actor_id() -> u64 {
-    static NEXT_ID: AtomicU64 = AtomicU64::new(STUB_ACTOR_ID_BASE);
-    NEXT_ID.fetch_add(1, Ordering::Relaxed)
-}
-
-/// A distinct `spawn_serial` per stub incarnation. Production allocates from
-/// the same kind of monotonic counter and never reissues; the tests need the
-/// same property so a reincarnation is provably a different incarnation.
-///
-/// The counter starts from the same disjoint high base as the stub ids, for the
-/// reason the base exists and one more: the reactor's Dekker guards key on the
-/// serial alone, so a stub sharing a serial with a really-spawned actor in the
-/// same test would make a teardown wait out a delivery that is not its own.
-/// Production counts up from 1, so the base keeps the two apart.
-fn next_stub_spawn_serial() -> u64 {
-    static NEXT_SERIAL: AtomicU64 = AtomicU64::new(STUB_ACTOR_ID_BASE);
-    NEXT_SERIAL.fetch_add(1, Ordering::Relaxed)
 }
 
 /// A stub actor tracked in the current runtime's liveness registry for the
@@ -121,9 +85,7 @@ pub(crate) struct TrackedTestActor {
 
 impl TrackedTestActor {
     /// Track `actor` under a fresh identity.
-    pub(crate) fn install(mut actor: HewActor) -> Self {
-        actor.id = next_stub_actor_id();
-        actor.spawn_serial = next_stub_spawn_serial();
+    pub(crate) fn install(actor: HewActor) -> Self {
         // Own the actor through a single raw pointer from `Box::into_raw`
         // rather than storing a `Box` alongside a derived raw pointer: under
         // Stacked Borrows, moving the `Box` (e.g. returning `Self`) retags and
@@ -132,7 +94,7 @@ impl TrackedTestActor {
         // `Drop` reconstitutes the `Box` to free it exactly once.
         let ptr: *mut HewActor = Box::into_raw(Box::new(actor));
         // SAFETY: `ptr` is a freshly-boxed, fully-initialised actor.
-        assert!(unsafe { live_actors::track_actor(ptr) });
+        assert!(unsafe { live_actors::track_test_actor(ptr) });
         Self { ptr }
     }
 
@@ -180,39 +142,13 @@ impl TrackedTestActor {
     ///
     /// This is the deterministic form of the production race: a supervisor
     /// restart (or any spawn following a free) receiving the dead child's
-    /// allocation back from the allocator.
+    /// allocation back from the allocator. The dead incarnation's identity
+    /// slot is recycled too, so the replacement typically occupies the same
+    /// slot under its next generation.
     pub(crate) fn reincarnate_parked(&self) -> ActorIncarnation {
         // SAFETY: the guard owns this allocation exclusively for its lifetime.
         unsafe { reincarnate_parked_in_place(self.ptr) }
     }
-
-    /// As [`Self::reincarnate_parked`], but the replacement keeps the dead
-    /// incarnation's actor ID and differs only in `spawn_serial`.
-    ///
-    /// A fresh-identity replacement is refused at the ID lookup, so it never
-    /// reaches the serial comparison in `with_actor_send_by_identity`. This
-    /// shape is the one that does: the resolver finds a live actor under the
-    /// recorded ID and only the serial says it is a stranger. It models the
-    /// masked-ID collision the serial half of `ActorIncarnation` exists to
-    /// refuse - `hew_pid_make` masks the serial portion of a packed ID to 48
-    /// bits, so two incarnations can share an ID while their full serials
-    /// differ.
-    pub(crate) fn reincarnate_parked_reusing_id(&self) -> ActorIncarnation {
-        // SAFETY: the guard owns this allocation exclusively for its lifetime.
-        unsafe { reincarnate_parked_in_place_as(self.ptr, ReplacementIdentity::SameIdNewSerial) }
-    }
-}
-
-/// Which identity a reincarnated stub takes, and therefore which half of
-/// [`ActorIncarnation`] refuses the stale wake.
-#[derive(Clone, Copy)]
-pub(crate) enum ReplacementIdentity {
-    /// A wholly new ID and serial: the ordinary spawn-after-free shape, refused
-    /// at the ID lookup.
-    Fresh,
-    /// The dead incarnation's ID with a new serial: refused only by the serial
-    /// comparison.
-    SameIdNewSerial,
 }
 
 /// Destroy the tracked incarnation at `actor` and construct a fresh, parked one
@@ -224,35 +160,12 @@ pub(crate) enum ReplacementIdentity {
 /// `actor` must be a tracked, fully initialised actor allocation the caller
 /// owns exclusively (no other thread may be inside a pin on it).
 pub(crate) unsafe fn reincarnate_parked_in_place(actor: *mut HewActor) -> ActorIncarnation {
-    // SAFETY: the caller's contract is passed straight through.
-    unsafe { reincarnate_parked_in_place_as(actor, ReplacementIdentity::Fresh) }
-}
-
-/// [`reincarnate_parked_in_place`] with the replacement's identity chosen by
-/// the caller.
-///
-/// # Safety
-///
-/// `actor` must be a tracked, fully initialised actor allocation the caller
-/// owns exclusively (no other thread may be inside a pin on it).
-pub(crate) unsafe fn reincarnate_parked_in_place_as(
-    actor: *mut HewActor,
-    identity: ReplacementIdentity,
-) -> ActorIncarnation {
-    // SAFETY: the actor is tracked and live until the untrack below; reading its
-    // ID before the in-place destroy is the only way to reuse it.
-    let dead_id = unsafe { (*actor).id };
     assert!(
         live_actors::untrack_actor(actor),
         "the incarnation being replaced must still be tracked"
     );
 
-    let mut replacement = stub_actor();
-    replacement.id = match identity {
-        ReplacementIdentity::Fresh => next_stub_actor_id(),
-        ReplacementIdentity::SameIdNewSerial => dead_id,
-    };
-    replacement.spawn_serial = next_stub_spawn_serial();
+    let replacement = stub_actor();
     replacement
         .actor_state
         .store(HewActorState::Suspended as i32, Ordering::Release);
@@ -271,10 +184,9 @@ pub(crate) unsafe fn reincarnate_parked_in_place_as(
         actor.drop_in_place();
         actor.write(replacement);
     }
-    // SAFETY: the replacement is fully initialised at `actor`, and its identity
-    // differs from the destroyed incarnation's in at least the serial - so the
-    // registry, which the destroyed incarnation has just left, accepts it.
-    assert!(unsafe { live_actors::track_actor(actor) });
+    // SAFETY: the replacement is fully initialised at `actor` and takes a
+    // fresh identity from the registry the destroyed incarnation just left.
+    assert!(unsafe { live_actors::track_test_actor(actor) });
     // SAFETY: as above — the replacement is live and tracked.
     unsafe { ActorIncarnation::of(actor) }
 }

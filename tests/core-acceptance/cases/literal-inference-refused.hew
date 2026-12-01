@@ -1,0 +1,114 @@
+// A literal's value must fit the type its uses select, and the first use that
+// fixes a width fixes it for every other use.
+type Cell<T> {
+    value: T;
+}
+
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for i64 {
+    fn name(self) -> string {
+        "i64"
+    }
+}
+
+impl Named for Cell<i64> {
+    fn name(self) -> string {
+        "cell of i64"
+    }
+}
+
+const LIMIT: i64 = 300;
+
+fn narrow(value: i32) -> i32 {
+    value
+}
+
+fn wide(value: i64) -> i64 {
+    value
+}
+
+fn narrow_cell(cell: Cell<i32>) -> i32 {
+    cell.value
+}
+
+fn wide_cell(cell: Cell<i64>) -> i64 {
+    cell.value
+}
+
+fn byte(value: u8) -> u8 {
+    value
+}
+
+fn inferred() -> _ {
+    5
+}
+
+fn too_wide() -> Option<i8> {
+    let wrapped = Option.Some(300);
+    wrapped
+}
+
+fn too_low() -> Vec<u8> {
+    var values = Vec.new();
+    values.push(-1);
+    values
+}
+
+fn arithmetic() -> i8 {
+    let total = 200 + 1;
+    total
+}
+
+fn unfixed() {
+    let huge = 9223372036854775808;
+    println(huge);
+}
+
+fn conflicting() {
+    let shared = 7;
+    println(narrow(shared));
+    println(wide(shared));
+    let cell = Cell { value: 7 };
+    println(narrow_cell(cell));
+    println(wide_cell(cell));
+}
+
+fn fixed_by_selection() {
+    let scalar = 5;
+    println(scalar.name());
+    println(narrow(scalar));
+    let cell = Cell { value: 5 };
+    println(cell.name());
+    println(narrow_cell(cell));
+}
+
+fn fixed_by_declaration() {
+    println(narrow(inferred()));
+    println(byte(LIMIT));
+    for index in 0..LIMIT {
+        println(narrow(index));
+    }
+}
+
+fn negated() {
+    let value = 5;
+    let opposite = -value;
+    println(byte(opposite));
+}
+
+fn not_a_float() -> Cell<f64> {
+    let cell = Cell { value: 7 / 2 };
+    cell
+}
+
+fn main() {
+    unfixed();
+    conflicting();
+    fixed_by_selection();
+    fixed_by_declaration();
+    negated();
+    let _ = (too_wide(), too_low(), arithmetic(), not_a_float());
+}

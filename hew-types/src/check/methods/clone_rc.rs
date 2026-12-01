@@ -824,20 +824,16 @@ impl Checker {
     }
 
     pub(super) fn record_rc_intrinsic(&mut self, span: &Span, op: RcIntrinsicOp, payload_ty: &Ty) {
-        let resolved = self
-            .subst
-            .resolve(payload_ty)
-            .materialize_literal_defaults();
-        match ResolvedTy::from_ty(&resolved) {
-            Ok(payload_ty) => self.record_method_call_rewrite(
-                span,
-                MethodCallRewrite::RcIntrinsic { op, payload_ty },
-            ),
-            Err(_) => self.report_error(
+        let recorded = self.record_typed_rewrite(span, std::slice::from_ref(payload_ty), |types| {
+            let [payload_ty] = types.try_into().expect("one payload type");
+            MethodCallRewrite::RcIntrinsic { op, payload_ty }
+        });
+        if !recorded {
+            self.report_error(
                 TypeErrorKind::InvalidOperation,
                 span,
                 "Rc/Weak operations require a concrete payload type".to_string(),
-            ),
+            );
         }
     }
 }

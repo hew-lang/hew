@@ -4,9 +4,8 @@
 //   1. `hew tool compile --dump-mir physical` emits `max_heap_bytes: Some(65536)` in the
 //      ActorLayout for Counter. This proves the MIR field is populated from
 //      the annotation.
-//   2. The compiled binary exits 42. This proves codegen routed the spawn
-//      through `hew_actor_spawn_opts` (the `arena_cap_bytes` path) without
-//      breaking actor functionality.
+//   2. The compiled binary exits 42. This proves codegen passed the budget to
+//      native actor construction without breaking actor functionality.
 //
 // Runtime HeapExceeded observability is deferred — verifying the cap value
 // reaches the runtime ABI is sufficient for the P0 wire-through.

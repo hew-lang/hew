@@ -38,6 +38,23 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/lambda-actor-private-capture.hew",
     },
     ParityCase {
+        // Closures, tasks, generators and lambda actors snapshot the state
+        // fields they name.
+        test_name: "actor_field_capture",
+        source_rel: "tests/core-acceptance/cases/actor-field-capture.hew",
+    },
+    ParityCase {
+        // A `move` closure empties a state seat that the handler fills again.
+        test_name: "actor_field_capture_move",
+        source_rel: "tests/core-acceptance/cases/actor-field-capture-move.hew",
+    },
+    ParityCase {
+        // A literal's width follows its first constraining use through every
+        // value built from it.
+        test_name: "literal_inference",
+        source_rel: "tests/core-acceptance/cases/literal-inference.hew",
+    },
+    ParityCase {
         test_name: "task_race",
         source_rel: "examples/sandbox-graduation/task_race.hew",
     },
@@ -1167,6 +1184,28 @@ fn stack_overflow_matches_native() {
         ParityCase {
             test_name: "stack_overflow_callback",
             source_rel: "tests/core-acceptance/cases/stack-overflow-callback.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
+/// Both engines number actors by spawn order, so a program prints the same
+/// identities, and crash reports name the same actors.
+#[cfg(unix)]
+#[test]
+fn actor_identities_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    ensure_parity_runner_built();
+    for case in [
+        ParityCase {
+            test_name: "actor_identity_spawn_order",
+            source_rel: "tests/core-acceptance/cases/actor-identity-spawn-order.hew",
+        },
+        ParityCase {
+            test_name: "actor_identity_wait_cycle",
+            source_rel: "tests/core-acceptance/cases/actor-identity-wait-cycle.hew",
         },
     ] {
         assert_case(&case, "");

@@ -1,0 +1,43 @@
+// A down notification names its target by the same number the target's
+// `ActorId` and crash report show.
+
+import std.link_monitor;
+
+actor Target {
+    receive fn ping() {}
+}
+
+actor Observer {
+    var notifications: i64 = 0;
+
+    receive fn watch(target: Target) -> link_monitor.MonitorRef {
+        monitor(target).expect("monitor")
+    }
+
+    receive fn count() -> i64 {
+        notifications
+    }
+
+    #[on(down)]
+    fn down(note: link_monitor.DownNotification) {
+        match note.target {
+            .Local(serial) => println(f"down local {serial}"),
+            .Role(token) => println(f"down role {token}"),
+            .Remote(_) => println("down remote"),
+        }
+        notifications += 1;
+    }
+}
+
+fn main() {
+    let observer = spawn Observer;
+    for i in 0..4 {
+        let target = spawn Target;
+        let observation = observer.watch(target).expect("watch");
+        stop(target);
+        // The notification is sent before `stopped` returns.
+        stopped(target);
+        assert(observer.count().expect("count") == i + 1);
+        observation.close();
+    }
+}

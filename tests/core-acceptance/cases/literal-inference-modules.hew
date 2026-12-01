@@ -1,0 +1,24 @@
+// Literals carried by an imported generic, and an imported constant by its bare
+// and qualified names.
+import literal_inference_support.shapes;
+import literal_inference_support.shapes.{LIMIT, cell};
+
+fn take(value: i32) -> i32 {
+    value
+}
+
+fn wide(value: i64) -> i64 {
+    value
+}
+
+fn main() {
+    println(take(shapes.narrow().value));
+    let built = shapes.cell(7);
+    println(take(built.value));
+    let named = cell(8);
+    println(take(named.value));
+    println(f"{take(LIMIT)} {take(shapes.LIMIT)} {take(1) + shapes.LIMIT} {wide(shapes.LIMIT)}");
+    let byte: u8 = shapes.LIMIT;
+    let float: f64 = shapes.LIMIT;
+    println(f"{byte} {float}");
+}

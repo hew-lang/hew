@@ -421,7 +421,6 @@ mod tests {
     use std::thread;
 
     struct WheelTestGuard {
-        _simtime: std::sync::MutexGuard<'static, ()>,
         _ticker: std::sync::MutexGuard<'static, ()>,
         _runtime: crate::RuntimeTestGuard,
     }
@@ -433,11 +432,7 @@ mod tests {
         let ticker = crate::timer_periodic::TICKER_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let simtime = crate::deterministic::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         WheelTestGuard {
-            _simtime: simtime,
             _ticker: ticker,
             _runtime: runtime,
         }

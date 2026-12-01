@@ -1901,116 +1901,6 @@ impl Checker {
         }
     }
 
-    /// Re-record the spans of coercible range bounds with their concrete
-    /// resolved element type.
-    ///
-    /// When both bounds of a range literal are coercible integer literals
-    /// (e.g. `0..10`), `check_binary_op` creates a fresh `TypeVar` for the
-    /// element type and pushes each bound's span + literal value to
-    /// `deferred_range_bounds`.  After all inference and defaulting is
-    /// complete (including literal defaulting), this pass
-    /// resolves each `TypeVar` to a concrete integer type, validates that the
-    /// literal fits, and re-records the span so codegen generates the constant
-    /// with the correct width (e.g. `i32` instead of the output-defaulted
-    /// `i64`).
-    pub(super) fn apply_deferred_range_bound_types(
-        &mut self,
-        expr_types: &mut HashMap<SpanKey, Ty>,
-    ) {
-        for (span, var, maybe_value, inner_span, module_idx, binding_var) in
-            std::mem::take(&mut self.deferred_range_bounds)
-        {
-            let resolved = self
-                .subst
-                .resolve(&Ty::Var(var))
-                .materialize_literal_defaults();
-            // If still unresolved or non-integer, leave the original recorded
-            // type alone; later output materialization will fall back to the
-            // canonical default if needed.
-            if matches!(resolved, Ty::Var(_) | Ty::Error) || !resolved.is_integer() {
-                continue;
-            }
-            // Validate the literal value fits in the resolved type before
-            // re-recording.  Emit an error and skip re-recording on overflow.
-            if let Some(value) = maybe_value {
-                let ptr_width = self.pointer_width();
-                if value < 0 && !integer_type_info(&resolved, ptr_width).is_some_and(|i| i.signed) {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        &span,
-                        format!(
-                            "negative integer literal `{value}` cannot be used \
-                             in a range of type `{}`",
-                            resolved.user_facing()
-                        ),
-                    );
-                    continue;
-                }
-                if !integer_fits_type(value, &resolved, ptr_width) {
-                    let (lo, hi) = integer_type_range(&resolved, ptr_width).unwrap_or((0, 0));
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        &span,
-                        format!(
-                            "integer literal `{value}` does not fit in `{}` \
-                             (range {lo}..={hi})",
-                            resolved.user_facing()
-                        ),
-                    );
-                    continue;
-                }
-            }
-            // When the bound is a bare identifier referring to an unannotated
-            // `let` literal, its own binding var is a SEPARATE unknown from
-            // `var` (the range's element var) — promote it too so every
-            // reference to that identifier (not just this range's bound
-            // span) agrees with the range's resolved element type. Skip if
-            // it already resolved to a different concrete type (a real
-            // conflict some other constraint already settled); only promote
-            // while it is still open (`Var`) or literal-defaulting.
-            if let Some(binding_var) = binding_var {
-                let current = self.subst.resolve(&Ty::Var(binding_var));
-                if matches!(current, Ty::Var(_)) || current.is_integer_literal() {
-                    self.subst.insert(binding_var, &resolved).expect(
-                        "promoting a range-bound identifier's literal-defaulting var to the \
-                         range's resolved element type must stay acyclic",
-                    );
-                    // The exported `expr_types` snapshot was taken (via
-                    // `normalize_for_use`) BEFORE this promotion ran, so the
-                    // identifier's DECLARATION-site span (e.g. the `6` in
-                    // `let n = 6;`) is still stale in `expr_types` even
-                    // though `self.subst` now agrees. HIR's identifier
-                    // lowering reads the declaration site (via its own
-                    // binding table, built once from that site's `expr_types`
-                    // entry), not the reference site inside the range — so
-                    // the declaration site is the one that must be
-                    // re-recorded here.
-                    if let Some((value_span, value_module_idx)) =
-                        self.literal_binding_value_spans.get(&binding_var).cloned()
-                    {
-                        expr_types.insert(
-                            SpanKey::in_module(&value_span, value_module_idx),
-                            resolved.clone(),
-                        );
-                    }
-                }
-            }
-            // Re-record the outer span with the resolved element type so the
-            // codegen generates the bound constant with the correct integer
-            // width.
-            expr_types.insert(SpanKey::in_module(&span, module_idx), resolved.clone());
-            // For negated integer literals (`-5`), also re-record the inner
-            // literal's span.  Without this, the inner `5` keeps the
-            // `IntLiteral`→`I64` materialized default, while the outer `-5`
-            // is narrowed to (e.g.) `I32`.  HIR's `lower_unary_expr` then sees
-            // `operand_ty = I64` vs `result_ty = I32` and the `MIR lower`
-            // `IntNegChecked` check rejects them as mismatched.
-            if let Some(inner) = inner_span {
-                expr_types.insert(SpanKey::in_module(&inner, module_idx), resolved);
-            }
-        }
-    }
-
     /// Resolve a `T.Bar` projection where `T` names a generic binder in
     /// scope: the one bound on `T` whose trait declares `Bar` gives the
     /// carrier `Ty::AssocType`. Returns `None` when `base` names no binder (an
@@ -2490,8 +2380,8 @@ impl Checker {
             | Ty::Usize
             | Ty::F32
             | Ty::F64
-            | Ty::IntLiteral
-            | Ty::FloatLiteral
+            | Ty::IntLiteral { .. }
+            | Ty::FloatLiteral(_)
             | Ty::Bool
             | Ty::Char
             | Ty::String

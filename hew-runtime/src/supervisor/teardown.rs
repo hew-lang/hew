@@ -70,15 +70,14 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
         (*sup).cancelled.store(true, Ordering::Release);
         (*sup).restart_timers.cancel();
     }
-    // The completion owns only an independent cancellation registration; no
+    // The control owns only an independent cancellation registration; no
     // external caller touches the suspended frame or its borrowed config.
-    if let Some(completion) =
-        // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
-        crate::lifetime::local_handles::current_supervisor_completion(unsafe {
-                (*sup).local_pid_id
-            })
+    // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
+    let token = unsafe { (*sup).local_pid_id };
+    if let Some(control) =
+        crate::lifetime::local_handles::current_supervisor_control_for_raw(token, sup)
     {
-        completion.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
+        control.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         if let Some(hook) = CONSTRUCTION_CANCELLED_HOOK.take() {
             hook();
@@ -203,7 +202,7 @@ pub(crate) fn wait_for_child_quiescent(child: *mut HewActor, deadline: Instant) 
     // included, has finished: a stop hook parked at a suspension point leaves
     // the actor Suspended, which is not Running yet is not finished either.
     // SAFETY: callers keep `child` live throughout their wait.
-    let completion = unsafe { (*child).native_completion.clone() };
+    let completion = unsafe { (*child).native_completion().cloned() };
     let done = || {
         completion.as_ref().map_or_else(
             || actor_is_supervisor_quiescent(child),
@@ -234,7 +233,7 @@ fn wait_for_child_stop_deadline(
         stop_ns.min(i64::try_from(remaining.saturating_mul(1_000_000)).unwrap_or(i64::MAX))
     });
     // SAFETY: the teardown owner keeps this child live through the wait.
-    let completion = unsafe { (*child).native_completion.clone() };
+    let completion = unsafe { (*child).native_completion().cloned() };
     let done = || {
         completion.as_ref().map_or_else(
             || actor_is_supervisor_quiescent(child),
@@ -853,6 +852,15 @@ pub(super) fn publish_restart_snapshot(
             unsafe { actor::hew_actor_set_state_clone(child, clone_fn) };
         }
     }
+    // Adoption is the commit point: the roster takes the allocation from the
+    // runtime, which would otherwise free it after its terminal cleanup. A
+    // child that already ended or began retiring is not published.
+    // SAFETY: the caller keeps `child` live through this publish and has
+    // written its supervision edge.
+    if !child.is_null() && !crate::lifetime::live_actors::adopt_supervised_child(unsafe { &*child })
+    {
+        return false;
+    }
     circuit_breaker_record_success(spec, sup_actor_id);
     if !child.is_null() {
         spec.backoff.published();
@@ -941,7 +949,6 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
             coalesce_match_fn: spec.coalesce_match_fn,
             coalesce_fallback: spec.coalesce_fallback,
             budget: 0,
-            arena_cap_bytes: spec.arena_cap_bytes,
             cycle_capable: spec.cycle_capable,
             message_drop_fn: spec.message_drop_fn,
         };
@@ -1019,7 +1026,6 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
             coalesce_match_fn: opts.coalesce_match_fn,
             coalesce_fallback: opts.coalesce_fallback,
             budget: 0,
-            arena_cap_bytes: opts.arena_cap_bytes,
             cycle_capable: opts.cycle_capable,
             message_drop_fn: opts.message_drop_fn,
         };

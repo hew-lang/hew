@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-owned-budget-inline-reply"
+intent = "Small plain replies from an unbudgeted actor charge the asking actor exactly, and a one-byte shortfall refuses the reply without harming the replier."
+source = "cases/actor-owned-budget-inline-reply.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "2"
+
+[case.expected]
+stdout = "7\n7\n7\n"
+exit = 1

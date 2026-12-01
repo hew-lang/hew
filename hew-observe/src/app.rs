@@ -18,6 +18,7 @@ use crate::client::{
 #[cfg(unix)]
 use crate::discovery;
 use crate::events::{trace_event_actor_key, trace_event_matches_actor, TraceActorKey};
+use hew_observe_protocol::actor_serial;
 
 /// Active tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -701,10 +702,10 @@ impl App {
             self.actors
                 .iter()
                 .filter(|a| {
-                    let id_str = a.id.to_string();
+                    let serial = actor_serial(a.id).to_string();
                     let state = a.state_name().to_lowercase();
                     let filter = self.filter_text.to_lowercase();
-                    id_str.contains(&filter) || state.contains(&filter)
+                    serial.contains(&filter) || state.contains(&filter)
                 })
                 .collect()
         }
@@ -1006,7 +1007,7 @@ impl App {
 
     fn sort_actors(&mut self) {
         match self.sort_column {
-            SortColumn::Id => self.actors.sort_by_key(|a| a.id),
+            SortColumn::Id => self.actors.sort_by_key(|a| actor_serial(a.id)),
             SortColumn::State => self.actors.sort_by(|a, b| a.state.cmp(&b.state)),
             SortColumn::Messages => self.actors.sort_by_key(|actor| Reverse(actor.msgs)),
             SortColumn::MailboxDepth => {
@@ -1063,7 +1064,6 @@ impl App {
         self.actors = vec![
             ActorInfo {
                 id: 1,
-                pid: 100,
                 actor_type: "Counter".to_owned(),
                 state: "running".to_owned(),
                 msgs: 4201,
@@ -1074,7 +1074,6 @@ impl App {
             },
             ActorInfo {
                 id: 2,
-                pid: 101,
                 actor_type: "Counter".to_owned(),
                 state: "idle".to_owned(),
                 msgs: 1580,
@@ -1085,7 +1084,6 @@ impl App {
             },
             ActorInfo {
                 id: 3,
-                pid: 102,
                 actor_type: "Logger".to_owned(),
                 state: "runnable".to_owned(),
                 msgs: 920,
@@ -1096,7 +1094,6 @@ impl App {
             },
             ActorInfo {
                 id: 4,
-                pid: 103,
                 actor_type: "Logger".to_owned(),
                 state: "crashed".to_owned(),
                 msgs: 312,
@@ -1107,7 +1104,6 @@ impl App {
             },
             ActorInfo {
                 id: 5,
-                pid: 104,
                 actor_type: "Supervisor".to_owned(),
                 state: "runnable".to_owned(),
                 msgs: 2105,
@@ -1118,7 +1114,6 @@ impl App {
             },
             ActorInfo {
                 id: 6,
-                pid: 105,
                 actor_type: "Worker".to_owned(),
                 state: "idle".to_owned(),
                 msgs: 88,
@@ -1869,6 +1864,30 @@ mod tests {
 
         assert!(!app.filter_active);
         assert!(app.filter_text.is_empty(), "Esc must clear filter text");
+    }
+
+    /// The ID column shows serials, so its filter and its sort follow them, not
+    /// the route slot a running node packs above them.
+    #[test]
+    fn actor_filter_and_sort_follow_the_shown_serial() {
+        let actor = |id: u64| ActorInfo {
+            id,
+            ..ActorInfo::default()
+        };
+        let mut app = demo_app();
+        app.actors = vec![actor((3 << 48) | 7), actor(10), actor(2)];
+        app.sort_column = SortColumn::Id;
+        app.sort_actors();
+        let serials: Vec<_> = app.actors.iter().map(|a| actor_serial(a.id)).collect();
+        assert_eq!(serials, [2, 7, 10]);
+
+        app.filter_text = "7".to_owned();
+        let shown: Vec<_> = app
+            .filtered_actors()
+            .into_iter()
+            .map(|a| actor_serial(a.id))
+            .collect();
+        assert_eq!(shown, [7]);
     }
 
     /// `filter_text` and `sort_column` must survive `next_tab` / `prev_tab` round-trips.

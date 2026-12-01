@@ -714,8 +714,8 @@ actor Watcher {
             DownTarget.Remote(location) => {
                 println(f"remote actor down: {location}");
             }
-            DownTarget.Local(slot) => {
-                println(f"local actor {slot} down");
+            DownTarget.Local(serial) => {
+                println(f"local actor {serial} down");
             }
             DownTarget.Role(token) => {
                 println(f"local supervised role {token} has no occupant");

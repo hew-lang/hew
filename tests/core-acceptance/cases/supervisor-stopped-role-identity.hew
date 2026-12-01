@@ -1,0 +1,51 @@
+actor Worker {
+    var n: i64;
+    receive fn ping() -> i64 {
+        n
+    }
+}
+
+supervisor Inner {
+    child w: Worker { n: 7 };
+}
+
+supervisor Tree {
+    child a: Worker { n: 1 };
+    child inner: Inner;
+}
+
+supervisor Pool {
+    strategy: simple_one_for_one;
+    pool ws: Worker { n: 3 } count: 2;
+}
+
+fn main() {
+    var sum = 0;
+    for _ in 0..200 {
+        let tree = spawn Tree;
+        let a = tree.a;
+        let inner = tree.inner;
+        let leaf = inner.w;
+        sum += a.ping().expect("direct role") + leaf.ping().expect("nested role");
+        stop(tree);
+        stopped(tree);
+        // Held roles outlive their supervisor and keep their identities.
+        assert(a is tree.a);
+        assert(leaf is tree.inner.w);
+        assert(!(a is leaf));
+        match a.ping() {
+            .Ok(_) => {
+                panic("a stopped role answered");
+            }
+            .Err(_) => {}
+        }
+        let pool = spawn Pool;
+        let views = [pool.ws, pool.ws];
+        sum += views[1][1].ping().expect("pool member");
+        stop(pool);
+        stopped(pool);
+        assert(views[0][0] is views[1][0]);
+        assert(!(views[0][0] is views[0][1]));
+    }
+    println(f"sum={sum}");
+}

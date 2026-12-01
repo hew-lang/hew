@@ -1,0 +1,10 @@
+[[case]]
+id = "inferred-result-modules"
+intent = "A result another module infers keeps its type through each import of its declaration."
+source = "cases/inferred-result-modules.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "5 5 10\nleft 2.5\nheld 2.5\n"
+exit = 0

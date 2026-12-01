@@ -1,0 +1,10 @@
+[[case]]
+id = "literal-inference-modules"
+intent = "Literals carried by an imported generic take the types their uses select, and an imported constant converts to the numeric types its value fits by its bare and qualified names."
+source = "cases/literal-inference-modules.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "42\n7\n8\n3 3 4 3\n3 3\n"
+exit = 0

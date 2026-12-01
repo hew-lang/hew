@@ -1,0 +1,36 @@
+import machine_same_leaf_support.plain;
+import machine_same_leaf_support.spelled as aliased;
+import machine_same_leaf_support.contextual;
+import machine_same_leaf_support.compound;
+
+machine Gate {
+    events {
+        Open;
+    }
+    state Closed;
+    state Opened { n: i64; }
+    on Open: Closed => Opened { n: 1 }
+    default { state }
+}
+
+fn root_label() -> string {
+    var g: Gate = .Closed;
+    let _ = g.step(.Open);
+    match g {
+        .Closed => "root closed",
+        .Opened { n } => f"root opened {n}",
+    }
+}
+
+fn main() {
+    println(root_label());
+    println(plain.label());
+    println(aliased.label());
+    println(contextual.label());
+    println(compound.label());
+    let p: plain.Gate = plain.Gate.Opened { n: 6 };
+    match p {
+        plain.Gate.Closed => println("cross closed"),
+        plain.Gate.Opened { n } => println(f"cross opened {n}"),
+    }
+}

@@ -92,7 +92,7 @@ impl LowerCtx<'_> {
                 ResolvedTy::Unit,
             );
         };
-        let Some(operand_ty) = self.checker_unary_operand_ty(op, operand, &result_ty) else {
+        let Some(operand_ty) = self.checker_expr_ty(&operand.1, "unary operand") else {
             return (
                 HirExprKind::Unsupported("unary expression missing checker operand type".into()),
                 ResolvedTy::Unit,
@@ -166,72 +166,6 @@ impl LowerCtx<'_> {
                 None
             }
         }
-    }
-
-    pub(super) fn checker_unary_operand_ty(
-        &mut self,
-        op: UnaryOp,
-        operand: &Spanned<Expr>,
-        result_ty: &ResolvedTy,
-    ) -> Option<ResolvedTy> {
-        let key = self.mk_key(&operand.1);
-        match self.checked_expr_type(&key).map(Cow::into_owned) {
-            Some(ty) => match ResolvedTy::from_ty(&ty) {
-                Ok(resolved) => {
-                    // The operand span may have been recorded as `IntLiteral`
-                    // during synthesis and then materialized to `I64` by
-                    // `materialize_literal_defaults` at the checker boundary.
-                    // If the outer result was narrowed to a different concrete
-                    // integer (e.g. `I32`) by deferred range-bound resolution,
-                    // the `I64` is a stale materialization artifact.  Use
-                    // `result_ty` for the operand so `negate(5_literal) →
-                    // i32` does not trip the `operand_ty == result_ty` shape
-                    // guard in `unary_shape_supported`.
-                    if Self::unary_literal_operand_uses_result_ty(op, &operand.0)
-                        && Self::resolved_is_integer(&resolved)
-                        && Self::resolved_is_integer(result_ty)
-                        && resolved != *result_ty
-                    {
-                        Some(result_ty.clone())
-                    } else {
-                        Some(resolved)
-                    }
-                }
-                Err(_) if Self::unary_literal_operand_uses_result_ty(op, &operand.0) => {
-                    Some(result_ty.clone())
-                }
-                Err(err) => {
-                    self.diagnostics.push(HirDiagnostic::new(
-                        HirDiagnosticKind::CheckerBoundaryViolation {
-                            name: "unary operand".to_string(),
-                            reason: err.to_string(),
-                        },
-                        operand.1.clone(),
-                        "checker-authoritative unary operand type failed boundary conversion",
-                    ));
-                    None
-                }
-            },
-            None if Self::unary_literal_operand_uses_result_ty(op, &operand.0) => {
-                Some(result_ty.clone())
-            }
-            None => {
-                self.diagnostics.push(HirDiagnostic::new(
-                    HirDiagnosticKind::CheckerBoundaryViolation {
-                        name: "unary operand".to_string(),
-                        reason: "missing expr_types entry".to_string(),
-                    },
-                    operand.1.clone(),
-                    "checker-authoritative expression type is required for lowering",
-                ));
-                None
-            }
-        }
-    }
-
-    pub(super) fn unary_literal_operand_uses_result_ty(op: UnaryOp, operand: &Expr) -> bool {
-        matches!(operand, Expr::Literal(_))
-            && matches!(op, UnaryOp::Not | UnaryOp::Negate | UnaryOp::BitNot)
     }
 
     pub(super) fn unary_shape_supported(

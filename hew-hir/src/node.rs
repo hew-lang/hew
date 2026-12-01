@@ -368,7 +368,7 @@ impl HirImplBlock {
 /// `init() { ... }` block, receive handlers (`receive fn`), regular methods, and
 /// `#[on(start|stop|crash|upgrade)]` lifecycle hooks — together with lowered
 /// bodies, parameter bindings, runtime-configuration metadata lifted from the
-/// parser surface, and checker side-tables (`#[max_heap(N)]` arena cap).
+/// parser surface, and checker side-tables (`#[max_heap(N)]` budget).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirActorDecl {
     pub id: ItemId,
@@ -419,12 +419,11 @@ pub struct HirActorDecl {
     /// uniqueness rules (at most one `#[on(start)]`, etc.); HIR mirrors
     /// the post-validation shape.
     pub lifecycle_hooks: Vec<HirLifecycleHook>,
-    /// Per-actor arena cap in bytes, lifted from the checker's
-    /// `actor_max_heap` side-table when present. `None` means no
-    /// `#[max_heap]` annotation (unbounded arena); `Some(0)` is an explicit
-    /// zero which the runtime treats as unbounded; `Some(N)` for `N > 0` is
-    /// a hard cap. Codegen reads this to select
-    /// `hew_arena_new` vs `hew_arena_new_with_cap`.
+    /// Per-actor owned managed-payload budget in bytes, lowered from the
+    /// declaration's parsed `#[max_heap]` attribute. `None` means no
+    /// annotation (unbounded); `Some(N)` is a budget of `N` bytes, and
+    /// `Some(0)` admits no managed payload. Codegen passes it to the spawn
+    /// options.
     pub max_heap_bytes: Option<u64>,
     /// `actor isolated <name> { ... }` — true when this actor is isolated
     /// (no shared-heap captures admitted at spawn sites). Pass-through from

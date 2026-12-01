@@ -23,13 +23,18 @@ pub use close::{
     hew_actor_stop_native, hew_actor_terminate_native, hew_actor_wait_free, hew_actor_wait_new,
     hew_actor_wait_poll, hew_actor_wait_take_fault, HewNativeActorWait, NativeActorCompletion,
 };
-pub(crate) use close::{wait_from_target, NativeWaitTarget};
+pub(crate) use close::{wait_from_target, NativeActor, NativeWaitTarget};
 #[path = "actor_native_wait_graph.rs"]
 pub(crate) mod wait_graph;
 
 unsafe extern "C" fn wake_actor(context: *mut std::ffi::c_void) {
     // SAFETY: each descriptor retains the immutable incarnation allocation.
-    let target = unsafe { *context.cast::<ActorIncarnation>() };
+    wake_turn(unsafe { *context.cast::<ActorIncarnation>() });
+}
+
+/// Resume an actor's parked handler.
+#[inline]
+fn wake_turn(target: ActorIncarnation) {
     wait_graph::ready(target);
     crate::resume::enqueue_resume_by_incarnation(target);
 }
@@ -121,7 +126,7 @@ unsafe fn new_actor_state(
     let incarnation = unsafe { ActorIncarnation::of(actor) };
     // SAFETY: as above; the incarnation's identity fields never change, so
     // one wake target serves every turn.
-    let target = match unsafe { (*actor).native_completion.as_ref() } {
+    let target = match unsafe { (*actor).native.as_ref() } {
         Some(completion) => completion
             .turn_wake
             .get_or_init(|| Arc::new(incarnation))
@@ -141,13 +146,13 @@ unsafe fn new_actor_state(
         let execution = (*state).execution_mut();
         execution.actor_turn = *target;
         execution.value_owner = (*actor)
-            .native_completion
+            .native
             .as_ref()
-            .and_then(|completion| completion.cleanup.value_owner.clone());
+            .and_then(|native| native.cleanup.value_owner.clone());
         execution.rc_owner = (*actor)
-            .native_completion
+            .native
             .as_ref()
-            .map(|completion| completion.cleanup.rc.clone());
+            .map(|native| native.cleanup.rc.clone());
     }
     // SAFETY: this activation owns the actor and its one strict turn. The
     // adapter clears the borrowed slot after child completion under the same
@@ -298,9 +303,9 @@ pub(crate) fn poll_turn_stop() {
         return;
     }
     let terminal_cleanup = actor
-        .native_completion
+        .native
         .as_ref()
-        .is_some_and(|completion| completion.cleanup.terminal_in_progress());
+        .is_some_and(|native| native.cleanup.terminal_in_progress());
     // A graceful stop admits terminal hooks; only forced termination cancels
     // them. Mandatory release callbacks retain their independent ancestry.
     // SAFETY: activation ownership pins the mailbox and checked invocation.
@@ -536,6 +541,153 @@ pub(crate) unsafe fn submit_native(
     }
     // SAFETY: attach the selected consuming callback before publication.
     unsafe {
+        submit_native_envelope(
+            token,
+            message,
+            envelope,
+            policy,
+            terminal,
+            payload_release,
+            discarded_release_out,
+            caller,
+            payload_layout,
+        )
+    }
+}
+
+/// Inline-SBO variant of [`hew_actor_submit_native`] copying `size` bytes from
+/// a caller stack wrapper directly into the envelope's inline buffer.
+///
+/// # Safety
+/// `src` points to `size` initialized wrapper bytes live for this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_actor_submit_native_inline(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    message: i32,
+    src: *const std::ffi::c_void,
+    size: usize,
+    drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
+    policy: i32,
+    payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
+    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
+    caller: *const crate::actor_caller::HewCallerStamp,
+    payload_layout: *const hew_cabi::value::HewValueLayout,
+) -> i32 {
+    // SAFETY: forwards the stack-wrapper borrow and typed ownership contract.
+    unsafe {
+        submit_native_inline(
+            token,
+            message,
+            src,
+            size,
+            drop_payload,
+            policy,
+            false,
+            payload_release,
+            discarded_release_out,
+            *caller,
+            payload_layout,
+        )
+    }
+}
+
+/// Inline-SBO variant of [`hew_actor_submit_native_terminal`].
+///
+/// # Safety
+/// `src` points to `size` initialized wrapper bytes live for this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_actor_submit_native_terminal_inline(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    message: i32,
+    src: *const std::ffi::c_void,
+    size: usize,
+    drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
+    payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
+    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
+    caller: *const crate::actor_caller::HewCallerStamp,
+    payload_layout: *const hew_cabi::value::HewValueLayout,
+) -> i32 {
+    // SAFETY: forwards the stack-wrapper borrow and typed ownership contract.
+    unsafe {
+        submit_native_inline(
+            token,
+            message,
+            src,
+            size,
+            drop_payload,
+            0,
+            true,
+            payload_release,
+            discarded_release_out,
+            *caller,
+            payload_layout,
+        )
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "complete compiler-private payload admission and cleanup contract"
+)]
+unsafe fn submit_native_inline(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    message: i32,
+    src: *const std::ffi::c_void,
+    size: usize,
+    drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
+    policy: i32,
+    terminal: bool,
+    payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
+    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
+    caller: crate::actor_caller::HewCallerStamp,
+    payload_layout: *const hew_cabi::value::HewValueLayout,
+) -> i32 {
+    if !discarded_release_out.is_null() {
+        // SAFETY: generated code supplies a writable optional cursor output.
+        unsafe { discarded_release_out.write(ptr::null_mut()) };
+    }
+    if src.is_null() {
+        return HewSubmitStatus::Oom as i32;
+    }
+    // SAFETY: copies `size` bytes synchronously from `src` into the envelope.
+    let envelope =
+        unsafe { crate::mailbox::hew_msg_envelope_new_inline(src, size, Some(drop_payload)) };
+    if envelope.is_null() {
+        return HewSubmitStatus::Oom as i32;
+    }
+    // SAFETY: envelope is uniquely owned by this submission attempt.
+    unsafe {
+        submit_native_envelope(
+            token,
+            message,
+            envelope,
+            policy,
+            terminal,
+            payload_release,
+            discarded_release_out,
+            caller,
+            payload_layout,
+        )
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "complete compiler-private payload admission and cleanup contract"
+)]
+unsafe fn submit_native_envelope(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    message: i32,
+    envelope: *mut crate::mailbox::HewMsgEnvelope,
+    policy: i32,
+    terminal: bool,
+    payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
+    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
+    caller: crate::actor_caller::HewCallerStamp,
+    payload_layout: *const hew_cabi::value::HewValueLayout,
+) -> i32 {
+    // SAFETY: attach the selected consuming callback before publication.
+    unsafe {
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
     };
@@ -564,10 +716,9 @@ pub(crate) unsafe fn submit_native(
         status => status as i32,
     };
     // SAFETY: admission failed without publishing or aliasing. The source retains
-    // the typed fields; these two allocations contain no other owning resources.
+    // the typed fields; discard only shallow wrapper/envelope storage.
     unsafe {
-        crate::mem::buf_free(payload); // ALLOCATOR-PAIRING: GlobalAlloc
-        crate::cow_envelope::free_allocation(envelope); // ALLOCATOR-PAIRING: GlobalAlloc
+        crate::cow_envelope::discard_unpublished_shallow(envelope);
     }
     status
 }
@@ -751,8 +902,8 @@ pub(crate) fn report_checked_failure(fault: &HewFault) -> i32 {
 
 /// Preserve a checked actor fault across cleanup and terminal observation.
 pub(crate) fn report_actor_failure(actor: &crate::actor::HewActor, fault: HewFault) -> i32 {
-    if let Some(completion) = &actor.native_completion {
-        completion.record_fault(fault)
+    if let Some(native) = &actor.native {
+        native.record_fault(fault)
     } else {
         report_checked_failure(&fault)
     }
@@ -924,7 +1075,7 @@ mod tests {
             crate::execution_context::set_current_context(previous),
             &raw mut context
         );
-        actor.reincarnate_parked_reusing_id();
+        actor.reincarnate_parked();
         operation.wake();
         crate::test_actor::assert_not_woken(&scheduler, &actor, "checked handler");
     }
@@ -1362,10 +1513,7 @@ mod tests {
         actor.state_drop_fn = Some(external_trap_state_drop);
         actor.state_clone_fn = Some(external_trap_state_clone);
         actor.state_size = std::mem::size_of::<ExternalTrapHooks>();
-        let completion = std::sync::Arc::new(super::NativeActorCompletion::with_crash(Some(
-            external_trap_hook,
-        )));
-        actor.native_completion = Some(completion.clone());
+        actor.native = Some(super::NativeActor::with_crash(Some(external_trap_hook)));
 
         let mut frame = crate::coro_exec::test_support::ScratchFrameOwner::new(1);
         frame.resume = Some(resume_checked_cleanup);
@@ -1407,7 +1555,13 @@ mod tests {
             );
             assert!(!actor.checked_invocation.load(Ordering::Acquire).is_null());
             assert_eq!((hooks.calls, hooks.drops), (0, 0));
-            assert_eq!(completion.crash_action(), None);
+            assert_eq!(
+                actor
+                    .native
+                    .as_ref()
+                    .and_then(super::NativeActor::crash_action),
+                None
+            );
 
             actor.actor_state.store(
                 crate::internal::types::HewActorState::Runnable as i32,
@@ -1429,7 +1583,10 @@ mod tests {
             assert_eq!(actor.pending_external_trap_code.load(Ordering::Acquire), 0);
             assert_eq!((hooks.calls, hooks.drops), (1, 1));
             assert_eq!(
-                completion.crash_action(),
+                actor
+                    .native
+                    .as_ref()
+                    .and_then(super::NativeActor::crash_action),
                 Some(crate::supervisor::CRASH_ACTION_KILL)
             );
             super::finish_native_terminal(&actor);

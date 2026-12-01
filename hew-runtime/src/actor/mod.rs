@@ -11,8 +11,7 @@ use std::collections::HashSet;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
-use std::thread::ThreadId;
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use crate::execution_context::HewExecutionContext;
 use crate::internal::types::{
@@ -427,7 +426,7 @@ pub(crate) use native_test_hooks::{
 
 thread_local! {
     /// Error discriminant for the most recent `hew_actor_ask` /
-    /// `hew_actor_ask_timeout` / `hew_actor_ask_by_id` call on this thread.
+    /// `hew_actor_ask_timeout` / `ask_incarnation` call on this thread.
     ///
     /// Set to an [`AskError`] value on every NULL return; reset to
     /// `AskError::None` on every non-NULL return and after being read via
@@ -540,24 +539,55 @@ pub const HEW_ACTOR_STATE_LOCK_OK: c_int = 0;
 /// Runtime ABI return code for failed actor-state lock operations.
 pub const HEW_ACTOR_STATE_LOCK_ERR: c_int = -1;
 
-#[derive(Debug, Default)]
-struct ActorStateLockState {
-    held: bool,
-    owner: Option<ThreadId>,
-    poisoned: bool,
+const STATE_LOCK_UNLOCKED: u64 = 0;
+const STATE_LOCK_POISONED: u64 = u64::MAX;
+const STATE_LOCK_CONTENDED_BIT: u64 = 1 << 63;
+
+static NEXT_FAST_THREAD_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static FAST_THREAD_ID: u64 = {
+        let id = NEXT_FAST_THREAD_ID.fetch_add(1, Ordering::Relaxed);
+        assert!(id != 0 && (id & STATE_LOCK_CONTENDED_BIT) == 0, "fast thread id overflow");
+        id
+    };
 }
 
+#[inline]
+fn current_fast_thread_id() -> u64 {
+    FAST_THREAD_ID.with(|id| *id)
+}
+
+/// Inline per-actor state lock with a lock-free uncontended fast path.
+///
+/// Stored at the tail of [`HewActor`] (after all codegen-mirrored offsets) so
+/// dispatch takes zero global table lookups, zero `Arc` clones, and zero
+/// mutex/condvar syscalls in the common uncontended case.
 #[derive(Debug, Default)]
-struct ActorStateLock {
-    state: Mutex<ActorStateLockState>,
+pub(crate) struct ActorStateLock {
+    /// `0` = unlocked, `u64::MAX` = poisoned, otherwise `fast_thread_id | contended_bit`.
+    fast_owner: AtomicU64,
+    /// Slow-path waiter count and condvar synchronization (only touched under contention or poison).
+    waiters: Mutex<usize>,
     available: Condvar,
+    /// Wait-graph state of this actor incarnation's strict turn.
+    /// Embedded at the tail of `ActorStateLock` (which itself sits at the tail
+    /// of `HewActor`) so every `HewActor` constructor initializes it via
+    /// `ActorStateLock::new()` without touching external struct literals or
+    /// shifting codegen-mirrored offsets (`id`, `state`).
+    pub(crate) turn: crate::actor_native::wait_graph::ActorTurn,
 }
 
-fn actor_state_locks(
-) -> &'static Mutex<rustc_hash::FxHashMap<usize, std::sync::Arc<ActorStateLock>>> {
-    static LOCKS: OnceLock<Mutex<rustc_hash::FxHashMap<usize, std::sync::Arc<ActorStateLock>>>> =
-        OnceLock::new();
-    LOCKS.get_or_init(|| Mutex::new(rustc_hash::FxHashMap::default()))
+impl ActorStateLock {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self {
+            fast_owner: AtomicU64::new(STATE_LOCK_UNLOCKED),
+            waiters: Mutex::new(0),
+            available: Condvar::new(),
+            turn: crate::actor_native::wait_graph::ActorTurn::default(),
+        }
+    }
 }
 
 fn recover_runtime_mutex<T>(
@@ -566,107 +596,148 @@ fn recover_runtime_mutex<T>(
     err.into_inner()
 }
 
-fn lookup_actor_state_lock(actor: *mut HewActor) -> Option<std::sync::Arc<ActorStateLock>> {
-    let locks = actor_state_locks()
-        .lock()
-        .unwrap_or_else(recover_runtime_mutex);
-    locks.get(&(actor as usize)).cloned()
-}
-
+#[inline]
 pub(crate) fn actor_state_lock_seat(
     actor: *mut HewActor,
 ) -> *mut crate::execution_context::HewActorStateLockState {
-    #[cfg(test)]
-    {
-        let mut locks = actor_state_locks()
-            .lock()
-            .unwrap_or_else(recover_runtime_mutex);
-        locks.entry(actor as usize).or_default();
-        locks
-            .get(&(actor as usize))
-            .map_or(ptr::null_mut(), |lock| {
-                std::sync::Arc::as_ptr(lock).cast_mut().cast()
-            })
+    if actor.is_null() {
+        return ptr::null_mut();
     }
-    #[cfg(not(test))]
-    lookup_actor_state_lock(actor).map_or(ptr::null_mut(), |lock| {
-        std::sync::Arc::as_ptr(&lock).cast_mut().cast()
-    })
+    // SAFETY: `actor` is live for the duration of the dispatch/resume frame.
+    (&raw const unsafe { &*actor }.state_lock).cast_mut().cast()
 }
 
-fn register_actor_state_lock(actor: *mut HewActor) {
-    let mut locks = actor_state_locks()
-        .lock()
-        .unwrap_or_else(recover_runtime_mutex);
-    locks.insert(actor as usize, std::sync::Arc::default());
-}
-
-fn unregister_actor_state_lock(actor: *mut HewActor) {
-    let mut locks = actor_state_locks()
-        .lock()
-        .unwrap_or_else(recover_runtime_mutex);
-    locks.remove(&(actor as usize));
-}
-
+#[inline]
 fn acquire_actor_state_lock_ref(lock: &ActorStateLock) -> c_int {
-    let current = std::thread::current().id();
-    let mut state = lock.state.lock().unwrap_or_else(recover_runtime_mutex);
+    let current = current_fast_thread_id();
+    if lock
+        .fast_owner
+        .compare_exchange(
+            STATE_LOCK_UNLOCKED,
+            current,
+            Ordering::Acquire,
+            Ordering::Relaxed,
+        )
+        .is_ok()
+    {
+        return HEW_ACTOR_STATE_LOCK_OK;
+    }
+    acquire_actor_state_lock_slow(lock, current)
+}
+
+#[cold]
+fn acquire_actor_state_lock_slow(lock: &ActorStateLock, current: u64) -> c_int {
+    let mut waiters = lock.waiters.lock().unwrap_or_else(recover_runtime_mutex);
     loop {
-        if state.poisoned {
+        let observed = lock.fast_owner.load(Ordering::Acquire);
+        if observed == STATE_LOCK_POISONED {
             crate::set_last_error("actor-state lock acquire: lock poisoned by prior handler panic");
             return HEW_ACTOR_STATE_LOCK_ERR;
         }
-        if !state.held {
-            state.held = true;
-            state.owner = Some(current);
-            return HEW_ACTOR_STATE_LOCK_OK;
+        if observed == STATE_LOCK_UNLOCKED {
+            let desired = if *waiters > 0 {
+                current | STATE_LOCK_CONTENDED_BIT
+            } else {
+                current
+            };
+            if lock
+                .fast_owner
+                .compare_exchange(
+                    STATE_LOCK_UNLOCKED,
+                    desired,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                return HEW_ACTOR_STATE_LOCK_OK;
+            }
+            continue;
         }
-        if state.owner == Some(current) {
+        if (observed & !STATE_LOCK_CONTENDED_BIT) == current {
             crate::set_last_error("actor-state lock acquire: lock already held by this dispatch");
             return HEW_ACTOR_STATE_LOCK_ERR;
         }
-        state = lock
+        if (observed & STATE_LOCK_CONTENDED_BIT) == 0
+            && lock
+                .fast_owner
+                .compare_exchange(
+                    observed,
+                    observed | STATE_LOCK_CONTENDED_BIT,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+        {
+            continue;
+        }
+        *waiters += 1;
+        waiters = lock
             .available
-            .wait(state)
+            .wait(waiters)
             .unwrap_or_else(recover_runtime_mutex);
+        *waiters -= 1;
     }
 }
 
+#[inline]
 fn release_actor_state_lock_ref(lock: &ActorStateLock) -> c_int {
-    let current = std::thread::current().id();
-    let mut state = lock.state.lock().unwrap_or_else(recover_runtime_mutex);
-    if !state.held {
+    let current = current_fast_thread_id();
+    if lock
+        .fast_owner
+        .compare_exchange(
+            current,
+            STATE_LOCK_UNLOCKED,
+            Ordering::Release,
+            Ordering::Relaxed,
+        )
+        .is_ok()
+    {
+        return HEW_ACTOR_STATE_LOCK_OK;
+    }
+    release_actor_state_lock_slow(lock, current)
+}
+
+#[cold]
+fn release_actor_state_lock_slow(lock: &ActorStateLock, current: u64) -> c_int {
+    let _waiters = lock.waiters.lock().unwrap_or_else(recover_runtime_mutex);
+    let observed = lock.fast_owner.load(Ordering::Acquire);
+    if observed == STATE_LOCK_UNLOCKED || observed == STATE_LOCK_POISONED {
         crate::set_last_error("actor-state lock release: lock is not held");
         return HEW_ACTOR_STATE_LOCK_ERR;
     }
-    if state.owner != Some(current) {
+    if (observed & !STATE_LOCK_CONTENDED_BIT) != current {
         crate::set_last_error("actor-state lock release: lock held by another dispatch thread");
         return HEW_ACTOR_STATE_LOCK_ERR;
     }
-
-    state.held = false;
-    state.owner = None;
-    drop(state);
+    lock.fast_owner
+        .store(STATE_LOCK_UNLOCKED, Ordering::Release);
     lock.available.notify_one();
     HEW_ACTOR_STATE_LOCK_OK
 }
 
-/// Test-only: observe whether an actor's registered state lock is currently
-/// held. Used by the scheduler suspend-edge test to assert the per-actor lock is
+/// Test-only: observe whether an actor's state lock is currently held.
+/// Used by the scheduler suspend-edge test to assert the per-actor lock is
 /// RELEASED across the suspend edge (a suspended actor must hold no lock against
-/// senders — R2 P0). Returns `None` when no lock is registered for `actor`.
+/// senders — R2 P0). Returns `None` when `actor` is null.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn actor_state_lock_is_held_for_test(actor: *mut HewActor) -> Option<bool> {
-    let lock = lookup_actor_state_lock(actor)?;
-    let state = lock.state.lock().unwrap_or_else(recover_runtime_mutex);
-    Some(state.held)
+    if actor.is_null() {
+        return None;
+    }
+    // SAFETY: test passes a live actor pointer.
+    let observed = unsafe { &*actor }
+        .state_lock
+        .fast_owner
+        .load(Ordering::Acquire);
+    Some(observed != STATE_LOCK_UNLOCKED && observed != STATE_LOCK_POISONED)
 }
 
 /// Acquire the compiler-owned actor-state lock for `actor`.
 ///
 /// Generated dispatch wrappers call this before entering a receive handler
-/// body. The lock is actor-lifetime state stored in a runtime sidecar so the
-/// `repr(C)` actor layout stays stable.
+/// body. The lock is stored inline at the tail of [`HewActor`] (after all
+/// codegen-mirrored offsets).
 ///
 /// # Safety
 ///
@@ -675,12 +746,8 @@ pub(crate) fn actor_state_lock_is_held_for_test(actor: *mut HewActor) -> Option<
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_state_lock_acquire(actor: *mut HewActor) -> c_int {
     cabi_guard!(actor.is_null(), HEW_ACTOR_STATE_LOCK_ERR);
-
-    let Some(lock) = lookup_actor_state_lock(actor) else {
-        crate::set_last_error("actor-state lock acquire: actor has no registered state lock");
-        return HEW_ACTOR_STATE_LOCK_ERR;
-    };
-    acquire_actor_state_lock_ref(&lock)
+    // SAFETY: caller guarantees `actor` is a valid live actor pointer.
+    acquire_actor_state_lock_ref(&unsafe { &*actor }.state_lock)
 }
 
 /// Release the compiler-owned actor-state lock after normal handler return.
@@ -692,12 +759,8 @@ pub unsafe extern "C" fn hew_actor_state_lock_acquire(actor: *mut HewActor) -> c
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_state_lock_release(actor: *mut HewActor) -> c_int {
     cabi_guard!(actor.is_null(), HEW_ACTOR_STATE_LOCK_ERR);
-
-    let Some(lock) = lookup_actor_state_lock(actor) else {
-        crate::set_last_error("actor-state lock release: actor has no registered state lock");
-        return HEW_ACTOR_STATE_LOCK_ERR;
-    };
-    release_actor_state_lock_ref(&lock)
+    // SAFETY: caller guarantees `actor` is a valid live actor pointer.
+    release_actor_state_lock_ref(&unsafe { &*actor }.state_lock)
 }
 
 pub(crate) unsafe fn hew_actor_state_lock_acquire_for_context(
@@ -714,7 +777,7 @@ pub(crate) unsafe fn hew_actor_state_lock_acquire_for_context(
         return HEW_ACTOR_STATE_LOCK_ERR;
     }
     // SAFETY: scheduler obtained `lock_seat` from `actor_state_lock_seat`, which
-    // casts the live sidecar `ActorStateLock` allocation to the opaque ctx type.
+    // points to the live actor's inline `ActorStateLock`.
     let lock = unsafe { &*seat.cast::<ActorStateLock>() };
     acquire_actor_state_lock_ref(lock)
 }
@@ -733,7 +796,7 @@ pub(crate) unsafe fn hew_actor_state_lock_release_for_context(
         return HEW_ACTOR_STATE_LOCK_ERR;
     }
     // SAFETY: scheduler obtained `lock_seat` from `actor_state_lock_seat`, which
-    // casts the live sidecar `ActorStateLock` allocation to the opaque ctx type.
+    // points to the live actor's inline `ActorStateLock`.
     let lock = unsafe { &*seat.cast::<ActorStateLock>() };
     release_actor_state_lock_ref(lock)
 }
@@ -742,27 +805,31 @@ unsafe fn actor_state_lock_release_after_panic_impl(actor: *mut HewActor, poison
     if actor.is_null() {
         return HEW_ACTOR_STATE_LOCK_OK;
     }
-    let Some(lock) = lookup_actor_state_lock(actor) else {
-        return HEW_ACTOR_STATE_LOCK_OK;
-    };
-
-    let current = std::thread::current().id();
-    let mut state = lock.state.lock().unwrap_or_else(recover_runtime_mutex);
-    if !state.held {
+    // SAFETY: caller guarantees `actor` is a valid live actor pointer.
+    let lock = &unsafe { &*actor }.state_lock;
+    let current = current_fast_thread_id();
+    let _waiters = lock.waiters.lock().unwrap_or_else(recover_runtime_mutex);
+    let observed = lock.fast_owner.load(Ordering::Acquire);
+    if observed == STATE_LOCK_UNLOCKED || observed == STATE_LOCK_POISONED {
         return HEW_ACTOR_STATE_LOCK_OK;
     }
-    if state.owner != Some(current) {
+    if (observed & !STATE_LOCK_CONTENDED_BIT) != current {
         crate::set_last_error(
             "actor-state lock release-after-panic: lock held by another dispatch thread",
         );
         return HEW_ACTOR_STATE_LOCK_ERR;
     }
-
-    state.held = false;
-    state.owner = None;
-    state.poisoned |= poison;
-    drop(state);
-    lock.available.notify_one();
+    let next = if poison {
+        STATE_LOCK_POISONED
+    } else {
+        STATE_LOCK_UNLOCKED
+    };
+    lock.fast_owner.store(next, Ordering::Release);
+    if poison {
+        lock.available.notify_all();
+    } else {
+        lock.available.notify_one();
+    }
     HEW_ACTOR_STATE_LOCK_OK
 }
 
@@ -833,58 +900,6 @@ mod native_dispatch_test_hooks {
         })
     }
 
-    // Thread-local one-shot flag: when set, the next `alloc_actor_arena` call
-    // returns null to simulate an OOM on the arena allocation step.
-    // Reset to `false` automatically by `ArenaAllocFailureGuard::drop`.
-    thread_local! {
-        static FAIL_ARENA_ALLOC_NEXT: Cell<bool> = const { Cell::new(false) };
-    }
-
-    pub(super) struct ArenaAllocFailureGuard;
-
-    impl Drop for ArenaAllocFailureGuard {
-        fn drop(&mut self) {
-            FAIL_ARENA_ALLOC_NEXT.with(|slot| slot.set(false));
-        }
-    }
-
-    /// Arm the arena-alloc failure injection.  Returns a guard that disarms it on
-    /// drop so the hook cannot leak across test boundaries.
-    pub(super) fn fail_arena_alloc_next() -> ArenaAllocFailureGuard {
-        FAIL_ARENA_ALLOC_NEXT.with(|slot| slot.set(true));
-        ArenaAllocFailureGuard
-    }
-
-    pub(super) fn should_fail_arena_alloc() -> bool {
-        FAIL_ARENA_ALLOC_NEXT.with(|slot| {
-            if slot.get() {
-                slot.set(false);
-                true
-            } else {
-                false
-            }
-        })
-    }
-
-    thread_local! {
-        pub(super) static NEXT_SPAWN_ACTOR_ID_OVERRIDE: Cell<Option<(u64, u64)>> =
-            const { Cell::new(None) };
-    }
-
-    /// Force the next spawn to adopt `actor_id` as its packed `id` while keeping the
-    /// full serial equal to it — the common case where aliasing is not under test.
-    pub(super) fn override_next_spawn_actor_id(actor_id: u64) {
-        NEXT_SPAWN_ACTOR_ID_OVERRIDE.with(|slot| slot.set(Some((actor_id, actor_id))));
-    }
-
-    /// Force the next spawn to adopt `actor_id` as its packed `id` but a DISTINCT
-    /// full `serial`. Fabricates the masked-`id` alias shape: two incarnations that
-    /// collide on `id` yet differ on the aliasing-proof discriminator. Used by the
-    /// supervisor role-ask alias tooth (`supervisor.rs`).
-    pub(crate) fn override_next_spawn_actor_identity(actor_id: u64, serial: u64) {
-        NEXT_SPAWN_ACTOR_ID_OVERRIDE.with(|slot| slot.set(Some((actor_id, serial))));
-    }
-
     type SpawnPublicationHook = Option<(
         std::sync::Arc<std::sync::Barrier>,
         std::sync::Arc<std::sync::Barrier>,
@@ -905,12 +920,9 @@ mod native_dispatch_test_hooks {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) use native_dispatch_test_hooks::override_next_spawn_actor_identity;
-#[cfg(all(test, not(target_arch = "wasm32")))]
 use native_dispatch_test_hooks::{
-    fail_actor_state_alloc_on_nth, fail_arena_alloc_next, override_next_spawn_actor_id,
-    run_spawn_publication_hook, should_fail_actor_state_alloc, should_fail_arena_alloc,
-    NEXT_SPAWN_ACTOR_ID_OVERRIDE, SPAWN_PUBLICATION_HOOK,
+    fail_actor_state_alloc_on_nth, run_spawn_publication_hook, should_fail_actor_state_alloc,
+    SPAWN_PUBLICATION_HOOK,
 };
 
 /// Derive the current actor's ID from an execution context pointer.
@@ -1116,8 +1128,8 @@ pub struct HewActor {
     /// `Running` lifecycle state because an external `hew_actor_trap` CAS-es the
     /// actor straight to the quiescent `Crashed`/`Stopped` state *out from under*
     /// the owning worker, erasing the `Running` marker while the worker is still
-    /// in its dispatch/settle critical section (reading `a.actor_state`, the
-    /// arena, the mailbox). `hew_actor_free` treats `Crashed`/`Stopped` as
+    /// in its dispatch/settle critical section (reading `a.actor_state` and
+    /// the mailbox). `hew_actor_free` treats `Crashed`/`Stopped` as
     /// quiescent and would reclaim the box+mailbox in that window — a
     /// use-after-free. The free path waits on this flag (in addition to the
     /// terminal state) so it never frees under an in-flight activation, no matter
@@ -1145,7 +1157,7 @@ pub struct HewActor {
     // ── Hibernation ─────────────────────────────────────────────────────
     /// Number of consecutive activations with zero messages.
     /// When this reaches `hibernation_threshold`, the actor is
-    /// considered hibernating and its arena may be freed.
+    /// considered hibernating.
     pub idle_count: AtomicI32,
 
     /// Number of consecutive idle activations before hibernation.
@@ -1163,17 +1175,13 @@ pub struct HewActor {
     /// Cumulative nanoseconds spent in dispatch for this actor.
     pub prof_processing_time_ns: AtomicU64,
 
-    /// Per-actor arena bump allocator. Installed in the dispatch context so
-    /// `hew_arena_malloc` routes through it. Reset after each activation.
-    pub arena: *mut crate::arena::ActorArena,
-
     // ── Slice-4 suspend/resume executor (appended to preserve C ABI layout) ──
     //
     // These two fields are NOT codegen-mirrored: only `id` and `state` have
     // offset literals in `hew-codegen-rs/src/llvm.rs`, and both precede this
     // append point, so adding these fields keeps every mirrored offset fixed
     // (verified by `abi_offset_parity`). They are appended at the very end of
-    // the struct, mirroring how `prof_*` and `arena` were appended.
+    // the struct, mirroring how `prof_*` were appended.
     /// The continuation handle parked on this actor while it is `Suspended`,
     /// or null when no dispatch is suspended.
     ///
@@ -1225,7 +1233,7 @@ pub struct HewActor {
     // ── Runtime identity (appended to preserve C ABI layout) ────────────────
     //
     // Stamped at spawn with the spawning runtime's id (`build_spawned_actor`
-    // reads `rt_current().runtime_id()`). Like `prof_*`, `arena`, and the
+    // reads `rt_current().runtime_id()`). Like `prof_*` and the
     // Slice-4 suspend fields, this is appended at the very end of the struct
     // and is NOT codegen-mirrored: only `id` (offset 8) and `state` (offset
     // 16) have offset literals in `hew-codegen-rs/src/llvm.rs`, and both
@@ -1262,25 +1270,15 @@ pub struct HewActor {
     /// zero-sized.
     pub(crate) runtime: crate::platform::executor::RuntimeHandle,
 
-    /// Count of in-flight by-ID operations and scheduler queue entries
-    /// currently pinning this actor allocation.
-    ///
-    /// `with_actor_send_by_id` increments this field (atomically, under
-    /// `LIVE_ACTORS`) before releasing the registry lock, then decrements it
-    /// via a RAII guard when the operation completes. Scheduler producers take
-    /// another reference before making an actor Runnable, and the queue
-    /// consumer transfers that ownership to `dispatch_active` before releasing
-    /// it. The free path in `hew_actor_free_inner` calls `untrack_actor` first
-    /// (removing the actor from `LIVE_ACTORS` so no new registry pins can be
-    /// taken), then waits for both this count and `dispatch_active` before
-    /// finalizing.
-    ///
-    /// **Why not `dispatch_active`**: `dispatch_active` serialises the
-    /// scheduler worker's activation ownership; reusing it for external sends
-    /// would conflate two orthogonal notions of "in use".
+    /// The allocation's lifetime word (`live_actors`): a count of the by-id
+    /// pins, scheduler queue entries and running activation that may still
+    /// dereference this box, under two bits recording who frees it — its
+    /// holder, or the runtime once its terminal cleanup ends. A free waits for
+    /// the count to drain; for a runtime-owned actor the release that drops the
+    /// last reference is the free point.
     ///
     /// **ABI note**: appended at the end of `HewActor` after all previously
-    /// appended fields (`prof_*`, `arena`, suspend/resume, `runtime_id`,
+    /// appended fields (`prof_*`, suspend/resume, `runtime_id`,
     /// `runtime`), so the only codegen-mirrored offsets — `id` at 8 and
     /// `state` at 16 — are unaffected (verified by `abi_offset_parity`).
     pub send_pin_count: AtomicU32,
@@ -1288,27 +1286,6 @@ pub struct HewActor {
     /// Stable process-local identity exposed to Hew values. Runtime-internal;
     /// codegen mirrors only the earlier `id` and `state` fields.
     pub local_pid_id: crate::lifetime::local_handles::HewLocalPidId,
-
-    /// Full, un-masked spawn serial — the aliasing-proof incarnation
-    /// discriminator.
-    ///
-    /// `id` packs only the low 48 bits of the serial (`pid::hew_pid_make`
-    /// masks with `SERIAL_MASK`), so two incarnations can in principle collide
-    /// on the masked `id`. The two-phase owner-scoped role ask copies this full
-    /// serial out under `children_lock`
-    /// (`supervisor::role_resolve_current_child_id`) and re-checks it against
-    /// the pinned actor before enqueue
-    /// (`live_actors::with_actor_send_by_identity`): an aliased `id` pins a
-    /// DIFFERENT incarnation whose serial differs, so the submission refuses
-    /// closed instead of delivering to the wrong actor.
-    ///
-    /// [`take_actor_serial`] refuses past `MAX_SPAWN_SERIAL` rather than
-    /// wrapping, so the collision is not reachable in production; this field is
-    /// what makes wrong-actor delivery unrepresentable at the seam regardless,
-    /// and the supervisor alias tooth fabricates the collision to prove it.
-    /// Runtime-internal; not mirrored by codegen. Appended at the struct tail so
-    /// no codegen-mirrored offset (`id` at 8, `state` at 16) moves.
-    pub spawn_serial: u64,
 
     /// Dispatch entry point for runtime lifecycle signals — the second,
     /// disjoint channel. Reached only by nodes dequeued with
@@ -1320,8 +1297,8 @@ pub struct HewActor {
     /// and are not supervisors: an arriving system signal is then freed with
     /// a diagnostic instead of being routed anywhere (fail-closed).
     ///
-    /// **ABI note**: appended at the struct tail, after `spawn_serial`, so no
-    /// previously-mirrored offset moves. Registered post-spawn via
+    /// **ABI note**: appended at the struct tail, so no previously-mirrored
+    /// offset moves. Registered post-spawn via
     /// [`hew_actor_set_sys_dispatch`], never through the spawn arg list.
     pub sys_dispatch: Option<HewSysDispatchFn>,
 
@@ -1376,8 +1353,9 @@ pub struct HewActor {
     /// activation ownership. Stop requests cancel and drain this invocation
     /// before its frame can be destroyed. Null between checked turns.
     pub checked_invocation: AtomicPtr<c_void>,
-    /// Retained terminal cleanup result for checked native actor observers.
-    pub native_completion: Option<std::sync::Arc<crate::actor_native::NativeActorCompletion>>,
+    /// The native actor's cleanup owners and its terminal completion; `None`
+    /// for an actor built through the raw spawn API.
+    pub(crate) native: Option<crate::actor_native::NativeActor>,
     /// An externally requested crash deferred until a parked checked turn has
     /// drained its coroutine-owned state. Zero means no deferred terminal.
     ///
@@ -1393,6 +1371,9 @@ pub struct HewActor {
     /// an error is recorded). Appended at the tail so codegen-mirrored offsets
     /// (`id`, `state`) remain fixed.
     pub(crate) parse_errors: crate::parse_error_slot::ActorParseErrors,
+    /// Inline per-actor state lock (lock-free uncontended fast path). Appended
+    /// at the tail so codegen-mirrored offsets (`id`, `state`) remain fixed.
+    pub(crate) state_lock: ActorStateLock,
 }
 
 // SAFETY: `HewActor` is designed for concurrent access across worker threads.
@@ -1507,69 +1488,41 @@ pub const HEW_ACTOR_OFFSET_ID: usize = std::mem::offset_of!(HewActor, id);
 /// Byte offset of [`HewActor::state`].
 pub const HEW_ACTOR_OFFSET_STATE: usize = std::mem::offset_of!(HewActor, state);
 
+impl HewActor {
+    /// The terminal completion of a native actor, shared with its observers.
+    #[inline]
+    pub(crate) fn native_completion(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::actor_native::NativeActorCompletion>> {
+        self.native.as_ref().map(|native| &native.completion)
+    }
+
+    /// The place this incarnation's spawn took in the process: the serial half
+    /// of `id`, never issued twice.
+    #[inline]
+    #[must_use]
+    pub fn spawn_serial(&self) -> u64 {
+        crate::pid::hew_pid_serial(self.id)
+    }
+
+    /// What this actor incarnation's turn waits on.
+    #[inline]
+    pub(crate) fn turn(&self) -> &crate::actor_native::wait_graph::ActorTurn {
+        &self.state_lock.turn
+    }
+}
+
 impl std::fmt::Debug for HewActor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HewActor")
             .field("id", &self.id)
             .field("actor_state", &self.actor_state)
             .field("budget", &self.budget.load(Ordering::Relaxed))
-            .field("arena", &self.arena)
             .finish_non_exhaustive()
     }
 }
 
 // ── Spawn options ───────────────────────────────────────────────────────
-
-/// Monotonically increasing actor serial counter.
-static NEXT_ACTOR_SERIAL: AtomicU64 = AtomicU64::new(1);
-
-/// The largest serial the spawn allocator will issue.
-///
-/// Native packs the serial into the low 48 bits of the actor id
-/// (`pid::hew_pid_make`), so `pid::MAX_ACTOR_SERIAL` is the last value that
-/// survives the pack. WASM stores the raw serial as the id — nothing is packed,
-/// so the only unrepresentable value is `0` (the invalid-actor sentinel) and the
-/// bound is the last serial short of the `u64` wrap that would reach it.
-const MAX_SPAWN_SERIAL: u64 = crate::pid::MAX_ACTOR_SERIAL;
-
-/// Take the next representable actor serial from `counter`, or `None` once the
-/// serial space is exhausted.
-///
-/// The counter STOPS at `MAX_SPAWN_SERIAL + 1` instead of running on: past that
-/// point every value it could hand out is unrepresentable, so continuing to
-/// increment would only walk toward a `u64` wrap that re-enters the valid range
-/// and re-issues ids already live. Refusing is the only outcome that cannot
-/// alias.
-fn take_actor_serial(counter: &AtomicU64) -> Option<u64> {
-    counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |serial| {
-            (serial <= MAX_SPAWN_SERIAL).then_some(serial + 1)
-        })
-        .ok()
-}
-
-// Thread-local one-shot seed for the allocator's counter, mirroring
-// `FAIL_ARENA_ALLOC_NEXT`.
-//
-// WHY: the exhaustion boundary is 2^48 allocations away; a test cannot reach it
-// by spawning. Seeding a private counter drives the real `take_actor_serial` at
-// the real boundary without mutating the process-global one (which would race
-// sibling tests under threaded execution).
-// WHEN OBSOLETE: when actor identity stops being a packed 48-bit alias (the
-// Stage 3b compiler aggregate migration named in `pid.rs`), the boundary and
-// this seam both disappear.
-// WHAT THE REAL SOLUTION LOOKS LIKE: a per-runtime serial counter a test can
-// construct directly, instead of one process-global static.
-#[cfg(test)]
-thread_local! {
-    static NEXT_ACTOR_SERIAL_SEED: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-/// Seed the next actor-serial allocation on this thread. One-shot.
-#[cfg(test)]
-fn seed_next_actor_serial(serial: u64) {
-    NEXT_ACTOR_SERIAL_SEED.with(|slot| slot.set(Some(serial)));
-}
 
 /// The runtime this process spawns into.
 ///
@@ -1577,15 +1530,6 @@ fn seed_next_actor_serial(serial: u64) {
 /// installed runtime names itself.
 fn owning_runtime_id() -> crate::runtime_id::RuntimeId {
     crate::platform::executor::current_runtime_id_or_default()
-}
-
-/// Allocate the next actor serial, or `None` when the serial space is exhausted.
-fn allocate_actor_serial() -> Option<u64> {
-    #[cfg(test)]
-    if let Some(seed) = NEXT_ACTOR_SERIAL_SEED.with(Cell::take) {
-        return take_actor_serial(&AtomicU64::new(seed));
-    }
-    take_actor_serial(&NEXT_ACTOR_SERIAL)
 }
 
 // PID is now unified with id — actors use location-transparent IDs everywhere.
@@ -1619,18 +1563,6 @@ pub(crate) fn with_live_actor_by_id<R>(
     f: impl FnOnce(&HewActor) -> R,
 ) -> Option<R> {
     live_actors::with_live_actor_by_id(actor_id, expected, f)
-}
-
-/// Check whether an actor pointer is still live (tracked and not yet freed).
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "supervisor and actor tests rely on the liveness probe"
-    )
-)]
-pub(crate) fn is_actor_live(actor: *mut HewActor) -> bool {
-    live_actors::is_actor_live(actor)
 }
 
 /// ABA-proof liveness probe: matches both the actor id and the pointer.

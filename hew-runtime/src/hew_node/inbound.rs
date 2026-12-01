@@ -267,9 +267,7 @@ pub(super) fn handle_inbound_ask(
     }
     // Resolve target lifetime before validating its codec: a dead actor is
     // a lifecycle failure, while a missing codec is a decode failure.
-    // SAFETY: the admission guard pins the current manager.
-    let route = unsafe { (*conn_mgr.0).local_node_id };
-    let target = inbound_target(destination, route);
+    let target = inbound_target(destination);
     let Some((target, token, dispatch)) = target else {
         reject(AskError::StaleRef);
         return;
@@ -597,13 +595,12 @@ pub(super) fn stop_node_accept_thread(node: &HewNode) {
 
 fn inbound_target(
     location: crate::node_identity::Location,
-    route: u16,
 ) -> Option<(
     crate::lifetime::live_actors::ActorIncarnation,
     crate::lifetime::local_handles::HewLocalPidId,
     *const c_void,
 )> {
-    crate::lifetime::local_handles::with_current_target_actor(location.target(), route, |actor| {
+    crate::lifetime::local_handles::with_current_target_actor(location.target(), |actor| {
         // SAFETY: the send pin keeps the complete actor incarnation live.
         unsafe {
             Some((

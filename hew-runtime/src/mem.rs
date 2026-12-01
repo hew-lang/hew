@@ -6,14 +6,11 @@
 //! codegen intercepts the `mem.alloc` / `mem.realloc` / `mem.dealloc`
 //! intrinsic call sites and lowers them to `build_call` of these symbols.
 //!
-//! # Relationship to the per-actor arena (`arena.rs`)
+//! # Symmetric Heap Semantics
 //!
-//! This is **not** the arena. The arena's free (`hew_arena_free`) is a
-//! deliberate no-op (bulk-free at dispatch end) and its C-ABI malloc takes
-//! size only. That model is structurally unfit to back heap containers, which
-//! need a deterministic, symmetric free. This module is a true symmetric pair
-//! over Rust's `GlobalAlloc`. The arena keeps its per-actor-dispatch role
-//! unchanged; this is a *new* general allocator alongside it.
+//! Unlike region/bump allocators (`std/arena.hew`), these primitives provide a
+//! deterministic, symmetric `alloc`/`realloc`/`dealloc` contract over Rust's
+//! `GlobalAlloc` suitable for backing long-lived heap containers.
 //!
 //! # Relationship to the sized-block family (`buf_alloc`)
 //!
@@ -67,8 +64,8 @@
 //!
 //! Same source on native and `wasm32`. The runtime links a global allocator on
 //! both targets: native via `ProfilingAllocator` (`lib.rs:241`), wasm32 via the
-//! default Rust allocator backed by wasi-libc/dlmalloc (`lib.rs:238-242`,
-//! `arena_wasm.rs:26-33`). `std::alloc::{alloc, realloc, dealloc}` therefore
+//! default Rust allocator backed by wasi-libc/dlmalloc (`lib.rs:238-242`).
+//! `std::alloc::{alloc, realloc, dealloc}` therefore
 //! resolve on wasm32 with no target-specific code, and so there is no wasm
 //! parity gap to track for this module.
 
@@ -378,8 +375,8 @@ mod tests {
 
     /// Leak symmetry: a high-iteration alloc/dealloc loop completes without
     /// OOM, proving `hew_dealloc` actually returns memory to the allocator.
-    /// If dealloc were a no-op (the arena's model), this would request ~6 GiB
-    /// of live memory and abort.
+    /// If dealloc were a no-op, this would request ~6 GiB of live memory and
+    /// abort.
     #[test]
     fn dealloc_returns_memory_no_leak() {
         let align = 16u64;

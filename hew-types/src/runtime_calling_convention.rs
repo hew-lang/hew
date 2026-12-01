@@ -186,8 +186,8 @@ impl RuntimeCallingConvention {
             | Ty::Never
             | Ty::Isize
             | Ty::Usize
-            | Ty::IntLiteral
-            | Ty::FloatLiteral
+            | Ty::IntLiteral { .. }
+            | Ty::FloatLiteral(_)
             | Ty::Tuple(_)
             | Ty::Array(_, _)
             | Ty::Slice(_)
@@ -557,8 +557,8 @@ mod tests {
             Ty::Never,
             Ty::Isize,
             Ty::Usize,
-            Ty::IntLiteral,
-            Ty::FloatLiteral,
+            Ty::int_literal(),
+            Ty::float_literal(),
             Ty::Tuple(vec![Ty::I32, Ty::String]),
             Ty::Array(Box::new(Ty::I32), 4),
             Ty::Slice(Box::new(Ty::I32)),

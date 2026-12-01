@@ -6,9 +6,10 @@
     "rules": [
       "One poll owner at a time.",
       "A wake during polling survives for the next poll.",
-      "Frozen or completed work cannot restart."
+      "Frozen or completed work cannot restart.",
+      "A worker that stops looking for work sees queued work (deque, global or task queue) published before then, or is woken for it."
     ],
-    "basis": "Lean legal traces; Rust state refinement; bounded races",
+    "basis": "Lean legal traces; Rust state refinement; bounded races; production wake handshake under weakest publication",
     "confidence": "Strong local gate; scheduler partly covered",
     "missing": "Queue/frame integration, fairness, preemption and delivery latency.",
     "summary": "Permission to resume is exclusive; wakeups are retained."
@@ -32,14 +33,13 @@
     "subsystem": "Allocation",
     "suite": "runtime",
     "rules": [
-      "Successful arena extents fit and do not overlap earlier extents.",
-      "Failure consumes no arena quota or cursor space.",
+      "Invalid or unrepresentable layouts are refused; valid ones keep their size and alignment.",
       "Realloc preserves or releases the exact allocation owner."
     ],
     "basis": "Full-width layout arithmetic; bounded real API lifecycles; allocator contracts",
     "confidence": "Strong arithmetic; bounded allocator lifecycles",
     "missing": "Arbitrary allocation histories, OS allocator behavior and OOM abort execution.",
-    "summary": "Allocation extents fit, and failure preserves ownership/accounting."
+    "summary": "Layouts are representable, and realloc preserves its owner."
   },
   {
     "id": "managed",

@@ -1546,7 +1546,7 @@ machine Lifecycle<T: Resource> {
 
 fn main() {
     let f = File { path: 7 };
-    let m = Active { handle: f };
+    let m = Lifecycle.Active { handle: f };
 }
 ";
     let output = typecheck_isolated(source);
@@ -1591,7 +1591,7 @@ machine Lifecycle<T: Resource> {
 
 fn main() {
     let p = Plain { x: 1 };
-    let m = Active { handle: p };
+    let m = Lifecycle.Active { handle: p };
 }
 ";
     let output = typecheck_isolated(source);
@@ -2267,7 +2267,7 @@ machine Holder<T> where T: Resource {
 
 fn main() {
     let f = File { path: 7 };
-    let m = Active { handle: f };
+    let m = Holder.Active { handle: f };
 }
 ";
     let output = typecheck_isolated(source);
@@ -2313,7 +2313,7 @@ machine Holder<T> where T: Resource {
 
 fn main() {
     let p = Plain { x: 1 };
-    let m = Active { handle: p };
+    let m = Holder.Active { handle: p };
 }
 ";
     let output = typecheck_isolated(source);
@@ -2411,7 +2411,7 @@ machine Twin<T: Resource> where T: Resource {
 
 fn main() {
     let f = File { path: 7 };
-    let m = Active { handle: f };
+    let m = Twin.Active { handle: f };
 }
 ";
     let output = typecheck_isolated(source);
@@ -2572,7 +2572,7 @@ machine Holder<T: Resource> {
 
 fn main() {
     let p = Plain { x: 1 };
-    let h: Holder<Plain> = Active { handle: p };
+    let h: Holder<Plain> = .Active { handle: p };
 }
 ";
     let output = typecheck_isolated(source);
@@ -2656,7 +2656,7 @@ machine Holder<T: Resource> {
 
 fn build() -> Holder<Plain> {
     let p = Plain { x: 1 };
-    Active { handle: p }
+    .Active { handle: p }
 }
 ";
     let output = typecheck_isolated(source);
@@ -3286,6 +3286,62 @@ fn main() {
         output.errors.is_empty(),
         "bare transition target naming a declared state should type-check \
          with no diagnostic, got: {:?}",
+        output.errors
+    );
+}
+
+/// A fielded state is named bare inside its machine's expression bodies.
+/// Outside it a bare state or event literal is refused: the fix-it is
+/// contextual where the expected type selects the machine or its events, and
+/// machine-qualified elsewhere.
+#[test]
+fn machine_bare_state_literal_outside_its_machine_is_refused() {
+    let output = typecheck_isolated(
+        r"machine Gauge {
+    events {
+        Read { value: i64; }
+    }
+    emits {
+        Peak { value: i64; }
+    }
+
+    state Watching { peak: i64; }
+
+    on Read: Watching => Watching when event.value > state.peak {
+        emit Peak { value: event.value };
+        Watching { peak: event.value }
+    }
+    default { state }
+}
+
+fn main() {
+    let g: Gauge = Watching { peak: 0 };
+    let h = Watching { peak: 1 };
+    var m: Gauge = .Watching { peak: 2 };
+    let _ = m.step(Read { value: 3 });
+    let _ = (g, h);
+}
+",
+    );
+    let fixes: Vec<_> = output
+        .errors
+        .iter()
+        .map(|error| {
+            let fix = error
+                .fixes
+                .first()
+                .map(|fix| fix.edits[0].new_text.as_str());
+            (&error.kind, fix.unwrap_or(error.message.as_str()))
+        })
+        .collect();
+    assert_eq!(
+        fixes,
+        [
+            (&TypeErrorKind::BareVariantExpr, ".Watching"),
+            (&TypeErrorKind::BareVariantExpr, "Gauge.Watching"),
+            (&TypeErrorKind::BareVariantExpr, ".Read"),
+        ],
+        "{:?}",
         output.errors
     );
 }

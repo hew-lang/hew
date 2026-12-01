@@ -162,10 +162,6 @@ pub(crate) fn next_actor_id(serial: u64) -> Option<u64> {
     Some(hew_pid_make(local_route_slot(), serial))
 }
 
-/// The largest serial the packed alias can carry — the exhaustion boundary the
-/// spawn allocator stops at.
-pub(crate) const MAX_ACTOR_SERIAL: u64 = SERIAL_MASK;
-
 // ── Tests ──────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -257,8 +253,8 @@ mod tests {
     fn actor_id_at_the_serial_boundary_is_accepted() {
         let _g = guard();
         hew_pid_set_local_node(0);
-        let id = next_actor_id(MAX_ACTOR_SERIAL).expect("the last serial is representable");
-        assert_eq!(hew_pid_serial(id), MAX_ACTOR_SERIAL);
+        let id = next_actor_id(SERIAL_MASK).expect("the last serial is representable");
+        assert_eq!(hew_pid_serial(id), SERIAL_MASK);
         assert_eq!(hew_pid_node(id), 0);
     }
 
@@ -324,7 +320,12 @@ mod tests {
     /// fix both routed through the fail-closed `rt_current()` and panicked.
     #[test]
     fn pid_reads_tolerate_no_runtime() {
-        // No runtime guard on this thread.
+        // Exclude every test that installs a runtime, and install none.
+        let _lock = crate::scheduler::SchedTestLock::acquire();
+        assert!(
+            crate::runtime::rt_default().is_none(),
+            "test requires the runtime slot to be empty"
+        );
         assert_eq!(
             hew_pid_local_node(),
             0,

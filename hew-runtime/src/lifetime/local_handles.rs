@@ -2,21 +2,23 @@
 
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
-use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::lifetime::live_actors::ActorIncarnation;
 use crate::lifetime::PoisonSafe;
 use crate::runtime_id::RuntimeId;
-use crate::util::MutexExt;
+use crate::util::{CondvarExt, MutexExt};
 
 /// One-word semantic identity carried by an in-language actor handle.
 ///
-/// Zero is reserved as the invalid/`None` niche. Production identities are
-/// allocated from one process-global counter and are never reset or reused.
+/// Zero is reserved as the invalid/`None` niche. A direct actor token is the
+/// address of its incarnation's identity slot under [`Self::ACTOR_TAG`], which
+/// no other incarnation takes while a handle value holds it (`live_actors`).
+/// Supervisor, role and import identities come from one process-global counter
+/// below the tag and are never reset or reused.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct HewLocalPidId(usize);
@@ -25,10 +27,30 @@ impl HewLocalPidId {
     /// Invalid handle value and the scalar niche used by an `Option`-wrapped actor handle.
     pub const INVALID: Self = Self(0);
 
+    /// High bit marking a direct actor token.
+    const ACTOR_TAG: usize = 1 << (usize::BITS - 1);
+
+    /// The direct token of the actor incarnation at this identity address.
+    pub(crate) fn for_actor_address(address: u64) -> Self {
+        let address = usize::try_from(address).expect("identity addresses fit one token word");
+        debug_assert_eq!(address & Self::ACTOR_TAG, 0);
+        Self(Self::ACTOR_TAG | address)
+    }
+
+    /// The identity address a direct token carries.
+    pub(crate) fn actor_address(self) -> Option<u64> {
+        (self.0 & Self::ACTOR_TAG != 0).then_some((self.0 & !Self::ACTOR_TAG) as u64)
+    }
+
     /// Return the target-word representation used by the runtime ABI.
     #[must_use]
     pub const fn as_usize(self) -> usize {
         self.0
+    }
+
+    /// Rebuild a token from the word [`Self::as_usize`] returned.
+    pub(crate) const fn from_usize(word: usize) -> Self {
+        Self(word)
     }
 }
 
@@ -38,15 +60,15 @@ impl From<HewLocalPidId> for usize {
     }
 }
 
-/// The next process-wide local handle identity. This authority deliberately
-/// outlives every `RuntimeInner`: cleanup and session reset must not create an
-/// ABA opportunity by restarting the sequence.
+/// The next process-wide supervisor, role or import identity. This authority
+/// deliberately outlives every `RuntimeInner`: cleanup and session reset must
+/// not create an ABA opportunity by restarting the sequence.
 static NEXT_LOCAL_PID_ID: AtomicUsize = AtomicUsize::new(1);
 
 fn allocate_from(next: &AtomicUsize) -> Option<HewLocalPidId> {
     let mut candidate = next.load(Ordering::Relaxed);
     loop {
-        if candidate == 0 || candidate == usize::MAX {
+        if candidate == 0 || candidate >= HewLocalPidId::ACTOR_TAG {
             return None;
         }
         let successor = candidate.checked_add(1)?;
@@ -62,46 +84,13 @@ fn allocate() -> Option<HewLocalPidId> {
     allocate_from(&NEXT_LOCAL_PID_ID)
 }
 
-/// Semantic target behind one local handle identity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Route {
-    /// One concrete actor incarnation. Restart replacements receive a distinct
-    /// token and can never inherit this route.
-    Actor {
-        runtime_id: RuntimeId,
-        actor_id: u64,
-        references: usize,
-    },
-    /// Terminal identity retained only by outstanding actor values.
-    RetiredActor {
-        runtime_id: RuntimeId,
-        actor_id: u64,
-        references: usize,
-    },
-    Supervisor {
-        runtime_id: RuntimeId,
-        control_id: HewLocalPidId,
-    },
-    /// Scalar provenance remains after the allocation is reclaimed, so a
-    /// stopped supervisor's declared roles retain distinct identities.
-    RetiredSupervisor { runtime_id: RuntimeId },
-}
-
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum LocalHandleError {
     Exhausted,
     ShuttingDown,
-    ActorAlreadyRegistered,
     SupervisorAlreadyRegistered,
     IdentityCollision,
     PublicationAlreadyUsed,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RetireActorResult {
-    Retired,
-    AlreadyRetired,
-    Mismatch,
 }
 
 /// The current target selected by `link` or `monitor` through a local handle.
@@ -110,58 +99,41 @@ pub(crate) enum RetireActorResult {
 /// later actor pin.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ObservedActorTarget {
-    Actor(u64),
+    Actor(ActorIncarnation),
     Role {
         token: HewLocalPidId,
-        incarnation: Option<(u64, u64)>,
+        incarnation: Option<ActorIncarnation>,
     },
 }
 
+/// Supervisor and role identities of one runtime.
+///
+/// A supervisor identity lives while its direct route is open. A role lives
+/// while its root's route is open, so the role a remote export or a carried
+/// target names stays canonical. Once the root retires, each identity lives
+/// until the last reference to it is released: a handle value naming it, or a
+/// role it owns. Every role holds one reference on its owner, so the chain
+/// up to the root stays resolvable while any role in it does.
 #[derive(Default)]
 struct LocalHandleState {
-    routes: FxHashMap<HewLocalPidId, Route>,
-    actor_tokens: FxHashMap<u64, HewLocalPidId>,
-    controls: HashMap<HewLocalPidId, Arc<SupervisorControl>>,
-    supervisor_tokens: HashMap<usize, HewLocalPidId>,
-    supervisor_roles: HashMap<HewLocalPidId, SupervisorRole>,
-    supervisor_role_tokens: HashMap<(HewLocalPidId, u32, SupervisorRoleKind), HewLocalPidId>,
+    supervisors: FxHashMap<HewLocalPidId, SupervisorIdentity>,
+    controls: FxHashMap<HewLocalPidId, Arc<SupervisorControl>>,
+    supervisor_tokens: FxHashMap<usize, HewLocalPidId>,
+    supervisor_roles: FxHashMap<HewLocalPidId, SupervisorRole>,
+    supervisor_role_tokens: FxHashMap<(HewLocalPidId, u32, SupervisorRoleKind), HewLocalPidId>,
     imports: crate::platform::host_io::ImportedActorRegistry,
 }
 
-impl LocalHandleState {
-    fn retain_actor(&mut self, token: HewLocalPidId) -> bool {
-        let Some(Route::Actor { references, .. } | Route::RetiredActor { references, .. }) =
-            self.routes.get_mut(&token)
-        else {
-            return false;
-        };
-        *references = references
-            .checked_add(1)
-            .expect("actor identity reference count overflow");
-        true
-    }
-
-    fn release_actor(&mut self, token: HewLocalPidId) -> bool {
-        let remove = match self.routes.get_mut(&token) {
-            Some(Route::Actor { references, .. }) => {
-                // The live actor owns one reference independently of handles.
-                assert!(*references > 1, "unowned actor identity release");
-                *references -= 1;
-                false
-            }
-            Some(Route::RetiredActor { references, .. }) => {
-                *references -= 1;
-                *references == 0
-            }
-            _ => return false,
-        };
-        if remove {
-            if let Some(Route::RetiredActor { actor_id, .. }) = self.routes.remove(&token) {
-                self.actor_tokens.remove(&actor_id);
-            }
-        }
-        true
-    }
+/// One supervisor incarnation's identity.
+struct SupervisorIdentity {
+    runtime_id: RuntimeId,
+    /// The direct route has closed: the identity admits no new access.
+    retired: bool,
+    /// Handle values naming this supervisor, plus the roles it owns.
+    refs: usize,
+    /// Roles rooted here, minted while the route was open. Retirement
+    /// reclaims those no reference names.
+    roles: Vec<HewLocalPidId>,
 }
 
 /// The disjoint declared child rosters share one canonical role-token table.
@@ -172,12 +144,161 @@ pub(crate) enum SupervisorRoleKind {
 }
 
 /// A stable declared role, independent of its current occupant.
-#[derive(Clone, Copy)]
 struct SupervisorRole {
     kind: SupervisorRoleKind,
     root: HewLocalPidId,
     owner: HewLocalPidId,
     slot: u32,
+    /// Handle values naming this role, plus the nested roles it owns.
+    refs: usize,
+}
+
+impl LocalHandleState {
+    /// The identity behind `root`, if it belongs to `runtime_id`.
+    fn supervisor_in(
+        &self,
+        runtime_id: RuntimeId,
+        root: HewLocalPidId,
+    ) -> Option<&SupervisorIdentity> {
+        self.supervisors
+            .get(&root)
+            .filter(|identity| identity.runtime_id == runtime_id)
+    }
+
+    /// The control of the supervisor `token` names while its direct route is
+    /// open.
+    fn open_control(
+        &self,
+        runtime_id: RuntimeId,
+        token: HewLocalPidId,
+    ) -> Option<Arc<SupervisorControl>> {
+        self.supervisor_in(runtime_id, token)
+            .filter(|identity| !identity.retired)?;
+        self.controls.get(&token).cloned()
+    }
+
+    /// The canonical role `(owner, slot, kind)` names, with one reference
+    /// added for the caller, or `None` when `owner` is no identity here.
+    fn mint_role(
+        &mut self,
+        runtime_id: RuntimeId,
+        owner: HewLocalPidId,
+        slot: u32,
+        kind: SupervisorRoleKind,
+    ) -> Option<HewLocalPidId> {
+        let root = self
+            .supervisor_roles
+            .get(&owner)
+            .map_or(owner, |role| role.root);
+        let retired = self.supervisor_in(runtime_id, root)?.retired;
+        if let Some(&token) = self.supervisor_role_tokens.get(&(owner, slot, kind)) {
+            self.retain(token);
+            return Some(token);
+        }
+        let token = allocate()?;
+        self.supervisor_roles.insert(
+            token,
+            SupervisorRole {
+                kind,
+                root,
+                owner,
+                slot,
+                refs: 1,
+            },
+        );
+        self.supervisor_role_tokens
+            .insert((owner, slot, kind), token);
+        // The role keeps its owner resolvable.
+        self.retain(owner);
+        if !retired {
+            if let Some(identity) = self.supervisors.get_mut(&root) {
+                identity.roles.push(token);
+            }
+        }
+        Some(token)
+    }
+
+    /// Add one reference to a supervisor or role identity. Returns whether
+    /// `token` names one.
+    fn retain(&mut self, token: HewLocalPidId) -> bool {
+        if let Some(role) = self.supervisor_roles.get_mut(&token) {
+            role.refs += 1;
+            true
+        } else if let Some(identity) = self.supervisors.get_mut(&token) {
+            identity.refs += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Release one reference to a supervisor or role identity, reclaiming
+    /// each identity in the owner chain whose last reference this was and
+    /// whose root has retired. Returns whether `token` named one.
+    fn release(&mut self, token: HewLocalPidId) -> bool {
+        let known =
+            self.supervisor_roles.contains_key(&token) || self.supervisors.contains_key(&token);
+        let mut next = Some(token);
+        while let Some(token) = next.take() {
+            if let Some(role) = self.supervisor_roles.get_mut(&token) {
+                role.refs = role
+                    .refs
+                    .checked_sub(1)
+                    .expect("unowned supervisor role release");
+                let (refs, root) = (role.refs, role.root);
+                if refs == 0 && self.supervisors[&root].retired {
+                    next = self.reclaim_role(token);
+                }
+            } else if let Some(identity) = self.supervisors.get_mut(&token) {
+                identity.refs = identity
+                    .refs
+                    .checked_sub(1)
+                    .expect("unowned supervisor identity release");
+                if identity.refs == 0 && identity.retired {
+                    self.supervisors.remove(&token);
+                }
+            }
+        }
+        known
+    }
+
+    /// Remove an unreferenced role and return the owner whose reference it held.
+    fn reclaim_role(&mut self, token: HewLocalPidId) -> Option<HewLocalPidId> {
+        let role = self.supervisor_roles.remove(&token)?;
+        self.supervisor_role_tokens
+            .remove(&(role.owner, role.slot, role.kind));
+        Some(role.owner)
+    }
+
+    /// Close a supervisor's direct route and reclaim what no reference names.
+    fn retire_supervisor(&mut self, token: HewLocalPidId, runtime_id: RuntimeId) {
+        let Some(identity) = self
+            .supervisors
+            .get_mut(&token)
+            .filter(|identity| identity.runtime_id == runtime_id && !identity.retired)
+        else {
+            return;
+        };
+        identity.retired = true;
+        for role in std::mem::take(&mut identity.roles) {
+            if self
+                .supervisor_roles
+                .get(&role)
+                .is_some_and(|role| role.refs == 0)
+            {
+                if let Some(owner) = self.reclaim_role(role) {
+                    self.release(owner);
+                }
+            }
+        }
+        if self
+            .supervisors
+            .get(&token)
+            .is_some_and(|identity| identity.refs == 0)
+        {
+            self.supervisors.remove(&token);
+        }
+    }
 }
 
 use super::pin_state::PinState;
@@ -224,10 +345,21 @@ pub(crate) struct SupervisorControl {
     terminate_requested: AtomicBool,
     stop_constraint: Mutex<Option<SupervisorStopConstraint>>,
     completion: Arc<crate::actor_native::NativeActorCompletion>,
+    /// Cancellation of the declared-child invocation the supervisor is
+    /// running, which teardown requests without touching the suspended frame.
+    construction: Mutex<Option<crate::coro_state::RetainedCancellation>>,
     role_wait_targets: Mutex<Option<RoleWaitTargets>>,
     parent_stop_notification: Mutex<Option<(HewLocalPidId, u32)>>,
     drain_mutex: Mutex<()>,
     drained: Condvar,
+}
+
+impl std::fmt::Debug for SupervisorControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SupervisorControl")
+            .field("direct_id", &self.direct_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SupervisorControl {
@@ -245,6 +377,7 @@ impl SupervisorControl {
             terminate_requested: AtomicBool::new(false),
             stop_constraint: Mutex::new(None),
             completion: Arc::default(),
+            construction: Mutex::new(None),
             role_wait_targets: Mutex::new(None),
             parent_stop_notification: Mutex::new(None),
             drain_mutex: Mutex::new(()),
@@ -304,6 +437,19 @@ impl SupervisorControl {
             crate::supervisor::notify_child_supervisor_stopped(parent, slot, self.direct_id);
         }
         self.completion.finish(0);
+    }
+
+    /// The running child invocation's cancellation registration.
+    pub(crate) fn construction(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<crate::coro_state::RetainedCancellation>> {
+        self.construction.lock_or_recover()
+    }
+
+    pub(crate) fn cancel_construction(&self, reason: i32) {
+        if let Some(construction) = self.construction().as_ref() {
+            construction.cancel(reason);
+        }
     }
 
     pub(crate) fn notify_parent_on_stop(&self, parent: HewLocalPidId, slot: u32) {
@@ -468,24 +614,22 @@ impl Drop for SupervisorPin {
 /// release this lock, then resolve and pin the `ActorId` through `LiveActors`.
 pub(crate) struct LocalHandles {
     state: PoisonSafe<LocalHandleState>,
+    #[cfg(not(target_arch = "wasm32"))]
+    import_count: AtomicUsize,
     publication_gate: PublicationGate,
     supervisor_teardown_gate: SupervisorTeardownGate,
-    #[cfg(test)]
-    fail_next_registration: AtomicBool,
     #[cfg(test)]
     admission_hook: Mutex<AdmissionHook>,
     #[cfg(all(test, not(target_arch = "wasm32")))]
     supervisor_teardown_drain_hook: Mutex<AdmissionHook>,
 }
 
+/// Admits publications until shutdown closes it. Every spawn passes through,
+/// so admission is one atomic and only a closing drain takes the lock.
 struct PublicationGate {
-    state: Mutex<PublicationGateState>,
+    admitted: PinState,
+    drain: Mutex<()>,
     idle: Condvar,
-}
-
-struct PublicationGateState {
-    accepting: bool,
-    in_flight: usize,
 }
 
 struct SupervisorTeardownGate {
@@ -553,18 +697,10 @@ pub(crate) struct LocalHandlePublication<'a> {
 
 impl Drop for LocalHandlePublication<'_> {
     fn drop(&mut self) {
-        let mut state = self
-            .handles
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        state.in_flight = state
-            .in_flight
-            .checked_sub(1)
-            .expect("local handle publication count underflow");
-        if state.in_flight == 0 {
-            self.handles.publication_gate.idle.notify_all();
+        let gate = &self.handles.publication_gate;
+        if gate.admitted.release_pin() {
+            let _drain = gate.drain.lock_or_recover();
+            gate.idle.notify_all();
         }
     }
 }
@@ -573,11 +709,11 @@ impl LocalHandles {
     pub(crate) fn new() -> Self {
         Self {
             state: PoisonSafe::new(LocalHandleState::default()),
+            #[cfg(not(target_arch = "wasm32"))]
+            import_count: AtomicUsize::new(0),
             publication_gate: PublicationGate {
-                state: Mutex::new(PublicationGateState {
-                    accepting: true,
-                    in_flight: 0,
-                }),
+                admitted: PinState::new(),
+                drain: Mutex::new(()),
                 idle: Condvar::new(),
             },
             supervisor_teardown_gate: SupervisorTeardownGate {
@@ -588,8 +724,6 @@ impl LocalHandles {
                 idle: Condvar::new(),
             },
             #[cfg(test)]
-            fail_next_registration: AtomicBool::new(false),
-            #[cfg(test)]
             admission_hook: Mutex::new(None),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             supervisor_teardown_drain_hook: Mutex::new(None),
@@ -599,18 +733,9 @@ impl LocalHandles {
     pub(crate) fn begin_publication(&self) -> Result<LocalHandlePublication<'_>, LocalHandleError> {
         #[cfg(test)]
         self.run_admission_hook();
-        let mut state = self
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if !state.accepting {
+        if !self.publication_gate.admitted.try_pin() {
             return Err(LocalHandleError::ShuttingDown);
         }
-        state.in_flight = state
-            .in_flight
-            .checked_add(1)
-            .ok_or(LocalHandleError::Exhausted)?;
         Ok(LocalHandlePublication {
             handles: self,
             registered: Cell::new(false),
@@ -618,18 +743,11 @@ impl LocalHandles {
     }
 
     pub(crate) fn begin_shutdown(&self) {
-        let mut state = self
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        state.accepting = false;
-        while state.in_flight != 0 {
-            state = self
-                .publication_gate
-                .idle
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+        let gate = &self.publication_gate;
+        gate.admitted.begin_close();
+        let mut drain = gate.drain.lock_or_recover();
+        while gate.admitted.has_pins() {
+            drain = gate.idle.wait_or_recover(drain);
         }
     }
 
@@ -645,7 +763,7 @@ impl LocalHandles {
         state.in_flight = state.in_flight.checked_add(1)?;
         Some(SupervisorTeardownLease {
             _owner: Arc::new(SupervisorTeardownOwner {
-                handles: std::ptr::from_ref(self),
+                handles: ptr::from_ref(self),
             }),
         })
     }
@@ -705,16 +823,9 @@ impl LocalHandles {
         true
     }
 
-    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[cfg(test)]
     fn reopen_after_shutdown(&self) {
-        let mut state = self
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        assert_eq!(state.in_flight, 0);
-        assert_eq!(self.actor_route_count(), 0);
-        state.accepting = true;
+        self.publication_gate.admitted.reopen();
     }
 
     #[cfg(test)]
@@ -767,38 +878,6 @@ impl LocalHandles {
             .unwrap_or_else(PoisonError::into_inner) = Some((entered, release));
     }
 
-    /// Register one concrete actor incarnation and return its stable token.
-    fn register_actor_reserved(
-        &self,
-        runtime_id: RuntimeId,
-        actor_id: u64,
-    ) -> Result<HewLocalPidId, LocalHandleError> {
-        self.state.access(|state| {
-            if state.actor_tokens.contains_key(&actor_id) {
-                return Err(LocalHandleError::ActorAlreadyRegistered);
-            }
-            #[cfg(test)]
-            if self.fail_next_registration.swap(false, Ordering::AcqRel) {
-                return Err(LocalHandleError::Exhausted);
-            }
-            let token = allocate().ok_or(LocalHandleError::Exhausted)?;
-            match state.routes.entry(token) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Route::Actor {
-                        runtime_id,
-                        actor_id,
-                        references: 1,
-                    });
-                }
-                std::collections::hash_map::Entry::Occupied(_) => {
-                    return Err(LocalHandleError::IdentityCollision);
-                }
-            }
-            state.actor_tokens.insert(actor_id, token);
-            Ok(token)
-        })
-    }
-
     fn register_supervisor_reserved(
         &self,
         runtime_id: RuntimeId,
@@ -811,11 +890,13 @@ impl LocalHandles {
             }
             let token = allocate().ok_or(LocalHandleError::Exhausted)?;
             let control = Arc::new(SupervisorControl::new(supervisor, token, runtime_id));
-            match state.routes.entry(token) {
+            match state.supervisors.entry(token) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Route::Supervisor {
+                    entry.insert(SupervisorIdentity {
                         runtime_id,
-                        control_id: token,
+                        retired: false,
+                        refs: 0,
+                        roles: Vec::new(),
                     });
                 }
                 std::collections::hash_map::Entry::Occupied(_) => {
@@ -828,193 +909,26 @@ impl LocalHandles {
         })
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "direct registration is a registry unit-test surface"
-        )
-    )]
-    pub(crate) fn register_actor(
-        &self,
-        runtime_id: RuntimeId,
-        actor_id: u64,
-    ) -> Result<HewLocalPidId, LocalHandleError> {
-        let publication = self.begin_publication()?;
-        publication.register_actor(runtime_id, actor_id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fail_next_registration_for_test(&self) {
-        self.fail_next_registration.store(true, Ordering::Release);
-    }
-
-    /// Copy the concrete `ActorId` behind a direct token for this runtime.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "consumed by the runtime token operation commit")
-    )]
-    pub(crate) fn resolve_actor(&self, runtime_id: RuntimeId, token: HewLocalPidId) -> Option<u64> {
-        if token == HewLocalPidId::INVALID {
-            return None;
-        }
-        self.state.access(|state| match state.routes.get(&token) {
-            Some(Route::Actor {
-                runtime_id: owner,
-                actor_id,
-                ..
-            }) if *owner == runtime_id => Some(*actor_id),
-            _ => None,
-        })
-    }
-
-    /// Resolve a live or retired incarnation without acquiring allocation ownership.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        allow(
-            dead_code,
-            reason = "WASI does not expose the native actor monitor and link hooks"
-        )
-    )]
-    pub(crate) fn observation_actor(
-        &self,
-        runtime_id: RuntimeId,
-        token: HewLocalPidId,
-    ) -> Option<u64> {
-        self.state.access(|state| match state.routes.get(&token) {
-            Some(
-                Route::Actor {
-                    runtime_id: owner,
-                    actor_id,
-                    ..
-                }
-                | Route::RetiredActor {
-                    runtime_id: owner,
-                    actor_id,
-                    ..
-                },
-            ) if *owner == runtime_id => Some(*actor_id),
-            _ => None,
-        })
-    }
-
-    /// Return the registered direct token for an `ActorId` in this runtime.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "consumed by the atomic compiler token cutover")
-    )]
-    pub(crate) fn actor_token(
-        &self,
-        runtime_id: RuntimeId,
-        actor_id: u64,
-    ) -> Option<HewLocalPidId> {
-        self.state.access(|state| {
-            let token = *state.actor_tokens.get(&actor_id)?;
-            match state.routes.get(&token) {
-                Some(Route::Actor {
-                    runtime_id: owner,
-                    actor_id: routed,
-                    ..
-                }) if *owner == runtime_id && *routed == actor_id => Some(token),
-                _ => None,
-            }
-        })
-    }
-
-    /// Retire exactly one `(token, ActorId)` pair.
-    ///
-    /// A stale or mismatched request leaves the live route untouched.
-    pub(crate) fn retire_actor(&self, token: HewLocalPidId, actor_id: u64) -> RetireActorResult {
-        if token == HewLocalPidId::INVALID {
-            return RetireActorResult::AlreadyRetired;
-        }
-        self.state.access(|state| {
-            if matches!(state.routes.get(&token), Some(Route::RetiredActor { actor_id: routed, .. }) if *routed == actor_id) {
-                return RetireActorResult::AlreadyRetired;
-            }
-            if !state.routes.contains_key(&token) && !state.actor_tokens.contains_key(&actor_id) {
-                return RetireActorResult::AlreadyRetired;
-            }
-            if !matches!(
-                state.routes.get(&token),
-                Some(Route::Actor {
-                    actor_id: routed,
-                    ..
-                }) if *routed == actor_id
-            ) || state.actor_tokens.get(&actor_id) != Some(&token)
-            {
-                return RetireActorResult::Mismatch;
-            }
-            if let Some(Route::Actor {
-                runtime_id,
-                actor_id,
-                references,
-            }) = state.routes.remove(&token)
-            {
-                if references > 1 {
-                    state.routes.insert(
-                        token,
-                        Route::RetiredActor {
-                            runtime_id,
-                            actor_id,
-                            references: references - 1,
-                        },
-                    );
-                } else {
-                    state.actor_tokens.remove(&actor_id);
-                }
-            }
-            RetireActorResult::Retired
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn counts(&self) -> (usize, usize) {
-        self.state.access(|state| {
-            (
-                state.routes.len(),
-                state
-                    .routes
-                    .values()
-                    .filter(|route| matches!(route, Route::Actor { .. }))
-                    .count(),
-            )
-        })
-    }
-
-    pub(crate) fn actor_route_count(&self) -> usize {
-        self.state.access(|state| {
-            state
-                .actor_tokens
-                .values()
-                .filter(|token| matches!(state.routes.get(token), Some(Route::Actor { .. })))
-                .count()
-        })
-    }
-
-    pub(crate) fn has_actor_identity(&self, actor_id: u64) -> bool {
-        self.state
-            .access(|state| state.actor_tokens.contains_key(&actor_id))
-    }
-
     pub(crate) fn pin_supervisor(
         &self,
         runtime_id: RuntimeId,
         token: HewLocalPidId,
     ) -> Option<SupervisorPin> {
-        let (root, path) = self.state.access(|state| {
+        // One critical section resolves the owner path and its root's control:
+        // every role lookup in the runtime takes this lock.
+        let (control, path) = self.state.access(|state| {
             let mut current = token;
             let mut path = Vec::new();
             while let Some(role) = state.supervisor_roles.get(&current) {
                 if role.kind != SupervisorRoleKind::Supervisor {
-                    return (HewLocalPidId::INVALID, Vec::new());
+                    return None;
                 }
                 path.push(role.slot);
                 current = role.owner;
             }
-            (current, path)
-        });
-        let mut pin = self.pin_direct_supervisor(runtime_id, root)?;
+            Some((state.open_control(runtime_id, current)?, path))
+        })?;
+        let mut pin = control.try_pin()?;
         for slot in path.into_iter().rev() {
             let child = crate::supervisor::nested_child_token(pin.supervisor(), slot)?;
             let child_pin = self.pin_direct_supervisor(runtime_id, child)?;
@@ -1028,18 +942,14 @@ impl LocalHandles {
         runtime_id: RuntimeId,
         token: HewLocalPidId,
     ) -> Option<SupervisorPin> {
-        let control = self.state.access(|state| match state.routes.get(&token) {
-            Some(Route::Supervisor {
-                runtime_id: owner,
-                control_id,
-            }) if *owner == runtime_id && *control_id == token => {
-                state.controls.get(control_id).cloned()
-            }
-            _ => None,
-        })?;
+        let control = self
+            .state
+            .access(|state| state.open_control(runtime_id, token))?;
         control.try_pin()
     }
 
+    /// Mint the canonical role from an owned `owner` reference, which this
+    /// consumes, and return an owned reference to the role.
     fn supervisor_role_owner(
         &self,
         runtime_id: RuntimeId,
@@ -1048,37 +958,9 @@ impl LocalHandles {
         kind: SupervisorRoleKind,
     ) -> Option<HewLocalPidId> {
         self.state.access(|state| {
-            let root = state
-                .supervisor_roles
-                .get(&owner)
-                .map_or(owner, |role| role.root);
-            match state.routes.get(&root)? {
-                Route::Supervisor {
-                    runtime_id: owner_runtime,
-                    ..
-                }
-                | Route::RetiredSupervisor {
-                    runtime_id: owner_runtime,
-                } if *owner_runtime == runtime_id => {}
-                _ => return None,
-            }
-            if let Some(token) = state.supervisor_role_tokens.get(&(owner, slot, kind)) {
-                return Some(*token);
-            }
-            let token = allocate()?;
-            state.supervisor_roles.insert(
-                token,
-                SupervisorRole {
-                    kind,
-                    root,
-                    owner,
-                    slot,
-                },
-            );
-            state
-                .supervisor_role_tokens
-                .insert((owner, slot, kind), token);
-            Some(token)
+            let role = state.mint_role(runtime_id, owner, slot, kind);
+            state.release(owner);
+            role
         })
     }
 
@@ -1089,16 +971,8 @@ impl LocalHandles {
     ) -> Option<(HewLocalPidId, u32, SupervisorRoleKind)> {
         self.state.access(|state| {
             let role = state.supervisor_roles.get(&token)?;
-            match state.routes.get(&role.root)? {
-                Route::Supervisor {
-                    runtime_id: owner_runtime,
-                    ..
-                }
-                | Route::RetiredSupervisor {
-                    runtime_id: owner_runtime,
-                } if *owner_runtime == runtime_id => Some((role.owner, role.slot, role.kind)),
-                _ => None,
-            }
+            state.supervisor_in(runtime_id, role.root)?;
+            Some((role.owner, role.slot, role.kind))
         })
     }
 
@@ -1115,19 +989,7 @@ impl LocalHandles {
 
     pub(crate) fn retire_supervisor_route(&self, control: &SupervisorControl) {
         self.state.access(|state| {
-            if matches!(
-                state.routes.get(&control.direct_id()),
-                Some(Route::Supervisor { runtime_id, control_id })
-                    if *runtime_id == control.runtime_id()
-                        && *control_id == control.direct_id()
-            ) {
-                state.routes.insert(
-                    control.direct_id(),
-                    Route::RetiredSupervisor {
-                        runtime_id: control.runtime_id(),
-                    },
-                );
-            }
+            state.retire_supervisor(control.direct_id(), control.runtime_id());
             if state.supervisor_tokens.get(&control.supervisor_addr) == Some(&control.direct_id()) {
                 state.supervisor_tokens.remove(&control.supervisor_addr);
             }
@@ -1139,11 +1001,9 @@ impl LocalHandles {
             let matches = state
                 .controls
                 .get(&control.direct_id())
-                .is_some_and(|stored| std::ptr::eq(stored.as_ref(), control));
+                .is_some_and(|stored| ptr::eq(stored.as_ref(), control));
             if matches {
                 state.controls.remove(&control.direct_id());
-                // Canonical role keys retain scalar identity until this runtime
-                // ends. They own no supervisor allocation or completion state.
             }
         });
     }
@@ -1162,35 +1022,47 @@ impl LocalHandles {
             .all(|control| control.wait_for_pins(timeout))
     }
 
+    /// `(open supervisor routes and roles rooted under them, controls)`.
     fn supervisor_counts(&self) -> (usize, usize) {
         self.state.access(|state| {
-            let routes = state
-                .routes
-                .values()
-                .filter(|route| matches!(route, Route::Supervisor { .. }))
-                .count()
+            let open = |root: &HewLocalPidId| {
+                state
+                    .supervisors
+                    .get(root)
+                    .is_some_and(|identity| !identity.retired)
+            };
+            let routes = state.supervisors.keys().filter(|token| open(token)).count()
                 + state
                     .supervisor_roles
                     .values()
-                    .filter(|role| {
-                        matches!(state.routes.get(&role.root), Some(Route::Supervisor { .. }))
-                    })
+                    .filter(|role| open(&role.root))
                     .count();
             (routes, state.controls.len())
         })
     }
+
+    /// `(supervisor identities, role identities)` this runtime still holds.
+    #[cfg(test)]
+    fn identity_counts(&self) -> (usize, usize) {
+        self.state
+            .access(|state| (state.supervisors.len(), state.supervisor_roles.len()))
+    }
 }
 
 impl LocalHandlePublication<'_> {
+    /// Publish a reserved actor identity under this lease and return its
+    /// direct token.
     pub(crate) fn register_actor(
         &self,
-        runtime_id: RuntimeId,
+        actors: &crate::lifetime::live_actors::LiveActors,
+        reservation: crate::lifetime::live_actors::Reservation,
         actor_id: u64,
+        completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
     ) -> Result<HewLocalPidId, LocalHandleError> {
         if self.registered.replace(true) {
             return Err(LocalHandleError::PublicationAlreadyUsed);
         }
-        self.handles.register_actor_reserved(runtime_id, actor_id)
+        Ok(actors.register(reservation, actor_id, completion))
     }
 
     pub(crate) fn register_supervisor(
@@ -1203,10 +1075,6 @@ impl LocalHandlePublication<'_> {
         }
         self.handles
             .register_supervisor_reserved(runtime_id, supervisor)
-    }
-
-    pub(crate) fn retire_actor(&self, token: HewLocalPidId, actor_id: u64) -> RetireActorResult {
-        self.handles.retire_actor(token, actor_id)
     }
 }
 
@@ -1235,6 +1103,7 @@ mod imported_actors {
         let token = allocate().ok_or(LocalHandleError::Exhausted)?;
         handles.state.access(|state| {
             state.imports.insert(token, service);
+            handles.import_count.fetch_add(1, super::Ordering::AcqRel);
         });
         Ok(token)
     }
@@ -1243,7 +1112,11 @@ mod imported_actors {
     pub(crate) fn current_imported_actor(
         token: HewLocalPidId,
     ) -> Option<Arc<crate::hew_node::service_api::ImportedService>> {
-        current_handles()?
+        let handles = current_handles()?;
+        if handles.import_count.load(super::Ordering::Acquire) == 0 {
+            return None;
+        }
+        handles
             .state
             .access(|state| state.imports.clone_service(token))
     }
@@ -1264,13 +1137,23 @@ pub extern "C" fn hew_actor_handle_identical(left: HewLocalPidId, right: HewLoca
     0
 }
 
-/// Copy an actor value, retaining its identity metadata or imported descriptor.
-/// No actor value owns the target allocation or extends its lifecycle.
+/// Copy an actor, supervisor or role value, retaining its identity or imported
+/// descriptor. No handle value owns the target allocation or extends its
+/// lifecycle.
 #[no_mangle]
 pub extern "C" fn hew_actor_handle_retain(token: HewLocalPidId) -> HewLocalPidId {
+    if token == HewLocalPidId::INVALID {
+        return token;
+    }
+    if token.actor_address().is_some() {
+        if let Some(actors) = crate::platform::executor::current_live_actors_opt() {
+            actors.retain_token(token);
+        }
+        return token;
+    }
     if let Some(handles) = current_handles() {
         handles.state.access(|state| {
-            if !state.retain_actor(token) {
+            if !state.retain(token) {
                 state.imports.retain(token);
             }
         });
@@ -1278,29 +1161,34 @@ pub extern "C" fn hew_actor_handle_retain(token: HewLocalPidId) -> HewLocalPidId
     token
 }
 
-/// Release one actor value. The final value frees a retired identity's metadata
-/// or an imported descriptor, independently of actor lifecycle and revocation.
+/// Release one actor, supervisor or role value. The final value frees a
+/// retired identity or an imported descriptor, independently of actor
+/// lifecycle and revocation.
 #[no_mangle]
 pub extern "C" fn hew_actor_handle_release(token: HewLocalPidId) {
-    if let Some(handles) = current_handles() {
-        let (actor_id, retired) = handles.state.access(|state| {
-            let actor_id = match state.routes.get(&token) {
-                Some(Route::RetiredActor {
-                    actor_id,
-                    references: 1,
-                    ..
-                }) => Some(*actor_id),
-                _ => None,
-            };
-            if state.release_actor(token) {
-                return (actor_id, None);
-            }
-            (None, Some(state.imports.release(token)))
-        });
-        drop(retired);
-        if let Some(actor_id) = actor_id {
-            crate::monitor::forget_unreferenced_actor_terminal(actor_id);
+    if token == HewLocalPidId::INVALID {
+        return;
+    }
+    if token.actor_address().is_some() {
+        if let Some(actors) = crate::platform::executor::current_live_actors_opt() {
+            actors.release_token(token);
         }
+        return;
+    }
+    if let Some(handles) = current_handles() {
+        let dropped = handles.state.access(|state| {
+            if state.release(token) {
+                return None;
+            }
+            let dropped = state.imports.release(token);
+            #[cfg(not(target_arch = "wasm32"))]
+            if dropped.is_some() {
+                handles.import_count.fetch_sub(1, Ordering::AcqRel);
+            }
+            Some(dropped)
+        });
+        // An imported descriptor is dropped after the lock is released.
+        drop(dropped);
     }
 }
 
@@ -1310,24 +1198,11 @@ pub(crate) fn begin_supervisor_publication_in(
     handles.begin_publication()
 }
 
-/// Assert that actor cleanup retired every direct actor route.
-pub(crate) fn assert_current_actor_routes_empty() {
-    let count = current_handles().map_or(0, LocalHandles::actor_route_count);
-    assert_eq!(count, 0, "local actor handle routes survived actor cleanup");
-}
-
 /// Whether the current runtime still admits spawn publication. Shutdown
 /// closes it before waiting for in-flight spawns.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn current_publication_open_for_test() -> bool {
-    current_handles().is_some_and(|handles| {
-        handles
-            .publication_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .accepting
-    })
+    current_handles().is_some_and(|handles| handles.publication_gate.admitted.accepts_pins())
 }
 
 /// Close publication and wait for every in-flight spawn before bulk drain.
@@ -1361,14 +1236,15 @@ pub(crate) fn assert_current_supervisors_empty() {
     );
 }
 
-#[cfg(test)]
-pub(crate) fn current_counts_for_test() -> (usize, usize) {
-    current_handles().map_or((0, 0), LocalHandles::counts)
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn current_supervisor_counts_for_test() -> (usize, usize) {
     current_handles().map_or((0, 0), LocalHandles::supervisor_counts)
+}
+
+/// `(supervisor identities, role identities)` the current runtime holds.
+#[cfg(test)]
+pub(crate) fn current_supervisor_identity_counts_for_test() -> (usize, usize) {
+    current_handles().map_or((0, 0), LocalHandles::identity_counts)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1399,6 +1275,8 @@ pub(crate) fn pin_current_supervisor(token: HewLocalPidId) -> Option<SupervisorP
     handles.pin_supervisor(runtime_id, token)
 }
 
+/// Mint a canonical role from an owned `owner` value, which this consumes,
+/// and return an owned role value.
 pub(crate) fn current_supervisor_role_owner(
     owner: HewLocalPidId,
     slot: u32,
@@ -1408,6 +1286,7 @@ pub(crate) fn current_supervisor_role_owner(
         return HewLocalPidId::INVALID;
     };
     let Some(runtime_id) = current_runtime_id() else {
+        hew_actor_handle_release(owner);
         return HewLocalPidId::INVALID;
     };
     handles
@@ -1437,40 +1316,49 @@ pub(crate) fn current_actor_role_root(token: HewLocalPidId) -> Option<HewLocalPi
     let runtime_id = current_runtime_id()?;
     handles.state.access(|state| {
         let role = state.supervisor_roles.get(&token)?;
-        match state.routes.get(&role.root)? {
-            Route::Supervisor {
-                runtime_id: owner, ..
-            }
-            | Route::RetiredSupervisor { runtime_id: owner }
-                if *owner == runtime_id && role.kind == SupervisorRoleKind::Actor =>
-            {
-                Some(role.root)
-            }
-            _ => None,
+        if role.kind != SupervisorRoleKind::Actor {
+            return None;
         }
+        state.supervisor_in(runtime_id, role.root)?;
+        Some(role.root)
     })
+}
+
+/// The incarnation a carried target names now. A direct target's serial is its
+/// own, so it names the actor whichever route slot the process had when it
+/// spawned: a node that starts later, or again, still reaches it.
+fn target_incarnation(target: crate::node_identity::Target) -> Option<ActorIncarnation> {
+    match target {
+        crate::node_identity::Target::Direct(serial) => {
+            crate::lifetime::live_actors::identity_of_serial(serial.get())
+        }
+        crate::node_identity::Target::Role(token) => {
+            crate::supervisor::current_actor_role_identity(carried_role(token.get())?)
+        }
+    }
 }
 
 /// Pin exactly the worker selected once by a carried semantic target.
 /// The returned pin seam never resolves a replacement after selection.
 pub(crate) fn with_current_target_actor<R>(
     target: crate::node_identity::Target,
-    local_route: u16,
     run: impl FnOnce(*mut crate::actor::HewActor) -> R,
 ) -> Option<R> {
-    let (id, serial) = match target {
-        crate::node_identity::Target::Direct(serial) => {
-            let serial = serial.get();
-            if !crate::pid::actor_slot_fits_internal_alias(serial) {
-                return None;
-            }
-            (crate::pid::hew_pid_make(local_route, serial), serial)
+    let pin = crate::lifetime::live_actors::pin_incarnation(target_incarnation(target)?)?;
+    Some(run(pin.as_ptr()))
+}
+
+/// The incarnation a carried target names for observation: the live actor, or
+/// a direct target's retired identity while handle values still name it, so a
+/// remote observer reads its terminal result after the allocation is freed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn observation_target(target: crate::node_identity::Target) -> Option<ActorIncarnation> {
+    target_incarnation(target).filter(|&incarnation| match target {
+        crate::node_identity::Target::Direct(_) => true,
+        crate::node_identity::Target::Role(_) => {
+            crate::lifetime::live_actors::pin_incarnation(incarnation).is_some()
         }
-        crate::node_identity::Target::Role(token) => {
-            crate::supervisor::current_actor_role_identity(carried_role(token.get())?)?
-        }
-    };
-    crate::lifetime::live_actors::with_actor_send_by_identity(id, serial, |pin| run(pin.as_ptr()))
+    })
 }
 
 /// Observe the stable control even after close has retired the direct route.
@@ -1560,42 +1448,37 @@ pub(crate) fn close_current_supervisor(control: &SupervisorControl) -> bool {
     won_close
 }
 
-/// Resolve a direct actor route in the current runtime authority.
-#[allow(dead_code, reason = "consumed by the runtime token operation commit")]
-pub(crate) fn resolve_current_actor(token: HewLocalPidId) -> Option<u64> {
-    let runtime_id = current_runtime_id()?;
-    current_handles()?.resolve_actor(runtime_id, token)
+/// Resolve a direct actor token to its live actor in the current runtime.
+#[inline]
+pub(crate) fn resolve_current_actor(token: HewLocalPidId) -> Option<ActorIncarnation> {
+    crate::lifetime::live_actors::resolve_token(token)
 }
 
 /// Pin the actor selected by a direct handle or a stable supervised role.
-/// Role resolution preserves the full incarnation serial across the pin seam.
+/// Role resolution carries the selected incarnation across the pin seam.
 pub(crate) fn with_current_actor<R>(
     token: HewLocalPidId,
     f: impl FnOnce(*mut crate::actor::HewActor) -> R,
 ) -> Option<R> {
-    if let Some(id) = resolve_current_actor(token) {
-        return crate::lifetime::live_actors::with_actor_send_by_id(id, f);
-    }
-    if let Some((id, serial)) = crate::supervisor::current_actor_role_identity(token) {
-        return crate::lifetime::live_actors::with_actor_send_by_identity(id, serial, |pin| {
-            f(pin.as_ptr())
-        });
-    }
-    None
+    let pin = crate::lifetime::live_actors::pin_actor(token).or_else(|| {
+        crate::lifetime::live_actors::pin_incarnation(
+            crate::supervisor::current_actor_role_identity(token)?,
+        )
+    })?;
+    Some(f(pin.as_ptr()))
 }
 
 /// Resolve an observation target even after its allocation has been reclaimed.
-pub(crate) fn resolve_current_observation_actor(token: HewLocalPidId) -> Option<u64> {
-    let runtime_id = current_runtime_id()?;
-    current_handles()?.observation_actor(runtime_id, token)
+pub(crate) fn resolve_current_observation_actor(token: HewLocalPidId) -> Option<ActorIncarnation> {
+    crate::lifetime::live_actors::observe_token(token)
 }
 
 /// Resolve the actor incarnation selected now by a direct handle or actor
 /// role. An empty role is still a valid observation target and retains its
 /// stable role token for the immediate terminal notification.
 pub(crate) fn resolve_current_observed_target(token: HewLocalPidId) -> Option<ObservedActorTarget> {
-    if let Some(actor_id) = resolve_current_observation_actor(token) {
-        return Some(ObservedActorTarget::Actor(actor_id));
+    if let Some(target) = resolve_current_observation_actor(token) {
+        return Some(ObservedActorTarget::Actor(target));
     }
     let (_, _, kind) = current_actor_role_owner_slot(token)?;
     if kind != SupervisorRoleKind::Actor {
@@ -1607,19 +1490,10 @@ pub(crate) fn resolve_current_observed_target(token: HewLocalPidId) -> Option<Ob
     Some(ObservedActorTarget::Role { token, incarnation })
 }
 
-/// Return the direct token registered for an `ActorId` in the current runtime.
-#[allow(
-    dead_code,
-    reason = "consumed by `this` and spawn during the atomic compiler token cutover"
-)]
-pub(crate) fn current_actor_token(actor_id: u64) -> Option<HewLocalPidId> {
-    let runtime_id = current_runtime_id()?;
-    current_handles()?.actor_token(runtime_id, actor_id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lifetime::live_actors::LiveActors;
 
     #[test]
     fn local_pid_identity_is_exactly_one_target_word() {
@@ -1652,147 +1526,208 @@ mod tests {
     }
 
     #[test]
-    fn allocator_refuses_exhaustion_without_wrapping() {
-        let next = AtomicUsize::new(usize::MAX - 1);
+    fn allocator_refuses_exhaustion_below_the_actor_token_space() {
+        let next = AtomicUsize::new(HewLocalPidId::ACTOR_TAG - 1);
         let last = allocate_from(&next).expect("last checked identity");
-        assert_eq!(last.as_usize(), usize::MAX - 1);
+        assert_eq!(last.as_usize(), HewLocalPidId::ACTOR_TAG - 1);
+        assert_eq!(last.actor_address(), None);
         assert_eq!(allocate_from(&next), None);
-        assert_eq!(next.load(std::sync::atomic::Ordering::Relaxed), usize::MAX);
-    }
-
-    #[test]
-    fn direct_actor_routes_retire_exactly_and_never_retarget() {
-        let handles = LocalHandles::new();
-        let runtime_id = RuntimeId::DEFAULT;
-        let old = handles
-            .register_actor(runtime_id, 41)
-            .expect("old direct route");
-        assert!(handles.state.access(|state| state.retain_actor(old)));
-
-        assert_eq!(handles.resolve_actor(runtime_id, old), Some(41));
-        assert_eq!(handles.retire_actor(old, 41), RetireActorResult::Retired);
         assert_eq!(
-            handles.retire_actor(old, 41),
-            RetireActorResult::AlreadyRetired
+            next.load(std::sync::atomic::Ordering::Relaxed),
+            HewLocalPidId::ACTOR_TAG
         );
-        assert_eq!(handles.resolve_actor(runtime_id, old), None);
-        assert_eq!(handles.observation_actor(runtime_id, old), Some(41));
-
-        // A replacement allocation may reuse the same storage address, but the
-        // route contains semantic ActorId only. Its new token cannot revive the
-        // retired identity.
-        let replacement = handles
-            .register_actor(runtime_id, 42)
-            .expect("replacement direct route");
-        assert_ne!(replacement, old);
-        assert_eq!(handles.resolve_actor(runtime_id, old), None);
-        assert_eq!(handles.resolve_actor(runtime_id, replacement), Some(42));
-        assert!(handles.state.access(|state| state.release_actor(old)));
-        assert_eq!(handles.observation_actor(runtime_id, old), None);
     }
 
     #[test]
-    fn retired_actor_identity_lives_until_its_last_value_is_released() {
-        let handles = LocalHandles::new();
-        let owner = RuntimeId::DEFAULT;
-        let token = handles.register_actor(owner, 1).expect("actor route");
-        assert!(handles.state.access(|state| state.retain_actor(token)));
-        assert!(handles.state.access(|state| state.retain_actor(token)));
-
-        assert_eq!(handles.retire_actor(token, 1), RetireActorResult::Retired);
-        assert_eq!(handles.retire_actor(token, 2), RetireActorResult::Mismatch);
-        assert_eq!(handles.resolve_actor(owner, token), None);
-        assert_eq!(handles.observation_actor(owner, token), Some(1));
-        assert_eq!(handles.observation_actor(RuntimeId(9), token), None);
-        assert_eq!(handles.counts(), (1, 0));
-
-        assert!(handles.state.access(|state| state.release_actor(token)));
-        assert_eq!(handles.observation_actor(owner, token), Some(1));
-        assert!(handles.state.access(|state| state.release_actor(token)));
-        assert_eq!(handles.observation_actor(owner, token), None);
-        assert_eq!(handles.counts(), (0, 0));
+    fn actor_tokens_carry_their_address_disjoint_from_counted_identities() {
+        let token = HewLocalPidId::for_actor_address(0x1234);
+        assert_eq!(token.actor_address(), Some(0x1234));
+        assert_eq!(HewLocalPidId::from_usize(token.as_usize()), token);
+        assert_ne!(token, HewLocalPidId::INVALID);
+        let counted = allocate().expect("counted identity");
+        assert_eq!(counted.actor_address(), None);
+        assert_eq!(HewLocalPidId::INVALID.actor_address(), None);
     }
 
-    #[test]
-    fn actor_churn_reclaims_unreferenced_identity_metadata() {
-        let handles = LocalHandles::new();
-        let owner = RuntimeId::DEFAULT;
-        let held = handles.register_actor(owner, 1).expect("retained actor");
-        assert!(handles.state.access(|state| state.retain_actor(held)));
-        assert_eq!(handles.retire_actor(held, 1), RetireActorResult::Retired);
-
-        for actor_id in 2..2_002 {
-            let token = handles
-                .register_actor(owner, actor_id)
-                .expect("actor route");
-            assert_ne!(token, held);
-            assert_eq!(
-                handles.retire_actor(token, actor_id),
-                RetireActorResult::Retired
-            );
-            assert_eq!(handles.observation_actor(owner, token), None);
-        }
-        assert_eq!(handles.counts(), (1, 0));
-        assert_eq!(handles.observation_actor(owner, held), Some(1));
-        assert!(handles.state.access(|state| state.release_actor(held)));
-        assert_eq!(handles.counts(), (0, 0));
-    }
-
-    #[test]
-    fn sequential_runtime_registries_never_reuse_process_identity() {
-        let first = LocalHandles::new();
-        let old = first
-            .register_actor(RuntimeId::DEFAULT, 7)
-            .expect("first runtime route");
-        assert_eq!(first.retire_actor(old, 7), RetireActorResult::Retired);
-        assert_eq!(first.counts(), (0, 0));
-        drop(first);
-
-        let second = LocalHandles::new();
-        let new = second
-            .register_actor(RuntimeId::DEFAULT, 7)
-            .expect("second runtime route");
-        assert_ne!(new, old);
-        assert_eq!(second.resolve_actor(RuntimeId::DEFAULT, old), None);
-        assert_eq!(second.resolve_actor(RuntimeId::DEFAULT, new), Some(7));
+    fn reserve_and_publish(
+        publication: &LocalHandlePublication<'_>,
+        actors: &LiveActors,
+    ) -> Result<HewLocalPidId, LocalHandleError> {
+        let reservation = actors.reserve().expect("identity slot");
+        let id = crate::pid::hew_pid_make(0, reservation.serial);
+        publication.register_actor(actors, reservation, id, None)
     }
 
     #[test]
     fn sequential_wasm_style_sessions_reopen_without_reusing_identity() {
         let handles = LocalHandles::new();
-        let first = handles
-            .register_actor(RuntimeId::DEFAULT, 71)
+        let actors = LiveActors::new();
+        let first = reserve_and_publish(&handles.begin_publication().unwrap(), &actors)
             .expect("first session route");
-        assert_eq!(handles.retire_actor(first, 71), RetireActorResult::Retired);
         handles.begin_shutdown();
         assert!(matches!(
-            handles.register_actor(RuntimeId::DEFAULT, 72),
+            handles.begin_publication(),
             Err(LocalHandleError::ShuttingDown)
         ));
 
         handles.reopen_after_shutdown();
-        let second = handles
-            .register_actor(RuntimeId::DEFAULT, 72)
+        let second = reserve_and_publish(&handles.begin_publication().unwrap(), &actors)
             .expect("reopened session route");
         assert_ne!(second, first);
-        assert_eq!(handles.resolve_actor(RuntimeId::DEFAULT, second), Some(72));
+        assert!(actors.resolve_token(second).is_some());
     }
 
     #[test]
     fn publication_lease_reserves_at_most_one_actor_route() {
         let handles = LocalHandles::new();
+        let actors = LiveActors::new();
         let publication = handles.begin_publication().expect("publication lease");
-        let token = publication
-            .register_actor(RuntimeId::DEFAULT, 81)
-            .expect("first reservation");
+        reserve_and_publish(&publication, &actors).expect("first reservation");
         assert_eq!(
-            publication.register_actor(RuntimeId::DEFAULT, 82),
+            reserve_and_publish(&publication, &actors),
             Err(LocalHandleError::PublicationAlreadyUsed)
         );
+    }
+
+    /// A standalone authority with one registered supervisor and the
+    /// program's first handle value to it.
+    fn registered_supervisor(handles: &LocalHandles) -> HewLocalPidId {
+        let publication = handles.begin_publication().expect("publication lease");
+        let token = publication
+            .register_supervisor(RuntimeId::DEFAULT, ptr::dangling_mut())
+            .expect("supervisor identity");
+        drop(publication);
+        assert!(handles.state.access(|state| state.retain(token)));
+        token
+    }
+
+    fn mint(
+        handles: &LocalHandles,
+        owner: HewLocalPidId,
+        slot: u32,
+        kind: SupervisorRoleKind,
+    ) -> Option<HewLocalPidId> {
+        // The mint consumes an owned owner value, as compiled code passes one.
+        handles.state.access(|state| state.retain(owner));
+        handles.supervisor_role_owner(RuntimeId::DEFAULT, owner, slot, kind)
+    }
+
+    fn release(handles: &LocalHandles, token: HewLocalPidId) -> bool {
+        handles.state.access(|state| state.release(token))
+    }
+
+    fn retire(handles: &LocalHandles, token: HewLocalPidId) {
+        let control = handles
+            .state
+            .access(|state| Arc::clone(&state.controls[&token]));
+        handles.retire_supervisor_route(&control);
+        handles.remove_supervisor_control(&control);
+    }
+
+    #[test]
+    fn roles_stay_canonical_while_their_root_route_is_open() {
+        let handles = LocalHandles::new();
+        let sup = registered_supervisor(&handles);
+        let worker = mint(&handles, sup, 0, SupervisorRoleKind::Actor).unwrap();
+        let inner = mint(&handles, sup, 1, SupervisorRoleKind::Supervisor).unwrap();
+        let leaf = mint(&handles, inner, 0, SupervisorRoleKind::Actor).unwrap();
+        assert_ne!(worker, leaf, "a nested role is its own identity");
+
+        // No handle value names a role any more, yet an open root keeps each
+        // canonical: a remote export or carried target may still name it.
+        for role in [worker, leaf, inner] {
+            assert!(release(&handles, role));
+        }
+        assert_eq!(handles.identity_counts(), (1, 3));
         assert_eq!(
-            publication.retire_actor(token, 81),
-            RetireActorResult::Retired
+            mint(&handles, sup, 0, SupervisorRoleKind::Actor),
+            Some(worker)
         );
+        assert_eq!(
+            mint(&handles, inner, 0, SupervisorRoleKind::Actor),
+            Some(leaf)
+        );
+        assert!(release(&handles, worker));
+        assert!(release(&handles, leaf));
+        assert!(release(&handles, sup));
+        assert_eq!(
+            handles.identity_counts(),
+            (1, 3),
+            "an open route keeps its identity"
+        );
+    }
+
+    #[test]
+    fn a_retired_supervisor_and_its_roles_go_with_their_last_references() {
+        let handles = LocalHandles::new();
+        let sup = registered_supervisor(&handles);
+        let worker = mint(&handles, sup, 0, SupervisorRoleKind::Actor).unwrap();
+        let inner = mint(&handles, sup, 1, SupervisorRoleKind::Supervisor).unwrap();
+        let leaf = mint(&handles, inner, 0, SupervisorRoleKind::Actor).unwrap();
+        let unheld = mint(&handles, sup, 2, SupervisorRoleKind::Actor).unwrap();
+        assert!(release(&handles, unheld));
+        assert!(release(&handles, inner));
+
+        // Retirement reclaims the role no value names. The held leaf keeps
+        // its owner chain, and the held direct role keeps the supervisor.
+        retire(&handles, sup);
+        assert_eq!(handles.identity_counts(), (1, 3));
+        assert_eq!(
+            mint(&handles, sup, 0, SupervisorRoleKind::Actor),
+            Some(worker),
+            "a stopped supervisor's held role keeps its identity"
+        );
+        assert!(release(&handles, worker));
+        assert_ne!(
+            mint(&handles, sup, 2, SupervisorRoleKind::Actor),
+            Some(unheld),
+            "a reclaimed role's token is never reissued"
+        );
+
+        // Releasing the leaf reclaims it and then its unheld nested owner.
+        assert!(release(&handles, leaf));
+        assert_eq!(handles.identity_counts(), (1, 2));
+        for token in [worker, sup] {
+            assert!(release(&handles, token));
+        }
+        let late = handles.state.access(|state| {
+            *state
+                .supervisor_role_tokens
+                .get(&(sup, 2, SupervisorRoleKind::Actor))
+                .expect("the late role")
+        });
+        assert!(release(&handles, late));
+        assert_eq!(handles.identity_counts(), (0, 0));
+
+        // Every stale token fails closed and changes nothing.
+        for token in [sup, worker, inner, leaf, unheld, late] {
+            assert!(!release(&handles, token));
+            assert!(!handles.state.access(|state| state.retain(token)));
+        }
+        assert_eq!(mint(&handles, sup, 0, SupervisorRoleKind::Actor), None);
+        assert!(handles.pin_supervisor(RuntimeId::DEFAULT, sup).is_none());
+    }
+
+    #[test]
+    fn supervisor_churn_keeps_identity_storage_bounded() {
+        let handles = LocalHandles::new();
+        for _ in 0..2_000 {
+            let sup = registered_supervisor(&handles);
+            let roles: Vec<_> = (0..4)
+                .map(|slot| mint(&handles, sup, slot, SupervisorRoleKind::Actor).unwrap())
+                .collect();
+            retire(&handles, sup);
+            for role in roles {
+                assert!(release(&handles, role));
+            }
+            assert!(release(&handles, sup));
+            assert_eq!(handles.identity_counts(), (0, 0));
+        }
+        handles.state.access(|state| {
+            assert!(state.supervisor_role_tokens.is_empty());
+            assert!(state.supervisor_tokens.is_empty());
+            assert!(state.controls.is_empty());
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1820,21 +1755,5 @@ mod tests {
         handles.begin_shutdown();
         release.wait();
         assert!(publisher.join().expect("late publisher"));
-        assert_eq!(handles.counts(), (0, 0));
-    }
-
-    #[test]
-    fn owner_runtime_is_part_of_route_authority() {
-        let handles = LocalHandles::new();
-        let owner = RuntimeId::DEFAULT;
-        let foreign = RuntimeId(9);
-        let token = handles
-            .register_actor(owner, 91)
-            .expect("direct actor route");
-
-        assert_eq!(handles.resolve_actor(owner, token), Some(91));
-        assert_eq!(handles.resolve_actor(foreign, token), None);
-        assert_eq!(handles.retire_actor(token, 92), RetireActorResult::Mismatch);
-        assert_eq!(handles.resolve_actor(owner, token), Some(91));
     }
 }

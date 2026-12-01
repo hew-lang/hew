@@ -15,7 +15,7 @@
 //! - [`sched_try_wake`] — wake a parked worker thread.
 
 use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 // `AtomicPtr` is used only by test-only code: the `SCHED_TEST_DRAIN_PTR`
 // handshake and the in-module `HewActor` test literals. The default-runtime
 // slot itself now lives in `crate::runtime`.
@@ -39,6 +39,8 @@ use crate::util::{CondvarExt, MutexExt};
 
 #[path = "scheduler_spin.rs"]
 pub(crate) mod spin;
+#[path = "scheduler_wake.rs"]
+mod wake_handshake;
 
 // ── Constants ───────────────────────────────────────────────────────────
 
@@ -47,8 +49,8 @@ const PARK_TIMEOUT: Duration = Duration::from_millis(10);
 
 // ── Observability counters ──────────────────────────────────────────────
 
-pub(crate) static TASKS_SPAWNED: AtomicU64 = AtomicU64::new(0);
-pub(crate) static STEALS_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub(crate) static TASKS_SPAWNED: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
+pub(crate) static STEALS_TOTAL: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
 
 const WORKERS_LIVE: u8 = 0;
 const WORKERS_JOINING: u8 = 1;
@@ -60,6 +62,11 @@ const WORKERS_JOINED: u8 = 3;
 /// lost-wakeup interleaving deterministically.
 #[cfg(test)]
 static WORKER_PRE_PARK_HOOK: PoisonSafe<Option<fn()>> = PoisonSafe::new(None);
+
+/// Fires inside [`drain_is_idle`] after its opening claim-epoch read, where a
+/// test moves work as a worker would mid-scan.
+#[cfg(test)]
+static DRAIN_SCAN_HOOK: PoisonSafe<Option<fn()>> = PoisonSafe::new(None);
 
 #[cfg(test)]
 struct WorkerShutdownGate {
@@ -263,49 +270,93 @@ fn get_scheduler() -> Option<&'static Scheduler> {
     runtime::rt_default().map(|rt| &rt.scheduler)
 }
 
-/// Work that has LEFT a queue but has not yet reached an activation.
+/// Per-worker state that other threads read, on the worker's own cache line.
 ///
-/// `crate::activation::ACTIVE_ACTIVATIONS` alone cannot answer "is the scheduler idle?": a worker pops
-/// an actor and only increments that counter later, inside
-/// `activate_queued_actor`. In the gap the actor is on no queue and in no
-/// activation, so an observer sees empty queues and zero active workers while a
-/// dispatch — possibly a CRASHING one — is about to run. Shutdown read that as
-/// idle and joined the workers.
+/// `epoch` versions the worker's pop-to-activation claim: it is odd while the
+/// worker holds the claim and grows on every claim and release. A worker
+/// claims before it looks for work and releases after the activation returns,
+/// so anything that leaves a queue does so inside a claim. A popped actor is
+/// on no queue and not yet in `crate::activation::ACTIVE_ACTIVATIONS`; the
+/// odd epoch is what keeps shutdown from reading that gap as idle.
 ///
-/// A worker CLAIMS before it looks for work and releases after the activation
-/// returns, so anything that leaves a queue does so while this count is
-/// non-zero. The claim is held across the probe as well, which costs a
-/// spuriously non-idle sample for a worker that finds nothing — it drops the
-/// claim and parks immediately after, so the condition settles.
-static PENDING_ACTIVATIONS: AtomicU64 = AtomicU64::new(0);
+/// `lifo` holds the actor the worker's current turn woke last; an earlier
+/// wake moves to the back of the worker's deque. It runs next on this worker
+/// without a wake, which keeps a 1:1 handoff on one core. A
+/// turn that then blocks (a foreign call the runtime cannot see into) would
+/// strand it, and the actors it woke earlier in the worker's deque. A worker
+/// whose epoch has not moved for a whole [`STALL_INTERVAL`] has stalled, and
+/// its peers take its run queue: the slot watcher and busy workers' fairness
+/// ticks (see [`StallWatch`]). Owner and stealer both take the slot occupant
+/// with one atomic exchange, so exactly one of them runs it.
+#[cfg_attr(target_arch = "aarch64", repr(align(128)))]
+#[cfg_attr(not(target_arch = "aarch64"), repr(align(64)))]
+struct WorkerShared {
+    epoch: AtomicU64,
+    lifo: std::sync::atomic::AtomicPtr<HewActor>,
+}
 
-/// RAII claim over the pop-to-activation handoff. See [`PENDING_ACTIVATIONS`].
-struct ActivationClaim;
-
-impl ActivationClaim {
-    fn new() -> Self {
-        PENDING_ACTIVATIONS.fetch_add(1, Ordering::AcqRel);
-        Self
+impl WorkerShared {
+    const fn new() -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+            lifo: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+        }
     }
 }
 
-impl Drop for ActivationClaim {
+/// RAII claim over the pop-to-activation handoff. See [`WorkerShared`].
+struct ActivationClaim<'a>(&'a AtomicU64);
+
+impl<'a> ActivationClaim<'a> {
+    /// Claim `epoch`, which only the calling worker writes. The `SeqCst`
+    /// store orders the claim before the queue reads that follow it.
+    #[inline]
+    fn new(epoch: &'a AtomicU64) -> Self {
+        epoch.store(epoch.load(Ordering::Relaxed) + 1, Ordering::SeqCst);
+        Self(epoch)
+    }
+}
+
+impl Drop for ActivationClaim<'_> {
+    #[inline]
     fn drop(&mut self) {
-        PENDING_ACTIVATIONS.fetch_sub(1, Ordering::AcqRel);
+        self.0
+            .store(self.0.load(Ordering::Relaxed) + 1, Ordering::Release);
     }
 }
 
-/// Whether any worker holds the pop-to-activation handoff.
-fn activation_handoff_in_flight() -> bool {
-    PENDING_ACTIVATIONS.load(Ordering::Acquire) != 0
+/// The sum of every worker's claim epoch, or `None` while any worker holds
+/// its claim. Epochs only grow, so an unchanged sum means no worker claimed.
+fn settled_claim_epochs(sched: &Scheduler) -> Option<u64> {
+    let mut sum = 0u64;
+    for worker in &sched.workers {
+        let epoch = worker.epoch.load(Ordering::SeqCst);
+        if epoch % 2 == 1 {
+            return None;
+        }
+        sum = sum.wrapping_add(epoch);
+    }
+    Some(sum)
 }
 
 /// Whether another activation or continuation can use a yielded worker.
 pub(crate) fn has_runnable_work() -> bool {
+    let bound = CURRENT_WORKER.with(std::cell::Cell::get);
+    if !bound.local.is_null() {
+        // SAFETY: the binding names the scheduler that runs this worker loop.
+        let sched = unsafe { &*bound.sched };
+        if !sched.workers[bound.id]
+            .lifo
+            .load(Ordering::Relaxed)
+            .is_null()
+        {
+            return true;
+        }
+    }
     get_scheduler().is_some_and(|sched| {
         !sched.global_queue.is_empty()
             || crate::driver::has_queued_work()
-            || !sched.task_queue.is_empty()
+            || sched.pending_tasks.load(Ordering::Acquire) != 0
             || sched.stealers.iter().any(|stealer| !stealer.is_empty())
     })
 }
@@ -314,38 +365,39 @@ pub(crate) fn has_runnable_work() -> bool {
 ///
 /// This is used by graceful shutdown to stop waiting once the runtime is
 /// already idle, rather than always sleeping until the full wall-clock drain
-/// timeout expires. Idle means no queued work AND no dispatch in flight,
-/// including the pop-to-activation handoff — see [`PENDING_ACTIVATIONS`].
+/// timeout expires. Idle means no queued work and no dispatch in flight,
+/// including the pop-to-activation handoff.
+///
+/// The answer is one consistent snapshot. Workers move work only inside a
+/// claim, so claim epochs that are even and unchanged across the scan prove
+/// no worker moved any during it. Threads off the pool only feed queues, so
+/// the scan reads their sources before the queues they feed.
 pub(crate) fn drain_is_idle() -> bool {
     let Some(sched) = get_scheduler() else {
         return true;
     };
-
-    if !crate::shutdown::external_work_is_idle()
-        || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
-        || activation_handoff_in_flight()
-    {
+    let Some(opening) = settled_claim_epochs(sched) else {
         return false;
+    };
+    #[cfg(test)]
+    if let Some(hook) = DRAIN_SCAN_HOOK.access(|hook| *hook) {
+        hook();
     }
-    if !sched.global_queue.is_empty()
-        || crate::driver::has_queued_work()
-        || !sched.task_queue.is_empty()
-        || crate::task_scope::checked::TaskExecution::has_live_tasks()
-    {
-        return false;
-    }
-    if sched.stealers.iter().any(|stealer| !stealer.is_empty()) {
-        return false;
-    }
-    if crate::lifetime::live_actors::has_drain_blocking_suspended_actor() {
-        return false;
-    }
-
-    // Trailing sample, paired with the leading one above: an activation that
-    // started inside this window is visible to one of the two reads.
-    crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) == 0
-        && !activation_handoff_in_flight()
-        && crate::shutdown::external_work_is_idle()
+    let idle = crate::shutdown::external_work_is_idle()
+        && !crate::lifetime::live_actors::has_drain_blocking_suspended_actor()
+        && !crate::task_scope::checked::TaskExecution::has_live_tasks()
+        // The single-thread driver activates outside any claim; on its one
+        // thread this count is exact. Under workers it only repeats the claim.
+        && crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) == 0
+        && sched.global_queue.is_empty()
+        && sched.pending_tasks.load(Ordering::Acquire) == 0
+        && !crate::driver::has_queued_work()
+        && sched.stealers.iter().all(WorkStealer::is_empty)
+        && sched
+            .workers
+            .iter()
+            .all(|worker| worker.lifo.load(Ordering::SeqCst).is_null());
+    idle && settled_claim_epochs(sched) == Some(opening)
 }
 
 /// The scheduler owns the shared global queue, per-worker stealers,
@@ -361,12 +413,23 @@ pub(crate) struct Scheduler {
     global_queue: GlobalQueue,
     /// Ready tasks, polled FIFO by any worker.
     task_queue: crossbeam_deque::Injector<std::sync::Arc<dyn crate::wake::scheduled::ReadyWork>>,
+    /// Approximate count of queued tasks in `task_queue` so workers skip
+    /// touching the injector's head/tail when no tasks are pending.
+    pending_tasks: crate::util::CachePadded<AtomicUsize>,
     stealers: Vec<WorkStealer>,
+    /// Per-worker state other threads read, indexed by worker id.
+    workers: Vec<WorkerShared>,
+    /// Whether a parked worker watches the LIFO slots for an owner that stopped
+    /// moving: [`WATCH_NONE`], [`WATCH_REQUESTED`] or [`WATCH_HELD`].
+    watcher: crate::util::CachePadded<AtomicU8>,
     shutdown: AtomicBool,
     /// Number of workers that published their parker state before the final
     /// under-lock queue probe. Keeps the busy enqueue path from scanning every
     /// parker when no worker can be waiting.
-    parked_workers: AtomicU64,
+    parked_workers: crate::util::CachePadded<AtomicU64>,
+    /// Bitmask of parked worker IDs (for worker IDs `< 64`), enabling O(1)
+    /// parked-worker selection without scanning busy peers' parker cache lines.
+    parked_mask: crate::util::CachePadded<AtomicU64>,
     /// Per-worker parking primitives. Each worker parks on its own
     /// `Mutex/Condvar` to avoid contention on a single global lock.
     parkers: Vec<Parker>,
@@ -377,7 +440,33 @@ pub(crate) struct Scheduler {
     /// Workers currently spinning for work. A notifier skips waking a parked
     /// worker while one spins: the spinner either takes the work or stops
     /// spinning before its final under-lock probe, which then observes it.
-    spinning_workers: AtomicU64,
+    spinning_workers: crate::util::CachePadded<AtomicU64>,
+}
+
+impl Scheduler {
+    /// A scheduler with one worker per parker, stealing from `stealers`.
+    fn new(parkers: Vec<Parker>, stealers: Vec<WorkStealer>, spin_limit: u32) -> Self {
+        let worker_count = parkers.len();
+        Self {
+            worker_handles: PoisonSafe::new(Vec::new()),
+            worker_join_state: AtomicU8::new(WORKERS_LIVE),
+            shutdown_finalized: AtomicBool::new(false),
+            // SAFETY: the queue stores only scheduler-owned actor pointers.
+            global_queue: unsafe { GlobalQueue::new() },
+            task_queue: crossbeam_deque::Injector::new(),
+            pending_tasks: crate::util::CachePadded(AtomicUsize::new(0)),
+            stealers,
+            workers: (0..worker_count).map(|_| WorkerShared::new()).collect(),
+            watcher: crate::util::CachePadded(AtomicU8::new(WATCH_NONE)),
+            shutdown: AtomicBool::new(false),
+            parked_workers: crate::util::CachePadded(AtomicU64::new(0)),
+            parked_mask: crate::util::CachePadded(AtomicU64::new(0)),
+            parkers,
+            worker_count,
+            spin_limit,
+            spinning_workers: crate::util::CachePadded(AtomicU64::new(0)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -397,7 +486,10 @@ impl Scheduler {
     }
 }
 
-/// Per-worker parking primitive.
+/// Per-worker parking primitive, cache-line-aligned (128B on aarch64/Apple
+/// Silicon, 64B elsewhere) to prevent false sharing between adjacent workers.
+#[cfg_attr(target_arch = "aarch64", repr(align(128)))]
+#[cfg_attr(not(target_arch = "aarch64"), repr(align(64)))]
 struct Parker {
     mutex: Mutex<()>,
     cond: Condvar,
@@ -411,6 +503,16 @@ struct Parker {
 }
 
 impl Parker {
+    fn new() -> Self {
+        Self {
+            mutex: Mutex::new(()),
+            cond: Condvar::new(),
+            parked: AtomicBool::new(false),
+            #[cfg(test)]
+            work_notifications: AtomicU64::new(0),
+        }
+    }
+
     /// Notify one waiter while participating in the waiter's mutex protocol.
     ///
     /// The worker probes queues again while holding this mutex. A notifier that
@@ -418,31 +520,39 @@ impl Parker {
     /// notifier that arrives second cannot notify until `Condvar::wait_timeout`
     /// has atomically registered the waiter and released the mutex.
     fn notify_one(&self) {
-        let _guard = self.mutex.lock_or_recover();
+        let guard = self.mutex.lock_or_recover();
+        self.parked.store(false, Ordering::SeqCst);
+        drop(guard);
         self.cond.notify_one();
     }
 
     /// Notify this parker only if its worker is still registered as parked.
     ///
     /// The optimistic atomic read avoids taking unrelated parker mutexes while
-    /// scanning. The under-lock recheck closes the timeout/return race.
+    /// scanning. The under-lock recheck claims the wake by clearing `parked`
+    /// before releasing the mutex and notifying, preventing duplicate wakes and
+    /// lock-held-across-notify futex bounces.
     fn notify_one_if_parked(&self) -> bool {
         if !self.parked.load(Ordering::SeqCst) {
             return false;
         }
-        let _guard = self.mutex.lock_or_recover();
+        let guard = self.mutex.lock_or_recover();
         if !self.parked.load(Ordering::SeqCst) {
             return false;
         }
+        self.parked.store(false, Ordering::SeqCst);
         #[cfg(test)]
         self.work_notifications.fetch_add(1, Ordering::Relaxed);
+        drop(guard);
         self.cond.notify_one();
         true
     }
 
     #[cfg(test)]
     fn notify_all(&self) {
-        let _guard = self.mutex.lock_or_recover();
+        let guard = self.mutex.lock_or_recover();
+        self.parked.store(false, Ordering::SeqCst);
+        drop(guard);
         self.cond.notify_all();
     }
 }
@@ -490,8 +600,20 @@ pub(crate) fn reopen_admission_gates() {
     crate::reactor::reset_listener_admission();
 }
 
+/// Worker count for the next scheduler a test installs; zero defers to the
+/// environment. See [`RealSchedulerForTest::install_with_workers`].
+#[cfg(test)]
+static TEST_WORKER_COUNT: AtomicUsize = AtomicUsize::new(0);
+
 /// Resolve the number of scheduler workers from the environment or host.
 fn configured_scheduler_worker_count() -> usize {
+    #[cfg(test)]
+    {
+        let workers = TEST_WORKER_COUNT.load(Ordering::SeqCst);
+        if workers != 0 {
+            return workers;
+        }
+    }
     let default_count = thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
 
     match std::env::var("HEW_WORKERS") {
@@ -556,36 +678,12 @@ pub extern "C" fn hew_sched_init() -> c_int {
         stealers.push(stealer);
     }
 
-    // SAFETY: Same validity guarantee as above.
-    let global_queue = unsafe { GlobalQueue::new() };
-
-    let parkers: Vec<Parker> = (0..worker_count)
-        .map(|_| Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            #[cfg(test)]
-            work_notifications: AtomicU64::new(0),
-        })
-        .collect();
-
-    let scheduler = Box::new(Scheduler {
-        worker_handles: PoisonSafe::new(Vec::new()),
-        worker_join_state: AtomicU8::new(WORKERS_LIVE),
-        shutdown_finalized: AtomicBool::new(false),
-        global_queue,
-        task_queue: crossbeam_deque::Injector::new(),
-        stealers,
-        shutdown: AtomicBool::new(false),
-        parked_workers: AtomicU64::new(0),
-        parkers,
+    let parkers: Vec<Parker> = (0..worker_count).map(|_| Parker::new()).collect();
+    let spin_limit = spin::configured_spin_limit(
         worker_count,
-        spin_limit: spin::configured_spin_limit(
-            worker_count,
-            thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
-        ),
-        spinning_workers: AtomicU64::new(0),
-    });
+        thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+    );
+    let scheduler = Scheduler::new(parkers, stealers, spin_limit);
 
     // Install via CAS; second calls are harmless no-ops.
     // NOTE: The runtime is visible to concurrent callers from this point,
@@ -593,7 +691,7 @@ pub extern "C" fn hew_sched_init() -> c_int {
     // return 0 (no-op) even if this thread later fails to spawn workers and
     // tears down. This is acceptable because init is expected to run once
     // from the main thread before any actor work begins.
-    if !runtime::install_default(Box::new(RuntimeInner::new(*scheduler))) {
+    if !runtime::install_default(Box::new(RuntimeInner::new(scheduler))) {
         // Another thread beat us — `install_default` already dropped ours.
         return 0;
     }
@@ -1187,11 +1285,31 @@ pub(crate) fn publish_queue_entry(entry: SchedulerQueueEntry) {
     sched_enqueue_owned_inner(sched, entry);
 }
 
+/// Push a running actor's own requeue onto the global FIFO and wake a worker.
+///
+/// The LIFO slot belongs to the peer the actor woke during its turn. Taking it
+/// would evict that peer and run the requeuing actor again at once. The global
+/// tail puts a yielding actor behind every runnable actor, including the
+/// off-worker wakes that this worker's deque never sees.
+pub(crate) fn publish_requeue_entry(mut entry: SchedulerQueueEntry) {
+    let Some(sched) = get_scheduler() else {
+        return;
+    };
+    let actor = entry.actor;
+    #[cfg(test)]
+    run_scheduler_queue_handoff_hook(&SCHED_ENQUEUE_PRE_PUBLISH_HOOK, actor);
+    TASKS_SPAWNED.fetch_add(1, Ordering::Relaxed);
+    sched.global_queue.push(actor.cast::<()>());
+    entry.disarm();
+    wake_one_worker(sched);
+}
+
 /// Publish ready work on the same worker pool as actor activations.
 pub(crate) fn enqueue_work(task: std::sync::Arc<dyn crate::wake::scheduled::ReadyWork>) {
     let Some(sched) = get_scheduler() else {
         return;
     };
+    sched.pending_tasks.fetch_add(1, Ordering::SeqCst);
     sched.task_queue.push(task);
     sched_try_wake();
 }
@@ -1209,14 +1327,142 @@ pub(crate) fn sched_enqueue(actor: *mut HewActor) {
     sched_enqueue_owned_inner(sched, entry);
 }
 
+/// Maximum consecutive LIFO-slot activations before the oldest entry of the
+/// worker's deque, or of the global queue when the deque is empty, gets a turn
+/// (mirrors Go's `runnext` / Tokio's `lifo_slot`).
+const MAX_LIFO_POLLS: u32 = 31;
+
+/// Worker iterations between forced polls of the task and global queues.
+/// The LIFO slot and the local deque are served first, so without this tick
+/// an off-worker wake (reactor, timer, blocking pool, main thread) waits for
+/// all local work to drain. Prime, as in Go's `schedtick % 61`, so the poll
+/// does not phase-lock with a periodic workload.
+const GLOBAL_QUEUE_INTERVAL: u32 = 61;
+
+/// How long a worker's claim stands still before its peers treat it as stalled
+/// and take its run queue. It bounds the delay a blocking turn adds to the
+/// actors it woke; the parked watcher runs only while a slot is occupied or a
+/// peer is inside a claim.
+const STALL_INTERVAL: Duration = Duration::from_millis(1);
+
+/// [`Scheduler::watcher`] states.
+const WATCH_NONE: u8 = 0;
+/// A slot store found no watcher and woke a parked worker to become one.
+const WATCH_REQUESTED: u8 = 1;
+/// A parked worker holds the role and parks with a timeout.
+const WATCH_HELD: u8 = 2;
+
+/// The worker this thread runs as, bound for its `worker_loop` frame.
+#[derive(Clone, Copy)]
+struct WorkerBinding {
+    sched: *const Scheduler,
+    local: *const WorkDeque,
+    id: usize,
+}
+
+impl WorkerBinding {
+    const UNBOUND: Self = Self {
+        sched: std::ptr::null(),
+        local: std::ptr::null(),
+        id: 0,
+    };
+}
+
+std::thread_local! {
+    static CURRENT_WORKER: std::cell::Cell<WorkerBinding> =
+        const { std::cell::Cell::new(WorkerBinding::UNBOUND) };
+}
+
+/// Publish the actor in this worker's LIFO slot to its stealable deque and
+/// wake a peer. Called before a worker blocks in a wait the runtime knows
+/// about, so the woken actor runs at once rather than after a watch interval.
+pub(crate) fn flush_current_worker_lifo_slot() {
+    let bound = CURRENT_WORKER.with(std::cell::Cell::get);
+    if bound.local.is_null() {
+        return;
+    }
+    // SAFETY: `CurrentWorkerDequeGuard` keeps the scheduler and deque bound
+    // for the lifetime of this worker thread's `worker_loop` stack frame.
+    let (sched, local) = unsafe { (&*bound.sched, &*bound.local) };
+    let actor = sched.workers[bound.id]
+        .lifo
+        .swap(std::ptr::null_mut(), Ordering::Acquire);
+    if actor.is_null() {
+        return;
+    }
+    local.push(actor.cast::<()>());
+    wake_one_worker(sched);
+}
+
+struct CurrentWorkerDequeGuard {
+    prev: WorkerBinding,
+}
+
+impl CurrentWorkerDequeGuard {
+    fn enter(sched: &Scheduler, id: usize, local: &WorkDeque) -> Self {
+        let prev = CURRENT_WORKER.with(|slot| {
+            slot.replace(WorkerBinding {
+                sched: std::ptr::from_ref(sched),
+                local: std::ptr::from_ref(local),
+                id,
+            })
+        });
+        Self { prev }
+    }
+}
+
+impl Drop for CurrentWorkerDequeGuard {
+    fn drop(&mut self) {
+        CURRENT_WORKER.with(|slot| slot.set(self.prev));
+    }
+}
+
 fn sched_enqueue_owned_inner(sched: &Scheduler, mut entry: SchedulerQueueEntry) {
     let actor = entry.actor;
     #[cfg(test)]
     run_scheduler_queue_handoff_hook(&SCHED_ENQUEUE_PRE_PUBLISH_HOOK, actor);
     TASKS_SPAWNED.fetch_add(1, Ordering::Relaxed);
-    sched.global_queue.push(actor.cast::<()>());
+    let bound = CURRENT_WORKER.with(std::cell::Cell::get);
+    if !std::ptr::eq(bound.sched, sched) || bound.local.is_null() {
+        sched.global_queue.push(actor.cast::<()>());
+        entry.disarm();
+        wake_one_worker(sched);
+        return;
+    }
+    let prev = sched.workers[bound.id].lifo.swap(actor, Ordering::SeqCst);
     entry.disarm();
-    sched_try_wake();
+    if prev.is_null() {
+        // The first actor this turn wakes runs next here, with no wake: a 1:1
+        // handoff stays on this core. A watcher covers a turn that blocks.
+        request_slot_watch(sched);
+    } else {
+        // A second wake means two actors are runnable: the earlier one moves
+        // to the stealable deque and a peer is woken for it.
+        // SAFETY: `CurrentWorkerDequeGuard` keeps `local` bound for the
+        // lifetime of this worker thread's `worker_loop` stack frame.
+        unsafe { (&*bound.local).push(prev.cast::<()>()) };
+        wake_one_worker(sched);
+    }
+}
+
+/// Ask for a slot watcher when no worker holds or awaits the role, waking a
+/// parked worker to take it. The slot store before this is `SeqCst`, and so is
+/// a watcher's release before it reads the slots again: one sees the other.
+fn request_slot_watch(sched: &Scheduler) {
+    if sched.worker_count > 1
+        && sched.watcher.load(Ordering::SeqCst) == WATCH_NONE
+        && sched
+            .watcher
+            .compare_exchange(
+                WATCH_NONE,
+                WATCH_REQUESTED,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+    {
+        wake_one_worker(sched);
+    }
 }
 
 /// Exact counterfactual for the pre-publish queue-reference regression.
@@ -1230,6 +1476,17 @@ pub(crate) unsafe fn sched_enqueue_omitting_queue_ref_for_test(actor: *mut HewAc
     TASKS_SPAWNED.fetch_add(1, Ordering::Relaxed);
     sched.global_queue.push(actor.cast::<()>());
     sched_try_wake();
+}
+
+/// Release the scheduler references a thread other than a worker published
+/// after the workers joined, such as a retired actor's final hand-off.
+///
+/// Called by actor cleanup once every such thread has stopped.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn release_late_global_queue_refs() {
+    if let Some(sched) = get_scheduler() {
+        release_abandoned_global_queue_refs(sched);
+    }
 }
 
 /// Release every scheduler reference still resident in the global injector.
@@ -1261,46 +1518,75 @@ pub fn sched_try_wake() {
 }
 
 fn wake_one_worker(sched: &Scheduler) {
-    static WAKE_COUNTER: AtomicU64 = AtomicU64::new(0);
+    std::thread_local! {
+        static WAKE_COUNTER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
     if sched.worker_count == 0 {
         return;
     }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "modulo by worker_count keeps result within usize range"
-    )]
-    let start = (WAKE_COUNTER.fetch_add(1, Ordering::Relaxed) % sched.worker_count as u64) as usize;
-    crate::observe::record_scheduler_unpark();
-    let _ = notify_parked_worker(sched, start);
+    // The caller just published work. A spinner that takes it while more
+    // remains wakes a peer itself (`wake_peer_if_work_remains`).
+    if !wake_handshake::needs_wake(&sched.spinning_workers, &sched.parked_workers) {
+        return;
+    }
+    let start = WAKE_COUNTER.with(|counter| {
+        let next = counter.get().wrapping_add(1);
+        counter.set(next);
+        next % sched.worker_count
+    });
+    if notify_parked_worker_inner(sched, start).is_some() {
+        crate::observe::record_scheduler_unpark();
+    }
 }
 
 /// Notify exactly one published parker, scanning from `start`.
 ///
 /// Returns the selected worker id for deterministic scheduler tests.
+#[cfg(test)]
 fn notify_parked_worker(sched: &Scheduler, start: usize) -> Option<usize> {
-    // A spinning worker takes the work, or stops spinning before its final
-    // under-lock probe and observes it there; the same SeqCst total order as
-    // `parked_workers` below covers it. A spinner that takes work while more
-    // remains wakes a peer itself (`wake_peer_if_work_remains`).
-    if sched.spinning_workers.load(Ordering::SeqCst) != 0 {
+    if !wake_handshake::needs_wake(&sched.spinning_workers, &sched.parked_workers) {
         return None;
     }
-    // With no published waiter, a worker racing toward park will observe the
-    // completed queue push in its final under-lock probe. The SeqCst hint
-    // participates in the same total order as the queue position publication
-    // and final `is_empty` probe, so the notifier and worker cannot both miss
-    // each other's publication. Avoid a mutex acquisition (and an
-    // O(worker_count) scan) on that busy path.
-    if sched.parked_workers.load(Ordering::SeqCst) == 0 {
-        return None;
+    notify_parked_worker_inner(sched, start)
+}
+
+fn notify_parked_worker_inner(sched: &Scheduler, start: usize) -> Option<usize> {
+    // O(1) parked-worker selection via `parked_mask` when `worker_count <= 64`,
+    // preserving round-robin order from `start` without touching busy workers'
+    // parker cache lines.
+    if sched.worker_count <= 64 {
+        let mut mask = sched.parked_mask.load(Ordering::Acquire);
+        if mask != 0 {
+            while mask != 0 {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "start < worker_count <= 64 fits in u32"
+                )]
+                let rotated = mask.rotate_right(start as u32);
+                let offset = rotated.trailing_zeros() as usize;
+                let idx = (start + offset) % 64;
+                if idx < sched.worker_count && sched.parkers[idx].notify_one_if_parked() {
+                    sched
+                        .parked_mask
+                        .fetch_and(!(1u64 << idx), Ordering::Release);
+                    return Some(idx);
+                }
+                mask &= !(1u64 << idx);
+            }
+            return None;
+        }
     }
 
-    // Round-robin supplies the scan origin, not an unchecked wake target: a
-    // busy worker has no waiter, so keep looking for an actually parked worker
-    // instead of dropping the notification on the busy parker.
+    // Fallback for >64 workers or test-constructed schedulers where
+    // `parker.parked` was set directly without setting `parked_mask`.
     for offset in 0..sched.worker_count {
         let idx = (start + offset) % sched.worker_count;
         if sched.parkers[idx].notify_one_if_parked() {
+            if idx < 64 {
+                sched
+                    .parked_mask
+                    .fetch_and(!(1u64 << idx), Ordering::Release);
+            }
             return Some(idx);
         }
     }
@@ -1333,13 +1619,21 @@ struct WorkerRuntimePtr(*const RuntimeInner);
 // the sole reason for this wrapper.
 unsafe impl Send for WorkerRuntimePtr {}
 
-/// Releases actor lifetime references left in a worker's owner deque when the
-/// loop exits for shutdown or unwinding.
-struct LocalQueueRefDrain<'a>(&'a WorkDeque);
+/// Releases actor lifetime references left in a worker's LIFO slot and owner
+/// deque when the loop exits for shutdown or unwinding.
+struct LocalQueueRefDrain<'a> {
+    slot: &'a std::sync::atomic::AtomicPtr<HewActor>,
+    local: &'a WorkDeque,
+}
 
 impl Drop for LocalQueueRefDrain<'_> {
     fn drop(&mut self) {
-        while let Some(ptr) = self.0.pop() {
+        let lifo = self.slot.swap(std::ptr::null_mut(), Ordering::Acquire);
+        if !lifo.is_null() {
+            // SAFETY: taking from the LIFO slot transfers the entry's queue reference.
+            unsafe { release_scheduler_queue_ref(lifo) };
+        }
+        while let Some(ptr) = self.local.pop() {
             // SAFETY: popping transfers the entry's queue reference.
             unsafe { release_scheduler_queue_ref(ptr.cast::<HewActor>()) };
         }
@@ -1376,7 +1670,11 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
     // Workers stop promptly when shutdown is published. Any pointers still in
     // their owner deque retain actor allocations, so release those references
     // when this loop exits (including unwinding).
-    let _local_queue_ref_drain = LocalQueueRefDrain(local);
+    let _local_queue_ref_drain = LocalQueueRefDrain {
+        slot: &sched.workers[id].lifo,
+        local,
+    };
+    let _worker_deque_guard = CurrentWorkerDequeGuard::enter(sched, id, local);
     // A late-starting worker must not join a replacement default runtime. The
     // per-iteration test check detects replacement and exits before taking
     // work from, or parking on, a transient test scheduler.
@@ -1393,7 +1691,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
     )]
     crate::signal::init_worker_recovery(id as u32);
 
-    let mut prefer_task = true;
+    let mut pick = PickState::new(sched);
     let mut spin_budget = spin::SpinBudget::new(sched.spin_limit);
     // Set when this worker ran out of work; cleared by the next item it takes.
     let mut leaving_idle = false;
@@ -1470,8 +1768,10 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
         // entered an activation. Dropped on every exit from this block,
         // including the `continue`s.
         {
-            let _handoff = ActivationClaim::new();
-            if let Some(work) = find_work(sched, id, local, &mut rng, &mut prefer_task) {
+            let _handoff = ActivationClaim::new(&sched.workers[id].epoch);
+            if let Some(work) = next_work(sched, id, local, &mut rng, &mut pick) {
+                // A worker with work to run is no longer watching the slots.
+                release_slot_watch(sched, id, &mut pick.watch);
                 if let Some(spent) = spun.take() {
                     spin_budget.hit(spent, sched.spin_limit);
                 }
@@ -1503,7 +1803,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
             spin::SpinOutcome::Ready { spent } => spun = Some(spent),
             spin::SpinOutcome::Stopped => {}
             spin::SpinOutcome::Exhausted => {
-                let _ = park_worker(sched, id, local, true);
+                let _ = park_worker(sched, id, local, true, &mut pick.watch);
             }
         }
     }
@@ -1513,6 +1813,299 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
 enum Work {
     Task(std::sync::Arc<dyn crate::wake::scheduled::ReadyWork>),
     Actor(*mut HewActor),
+}
+
+/// Per-worker counters that bound how long one source of work can defer the
+/// others.
+struct PickState {
+    prefer_task: bool,
+    lifo_polls: u32,
+    tick: u32,
+    watch: StallWatch,
+}
+
+impl PickState {
+    fn new(sched: &Scheduler) -> Self {
+        Self {
+            prefer_task: true,
+            lifo_polls: 0,
+            tick: 0,
+            watch: StallWatch::new(sched),
+        }
+    }
+}
+
+/// One worker's part in finding stalled peers. See [`WorkerShared`].
+///
+/// A parked worker's final probe sees every peer deque, but not the LIFO
+/// slots, so a parked worker watches the slots as the slot watcher. A worker
+/// that always has its own work never searches its peers, so it also looks
+/// at its fairness tick once an interval has passed; otherwise a stalled
+/// worker's run queue waits out the stall while every other worker has work
+/// and none parks.
+///
+/// An interval begins only after a look that found no work to take. Parks and
+/// wakes leave it running, so a worker woken for other work more often than
+/// once an interval still looks once the interval has passed. A peer that
+/// stood still since an older interval began has stalled for longer still.
+struct StallWatch {
+    /// This worker holds [`WATCH_HELD`].
+    holding: bool,
+    /// A watch interval elapsed: look for a peer that stood still.
+    due: bool,
+    /// Every worker's claim epoch when the interval began.
+    seen: Vec<u64>,
+    /// When the interval began.
+    began: Instant,
+}
+
+impl StallWatch {
+    fn new(sched: &Scheduler) -> Self {
+        let mut watch = Self {
+            holding: false,
+            due: false,
+            seen: vec![0; sched.worker_count],
+            began: Instant::now(),
+        };
+        watch.begin_interval(sched);
+        watch
+    }
+
+    fn begin_interval(&mut self, sched: &Scheduler) {
+        self.began = Instant::now();
+        for (seen, worker) in self.seen.iter_mut().zip(&sched.workers) {
+            *seen = worker.epoch.load(Ordering::SeqCst);
+        }
+    }
+
+    /// When a parked watcher looks next.
+    fn deadline(&self) -> Instant {
+        self.began + STALL_INTERVAL
+    }
+
+    /// Take work from a peer that stood still since the interval began. The
+    /// interval stays open while there is work to take, so the next look
+    /// takes more from a peer that is still stalled; a look that finds none
+    /// begins the next interval.
+    fn look(&mut self, sched: &Scheduler, id: usize, local: &WorkDeque) -> Option<*mut HewActor> {
+        let taken = take_stalled_work(sched, id, local, self);
+        if taken.is_none() {
+            self.begin_interval(sched);
+        }
+        taken
+    }
+
+    /// From a busy worker's fairness tick: look once a whole interval has
+    /// passed since the interval began.
+    fn look_while_busy(
+        &mut self,
+        sched: &Scheduler,
+        id: usize,
+        local: &WorkDeque,
+    ) -> Option<*mut HewActor> {
+        if sched.worker_count < 2 || self.began.elapsed() < STALL_INTERVAL {
+            return None;
+        }
+        self.look(sched, id, local)
+    }
+}
+
+/// Whether a peer of worker `id` holds an actor in its LIFO slot.
+fn peer_slot_occupied(sched: &Scheduler, id: usize) -> bool {
+    sched
+        .workers
+        .iter()
+        .enumerate()
+        .any(|(peer, worker)| peer != id && !worker.lifo.load(Ordering::SeqCst).is_null())
+}
+
+/// Whether a peer of worker `id` is inside a claim, and so may store a slot.
+fn peer_claimed(sched: &Scheduler, id: usize) -> bool {
+    sched
+        .workers
+        .iter()
+        .enumerate()
+        .any(|(peer, worker)| peer != id && worker.epoch.load(Ordering::SeqCst) % 2 == 1)
+}
+
+/// Decide, at worker `id`'s park, whether it parks as the slot watcher.
+///
+/// The holder keeps the role while a peer slot is occupied or a peer is inside
+/// a claim. A parking worker takes it for an occupied slot, or for a pending
+/// request while the requesting peer is still inside its claim; a request with
+/// nothing to watch is settled so the next slot store asks again.
+fn keep_or_take_slot_watch(sched: &Scheduler, id: usize, watch: &mut StallWatch) -> bool {
+    if sched.worker_count < 2 {
+        return false;
+    }
+    if watch.holding {
+        if peer_slot_occupied(sched, id) || peer_claimed(sched, id) {
+            return true;
+        }
+        // Give the role up. A slot stored while it was held asked no one, so
+        // the slots are read again below.
+        watch.holding = false;
+        sched.watcher.store(WATCH_NONE, Ordering::SeqCst);
+    }
+    let mut state = sched.watcher.load(Ordering::SeqCst);
+    if state == WATCH_HELD {
+        return false;
+    }
+    let worth_watching =
+        peer_slot_occupied(sched, id) || (state == WATCH_REQUESTED && peer_claimed(sched, id));
+    if !worth_watching {
+        if state == WATCH_NONE
+            || sched
+                .watcher
+                .compare_exchange(
+                    WATCH_REQUESTED,
+                    WATCH_NONE,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_err()
+            || !peer_slot_occupied(sched, id)
+        {
+            return false;
+        }
+        // A slot stored before the request was settled saw it pending and
+        // asked no one: watch it.
+        state = WATCH_NONE;
+    }
+    while state != WATCH_HELD {
+        match sched
+            .watcher
+            .compare_exchange(state, WATCH_HELD, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => {
+                watch.holding = true;
+                return true;
+            }
+            Err(actual) => state = actual,
+        }
+    }
+    false
+}
+
+/// Give up the watcher role when worker `id` takes work to run. A slot stored
+/// while the role was held asked no one, so a request is made for it.
+fn release_slot_watch(sched: &Scheduler, id: usize, watch: &mut StallWatch) {
+    if !std::mem::take(&mut watch.holding) {
+        return;
+    }
+    sched.watcher.store(WATCH_NONE, Ordering::SeqCst);
+    if peer_slot_occupied(sched, id) {
+        request_slot_watch(sched);
+    }
+}
+
+/// Take the run queue of every peer whose claim epoch has not moved since the
+/// watch interval began: its turn has run for the whole interval, perhaps
+/// blocked in a foreign call, and the actors it woke would wait for it. The
+/// slot occupant and a batch of the peer's deque move to worker `id`; one of
+/// them is returned to run and the rest join `local`, `id`'s own deque.
+fn take_stalled_work(
+    sched: &Scheduler,
+    id: usize,
+    local: &WorkDeque,
+    watch: &StallWatch,
+) -> Option<*mut HewActor> {
+    let mut first = None;
+    let mut keep = |actor: *mut HewActor| {
+        STEALS_TOTAL.fetch_add(1, Ordering::Relaxed);
+        if first.is_none() {
+            first = Some(actor);
+        } else {
+            local.push(actor.cast::<()>());
+        }
+    };
+    for (peer, worker) in sched.workers.iter().enumerate() {
+        if peer == id || worker.epoch.load(Ordering::SeqCst) != watch.seen[peer] {
+            continue;
+        }
+        let occupant = worker.lifo.load(Ordering::SeqCst);
+        if !occupant.is_null()
+            && worker
+                .lifo
+                .compare_exchange(
+                    occupant,
+                    std::ptr::null_mut(),
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            keep(occupant);
+        }
+        if let Some(queued) = sched.stealers[peer].steal_batch_and_pop(local) {
+            keep(queued.cast::<HewActor>());
+        }
+    }
+    first
+}
+
+/// Take the next runnable item for worker `id`.
+///
+/// Every [`GLOBAL_QUEUE_INTERVAL`] picks, the oldest global-queue actor, or a
+/// task when that queue is empty, goes first; a LIFO-slot occupant stays put,
+/// and the next enqueue evicts it to the back of the worker's deque. Otherwise
+/// the LIFO slot runs up to [`MAX_LIFO_POLLS`] times in a row; then, if other
+/// work is queued, its occupant joins the global FIFO and [`find_work`] takes
+/// the oldest queued entry. After a watch interval, a stalled peer's run queue
+/// goes before all of it: at once for the slot watcher, at the next tick for a
+/// busy worker.
+fn next_work(
+    sched: &Scheduler,
+    id: usize,
+    local: &WorkDeque,
+    rng: &mut Xorshift64,
+    pick: &mut PickState,
+) -> Option<Work> {
+    if std::mem::take(&mut pick.watch.due) {
+        if let Some(actor) = pick.watch.look(sched, id, local) {
+            return Some(Work::Actor(actor));
+        }
+    }
+    pick.tick = pick.tick.wrapping_add(1);
+    if pick.tick.is_multiple_of(GLOBAL_QUEUE_INTERVAL) {
+        if let Some(actor) = pick.watch.look_while_busy(sched, id, local) {
+            return Some(Work::Actor(actor));
+        }
+        // The global queue goes first: tasks also run from `find_work`, which
+        // alternates them with actors, but the global queue has no other turn
+        // while local work persists.
+        if let Some(actor) = sched.global_queue.steal() {
+            return Some(Work::Actor(actor.cast::<HewActor>()));
+        }
+        if let Some(task) = pop_task(sched) {
+            return Some(Work::Task(task));
+        }
+    }
+    let slot = &sched.workers[id].lifo;
+    let lifo_actor = if slot.load(Ordering::Relaxed).is_null() {
+        std::ptr::null_mut()
+    } else {
+        slot.swap(std::ptr::null_mut(), Ordering::Acquire)
+    };
+    if !lifo_actor.is_null() {
+        let others_wait = pick.lifo_polls >= MAX_LIFO_POLLS
+            && (!local.is_empty()
+                || !sched.global_queue.is_empty()
+                || sched.pending_tasks.load(Ordering::Acquire) != 0);
+        if !others_wait {
+            // Under the cap, or at the cap with nothing else queued here: a
+            // new window starts rather than moving the occupant for nothing.
+            pick.lifo_polls = pick.lifo_polls % MAX_LIFO_POLLS + 1;
+            return Some(Work::Actor(lifo_actor));
+        }
+        // Cap reached with other work queued: send the occupant to the global
+        // tail, behind this worker's deque and the global queue alike, which
+        // `find_work` serves oldest first.
+        sched.global_queue.push(lifo_actor.cast::<()>());
+        wake_one_worker(sched);
+    }
+    pick.lifo_polls = 0;
+    find_work(sched, id, local, rng, &mut pick.prefer_task)
 }
 
 /// Take the next runnable item, alternating task and actor priority.
@@ -1534,19 +2127,19 @@ fn find_work(
     }
     *prefer_task = true;
 
-    // 1. Pop from local deque (LIFO — cache-friendly).
+    // 1. Pop the oldest entry of the local deque.
     if let Some(ptr) = local.pop() {
         return Some(Work::Actor(ptr.cast::<HewActor>()));
     }
 
-    // 2. Steal from a random peer.
-    if let Some(actor) = try_steal_from_peers(sched, id, rng) {
-        return Some(Work::Actor(actor));
-    }
-
-    // 3. Try global queue (batch steal into local deque).
+    // 2. Try global queue (batch steal into local deque) before scanning peers.
     if let Some(ptr) = sched.global_queue.steal_batch_and_pop(local) {
         return Some(Work::Actor(ptr.cast::<HewActor>()));
+    }
+
+    // 3. Steal from a random peer.
+    if let Some(actor) = try_steal_from_peers(sched, id, rng) {
+        return Some(Work::Actor(actor));
     }
     let task = pop_task(sched);
     if let Some(task) = task {
@@ -1557,9 +2150,15 @@ fn find_work(
 }
 
 fn pop_task(sched: &Scheduler) -> Option<std::sync::Arc<dyn crate::wake::scheduled::ReadyWork>> {
+    if sched.pending_tasks.load(Ordering::Acquire) == 0 {
+        return None;
+    }
     loop {
         match sched.task_queue.steal() {
-            crossbeam_deque::Steal::Success(task) => return Some(task),
+            crossbeam_deque::Steal::Success(task) => {
+                sched.pending_tasks.fetch_sub(1, Ordering::Release);
+                return Some(task);
+            }
             crossbeam_deque::Steal::Empty => return None,
             crossbeam_deque::Steal::Retry => {}
         }
@@ -1570,7 +2169,7 @@ fn pop_task(sched: &Scheduler) -> Option<std::sync::Arc<dyn crate::wake::schedul
 fn work_visible(sched: &Scheduler, local: &WorkDeque) -> bool {
     !local.is_empty()
         || !sched.global_queue.is_empty()
-        || !sched.task_queue.is_empty()
+        || sched.pending_tasks.load(Ordering::Acquire) != 0
         || sched.stealers.iter().any(|stealer| !stealer.is_empty())
 }
 
@@ -1580,7 +2179,7 @@ fn work_visible(sched: &Scheduler, local: &WorkDeque) -> bool {
 fn wake_peer_if_work_remains(sched: &Scheduler) {
     if !sched.global_queue.is_empty()
         || sched.stealers.iter().any(|stealer| !stealer.is_empty())
-        || !sched.task_queue.is_empty()
+        || sched.pending_tasks.load(Ordering::Acquire) != 0
     {
         wake_one_worker(sched);
     }
@@ -1603,8 +2202,7 @@ fn spin_for_work(
         return spin::SpinOutcome::Exhausted;
     }
     let max_spinners = (sched.worker_count / 2).max(1) as u64;
-    if sched.spinning_workers.fetch_add(1, Ordering::SeqCst) >= max_spinners {
-        sched.spinning_workers.fetch_sub(1, Ordering::SeqCst);
+    if !wake_handshake::enter_spinning(&sched.spinning_workers, max_spinners) {
         return spin::SpinOutcome::Exhausted;
     }
     let outcome = spin::spin_until(
@@ -1615,7 +2213,7 @@ fn spin_for_work(
     // Leave the spinning set before the search or the park's final probe, so
     // a notifier that skipped its wake for this spinner is observed by one of
     // them.
-    sched.spinning_workers.fetch_sub(1, Ordering::SeqCst);
+    wake_handshake::leave_spinning(&sched.spinning_workers);
     if outcome == spin::SpinOutcome::Exhausted {
         budget.miss();
     }
@@ -1627,11 +2225,16 @@ enum WorkerParkOutcome {
     Shutdown,
     WorkAvailable,
     Notified,
+    /// A watch interval ended with no notification; `watch.due` is set.
+    Watched,
     #[cfg(test)]
     TimedOut,
 }
 
 /// Park worker `id`, synchronizing queue publication with wait registration.
+///
+/// A worker that holds or takes the slot watcher role parks until its watch
+/// interval runs out; every other park waits for a notification.
 ///
 /// `probe_queues` exists solely for the deterministic counterfactual test. The
 /// production caller always passes `true`, which constant-folds the branch.
@@ -1640,6 +2243,7 @@ fn park_worker(
     id: usize,
     local: &WorkDeque,
     probe_queues: bool,
+    watch: &mut StallWatch,
 ) -> WorkerParkOutcome {
     #[cfg(test)]
     if let Some(hook) = WORKER_PRE_PARK_HOOK.access(|hook| *hook) {
@@ -1647,23 +2251,35 @@ fn park_worker(
     }
 
     let parker = &sched.parkers[id];
-    let guard = parker.mutex.lock_or_recover();
+    let mask_bit = if id < 64 { 1u64 << id } else { 0 };
+    let mut guard = parker.mutex.lock_or_recover();
     parker.parked.store(true, Ordering::SeqCst);
-    sched.parked_workers.fetch_add(1, Ordering::SeqCst);
+    if mask_bit != 0 {
+        sched.parked_mask.fetch_or(mask_bit, Ordering::SeqCst);
+    }
+    // A push the probe below misses is followed by a read that sees this
+    // worker parked.
+    wake_handshake::enter_parked(&sched.parked_workers);
 
     if sched.shutdown.load(Ordering::Acquire) {
         parker.parked.store(false, Ordering::SeqCst);
-        sched.parked_workers.fetch_sub(1, Ordering::SeqCst);
+        if mask_bit != 0 {
+            sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
+        }
+        wake_handshake::leave_parked(&sched.parked_workers);
         return WorkerParkOutcome::Shutdown;
     }
     if probe_queues
         && (!local.is_empty()
             || !sched.global_queue.is_empty()
-            || !sched.task_queue.is_empty()
+            || sched.pending_tasks.load(Ordering::SeqCst) != 0
             || sched.stealers.iter().any(|stealer| !stealer.is_empty()))
     {
         parker.parked.store(false, Ordering::SeqCst);
-        sched.parked_workers.fetch_sub(1, Ordering::SeqCst);
+        if mask_bit != 0 {
+            sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
+        }
+        wake_handshake::leave_parked(&sched.parked_workers);
         return WorkerParkOutcome::WorkAvailable;
     }
 
@@ -1672,16 +2288,48 @@ fn park_worker(
     if !probe_queues {
         let (_guard, result) = parker.cond.wait_timeout_or_recover(guard, PARK_TIMEOUT);
         parker.parked.store(false, Ordering::SeqCst);
-        sched.parked_workers.fetch_sub(1, Ordering::SeqCst);
+        if mask_bit != 0 {
+            sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
+        }
+        wake_handshake::leave_parked(&sched.parked_workers);
         return if result.timed_out() {
             WorkerParkOutcome::TimedOut
         } else {
             WorkerParkOutcome::Notified
         };
     }
-    let _guard = parker.cond.wait_or_recover(guard);
-    parker.parked.store(false, Ordering::SeqCst);
-    sched.parked_workers.fetch_sub(1, Ordering::SeqCst);
+    if keep_or_take_slot_watch(sched, id, watch) {
+        let deadline = watch.deadline();
+        while parker.parked.load(Ordering::Acquire) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            guard = parker.cond.wait_timeout_or_recover(guard, remaining).0;
+        }
+        // A notifier clears `parked` under this mutex; still set means the
+        // interval ran out.
+        let notified = !parker.parked.load(Ordering::Acquire);
+        parker.parked.store(false, Ordering::SeqCst);
+        if mask_bit != 0 {
+            sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
+        }
+        drop(guard);
+        wake_handshake::leave_parked(&sched.parked_workers);
+        if notified {
+            return WorkerParkOutcome::Notified;
+        }
+        watch.due = true;
+        return WorkerParkOutcome::Watched;
+    }
+    while parker.parked.load(Ordering::Acquire) {
+        guard = parker.cond.wait_or_recover(guard);
+    }
+    if mask_bit != 0 {
+        sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
+    }
+    drop(guard);
+    wake_handshake::leave_parked(&sched.parked_workers);
     WorkerParkOutcome::Notified
 }
 
@@ -1847,9 +2495,9 @@ pub(crate) unsafe fn release_terminal_activation_ownership_for_test(actor: *mut 
         ActivationOwnership {
             actor: a,
             _code: a
-                .native_completion
+                .native
                 .as_ref()
-                .and_then(|completion| completion.cleanup.code.clone()),
+                .and_then(|native| native.cleanup.code.clone()),
         }
     });
     drop(guard);
@@ -2023,26 +2671,7 @@ impl Drop for SchedTestLock {
 /// (`rt_current`) has a runtime to read.
 #[cfg(test)]
 pub(crate) fn worker_less_scheduler() -> Scheduler {
-    Scheduler {
-        worker_count: 1,
-        parkers: vec![Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            work_notifications: AtomicU64::new(0),
-        }],
-        stealers: Vec::new(),
-        worker_handles: PoisonSafe::new(Vec::new()),
-        worker_join_state: AtomicU8::new(WORKERS_LIVE),
-        shutdown_finalized: AtomicBool::new(false),
-        // SAFETY: single-threaded test setup with scheduler-owned queue state.
-        global_queue: unsafe { crate::deque::GlobalQueue::new() },
-        task_queue: crossbeam_deque::Injector::new(),
-        shutdown: AtomicBool::new(false),
-        parked_workers: AtomicU64::new(0),
-        spin_limit: 0,
-        spinning_workers: AtomicU64::new(0),
-    }
+    Scheduler::new(vec![Parker::new()], Vec::new(), 0)
 }
 
 /// Box a fresh worker-less default `RuntimeInner` for the runtime test guard.
@@ -2104,6 +2733,22 @@ impl RealSchedulerForTest {
     pub(crate) fn install() -> Self {
         let sched_lock = SchedTestLock::acquire();
         init_real_scheduler_for_test();
+        Self {
+            _sched_lock: sched_lock,
+        }
+    }
+
+    /// Install a scheduler with exactly `workers` workers, first tearing
+    /// down a worker-backed scheduler an earlier test left installed.
+    pub(crate) fn install_with_workers(workers: usize) -> Self {
+        let sched_lock = SchedTestLock::acquire();
+        if get_scheduler().is_some_and(Scheduler::is_worker_backed) {
+            hew_sched_shutdown();
+            hew_runtime_cleanup();
+        }
+        TEST_WORKER_COUNT.store(workers, Ordering::SeqCst);
+        init_real_scheduler_for_test();
+        TEST_WORKER_COUNT.store(0, Ordering::SeqCst);
         Self {
             _sched_lock: sched_lock,
         }
@@ -2374,7 +3019,8 @@ pub extern "C" fn hew_sched_metrics_global_queue_len() -> u64 {
     get_scheduler().map_or(0, |s| s.global_queue.len() as u64)
 }
 
-/// Return the aggregate approximate depth across global and per-worker queues.
+/// Return the aggregate approximate depth across the global queue, per-worker
+/// queues and LIFO slots.
 #[no_mangle]
 pub extern "C" fn hew_sched_metrics_queue_depth() -> u64 {
     scheduler_queue_depth()
@@ -2408,7 +3054,12 @@ pub extern "C" fn hew_sched_metrics_unparks_total() -> u64 {
 pub(crate) fn scheduler_queue_depth() -> u64 {
     get_scheduler().map_or(0, |s| {
         let local_depth: usize = s.stealers.iter().map(crate::deque::WorkStealer::len).sum();
-        (s.global_queue.len() + local_depth) as u64
+        let slot_depth = s
+            .workers
+            .iter()
+            .filter(|worker| !worker.lifo.load(Ordering::Relaxed).is_null())
+            .count();
+        (s.global_queue.len() + local_depth + slot_depth) as u64
     })
 }
 
@@ -2786,7 +3437,7 @@ mod tests {
         let sched = get_scheduler().expect("test scheduler installed");
 
         assert_eq!(
-            park_worker(sched, 0, &local, true),
+            park_worker(sched, 0, &local, true, &mut StallWatch::new(sched)),
             WorkerParkOutcome::WorkAvailable,
             "the mutex-synchronized final probe must observe runnable work without waiting"
         );
@@ -2796,7 +3447,7 @@ mod tests {
             "the fixed path must leave the exact enqueued work for the next worker-loop probe"
         );
 
-        let counterfactual = park_worker(sched, 0, &local, false);
+        let counterfactual = park_worker(sched, 0, &local, false, &mut StallWatch::new(sched));
         assert!(
             matches!(
                 counterfactual,
@@ -2822,34 +3473,9 @@ mod tests {
     /// one id (rather than broadcasting) pins the no-thundering-herd contract.
     #[test]
     fn wake_scan_skips_busy_target_for_parked_peer() {
-        let sched = Scheduler {
-            worker_count: 2,
-            parkers: vec![
-                Parker {
-                    mutex: Mutex::new(()),
-                    cond: Condvar::new(),
-                    parked: AtomicBool::new(true),
-                    work_notifications: AtomicU64::new(0),
-                },
-                Parker {
-                    mutex: Mutex::new(()),
-                    cond: Condvar::new(),
-                    parked: AtomicBool::new(false),
-                    work_notifications: AtomicU64::new(0),
-                },
-            ],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: no values are stored in this local scheduler queue.
-            global_queue: unsafe { GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            shutdown: AtomicBool::new(false),
-            parked_workers: AtomicU64::new(1),
-            spin_limit: 0,
-            spinning_workers: AtomicU64::new(0),
-        };
+        let sched = Scheduler::new(vec![Parker::new(), Parker::new()], Vec::new(), 0);
+        sched.parkers[0].parked.store(true, Ordering::SeqCst);
+        sched.parked_workers.store(1, Ordering::SeqCst);
 
         assert!(
             !sched.parkers[1].notify_one_if_parked(),
@@ -2872,31 +3498,18 @@ mod tests {
         // Serialize with tests that install the global pre-park hook or read
         // the process-wide wake counter.
         let _sched_lock = SchedTestLock::acquire();
-        let parker = |parked: bool| Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(parked),
-            work_notifications: AtomicU64::new(0),
-        };
         // SAFETY: stealer handles only; nothing is pushed to these deques.
         let (local, own_stealer) = unsafe { WorkDeque::new() };
         // SAFETY: as above.
         let (_peer, peer_stealer) = unsafe { WorkDeque::new() };
-        let sched = Scheduler {
-            worker_count: 2,
-            parkers: vec![parker(false), parker(true)],
-            stealers: vec![own_stealer, peer_stealer],
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: the queued pointer is a sentinel that is never dereferenced.
-            global_queue: unsafe { GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            shutdown: AtomicBool::new(false),
-            parked_workers: AtomicU64::new(1),
-            spin_limit: spin::DEFAULT_SPIN_LIMIT,
-            spinning_workers: AtomicU64::new(1),
-        };
+        let sched = Scheduler::new(
+            vec![Parker::new(), Parker::new()],
+            vec![own_stealer, peer_stealer],
+            spin::DEFAULT_SPIN_LIMIT,
+        );
+        sched.parkers[1].parked.store(true, Ordering::SeqCst);
+        sched.parked_workers.store(1, Ordering::SeqCst);
+        sched.spinning_workers.store(1, Ordering::SeqCst);
         let sentinel = ptr::NonNull::<()>::dangling().as_ptr();
 
         // Worker 0 spins; work arrives and the notifier skips waking peer 1.
@@ -2911,7 +3524,7 @@ mod tests {
         // spinning set and parks, and the final probe observes the work.
         sched.spinning_workers.fetch_sub(1, Ordering::SeqCst);
         assert_eq!(
-            park_worker(&sched, 0, &local, true),
+            park_worker(&sched, 0, &local, true, &mut StallWatch::new(&sched)),
             WorkerParkOutcome::WorkAvailable,
             "the work whose wake was skipped must be seen by the final probe"
         );
@@ -3014,6 +3627,847 @@ mod tests {
             activate_actor(ptr);
 
             assert_eq!(actor.actor_state.load(Ordering::Acquire), state as i32);
+        }
+    }
+
+    /// What [`first_pick_of`] waits for.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Wanted {
+        GlobalActor,
+        Task,
+    }
+
+    /// Drive `next_work` as a worker whose 1:1 handoff refills the LIFO slot
+    /// before every pick and whose owner deque never runs dry. One actor waits
+    /// on the global queue; `task_always_ready` and `global_always_ready`
+    /// refill the task queue and the global queue after each pick. Returns the
+    /// pick that first took the wanted item, or `None` after `limit` picks.
+    fn first_pick_of(
+        wanted: Wanted,
+        task_always_ready: bool,
+        global_always_ready: bool,
+        limit: u32,
+    ) -> Option<u32> {
+        struct ReadyTask;
+        impl crate::wake::scheduled::ReadyWork for ReadyTask {
+            fn poll(self: std::sync::Arc<Self>) {}
+        }
+
+        let _sched = NoWorkerSchedulerForTest::install();
+        let sched = get_scheduler().expect("worker-less scheduler installed");
+        // SAFETY: the test thread owns this deque and stands in for its worker.
+        let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
+        let _worker = CurrentWorkerDequeGuard::enter(sched, 0, &local);
+        let mut rng = Xorshift64::new(1);
+        let mut pick = PickState::new(sched);
+
+        // Picks only move these pointers between queues; nothing activates
+        // them, so they carry no queue references.
+        let handoff = stub_actor();
+        let backlog = stub_actor();
+        let woken = stub_actor();
+        let handoff_ptr: *mut HewActor = (&raw const handoff).cast_mut();
+        let backlog_ptr: *mut HewActor = (&raw const backlog).cast_mut();
+        let woken_ptr: *mut HewActor = (&raw const woken).cast_mut();
+
+        local.push(backlog_ptr.cast());
+        sched.global_queue.push(woken_ptr.cast());
+        if task_always_ready {
+            enqueue_work(std::sync::Arc::new(ReadyTask));
+        }
+        let mut found = None;
+        for n in 1..=limit {
+            sched.workers[0].lifo.store(handoff_ptr, Ordering::SeqCst);
+            let taken = match next_work(sched, 0, &local, &mut rng, &mut pick) {
+                Some(Work::Actor(actor)) if actor == woken_ptr => Wanted::GlobalActor,
+                Some(Work::Actor(actor)) => {
+                    if actor == backlog_ptr {
+                        local.push(actor.cast());
+                    } else {
+                        assert_eq!(actor, handoff_ptr);
+                    }
+                    continue;
+                }
+                Some(Work::Task(_)) => Wanted::Task,
+                None => panic!("local work is always available"),
+            };
+            if taken == wanted {
+                found = Some(n);
+                break;
+            }
+            match taken {
+                Wanted::GlobalActor if global_always_ready => {
+                    sched.global_queue.push(woken_ptr.cast());
+                }
+                Wanted::Task if task_always_ready => {
+                    enqueue_work(std::sync::Arc::new(ReadyTask));
+                }
+                _ => {}
+            }
+        }
+
+        sched.workers[0]
+            .lifo
+            .store(ptr::null_mut(), Ordering::SeqCst);
+        while local.pop().is_some() {}
+        while sched.global_queue.steal().is_some() {}
+        while pop_task(sched).is_some() {}
+        found
+    }
+
+    /// A global-queue actor is picked within `GLOBAL_QUEUE_INTERVAL` picks
+    /// even while a 1:1 handoff keeps the LIFO slot full and the owner deque
+    /// never runs dry. Without the tick it waits for all local work to drain.
+    #[test]
+    fn global_queue_is_picked_while_local_work_persists() {
+        assert!(
+            first_pick_of(Wanted::GlobalActor, false, false, GLOBAL_QUEUE_INTERVAL).is_some(),
+            "the global queue must be polled while local work persists"
+        );
+    }
+
+    /// A task that is ready at every pick does not take the global queue's
+    /// turn at the tick, so the global actor still runs within one interval.
+    #[test]
+    fn global_queue_is_picked_while_a_task_is_always_ready() {
+        assert!(
+            first_pick_of(Wanted::GlobalActor, true, false, GLOBAL_QUEUE_INTERVAL).is_some(),
+            "a task ready at every tick must not starve the global queue"
+        );
+    }
+
+    /// The reverse: a global queue that never empties takes every tick, and
+    /// a ready task still runs within one interval through the slot cap.
+    #[test]
+    fn task_runs_while_the_global_queue_never_empties() {
+        assert!(
+            first_pick_of(Wanted::Task, true, true, GLOBAL_QUEUE_INTERVAL).is_some(),
+            "a global queue that never empties must not starve ready tasks"
+        );
+    }
+
+    /// The owner serves its deque oldest first. Each pick here follows a turn
+    /// that woke two actors: one takes the LIFO slot and the other joins the
+    /// deque. An actor queued before that stream runs at the first slot cap;
+    /// a newest-first deque hands back the latest wake every time instead.
+    #[test]
+    fn oldest_local_actor_runs_while_newer_wakes_keep_arriving() {
+        let _sched = NoWorkerSchedulerForTest::install();
+        let sched = get_scheduler().expect("worker-less scheduler installed");
+        // SAFETY: the test thread owns this deque and stands in for its worker.
+        let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
+        let _worker = CurrentWorkerDequeGuard::enter(sched, 0, &local);
+        let mut rng = Xorshift64::new(1);
+        let mut pick = PickState::new(sched);
+
+        // Picks only move these pointers between queues; nothing activates
+        // them, so they carry no queue references.
+        let handoff = stub_actor();
+        let victim = stub_actor();
+        let chatter = stub_actor();
+        let handoff_ptr: *mut HewActor = (&raw const handoff).cast_mut();
+        let victim_ptr: *mut HewActor = (&raw const victim).cast_mut();
+        let chatter_ptr: *mut HewActor = (&raw const chatter).cast_mut();
+
+        local.push(victim_ptr.cast());
+        let mut found = None;
+        for n in 1..=4 * GLOBAL_QUEUE_INTERVAL {
+            sched.workers[0].lifo.store(handoff_ptr, Ordering::SeqCst);
+            local.push(chatter_ptr.cast());
+            match next_work(sched, 0, &local, &mut rng, &mut pick) {
+                Some(Work::Actor(actor)) if actor == victim_ptr => {
+                    found = Some(n);
+                    break;
+                }
+                Some(Work::Actor(_)) => {}
+                Some(Work::Task(_)) => panic!("no task was queued"),
+                None => panic!("local work is always available"),
+            }
+        }
+
+        sched.workers[0]
+            .lifo
+            .store(ptr::null_mut(), Ordering::SeqCst);
+        while local.pop().is_some() {}
+        while sched.global_queue.steal().is_some() {}
+        assert_eq!(
+            found,
+            Some(MAX_LIFO_POLLS + 1),
+            "the oldest local actor runs at the first slot cap"
+        );
+    }
+
+    /// A two-worker scheduler with no threads; the test drives both workers.
+    fn two_worker_scheduler() -> (Scheduler, WorkDeque, WorkDeque) {
+        // SAFETY: the test owns both deques and stores only stack actors in them.
+        let (local0, stealer0) = unsafe { WorkDeque::new() };
+        // SAFETY: as above.
+        let (local1, stealer1) = unsafe { WorkDeque::new() };
+        let sched = Scheduler::new(
+            vec![Parker::new(), Parker::new()],
+            vec![stealer0, stealer1],
+            0,
+        );
+        (sched, local0, local1)
+    }
+
+    /// Mark worker `id` parked as `park_worker` publishes it, so a wake
+    /// notifies it.
+    fn publish_parked(sched: &Scheduler, id: usize) {
+        sched.parkers[id].parked.store(true, Ordering::SeqCst);
+        sched.parked_mask.fetch_or(1 << id, Ordering::SeqCst);
+        sched.parked_workers.store(1, Ordering::SeqCst);
+    }
+
+    /// A peer's run queue, its LIFO-slot occupant and its deque, is taken
+    /// only when the peer's claim stood still for the whole interval, and
+    /// exactly one of owner and taker gets each actor.
+    #[test]
+    fn stalled_peer_forfeits_its_run_queue_exactly_once() {
+        let (sched, local0, local1) = two_worker_scheduler();
+        let woken = stub_actor();
+        let queued = stub_actor();
+        let woken_ptr: *mut HewActor = (&raw const woken).cast_mut();
+        let queued_ptr: *mut HewActor = (&raw const queued).cast_mut();
+        let mut watch = StallWatch::new(&sched);
+
+        // Worker 0's turn woke both; it starts a new turn within the
+        // interval, so neither is stranded.
+        let claim = ActivationClaim::new(&sched.workers[0].epoch);
+        local0.push(queued_ptr.cast());
+        sched.workers[0].lifo.store(woken_ptr, Ordering::SeqCst);
+        watch.begin_interval(&sched);
+        drop(claim);
+        let claim = ActivationClaim::new(&sched.workers[0].epoch);
+        assert_eq!(take_stalled_work(&sched, 1, &local1, &watch), None);
+        assert_eq!(sched.workers[0].lifo.load(Ordering::SeqCst), woken_ptr);
+        assert!(!local0.is_empty() && local1.is_empty());
+
+        // The owner takes its own work first: nothing is left to steal.
+        watch.begin_interval(&sched);
+        let mut rng = Xorshift64::new(1);
+        let mut owner_pick = PickState::new(&sched);
+        for expected in [woken_ptr, queued_ptr] {
+            assert!(matches!(
+                next_work(&sched, 0, &local0, &mut rng, &mut owner_pick),
+                Some(Work::Actor(actor)) if actor == expected
+            ));
+        }
+        assert_eq!(take_stalled_work(&sched, 1, &local1, &watch), None);
+
+        // A whole interval inside one turn: the taker gets both, once, and
+        // the owner then finds its slot and deque empty.
+        local0.push(queued_ptr.cast());
+        sched.workers[0].lifo.store(woken_ptr, Ordering::SeqCst);
+        watch.begin_interval(&sched);
+        assert_eq!(
+            take_stalled_work(&sched, 1, &local1, &watch),
+            Some(woken_ptr)
+        );
+        assert_eq!(local1.pop().map(<*mut ()>::cast), Some(queued_ptr));
+        assert_eq!(take_stalled_work(&sched, 1, &local1, &watch), None);
+        assert!(sched.workers[0].lifo.load(Ordering::SeqCst).is_null());
+        assert!(local0.is_empty() && local1.is_empty());
+        drop(claim);
+    }
+
+    /// How a busy worker keeps busy without ever searching its peers.
+    #[derive(Clone, Copy)]
+    enum Busy {
+        /// Each turn wakes a partner into the LIFO slot.
+        Handoff,
+        /// Its own deque never runs dry.
+        Backlog,
+    }
+
+    /// Drive worker 1 busy in `busy` while worker 0's turn has stood still
+    /// for a watch interval, with one actor in its slot and three in its
+    /// deque. Returns the stranded actors and those worker 1 took from it.
+    fn stalled_queue_taken_while(busy: Busy) -> (Vec<*mut HewActor>, Vec<*mut HewActor>) {
+        let (sched, local0, local1) = two_worker_scheduler();
+        let own = stub_actor();
+        let occupant = stub_actor();
+        let queued = [stub_actor(), stub_actor(), stub_actor()];
+        let own_ptr: *mut HewActor = (&raw const own).cast_mut();
+        let occupant_ptr: *mut HewActor = (&raw const occupant).cast_mut();
+        let mut stranded: Vec<*mut HewActor> = queued
+            .iter()
+            .map(|actor| ptr::from_ref(actor).cast_mut())
+            .collect();
+
+        // Worker 0's turn woke four actors and then blocked: the last one
+        // holds its slot, the earlier ones wait in its deque.
+        let claim = ActivationClaim::new(&sched.workers[0].epoch);
+        for &actor in &stranded {
+            local0.push(actor.cast());
+        }
+        sched.workers[0].lifo.store(occupant_ptr, Ordering::SeqCst);
+        stranded.push(occupant_ptr);
+
+        let mut rng = Xorshift64::new(1);
+        let mut pick = PickState::new(&sched);
+        pick.watch.begin_interval(&sched);
+        // The interval has run out: start it in the past rather than wait.
+        pick.watch.began = Instant::now()
+            .checked_sub(STALL_INTERVAL * 2)
+            .expect("the monotonic clock reaches back two intervals");
+        if matches!(busy, Busy::Backlog) {
+            local1.push(own_ptr.cast());
+        }
+        let mut taken = Vec::new();
+        for _ in 0..GLOBAL_QUEUE_INTERVAL * 4 {
+            if matches!(busy, Busy::Handoff) {
+                sched.workers[1].lifo.store(own_ptr, Ordering::SeqCst);
+            }
+            match next_work(&sched, 1, &local1, &mut rng, &mut pick) {
+                Some(Work::Actor(actor)) if actor == own_ptr => {
+                    if matches!(busy, Busy::Backlog) {
+                        local1.push(actor.cast());
+                    }
+                }
+                Some(Work::Actor(actor)) => taken.push(actor),
+                Some(Work::Task(_)) => panic!("no task was queued"),
+                None => panic!("worker 1 always has its own work"),
+            }
+            if taken.len() == stranded.len() {
+                break;
+            }
+        }
+        sched.workers[1]
+            .lifo
+            .store(ptr::null_mut(), Ordering::SeqCst);
+        while sched.global_queue.steal().is_some() {}
+        while local1.pop().is_some() {}
+        assert!(sched.workers[0].lifo.load(Ordering::SeqCst).is_null());
+        assert!(local0.is_empty());
+        drop(claim);
+        stranded.sort_unstable();
+        taken.sort_unstable();
+        (stranded, taken)
+    }
+
+    /// A worker that never parks or searches its peers, because a 1:1
+    /// handoff refills its LIFO slot at every pick, takes a stalled peer's
+    /// whole run queue at its fairness ticks.
+    #[test]
+    fn handoff_worker_takes_a_stalled_peers_run_queue_at_its_tick() {
+        let (stranded, taken) = stalled_queue_taken_while(Busy::Handoff);
+        assert_eq!(taken, stranded, "the stalled peer's slot and deque run");
+    }
+
+    /// The same for a worker whose own deque never runs dry.
+    #[test]
+    fn backlogged_worker_takes_a_stalled_peers_run_queue_at_its_tick() {
+        let (stranded, taken) = stalled_queue_taken_while(Busy::Backlog);
+        assert_eq!(taken, stranded, "the stalled peer's slot and deque run");
+    }
+
+    /// A slot store that finds no watcher wakes exactly one parked worker to
+    /// become one; a pending request or a held watch does not wake again,
+    /// and neither suppresses the wake for an actor moved to the deque.
+    #[test]
+    fn first_slot_store_wakes_one_parked_worker_to_watch() {
+        let _sched_lock = SchedTestLock::acquire();
+        let (sched, local0, _local1) = two_worker_scheduler();
+        let _worker = CurrentWorkerDequeGuard::enter(&sched, 0, &local0);
+        let first = stub_actor();
+        let second = stub_actor();
+        let first_ptr: *mut HewActor = (&raw const first).cast_mut();
+        let second_ptr: *mut HewActor = (&raw const second).cast_mut();
+        let enqueue = |actor: *mut HewActor| {
+            // SAFETY: the stack actors outlive every queue reference here.
+            sched_enqueue_owned_inner(&sched, unsafe { SchedulerQueueEntry::retain(actor) });
+        };
+        let take_slot = || {
+            let actor = sched.workers[0]
+                .lifo
+                .swap(ptr::null_mut(), Ordering::SeqCst);
+            assert!(!actor.is_null());
+            // SAFETY: taking the occupant transfers its queue reference.
+            unsafe { release_scheduler_queue_ref(actor) };
+        };
+        let notifications = || sched.parkers[1].work_notifications.load(Ordering::Relaxed);
+
+        publish_parked(&sched, 1);
+        enqueue(first_ptr);
+        assert_eq!(notifications(), 1, "no watcher: the store wakes one worker");
+        assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_REQUESTED);
+
+        take_slot();
+        publish_parked(&sched, 1);
+        enqueue(first_ptr);
+        assert_eq!(notifications(), 1, "a pending request does not wake again");
+
+        take_slot();
+        sched.watcher.store(WATCH_HELD, Ordering::SeqCst);
+        enqueue(first_ptr);
+        assert_eq!(notifications(), 1, "a held watch covers the slot");
+
+        enqueue(second_ptr);
+        assert_eq!(
+            notifications(),
+            2,
+            "the actor moved to the stealable deque still wakes a peer"
+        );
+        take_slot();
+        let moved = local0
+            .pop()
+            .expect("the earlier occupant moved to the deque");
+        assert_eq!(moved.cast::<HewActor>(), first_ptr);
+        // SAFETY: popping transfers the entry's queue reference.
+        unsafe { release_scheduler_queue_ref(moved.cast()) };
+        assert_eq!(first.send_pin_count.load(Ordering::Acquire), 0);
+        assert_eq!(second.send_pin_count.load(Ordering::Acquire), 0);
+    }
+
+    /// A worker that parks while a peer's slot is occupied parks for one
+    /// watch interval, then takes the occupant whose owner stood still.
+    #[test]
+    fn parking_worker_watches_and_takes_a_stranded_peer_slot() {
+        let _sched_lock = SchedTestLock::acquire();
+        let (sched, _local0, local1) = two_worker_scheduler();
+        let woken = stub_actor();
+        let woken_ptr: *mut HewActor = (&raw const woken).cast_mut();
+        let claim = ActivationClaim::new(&sched.workers[0].epoch);
+        sched.workers[0].lifo.store(woken_ptr, Ordering::SeqCst);
+
+        let mut pick = PickState::new(&sched);
+        assert_eq!(
+            park_worker(&sched, 1, &local1, true, &mut pick.watch),
+            WorkerParkOutcome::Watched
+        );
+        assert!(pick.watch.holding);
+        assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_HELD);
+        assert_eq!(sched.parked_workers.load(Ordering::SeqCst), 0);
+
+        let mut rng = Xorshift64::new(1);
+        assert!(matches!(
+            next_work(&sched, 1, &local1, &mut rng, &mut pick),
+            Some(Work::Actor(actor)) if actor == woken_ptr
+        ));
+        release_slot_watch(&sched, 1, &mut pick.watch);
+        assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_NONE);
+        drop(claim);
+    }
+
+    /// A park does not begin a new watch interval. A watcher woken for other
+    /// work more often than once an interval would otherwise never look, and
+    /// the actor in a stalled peer's slot would wait out the stall.
+    #[test]
+    fn parking_again_keeps_the_watch_interval_running() {
+        let _sched_lock = SchedTestLock::acquire();
+        let (sched, _local0, local1) = two_worker_scheduler();
+        let woken = stub_actor();
+        let woken_ptr: *mut HewActor = (&raw const woken).cast_mut();
+        let claim = ActivationClaim::new(&sched.workers[0].epoch);
+        sched.workers[0].lifo.store(woken_ptr, Ordering::SeqCst);
+
+        // Worker 1 has watched for two intervals, woken each time for other
+        // work, and now parks again.
+        let mut pick = PickState::new(&sched);
+        pick.watch.began = Instant::now()
+            .checked_sub(STALL_INTERVAL * 2)
+            .expect("the monotonic clock reaches back two intervals");
+        let parked = AtomicBool::new(false);
+        let outcome = std::thread::scope(|scope| {
+            // Another wake arrives as soon as worker 1 waits: the notifier
+            // takes the parker mutex only once the waiter has released it.
+            scope.spawn(|| {
+                while !parked.load(Ordering::SeqCst) {
+                    if sched.parkers[1].parked.load(Ordering::SeqCst) {
+                        sched.parkers[1].notify_one_if_parked();
+                        return;
+                    }
+                    std::hint::spin_loop();
+                }
+            });
+            let outcome = park_worker(&sched, 1, &local1, true, &mut pick.watch);
+            parked.store(true, Ordering::SeqCst);
+            outcome
+        });
+        assert_eq!(
+            outcome,
+            WorkerParkOutcome::Watched,
+            "an interval that has already run out is due at once"
+        );
+        let mut rng = Xorshift64::new(1);
+        assert!(matches!(
+            next_work(&sched, 1, &local1, &mut rng, &mut pick),
+            Some(Work::Actor(actor)) if actor == woken_ptr
+        ));
+        release_slot_watch(&sched, 1, &mut pick.watch);
+        drop(claim);
+    }
+
+    /// With nothing to watch a parker does not take the role, and it settles
+    /// a request so the next slot store asks again; a request whose peer is
+    /// still inside its claim is taken.
+    #[test]
+    fn slot_watch_is_taken_only_while_there_is_something_to_watch() {
+        let (sched, _local0, _local1) = two_worker_scheduler();
+        let mut watch = StallWatch::new(&sched);
+        assert!(!keep_or_take_slot_watch(&sched, 1, &mut watch));
+        assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_NONE);
+
+        sched.watcher.store(WATCH_REQUESTED, Ordering::SeqCst);
+        assert!(!keep_or_take_slot_watch(&sched, 1, &mut watch));
+        assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_NONE);
+
+        let claim = ActivationClaim::new(&sched.workers[0].epoch);
+        sched.watcher.store(WATCH_REQUESTED, Ordering::SeqCst);
+        assert!(keep_or_take_slot_watch(&sched, 1, &mut watch));
+        assert!(watch.holding);
+        assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_HELD);
+
+        // The holder keeps the role while the peer is inside a claim, and
+        // gives it up once nothing is left to watch.
+        assert!(keep_or_take_slot_watch(&sched, 1, &mut watch));
+        drop(claim);
+        assert!(!keep_or_take_slot_watch(&sched, 1, &mut watch));
+        assert!(!watch.holding);
+        assert_eq!(sched.watcher.load(Ordering::SeqCst), WATCH_NONE);
+    }
+
+    /// End to end on real workers: an actor wakes a peer and then blocks
+    /// outside the runtime until that peer has run, as a turn blocked in an
+    /// unmarked foreign call would. The woken peer sits in the blocked
+    /// worker's LIFO slot; only the slot watcher can run it.
+    #[test]
+    fn turn_blocked_outside_the_runtime_does_not_strand_the_actor_it_woke() {
+        static PEER: AtomicPtr<HewActor> = AtomicPtr::new(ptr::null_mut());
+        static PEER_RAN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+        static BLOCKER_DONE: (Mutex<Option<bool>>, Condvar) = (Mutex::new(None), Condvar::new());
+        const GUARD: Duration = Duration::from_secs(10);
+
+        unsafe extern "C-unwind" fn wake_peer_then_block(
+            _ctx: *mut crate::execution_context::HewExecutionContext,
+            _state: *mut c_void,
+            _msg_type: i32,
+            _data: *mut c_void,
+            _size: usize,
+            _borrow_mode: i32,
+        ) -> *mut c_void {
+            sched_enqueue(PEER.load(Ordering::Acquire));
+            let (ran, changed) = &PEER_RAN;
+            let (guard, wait) = changed
+                .wait_timeout_while(ran.lock_or_recover(), GUARD, |ran| !*ran)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            drop(guard);
+            let (done, finished) = &BLOCKER_DONE;
+            *done.lock_or_recover() = Some(!wait.timed_out());
+            finished.notify_all();
+            ptr::null_mut()
+        }
+
+        unsafe extern "C-unwind" fn record_run(
+            _ctx: *mut crate::execution_context::HewExecutionContext,
+            _state: *mut c_void,
+            _msg_type: i32,
+            _data: *mut c_void,
+            _size: usize,
+            _borrow_mode: i32,
+        ) -> *mut c_void {
+            let (ran, changed) = &PEER_RAN;
+            *ran.lock_or_recover() = true;
+            changed.notify_all();
+            ptr::null_mut()
+        }
+
+        struct MailboxGuard(*mut mailbox::HewMailbox);
+        impl Drop for MailboxGuard {
+            fn drop(&mut self) {
+                // SAFETY: owned exclusively after `_scheduler` joins workers.
+                unsafe { mailbox::hew_mailbox_free(self.0) };
+            }
+        }
+        let new_mailbox = || {
+            // SAFETY: fresh mailbox, freed by its guard after the workers join.
+            let mailbox = unsafe { mailbox::hew_mailbox_new() };
+            assert!(!mailbox.is_null());
+            // SAFETY: `mailbox` is live and the empty payload has no ownership.
+            let sent = unsafe { mailbox::hew_mailbox_send(mailbox, 1, ptr::null_mut(), 0) };
+            assert_eq!(sent, 0);
+            MailboxGuard(mailbox)
+        };
+
+        let _rt = crate::runtime_test_guard();
+        *PEER_RAN.0.lock_or_recover() = false;
+        *BLOCKER_DONE.0.lock_or_recover() = None;
+        let blocker_mailbox = new_mailbox();
+        let peer_mailbox = new_mailbox();
+        // Declared before `_scheduler` so the workers join before the actors
+        // and their mailboxes leave scope, even during a panic unwind.
+        let mut peer = stub_actor();
+        peer.id = 0x51A7_0002;
+        peer.dispatch = Some(record_run);
+        peer.mailbox = peer_mailbox.0.cast();
+        peer.actor_state
+            .store(HewActorState::Runnable as i32, Ordering::Release);
+        let mut blocker = stub_actor();
+        blocker.id = 0x51A7_0001;
+        blocker.dispatch = Some(wake_peer_then_block);
+        blocker.mailbox = blocker_mailbox.0.cast();
+        blocker
+            .actor_state
+            .store(HewActorState::Runnable as i32, Ordering::Release);
+        PEER.store((&raw mut peer).cast(), Ordering::Release);
+
+        let scheduler = RealSchedulerForTest::install();
+        if get_scheduler()
+            .expect("real scheduler installed")
+            .worker_count
+            < 2
+        {
+            // One worker has no peer to run the woken actor.
+            PEER.store(ptr::null_mut(), Ordering::Release);
+            drop(scheduler);
+            return;
+        }
+        sched_enqueue((&raw mut blocker).cast());
+
+        let (done, finished) = &BLOCKER_DONE;
+        let (outcome, _) = finished
+            .wait_timeout_while(done.lock_or_recover(), GUARD * 2, |done| done.is_none())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saw_peer = *outcome;
+        drop(outcome);
+        drop(scheduler);
+        PEER.store(ptr::null_mut(), Ordering::Release);
+        assert_eq!(
+            saw_peer,
+            Some(true),
+            "the actor woken by a blocked turn must run on another worker"
+        );
+    }
+
+    /// End to end on two real workers with no idle one to watch: a turn wakes
+    /// two actors and then blocks outside the runtime until both have run,
+    /// while the other worker runs a 1:1 send handoff that refills its LIFO
+    /// slot at every pick. The first woken actor waits in the blocked
+    /// worker's deque and the second in its slot; only the busy worker's
+    /// fairness tick can take them.
+    mod blocked_turn_beside_a_busy_worker {
+        use super::*;
+
+        const GUARD: Duration = Duration::from_secs(10);
+        const UNBOUND: usize = usize::MAX;
+        static BLOCKER: AtomicPtr<HewActor> = AtomicPtr::new(ptr::null_mut());
+        static WOKEN: [AtomicPtr<HewActor>; 2] = [
+            AtomicPtr::new(ptr::null_mut()),
+            AtomicPtr::new(ptr::null_mut()),
+        ];
+        static HANDOFF: [AtomicPtr<HewActor>; 2] = [
+            AtomicPtr::new(ptr::null_mut()),
+            AtomicPtr::new(ptr::null_mut()),
+        ];
+        static STOP: AtomicBool = AtomicBool::new(false);
+        static HANDOFF_TURNS: AtomicU64 = AtomicU64::new(0);
+        static PROGRESS: (Mutex<Option<Progress>>, Condvar) = (Mutex::new(None), Condvar::new());
+
+        #[derive(Default)]
+        struct Progress {
+            blocker_worker: Option<usize>,
+            handoff_running: bool,
+            /// The worker each woken actor ran on.
+            woken_ran_on: Vec<usize>,
+            /// Handoff turns while the woken actors waited.
+            handoff_turns_meanwhile: u64,
+            blocker_done: Option<bool>,
+        }
+
+        fn current_worker() -> usize {
+            let bound = CURRENT_WORKER.with(std::cell::Cell::get);
+            if bound.local.is_null() {
+                UNBOUND
+            } else {
+                bound.id
+            }
+        }
+
+        fn update(change: impl FnOnce(&mut Progress)) {
+            let (progress, changed) = &PROGRESS;
+            change(
+                progress
+                    .lock_or_recover()
+                    .get_or_insert_with(Progress::default),
+            );
+            changed.notify_all();
+        }
+
+        /// Wait until `ready` holds; `false` if `limit` ran out first.
+        fn wait_for(limit: Duration, ready: impl Fn(&Progress) -> bool) -> bool {
+            let (progress, changed) = &PROGRESS;
+            let (_guard, wait) = changed
+                .wait_timeout_while(progress.lock_or_recover(), limit, |progress| {
+                    !progress.as_ref().is_some_and(&ready)
+                })
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            !wait.timed_out()
+        }
+
+        fn send(actor: &AtomicPtr<HewActor>) {
+            // SAFETY: every actor here outlives the workers, which join
+            // before the actors leave scope.
+            unsafe { actor::hew_actor_send(actor.load(Ordering::Acquire), 1, ptr::null_mut(), 0) };
+        }
+
+        unsafe extern "C-unwind" fn wake_two_then_block(
+            _ctx: *mut crate::execution_context::HewExecutionContext,
+            _state: *mut c_void,
+            _msg_type: i32,
+            _data: *mut c_void,
+            _size: usize,
+            _borrow_mode: i32,
+        ) -> *mut c_void {
+            update(|progress| progress.blocker_worker = Some(current_worker()));
+            if wait_for(GUARD, |progress| progress.handoff_running) {
+                let turns = HANDOFF_TURNS.load(Ordering::SeqCst);
+                // The first wake takes this worker's LIFO slot; the second
+                // takes it over and moves the first to the deque.
+                send(&WOKEN[0]);
+                send(&WOKEN[1]);
+                let ran = wait_for(GUARD, |progress| progress.woken_ran_on.len() == 2);
+                let turns = HANDOFF_TURNS.load(Ordering::SeqCst) - turns;
+                update(|progress| {
+                    progress.handoff_turns_meanwhile = turns;
+                    progress.blocker_done = Some(ran);
+                });
+            } else {
+                update(|progress| progress.blocker_done = Some(false));
+            }
+            ptr::null_mut()
+        }
+
+        unsafe extern "C-unwind" fn record_run(
+            _ctx: *mut crate::execution_context::HewExecutionContext,
+            _state: *mut c_void,
+            _msg_type: i32,
+            _data: *mut c_void,
+            _size: usize,
+            _borrow_mode: i32,
+        ) -> *mut c_void {
+            update(|progress| progress.woken_ran_on.push(current_worker()));
+            ptr::null_mut()
+        }
+
+        /// Each turn of one handoff actor sends to the other.
+        unsafe extern "C-unwind" fn hand_off(
+            _ctx: *mut crate::execution_context::HewExecutionContext,
+            _state: *mut c_void,
+            _msg_type: i32,
+            _data: *mut c_void,
+            _size: usize,
+            _borrow_mode: i32,
+        ) -> *mut c_void {
+            if HANDOFF_TURNS.fetch_add(1, Ordering::SeqCst) == 0 {
+                update(|progress| progress.handoff_running = true);
+            }
+            let me = actor::hew_actor_self();
+            let to = if me == HANDOFF[0].load(Ordering::Acquire) {
+                &HANDOFF[1]
+            } else {
+                &HANDOFF[0]
+            };
+            if !STOP.load(Ordering::SeqCst) {
+                send(to);
+            }
+            ptr::null_mut()
+        }
+
+        struct MailboxGuard(*mut mailbox::HewMailbox);
+
+        impl Drop for MailboxGuard {
+            fn drop(&mut self) {
+                // SAFETY: owned exclusively after the scheduler joins workers.
+                unsafe { mailbox::hew_mailbox_free(self.0) };
+            }
+        }
+
+        fn idle_actor(
+            id: u64,
+            dispatch: crate::internal::types::HewDispatchFn,
+        ) -> (HewActor, MailboxGuard) {
+            // SAFETY: fresh mailbox, freed by its guard after the workers join.
+            let mailbox = MailboxGuard(unsafe { mailbox::hew_mailbox_new() });
+            assert!(!mailbox.0.is_null());
+            let mut actor = stub_actor();
+            actor.id = id;
+            actor.dispatch = Some(dispatch);
+            actor.mailbox = mailbox.0.cast();
+            actor
+                .actor_state
+                .store(HewActorState::Idle as i32, Ordering::Release);
+            (actor, mailbox)
+        }
+
+        #[test]
+        fn busy_worker_runs_the_queue_of_a_turn_blocked_outside_the_runtime() {
+            let _rt = crate::runtime_test_guard();
+            *PROGRESS.0.lock_or_recover() = Some(Progress::default());
+            STOP.store(false, Ordering::SeqCst);
+            HANDOFF_TURNS.store(0, Ordering::SeqCst);
+            // Declared before the scheduler so the workers join before the
+            // actors and their mailboxes leave scope, even during an unwind.
+            let mut blocker = idle_actor(0x51A7_0011, wake_two_then_block);
+            let mut woken = [
+                idle_actor(0x51A7_0012, record_run),
+                idle_actor(0x51A7_0013, record_run),
+            ];
+            let mut handoff = [
+                idle_actor(0x51A7_0014, hand_off),
+                idle_actor(0x51A7_0015, hand_off),
+            ];
+            BLOCKER.store((&raw mut blocker.0).cast(), Ordering::Release);
+            for (slot, (actor, _)) in WOKEN.iter().zip(&mut woken) {
+                slot.store(ptr::from_mut(actor), Ordering::Release);
+            }
+            for (slot, (actor, _)) in HANDOFF.iter().zip(&mut handoff) {
+                slot.store(ptr::from_mut(actor), Ordering::Release);
+            }
+
+            let scheduler = RealSchedulerForTest::install_with_workers(2);
+            assert_eq!(
+                get_scheduler().map(|sched| sched.worker_count),
+                Some(2),
+                "the test needs exactly one worker besides the blocked one"
+            );
+            send(&BLOCKER);
+            let blocker_running = wait_for(GUARD, |progress| progress.blocker_worker.is_some());
+            // The blocked worker cannot run the handoff, so the other one does.
+            send(&HANDOFF[0]);
+            // The blocker gives up after its own guards, so this outlasts them.
+            let finished =
+                blocker_running && wait_for(GUARD * 3, |progress| progress.blocker_done.is_some());
+            STOP.store(true, Ordering::SeqCst);
+            let progress = PROGRESS
+                .0
+                .lock_or_recover()
+                .take()
+                .expect("progress recorded");
+            drop(scheduler);
+            for actor in WOKEN.iter().chain(&HANDOFF).chain([&BLOCKER]) {
+                actor.store(ptr::null_mut(), Ordering::Release);
+            }
+
+            assert!(finished, "the blocked turn finished within its guard");
+            assert_eq!(
+                progress.blocker_done,
+                Some(true),
+                "the actors a blocked turn woke must run on the busy worker"
+            );
+            let blocker_worker = progress.blocker_worker.expect("the blocker ran");
+            assert!(
+                progress
+                    .woken_ran_on
+                    .iter()
+                    .all(|&worker| worker != blocker_worker && worker != UNBOUND),
+                "both woken actors ran on the other worker: {:?} vs {blocker_worker}",
+                progress.woken_ran_on
+            );
+            assert!(
+                progress.handoff_turns_meanwhile > 0,
+                "the other worker stayed busy with its handoff"
+            );
         }
     }
 
@@ -3188,8 +4642,7 @@ mod tests {
     fn blocked_sender_wake_refuses_reused_actor_address() {
         let _guard = crate::runtime_test_guard();
         let sched = NoWorkerSchedulerForTest::install();
-        let mut sender_stub = stub_actor();
-        sender_stub.spawn_serial = 1;
+        let sender_stub = stub_actor();
         let sender = TrackedTestActor::install(sender_stub);
         let sender_ptr = sender.ptr();
         let sender_id = sender.id;
@@ -4107,7 +5560,6 @@ mod tests {
             hibernating: AtomicI32::new(0),
             prof_messages_processed: AtomicU64::new(0),
             prof_processing_time_ns: AtomicU64::new(0),
-            arena: ptr::null_mut(),
             suspended_cont: AtomicPtr::new(std::ptr::null_mut()),
             cont_tag: AtomicI32::new(crate::internal::types::ContTag::Empty as i32),
             pending_wake: AtomicBool::new(false),
@@ -4117,7 +5569,6 @@ mod tests {
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: std::sync::atomic::AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: 0,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),
@@ -4126,8 +5577,9 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
+            state_lock: crate::actor::ActorStateLock::new(),
         };
         let actor_ptr: *mut HewActor = (&raw const actor).cast_mut();
 
@@ -4356,7 +5808,7 @@ mod tests {
         actor.id = GAP_ID.fetch_add(1, Ordering::Relaxed);
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(actor));
         // SAFETY: freshly-boxed, fully-initialised actor.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(actor_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // Freer thread: wait for the gap trap, then race `hew_actor_free` against
         // the worker's settle. `hew_actor_free` must block on `dispatch_active`.
@@ -5126,7 +6578,7 @@ mod tests {
         // the guard would free the box a second time.
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(stub));
         // SAFETY: `actor_ptr` is a freshly-boxed, fully-initialised actor.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(actor_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // A REAL blocking ask from another thread, split at the public
         // with-channel API so submission completion is an exact rendezvous.
@@ -5440,26 +6892,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![Parker {
-                mutex: Mutex::new(()),
-                cond: Condvar::new(),
-                parked: AtomicBool::new(false),
-                work_notifications: AtomicU64::new(0),
-            }],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: single-threaded test setup with scheduler-owned queue state.
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            shutdown: AtomicBool::new(false),
-            parked_workers: AtomicU64::new(0),
-            spin_limit: 0,
-            spinning_workers: AtomicU64::new(0),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], Vec::new(), 0);
         let _rt_ptr = install_scheduler_for_test(sched);
 
         let exited = Arc::new(AtomicBool::new(false));
@@ -5539,27 +6972,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let parker = Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            work_notifications: AtomicU64::new(0),
-        };
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![parker],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: no preconditions for GlobalQueue::new().
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            shutdown: AtomicBool::new(false),
-            parked_workers: AtomicU64::new(0),
-            spin_limit: 0,
-            spinning_workers: AtomicU64::new(0),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], Vec::new(), 0);
         let _rt_ptr = install_scheduler_for_test(sched);
 
         let barrier = Arc::new(std::sync::Barrier::new(2));
@@ -5610,26 +7023,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![Parker {
-                mutex: Mutex::new(()),
-                cond: Condvar::new(),
-                parked: AtomicBool::new(false),
-                work_notifications: AtomicU64::new(0),
-            }],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: single-threaded test setup with scheduler-owned queue state.
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            shutdown: AtomicBool::new(false),
-            parked_workers: AtomicU64::new(0),
-            spin_limit: 0,
-            spinning_workers: AtomicU64::new(0),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], Vec::new(), 0);
         let rt_ptr = install_scheduler_for_test(sched);
         // Stable borrow of the installed scheduler for this test's field reads;
         // valid until `take_default_runtime_for_test` frees the runtime below.
@@ -6034,29 +7428,9 @@ mod tests {
         let _g = SCHED_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let parker = Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            work_notifications: AtomicU64::new(0),
-        };
         // SAFETY: single-threaded test setup; the deque lives for the whole test.
         let (queued_work, queued_stealer) = unsafe { crate::deque::WorkDeque::new() };
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![parker],
-            stealers: vec![queued_stealer],
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: single-threaded test setup with scheduler-owned queue state.
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            shutdown: AtomicBool::new(false),
-            parked_workers: AtomicU64::new(0),
-            spin_limit: 0,
-            spinning_workers: AtomicU64::new(0),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], vec![queued_stealer], 0);
         let rt_ptr = install_scheduler_for_test(sched);
         // Stable borrow of the installed scheduler; valid until teardown below.
         // SAFETY: `rt_ptr` is live for the whole test (held under SCHED_TEST_MUTEX).
@@ -6114,7 +7488,7 @@ mod tests {
             .store(HewActorState::Suspended as i32, Ordering::Release);
         let suspended_ptr = &raw mut suspended;
         // SAFETY: the stack actor remains live until it is untracked below.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(suspended_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(suspended_ptr) });
         assert!(
             !drain_is_idle(),
             "a parked handler must keep shutdown draining independently of wake source"
@@ -6127,6 +7501,66 @@ mod tests {
 
         take_default_runtime_for_test();
         crate::activation::ACTIVE_ACTIVATIONS.store(0, Ordering::Release);
+    }
+
+    /// A worker that claims, moves work and releases while the idle scan is
+    /// between its reads leaves every queue looking empty; the changed claim
+    /// epoch is what refuses idle. Without the closing epoch read the scan
+    /// reports idle here.
+    #[test]
+    fn a_claim_opened_and_closed_during_the_idle_scan_is_not_idle() {
+        fn claim_and_release_worker_zero() {
+            let sched = get_scheduler().expect("worker-less scheduler installed");
+            drop(ActivationClaim::new(&sched.workers[0].epoch));
+        }
+        struct HookGuard;
+        impl Drop for HookGuard {
+            fn drop(&mut self) {
+                DRAIN_SCAN_HOOK.access(|hook| *hook = None);
+            }
+        }
+
+        let _sched = NoWorkerSchedulerForTest::install();
+        crate::activation::ACTIVE_ACTIVATIONS.store(0, Ordering::Release);
+        assert!(drain_is_idle(), "an empty scheduler is idle");
+
+        let hook = HookGuard;
+        DRAIN_SCAN_HOOK.access(|slot| *slot = Some(claim_and_release_worker_zero));
+        assert!(
+            !drain_is_idle(),
+            "a claim inside the scan may have moved work past it"
+        );
+        drop(hook);
+        assert!(drain_is_idle(), "with no claim during the scan it is idle");
+    }
+
+    /// An off-pool wake makes its actor runnable before it pushes the queue
+    /// entry. In that gap the actor is on no queue and no worker holds it;
+    /// its runnable state is what keeps the drain waiting.
+    #[test]
+    fn runnable_actor_between_its_wake_and_queue_push_is_not_idle() {
+        let _sched = NoWorkerSchedulerForTest::install();
+        crate::activation::ACTIVE_ACTIVATIONS.store(0, Ordering::Release);
+        let mut woken = stub_actor();
+        woken.id = 0xD2A1_0004;
+        woken
+            .actor_state
+            .store(HewActorState::Runnable as i32, Ordering::Release);
+        let woken_ptr = &raw mut woken;
+        // SAFETY: the stack actor remains live until it is untracked below.
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(woken_ptr) });
+        assert!(
+            !drain_is_idle(),
+            "a runnable actor not yet queued is work still to drain"
+        );
+        woken
+            .actor_state
+            .store(HewActorState::Idle as i32, Ordering::Release);
+        assert!(
+            drain_is_idle(),
+            "an idle tracked actor leaves the drain idle"
+        );
+        assert!(crate::lifetime::live_actors::untrack_actor(woken_ptr));
     }
 
     /// The suspended-actor drain rule (the ask-abandonment table):
@@ -6150,7 +7584,7 @@ mod tests {
             .store(HewActorState::Suspended as i32, Ordering::Release);
         let suspended_ptr = &raw mut suspended;
         // SAFETY: the stack actor remains live until it is untracked below.
-        assert!(unsafe { crate::lifetime::live_actors::track_actor(suspended_ptr) });
+        assert!(unsafe { crate::lifetime::live_actors::track_test_actor(suspended_ptr) });
         assert!(
             !drain_is_idle(),
             "a parked handler with no ask must keep shutdown draining"
@@ -6207,6 +7641,93 @@ mod tests {
 
         take_default_runtime_for_test();
         crate::activation::ACTIVE_ACTIVATIONS.store(0, Ordering::Release);
+    }
+
+    /// A budget-exhausted actor's requeue leaves the worker's LIFO slot to the
+    /// peer it woke, so the peer runs next and the requeue waits at the FIFO
+    /// tail. Taking the slot would evict the peer and resume the same actor.
+    #[test]
+    fn budget_exhausted_requeue_leaves_woken_peer_in_lifo_slot() {
+        static PEER: AtomicPtr<HewActor> = AtomicPtr::new(ptr::null_mut());
+        unsafe extern "C-unwind" fn wake_peer_dispatch(
+            _ctx: *mut crate::execution_context::HewExecutionContext,
+            _state: *mut c_void,
+            _msg_type: i32,
+            _data: *mut c_void,
+            _size: usize,
+            _borrow_mode: i32,
+        ) -> *mut c_void {
+            sched_enqueue(PEER.load(Ordering::Acquire));
+            ptr::null_mut()
+        }
+
+        let sched = NoWorkerSchedulerForTest::install();
+        // SAFETY: the test thread owns this deque and stands in for its worker.
+        let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
+        let _worker = CurrentWorkerDequeGuard::enter(
+            get_scheduler().expect("worker-less scheduler installed"),
+            0,
+            &local,
+        );
+
+        // SAFETY: fresh mailbox, owned through the end of the test.
+        let mailbox = unsafe { mailbox::hew_mailbox_new() };
+        assert!(!mailbox.is_null());
+        for msg_type in [1, 2] {
+            // SAFETY: `mailbox` is live and the empty payload has no ownership.
+            let sent = unsafe { mailbox::hew_mailbox_send(mailbox, msg_type, ptr::null_mut(), 0) };
+            assert_eq!(sent, 0);
+        }
+
+        let mut peer = stub_actor();
+        peer.id = 0x2849_0002;
+        let peer_ptr: *mut HewActor = (&raw mut peer).cast();
+        PEER.store(peer_ptr, Ordering::Release);
+
+        let mut actor = stub_actor();
+        actor.id = 0x2849_0001;
+        actor.dispatch = Some(wake_peer_dispatch);
+        actor.mailbox = mailbox.cast();
+        actor
+            .actor_state
+            .store(HewActorState::Runnable as i32, Ordering::Release);
+        actor.budget.store(1, Ordering::Release);
+        let actor_ptr: *mut HewActor = (&raw mut actor).cast();
+
+        activate_actor(actor_ptr);
+
+        let slot = get_scheduler()
+            .expect("worker-less scheduler installed")
+            .workers[0]
+            .lifo
+            .swap(ptr::null_mut(), Ordering::SeqCst);
+        let evicted = local.pop();
+        let requeued = sched.take_global_with_queue_ref();
+        assert_eq!(slot, peer_ptr, "the woken peer keeps the LIFO slot");
+        assert!(evicted.is_none(), "the requeue must not evict the peer");
+        assert_eq!(
+            requeued,
+            Some(actor_ptr),
+            "the budget-exhausted actor waits at the FIFO tail"
+        );
+
+        // SAFETY: each pointer was taken from exactly one queue entry.
+        unsafe {
+            release_scheduler_queue_ref(slot);
+            release_scheduler_queue_ref(actor_ptr);
+        }
+        assert_eq!(peer.send_pin_count.load(Ordering::Acquire), 0);
+        assert_eq!(actor.send_pin_count.load(Ordering::Acquire), 0);
+        PEER.store(ptr::null_mut(), Ordering::Release);
+
+        // SAFETY: the activation returned; this test is the sole consumer of
+        // the message the exhausted budget left behind.
+        unsafe {
+            let msg = mailbox::hew_mailbox_try_recv(mailbox);
+            assert!(!msg.is_null());
+            hew_msg_node_free(msg);
+            mailbox::hew_mailbox_free(mailbox);
+        }
     }
 
     #[test]
@@ -6362,8 +7883,8 @@ mod tests {
         entered.wait();
         let mut release_guard = ReleaseOnDrop(Some(release));
         assert!(
-            activation_handoff_in_flight(),
-            "a worker holding a popped actor must be counted in flight"
+            settled_claim_epochs(get_scheduler().expect("real scheduler installed")).is_none(),
+            "a worker holding a popped actor must hold its claim"
         );
         assert!(
             !drain_is_idle(),
@@ -6483,27 +8004,7 @@ mod tests {
         let _hook = ActivatePreReenqueueHookGuard::install(assert_pending_work_still_counts_active);
         HOOK_SEEN.store(false, Ordering::Release);
 
-        let parker = Parker {
-            mutex: Mutex::new(()),
-            cond: Condvar::new(),
-            parked: AtomicBool::new(false),
-            work_notifications: AtomicU64::new(0),
-        };
-        let sched = Scheduler {
-            worker_count: 1,
-            parkers: vec![parker],
-            stealers: Vec::new(),
-            worker_handles: PoisonSafe::new(Vec::new()),
-            worker_join_state: AtomicU8::new(WORKERS_LIVE),
-            shutdown_finalized: AtomicBool::new(false),
-            // SAFETY: single-threaded test setup with scheduler-owned queue state.
-            global_queue: unsafe { crate::deque::GlobalQueue::new() },
-            task_queue: crossbeam_deque::Injector::new(),
-            shutdown: AtomicBool::new(false),
-            parked_workers: AtomicU64::new(0),
-            spin_limit: 0,
-            spinning_workers: AtomicU64::new(0),
-        };
+        let sched = Scheduler::new(vec![Parker::new()], Vec::new(), 0);
         let rt_ptr = install_scheduler_for_test(sched);
         // Stable borrow of the installed scheduler; valid until teardown below.
         // SAFETY: `rt_ptr` is live for the whole test (held under SCHED_TEST_MUTEX).
@@ -6550,7 +8051,6 @@ mod tests {
             hibernating: AtomicI32::new(0),
             prof_messages_processed: AtomicU64::new(0),
             prof_processing_time_ns: AtomicU64::new(0),
-            arena: ptr::null_mut(),
             suspended_cont: AtomicPtr::new(std::ptr::null_mut()),
             cont_tag: AtomicI32::new(crate::internal::types::ContTag::Empty as i32),
             pending_wake: AtomicBool::new(false),
@@ -6560,7 +8060,6 @@ mod tests {
             runtime: crate::platform::executor::RuntimeHandle::null(),
             send_pin_count: std::sync::atomic::AtomicU32::new(0),
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-            spawn_serial: 0,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
             state_drop_borrowed: AtomicBool::new(false),
@@ -6569,8 +8068,9 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
+            state_lock: crate::actor::ActorStateLock::new(),
         };
         let actor_ptr: *mut HewActor = (&raw const actor).cast_mut();
 

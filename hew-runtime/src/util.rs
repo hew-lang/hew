@@ -1,11 +1,378 @@
-//! Shared helpers for poison-recovery on `std::sync` primitives.
+//! Shared helpers for poison-recovery on `std::sync` primitives and the
+//! thread-local block pools behind runtime object recycling.
 //!
 //! The Hew runtime recovers from poisoned locks rather than panicking,
 //! because a panicked thread should not cascade-crash independent actors.
 
+use std::alloc::Layout;
+use std::cell::Cell;
 use std::io::Write as _;
+use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::LocalKey;
 use std::time::Duration;
+
+/// Aligns `T` to a cache line (128 bytes on aarch64/Apple Silicon where the L2
+/// prefetcher pairs 64-byte lines, 64 bytes elsewhere) to prevent false sharing.
+#[cfg_attr(target_arch = "aarch64", repr(align(128)))]
+#[cfg_attr(not(target_arch = "aarch64"), repr(align(64)))]
+#[derive(Debug, Default)]
+pub(crate) struct CachePadded<T>(pub(crate) T);
+
+impl<T> std::ops::Deref for CachePadded<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for CachePadded<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+/// Cache-line-sharded monotonic counter for hot-path runtime metrics.
+///
+/// Eliminates cross-core cache-line bouncing on global counters (`MESSAGES_SENT`,
+/// `MESSAGES_RECEIVED`, `TASKS_SPAWNED`, `STEALS_TOTAL`) by hashing each thread
+/// onto its own cache-line-aligned shard on native targets, while collapsing to
+/// a single `AtomicU64` on single-threaded `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+const COUNTER_SHARDS: usize = 64;
+
+#[cfg(not(target_arch = "wasm32"))]
+static NEXT_COUNTER_SHARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(not(target_arch = "wasm32"))]
+std::thread_local! {
+    static THREAD_COUNTER_SHARD: usize =
+        NEXT_COUNTER_SHARD.fetch_add(1, Ordering::Relaxed) & (COUNTER_SHARDS - 1);
+}
+
+#[derive(Debug)]
+pub(crate) struct ShardedCounter {
+    #[cfg(not(target_arch = "wasm32"))]
+    shards: [CachePadded<AtomicU64>; COUNTER_SHARDS],
+    #[cfg(target_arch = "wasm32")]
+    value: AtomicU64,
+}
+
+impl ShardedCounter {
+    pub(crate) const fn new() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self {
+                shards: [const { CachePadded(AtomicU64::new(0)) }; COUNTER_SHARDS],
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self {
+                value: AtomicU64::new(0),
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fetch_add(&self, val: u64, order: Ordering) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let idx = THREAD_COUNTER_SHARD.with(|&slot| slot);
+            self.shards[idx].fetch_add(val, order);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.value.fetch_add(val, order);
+        }
+    }
+
+    pub(crate) fn load(&self, order: Ordering) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut sum = 0u64;
+            for shard in &self.shards {
+                sum = sum.wrapping_add(shard.load(order));
+            }
+            sum
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.value.load(order)
+        }
+    }
+
+    pub(crate) fn store(&self, val: u64, order: Ordering) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.shards[0].store(val, order);
+            for shard in &self.shards[1..] {
+                shard.store(0, order);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.value.store(val, order);
+        }
+    }
+}
+
+/// Cache-line-sharded signed gauge for hot-path up/down runtime counters.
+///
+/// Supports increments on one worker thread and decrements on another without
+/// cross-core cache-line bouncing. `load()` sums all shards and clamps at 0.
+#[derive(Debug)]
+pub(crate) struct ShardedGauge {
+    #[cfg(not(target_arch = "wasm32"))]
+    shards: [CachePadded<std::sync::atomic::AtomicI64>; COUNTER_SHARDS],
+    #[cfg(target_arch = "wasm32")]
+    value: std::sync::atomic::AtomicI64,
+}
+
+impl ShardedGauge {
+    pub(crate) const fn new() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self {
+                shards: [const { CachePadded(std::sync::atomic::AtomicI64::new(0)) };
+                    COUNTER_SHARDS],
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self {
+                value: std::sync::atomic::AtomicI64::new(0),
+            }
+        }
+    }
+
+    #[inline]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "runtime gauge deltas fit comfortably in i64"
+    )]
+    pub(crate) fn fetch_add(&self, val: u64, order: Ordering) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let idx = THREAD_COUNTER_SHARD.with(|&slot| slot);
+            self.shards[idx].fetch_add(val as i64, order);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.value.fetch_add(val as i64, order);
+        }
+    }
+
+    #[inline]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "runtime gauge deltas fit comfortably in i64"
+    )]
+    pub(crate) fn fetch_sub(&self, val: u64, order: Ordering) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let idx = THREAD_COUNTER_SHARD.with(|&slot| slot);
+            self.shards[idx].fetch_sub(val as i64, order);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.value.fetch_sub(val as i64, order);
+        }
+    }
+
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "clamped non-negative with .max(0) before casting to u64"
+    )]
+    pub(crate) fn load(&self, order: Ordering) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut sum = 0i64;
+            for shard in &self.shards {
+                sum = sum.wrapping_add(shard.load(order));
+            }
+            sum.max(0) as u64
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.value.load(order).max(0) as u64
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "runtime gauge values fit comfortably in i64"
+    )]
+    pub(crate) fn store(&self, val: u64, order: Ordering) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.shards[0].store(val as i64, order);
+            for shard in &self.shards[1..] {
+                shard.store(0, order);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.value.store(val as i64, order);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn swap(&self, val: u64, order: Ordering) -> u64 {
+        let load_order = match order {
+            Ordering::AcqRel => Ordering::Acquire,
+            Ordering::Release => Ordering::Relaxed,
+            other => other,
+        };
+        let store_order = match order {
+            Ordering::AcqRel => Ordering::Release,
+            Ordering::Acquire => Ordering::Relaxed,
+            other => other,
+        };
+        let prev = self.load(load_order);
+        self.store(val, store_order);
+        prev
+    }
+}
+
+/// One thread's cache of released blocks of a single layout, linked through
+/// each block's first word.
+///
+/// Coroutine frames and message envelopes are pooled this way, in a
+/// `thread_local!` reached only through [`alloc_block`] and [`free_block`].
+/// Those use the global allocator instead once the thread's storage is torn
+/// down, and on every call in a sanitizer build, so a use after free or double
+/// free still reaches the sanitizer. Allocator accounting
+/// sees the blocks a pool takes from the allocator and returns to it, so a
+/// retained block stays live and its reuse is no heap event.
+pub(crate) struct TlsPool {
+    head: Cell<*mut u8>,
+    count: Cell<u32>,
+    cap: u32,
+    layout: Layout,
+}
+
+impl TlsPool {
+    /// A pool of `layout` blocks retaining at most `cap` of them.
+    pub(crate) const fn new(layout: Layout, cap: u32) -> Self {
+        let mut pool = Self {
+            head: Cell::new(ptr::null_mut()),
+            count: Cell::new(0),
+            cap,
+            layout: Layout::new::<*mut u8>(),
+        };
+        pool.hold(layout);
+        pool
+    }
+
+    /// One pool per layout, each retaining at most `cap` blocks.
+    pub(crate) const fn for_layouts<const N: usize>(layouts: [Layout; N], cap: u32) -> [Self; N] {
+        let mut pools = [const { Self::new(Layout::new::<*mut u8>(), 0) }; N];
+        let mut index = 0;
+        while index < N {
+            pools[index].hold(layouts[index]);
+            pools[index].cap = cap;
+            index += 1;
+        }
+        pools
+    }
+
+    /// Hold blocks of `layout`, which must have room for the link.
+    const fn hold(&mut self, layout: Layout) {
+        assert!(
+            layout.size() >= size_of::<*mut u8>() && layout.align() >= align_of::<*mut u8>(),
+            "a pooled block holds its link in its first word"
+        );
+        self.layout = layout;
+    }
+
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "every pooled layout is aligned for a pointer"
+    )]
+    fn pop(&self) -> Option<*mut u8> {
+        let head = self.head.get();
+        if head.is_null() {
+            return None;
+        }
+        // SAFETY: a cached block is exclusively owned by this pool and links
+        // the next cached block through its first word.
+        self.head.set(unsafe { head.cast::<*mut u8>().read() });
+        self.count.set(self.count.get() - 1);
+        Some(head)
+    }
+
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "every pooled layout is aligned for a pointer"
+    )]
+    fn push(&self, block: *mut u8) -> bool {
+        if self.count.get() >= self.cap {
+            return false;
+        }
+        // SAFETY: the caller hands over an exclusively owned block of this
+        // pool's layout, which holds at least one pointer.
+        unsafe { block.cast::<*mut u8>().write(self.head.get()) };
+        self.head.set(block);
+        self.count.set(self.count.get() + 1);
+        true
+    }
+
+    /// Blocks this pool currently retains.
+    #[cfg(test)]
+    pub(crate) fn cached(&self) -> u32 {
+        self.count.get()
+    }
+}
+
+impl Drop for TlsPool {
+    fn drop(&mut self) {
+        while let Some(block) = self.pop() {
+            // SAFETY: every cached block came from the global allocator with
+            // this pool's layout and its contents were already dropped.
+            unsafe { std::alloc::dealloc(block, self.layout) }; // ALLOCATOR-PAIRING: GlobalAlloc
+        }
+    }
+}
+
+/// Allocate a `layout` block, reusing one the pool `select` picks from this
+/// thread's `key` retains. Null when the allocator refuses.
+pub(crate) fn alloc_block<K>(
+    key: &'static LocalKey<K>,
+    select: impl FnOnce(&K) -> &TlsPool,
+    layout: Layout,
+) -> *mut u8 {
+    if !cfg!(hew_sanitized) {
+        if let Some(block) = key.try_with(|pools| select(pools).pop()).ok().flatten() {
+            return block;
+        }
+    }
+    // SAFETY: every pooled layout holds at least one pointer.
+    unsafe { std::alloc::alloc(layout) } // ALLOCATOR-PAIRING: GlobalAlloc
+}
+
+/// Release a block from [`alloc_block`] whose contents are already dropped,
+/// to the pool `select` picks from this thread's `key` or to the allocator.
+///
+/// # Safety
+/// `block` is exclusively owned, came from [`alloc_block`] with this `layout`
+/// (or the global allocator with it), and is not used again.
+pub(crate) unsafe fn free_block<K>(
+    key: &'static LocalKey<K>,
+    select: impl FnOnce(&K) -> &TlsPool,
+    block: *mut u8,
+    layout: Layout,
+) {
+    if !cfg!(hew_sanitized) && key.try_with(|pools| select(pools).push(block)) == Ok(true) {
+        return;
+    }
+    // SAFETY: the caller hands over a live `layout` block from the allocator.
+    unsafe { std::alloc::dealloc(block, layout) }; // ALLOCATOR-PAIRING: GlobalAlloc
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -201,6 +568,7 @@ impl CondvarExt for Condvar {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn json_array_empty_returns_empty_array() {
@@ -233,5 +601,43 @@ mod tests {
         // SAFETY: ptr originates from the live CString above.
         let parsed = unsafe { cstr_to_str(&ptr, "test cstr_to_str") }.unwrap();
         assert_eq!(parsed, "hew");
+    }
+
+    /// A release after the thread's pool is torn down, from a thread-local
+    /// destructor that runs later, goes to the allocator instead of aborting.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_release_after_pool_teardown_uses_the_allocator() {
+        const BLOCK: Layout = Layout::new::<[usize; 4]>();
+        static RELEASED_AFTER_TEARDOWN: AtomicUsize = AtomicUsize::new(0);
+
+        std::thread_local! {
+            static POOL: TlsPool = const { TlsPool::new(BLOCK, 4) };
+            static HOLDER: Holder = const { Holder(Cell::new(ptr::null_mut())) };
+        }
+
+        struct Holder(Cell<*mut u8>);
+
+        impl Drop for Holder {
+            fn drop(&mut self) {
+                if POOL.try_with(|_| ()).is_err() {
+                    RELEASED_AFTER_TEARDOWN.fetch_add(1, Ordering::Relaxed);
+                }
+                // SAFETY: the holder owns this one block from `alloc_block`.
+                unsafe { free_block(&POOL, |pool| pool, self.0.get(), BLOCK) };
+            }
+        }
+
+        std::thread::spawn(|| {
+            // Register the holder's destructor first, then the pool's: thread
+            // locals are destroyed in reverse order, so the pool goes first.
+            HOLDER.with(|holder| holder.0.set(alloc_block(&POOL, |pool| pool, BLOCK)));
+            let warm = alloc_block(&POOL, |pool| pool, BLOCK);
+            // SAFETY: `warm` came from `alloc_block` and is freed once.
+            unsafe { free_block(&POOL, |pool| pool, warm, BLOCK) };
+        })
+        .join()
+        .expect("thread exits after releasing into a torn-down pool");
+        assert_eq!(RELEASED_AFTER_TEARDOWN.load(Ordering::Relaxed), 1);
     }
 }

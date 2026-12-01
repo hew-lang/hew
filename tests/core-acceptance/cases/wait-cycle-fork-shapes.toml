@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-fork-shapes"
+intent = "On the deterministic driver, a wait cycle is reported through every way a handler waits on its own tasks: nested forks, a scope, an unawaited fork, a selection and a race."
+source = "cases/wait-cycle-fork-shapes.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "1\n2\n3\n4\n5\n"
+exit = 1

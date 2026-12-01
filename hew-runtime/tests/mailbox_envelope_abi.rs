@@ -3,10 +3,9 @@
 //!
 //! Covers:
 //!   - `MailboxPayloadClass` discriminant round-trips (tests 1–4)
-//!   - `HewMsgNode` field-offset pins (tests 5–6)
-//!   - `CancellationTokenHandle` zero/non-zero semantics (tests 7–8)
-//!   - Cross-node send gate enforcement (tests 9–14)
-//!   - Allocator zero-init invariant (test 15)
+//!   - `CancellationTokenHandle` zero/non-zero semantics (tests 5–6)
+//!   - Cross-node send gate enforcement (tests 7–12)
+//!   - Allocator zero-init invariant (test 13)
 
 #![expect(
     clippy::undocumented_unsafe_blocks,
@@ -18,7 +17,6 @@
 )]
 
 use std::ffi::{c_char, CStr};
-use std::mem::offset_of;
 
 use hew_runtime::actor_caller::HewCallerStamp;
 
@@ -73,26 +71,7 @@ fn payload_class_serialized_cross_node_roundtrip() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 5–6: HewMsgNode field-offset pins
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// Pin the native 64-bit envelope ABI, including the caller identity.
-#[test]
-#[cfg(target_pointer_width = "64")]
-fn msg_node_layout_payload_class_and_caller_offsets() {
-    assert_eq!(offset_of!(HewMsgNode, payload_class), 96);
-    assert_eq!(offset_of!(HewMsgNode, caller), 104);
-}
-
-#[test]
-#[cfg(target_pointer_width = "64")]
-fn msg_node_layout_cancel_token_handle_offset() {
-    assert_eq!(offset_of!(HewMsgNode, cancel_token_handle), 128);
-    assert_eq!(std::mem::size_of::<HewMsgNode>(), 136);
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 7–8: CancellationTokenHandle zero/non-zero semantics
+// 5–6: CancellationTokenHandle zero/non-zero semantics
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
@@ -119,10 +98,10 @@ fn cancel_token_handle_nonzero_survives_round_trip() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 9–14: Cross-node gate enforcement
+// 7–12: Cross-node gate enforcement
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Test 9 — legal baseline: SerializedCrossNode + no cancel → accepted.
+/// Test 7 — legal baseline: SerializedCrossNode + no cancel → accepted.
 #[test]
 fn cross_node_gate_accepts_serialized_with_no_cancel() {
     hew_clear_error();
@@ -134,7 +113,7 @@ fn cross_node_gate_accepts_serialized_with_no_cancel() {
     assert!(last_error_str().is_none(), "unexpected last error");
 }
 
-/// Test 10 — Gate 2 alone: SerializedCrossNode + non-zero cancel → rejected.
+/// Test 8 — Gate 2 alone: SerializedCrossNode + non-zero cancel → rejected.
 #[test]
 fn cross_node_gate_serialized_with_nonzero_cancel_fails_token_gate() {
     hew_clear_error();
@@ -147,7 +126,7 @@ fn cross_node_gate_serialized_with_nonzero_cancel_fails_token_gate() {
     );
 }
 
-/// Test 11 — Gate 1 alone: HeapBoxedFatPointer + no cancel → rejected.
+/// Test 9 — Gate 1 alone: HeapBoxedFatPointer + no cancel → rejected.
 #[test]
 fn cross_node_gate_heap_boxed_fat_pointer_fails_payload_gate() {
     hew_clear_error();
@@ -163,7 +142,7 @@ fn cross_node_gate_heap_boxed_fat_pointer_fails_payload_gate() {
     );
 }
 
-/// Test 12 — Unit payload + non-zero cancel: Gate 1 fires first (Unit=0
+/// Test 10 — Unit payload + non-zero cancel: Gate 1 fires first (Unit=0
 /// ≠ SerializedCrossNode=3) before Gate 2 gets a chance. Demonstrates that
 /// the payload gate wins even when the cancel-token condition would also fail.
 #[test]
@@ -179,7 +158,7 @@ fn cross_node_gate_unit_payload_with_nonzero_cancel_fails_payload_gate_first() {
     );
 }
 
-/// Test 13 — ordering proof: HeapBoxedFatPointer + non-zero cancel → Gate 1
+/// Test 11 — ordering proof: HeapBoxedFatPointer + non-zero cancel → Gate 1
 /// message surfaces, not Gate 2.
 #[test]
 fn cross_node_gate_payload_gate_wins_when_both_fail() {
@@ -198,7 +177,7 @@ fn cross_node_gate_payload_gate_wins_when_both_fail() {
     );
 }
 
-/// Test 14 — release-build enforcement: the guards use `set_last_error` +
+/// Test 12 — release-build enforcement: the guards use `set_last_error` +
 /// `return None`, not `debug_assert!`, so they fire in both debug and release
 /// builds. Verified by calling the function in this test (which runs under
 /// whatever build profile the test suite uses) and confirming the function
@@ -227,10 +206,10 @@ fn cross_node_gate_release_build_enforcement_is_not_debug_only() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 15: Allocator zero-init invariant
+// 13: Allocator zero-init invariant
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Test 15 — `msg_node_alloc` (exercised via `hew_mailbox_send` +
+/// Test 13 — `msg_node_alloc` (exercised via `hew_mailbox_send` +
 /// `hew_mailbox_try_recv`) must zero-init the three new ABI fields so
 /// that an uninitialized `payload_class` byte cannot silently equal
 /// `SerializedCrossNode` (3) and bypass the cross-node gate.

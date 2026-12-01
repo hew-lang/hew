@@ -1,0 +1,65 @@
+// A real wait cycle beside a second fork: `a` forks a call to `b`, then an
+// unrelated call to `c`, and awaits both; `b` calls back into `a`. Once `c`
+// has answered, `a` can finish its turn only after `b` answers and `b` only
+// after `a` does, so the cycle persists and some member must report it.
+//
+// The case runs on the deterministic driver, where `sleep` advances the
+// virtual clock: `b` calls back once both forked calls are waiting, and `c`
+// answers after that.
+actor A {
+    receive fn run(b: B, c: C) -> string {
+        let looped = fork b.call_back(self);
+        let other = fork c.get();
+        let second = match await other {
+            .Ok(v) => f"c={v}",
+            .Err(_) => "c failed",
+        };
+        let first = match await looped {
+            .Ok(v) => f"b={v}",
+            .Err(_) => "b failed",
+        };
+        f"{first} {second}"
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor B {
+    receive fn call_back(a: A) -> i64 {
+        sleep(100ms);
+        a.ping().expect("a cannot answer while it waits on b")
+    }
+}
+
+actor C {
+    receive fn get() -> i64 {
+        sleep(300ms);
+        7
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    let b = spawn B;
+    let c = spawn C;
+    // Whichever member reports the cycle, `a`'s run fails or reports that
+    // its call to `b` failed.
+    let reported = match a.run(b, c) {
+        .Ok(text) => text == "b failed c=7",
+        .Err(.Trapped(_)) => true,
+        .Err(_) => false,
+    };
+    if reported {
+        println("wait cycle reported");
+    } else {
+        println("wait cycle missed");
+    }
+    stop(a);
+    stopped(a);
+    stop(b);
+    stopped(b);
+    stop(c);
+    stopped(c);
+}

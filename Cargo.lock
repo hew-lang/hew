@@ -2226,6 +2226,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "loom",
+ "parking_lot",
  "proptest",
  "quinn",
  "rand 0.10.3",

@@ -12,7 +12,6 @@ actor Fill {
         let inbox = mailbox(worker);
         assert(inbox.work(1).expect("first queued") == Delivery.Accepted);
         assert(inbox.work(2).expect("declared loss") == Delivery.Discarded);
-        terminate(worker);
     }
 }
 
@@ -47,7 +46,6 @@ fn main() {
     let lossy = spawn Lossy;
     let fill = spawn Fill;
     fill.run(lossy).expect("mailbox filled");
-    stopped(lossy);
     if !key.is_empty() {
         assert(Node.register(f"observe-{os.pid()}", fill) == 0);
         let address = os.env("HEW_OBSERVE_CONNECT") ?? "";
@@ -85,5 +83,9 @@ fn main() {
     sleep(1s);
     stop(sup);
     stopped(sup);
+    // Lossy's loss counters stay observable while it lives; stopping it
+    // frees the incarnation and its series with it.
+    stop(lossy);
+    stopped(lossy);
     sleep(12s);
 }

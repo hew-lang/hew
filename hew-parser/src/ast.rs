@@ -2017,11 +2017,10 @@ pub struct ActorDecl {
     #[serde(default)]
     pub is_confined: bool,
     pub doc_comment: Option<String>,
-    /// Maximum heap bytes this actor may allocate from its arena.
+    /// Owned managed-payload budget in bytes from `#[max_heap(N)]`.
     ///
-    /// `None` = no `#[max_heap]` annotation (unbounded, legacy default).
-    /// `Some(0)` = explicit zero, treated as unbounded by the runtime (same as
-    /// arena cap=0 in `hew_arena_new_with_cap`). `Some(N)` for N > 0 = hard cap.
+    /// `None` = no `#[max_heap]` annotation (unbounded). `Some(N)` = a budget
+    /// of `N` bytes; `Some(0)` admits no managed payload.
     ///
     /// Parse-time byte conversion: bare integer = bytes; `N kb` = N × 1024;
     /// `N mb` = N × 1024²; `N b` = N. `gb` and larger are rejected in v0.5.

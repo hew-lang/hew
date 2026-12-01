@@ -46,6 +46,8 @@ impl LowerCtx<'_> {
         if let Some(target) = self.numeric_operand_coercions.get(&self.mk_key(span)) {
             if let Ok(to_ty) = ResolvedTy::from_ty(target) {
                 if lowered.ty != to_ty {
+                    // A numeric conversion reads its operand.
+                    lowered.intent = IntentKind::Read;
                     return HirExpr {
                         node: self.ids.node(),
                         site: self.ids.site(),
@@ -454,8 +456,8 @@ impl LowerCtx<'_> {
                 // literal appears in a comparison with a fixed-width integer
                 // (e.g. `register("w", pid) == 0`). Without this override the literal
                 // always defaults to `I64`, causing `IntCmp` to see mismatched widths.
-                // If checker recorded `IntLiteral` (unconstrained) or no entry exists,
-                // `from_ty` returns Err and we fall back to the `lower_literal` default.
+                // A literal the checker did not type (compiler-made source) takes the
+                // `lower_literal` default.
                 let ty = {
                     let checker_key = self.mk_key(&span);
                     if let Some(checker_ty) = self.checked_expr_type(&checker_key) {

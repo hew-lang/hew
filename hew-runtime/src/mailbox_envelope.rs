@@ -25,7 +25,7 @@ pub enum MailboxPayloadClass {
     /// Small scalar or POD value packed inline in the envelope.
     /// The `data` pointer addresses an inline buffer of at most `data_size` bytes.
     InlineValue = 1,
-    /// Heap-boxed fat pointer (e.g. `dyn Trait` continuation or arena slice).
+    /// Heap-boxed fat pointer (e.g. a `dyn Trait` continuation).
     /// The receiving actor owns the box after dequeue. Must not cross node
     /// boundaries without serialisation — Gate 1 in [`validate_cross_node_send_params`]
     /// rejects this class on cross-node sends.

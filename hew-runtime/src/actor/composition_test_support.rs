@@ -66,7 +66,6 @@ fn idle_actor(mailbox: *mut HewMailbox) -> *mut HewActor {
         hibernating: AtomicI32::new(0),
         prof_messages_processed: AtomicU64::new(0),
         prof_processing_time_ns: AtomicU64::new(0),
-        arena: ptr::null_mut(),
         suspended_cont: AtomicPtr::new(ptr::null_mut()),
         cont_tag: AtomicI32::new(crate::internal::types::ContTag::Empty as i32),
         pending_wake: AtomicBool::new(false),
@@ -76,15 +75,15 @@ fn idle_actor(mailbox: *mut HewMailbox) -> *mut HewActor {
         runtime: crate::platform::executor::RuntimeHandle::null(),
         send_pin_count: AtomicU32::new(0),
         local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
-        spawn_serial: u64::MAX - 2_848,
         sys_dispatch: None,
         state_drop_consumed: AtomicBool::new(false),
         state_drop_borrowed: AtomicBool::new(false),
         parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
         checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
         pending_external_trap_code: AtomicI32::new(0),
-        native_completion: None,
+        native: None,
         parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
+        state_lock: ActorStateLock::new(),
     }))
 }
 

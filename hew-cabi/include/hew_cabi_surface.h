@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1796u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1799u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1799] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -128,19 +128,36 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "\"wasm32-wasip1\": \"fn hew_actor_call_free( *mut HewActorCall)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_actor_call_new",
-     "{\"native\": \"fn hew_actor_call_new( HewLocalPidId, i32, *mut c_void, "
-     "usize, HewMsgEnvelopeDropFn, usize, Option<HewReplyDropFn>, *const "
-     "HewWaker, i64, i32, Option<HewValueReleaseStart>, "
-     "Option<HewValueReleaseStart>, *const HewCallerStamp, *const c_void, "
-     "*const hew_cabi::value::HewValueLayout, *const "
-     "hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut HewActorCall\", "
-     "\"wasm32-wasip1\": \"fn hew_actor_call_new( HewLocalPidId, i32, *mut "
-     "c_void, usize, HewMsgEnvelopeDropFn, usize, Option<HewReplyDropFn>, "
-     "*const HewWaker, i64, i32, Option<HewValueReleaseStart>, "
-     "Option<HewValueReleaseStart>, *const HewCallerStamp, *const c_void, "
-     "*const hew_cabi::value::HewValueLayout, *const "
-     "hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut HewActorCall\"}",
+    {"hew_actor_call_init_in_place",
+     "{\"native\": \"fn hew_actor_call_init_in_place( *mut HewActorCall, "
+     "HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, usize, "
+     "Option<HewReplyDropFn>, *const HewWaker, i64, i32, "
+     "Option<HewValueReleaseStart>, Option<HewValueReleaseStart>, *const "
+     "HewCallerStamp, *const c_void, *const hew_cabi::value::HewValueLayout, "
+     "*const hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut "
+     "HewActorCall\", \"wasm32-wasip1\": \"fn hew_actor_call_init_in_place( "
+     "*mut HewActorCall, HewLocalPidId, i32, *mut c_void, usize, "
+     "HewMsgEnvelopeDropFn, usize, Option<HewReplyDropFn>, *const HewWaker, "
+     "i64, i32, Option<HewValueReleaseStart>, Option<HewValueReleaseStart>, "
+     "*const HewCallerStamp, *const c_void, *const "
+     "hew_cabi::value::HewValueLayout, *const hew_cabi::value::HewValueLayout, "
+     "*mut i32, ) -> *mut HewActorCall\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_call_init_inline",
+     "{\"native\": \"fn hew_actor_call_init_inline( *mut HewActorCall, "
+     "HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, usize, "
+     "Option<HewReplyDropFn>, *const HewWaker, i64, i32, "
+     "Option<HewValueReleaseStart>, Option<HewValueReleaseStart>, *const "
+     "HewCallerStamp, *const c_void, *const hew_cabi::value::HewValueLayout, "
+     "*const hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut "
+     "HewActorCall\", \"wasm32-wasip1\": \"fn hew_actor_call_init_inline( *mut "
+     "HewActorCall, HewLocalPidId, i32, *const c_void, usize, "
+     "HewMsgEnvelopeDropFn, usize, Option<HewReplyDropFn>, *const HewWaker, "
+     "i64, i32, Option<HewValueReleaseStart>, Option<HewValueReleaseStart>, "
+     "*const HewCallerStamp, *const c_void, *const "
+     "hew_cabi::value::HewValueLayout, *const hew_cabi::value::HewValueLayout, "
+     "*mut i32, ) -> *mut HewActorCall\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_call_poll",
@@ -149,15 +166,17 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_actor_call_resume",
-     "{\"native\": \"fn hew_actor_call_resume( HewLocalPidId, i32, *mut "
-     "HewMsgEnvelope, usize, Option<HewReplyDropFn>, *const HewWaker, i64, "
-     "i32, Option<HewValueReleaseStart>, *const HewCallerStamp, *const c_void, "
-     "*const hew_cabi::value::HewValueLayout, ) -> *mut HewActorCall\", "
-     "\"wasm32-wasip1\": \"fn hew_actor_call_resume( HewLocalPidId, i32, *mut "
-     "HewMsgEnvelope, usize, Option<HewReplyDropFn>, *const HewWaker, i64, "
-     "i32, Option<HewValueReleaseStart>, *const HewCallerStamp, *const c_void, "
-     "*const hew_cabi::value::HewValueLayout, ) -> *mut HewActorCall\"}",
+    {"hew_actor_call_resume_in_place",
+     "{\"native\": \"fn hew_actor_call_resume_in_place( *mut HewActorCall, "
+     "HewLocalPidId, i32, *mut HewMsgEnvelope, usize, Option<HewReplyDropFn>, "
+     "*const HewWaker, i64, i32, Option<HewValueReleaseStart>, *const "
+     "HewCallerStamp, *const c_void, *const hew_cabi::value::HewValueLayout, ) "
+     "-> *mut HewActorCall\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_call_resume_in_place( *mut HewActorCall, HewLocalPidId, i32, "
+     "*mut HewMsgEnvelope, usize, Option<HewReplyDropFn>, *const HewWaker, "
+     "i64, i32, Option<HewValueReleaseStart>, *const HewCallerStamp, *const "
+     "c_void, *const hew_cabi::value::HewValueLayout, ) -> *mut "
+     "HewActorCall\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_call_take",
@@ -386,14 +405,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "HewNativeReply)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_actor_reply_native",
-     "{\"native\": \"fn hew_actor_reply_native( *mut c_void, usize, "
-     "Option<HewReplyDropFn>, Option<HewValueReleaseStart>, ) -> *mut "
-     "HewReleaseCursor\", \"wasm32-wasip1\": \"fn hew_actor_reply_native( *mut "
-     "c_void, usize, Option<HewReplyDropFn>, Option<HewValueReleaseStart>, ) "
-     "-> *mut HewReleaseCursor\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_reply_poll_native",
      "{\"native\": \"fn hew_actor_reply_poll_native( *mut HewNativeReply, *mut "
      "HewCoroState, ) -> i32\", \"wasm32-wasip1\": \"fn "
@@ -476,6 +487,18 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> *mut "
      "HewNativeSend\", \"wasm32-wasip1\": \"fn hew_actor_send_wait_new( "
      "HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, *const "
+     "HewWaker, Option<hew_cabi::value::HewValueReleaseStart>, i32, *const "
+     "HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> *mut "
+     "HewNativeSend\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_send_wait_new_inline",
+     "{\"native\": \"fn hew_actor_send_wait_new_inline( HewLocalPidId, i32, "
+     "*const c_void, usize, HewMsgEnvelopeDropFn, *const HewWaker, "
+     "Option<hew_cabi::value::HewValueReleaseStart>, i32, *const "
+     "HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> *mut "
+     "HewNativeSend\", \"wasm32-wasip1\": \"fn hew_actor_send_wait_new_inline( "
+     "HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, *const "
      "HewWaker, Option<hew_cabi::value::HewValueReleaseStart>, i32, *const "
      "HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> *mut "
      "HewNativeSend\"}",
@@ -592,6 +615,32 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "hew_actor_stop_native( local_handles::HewLocalPidId)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_submit_init_in_place",
+     "{\"native\": \"fn hew_actor_submit_init_in_place( *mut HewActorCall, "
+     "HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, *const "
+     "HewWaker, i64, u8, Option<HewValueReleaseStart>, *const HewCallerStamp, "
+     "*const c_void, bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) "
+     "-> *mut HewActorCall\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_submit_init_in_place( *mut HewActorCall, HewLocalPidId, i32, "
+     "*mut c_void, usize, HewMsgEnvelopeDropFn, *const HewWaker, i64, u8, "
+     "Option<HewValueReleaseStart>, *const HewCallerStamp, *const c_void, "
+     "bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut "
+     "HewActorCall\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_submit_init_inline",
+     "{\"native\": \"fn hew_actor_submit_init_inline( *mut HewActorCall, "
+     "HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, *const "
+     "HewWaker, i64, u8, Option<HewValueReleaseStart>, *const HewCallerStamp, "
+     "*const c_void, bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) "
+     "-> *mut HewActorCall\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_submit_init_inline( *mut HewActorCall, HewLocalPidId, i32, "
+     "*const c_void, usize, HewMsgEnvelopeDropFn, *const HewWaker, i64, u8, "
+     "Option<HewValueReleaseStart>, *const HewCallerStamp, *const c_void, "
+     "bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut "
+     "HewActorCall\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_submit_native",
      "{\"native\": \"fn hew_actor_submit_native( HewLocalPidId, i32, *mut "
      "c_void, usize, HewMsgEnvelopeDropFn, i32, "
@@ -600,6 +649,19 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "hew_cabi::value::HewValueLayout, ) -> i32\", \"wasm32-wasip1\": \"fn "
      "hew_actor_submit_native( HewLocalPidId, i32, *mut c_void, usize, "
      "HewMsgEnvelopeDropFn, i32, "
+     "Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut "
+     "HewReleaseCursor, *const HewCallerStamp, *const "
+     "hew_cabi::value::HewValueLayout, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_submit_native_inline",
+     "{\"native\": \"fn hew_actor_submit_native_inline( HewLocalPidId, i32, "
+     "*const c_void, usize, HewMsgEnvelopeDropFn, i32, "
+     "Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut "
+     "HewReleaseCursor, *const HewCallerStamp, *const "
+     "hew_cabi::value::HewValueLayout, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_submit_native_inline( HewLocalPidId, i32, *const c_void, "
+     "usize, HewMsgEnvelopeDropFn, i32, "
      "Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut "
      "HewReleaseCursor, *const HewCallerStamp, *const "
      "hew_cabi::value::HewValueLayout, ) -> i32\"}",
@@ -618,16 +680,17 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "hew_cabi::value::HewValueLayout, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_actor_submit_new",
-     "{\"native\": \"fn hew_actor_submit_new( HewLocalPidId, i32, *mut c_void, "
-     "usize, HewMsgEnvelopeDropFn, *const HewWaker, i64, u8, "
-     "Option<HewValueReleaseStart>, *const HewCallerStamp, *const c_void, "
-     "bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) -> *mut "
-     "HewActorCall\", \"wasm32-wasip1\": \"fn hew_actor_submit_new( "
-     "HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, *const "
-     "HewWaker, i64, u8, Option<HewValueReleaseStart>, *const HewCallerStamp, "
-     "*const c_void, bool, *const hew_cabi::value::HewValueLayout, *mut i32, ) "
-     "-> *mut HewActorCall\"}",
+    {"hew_actor_submit_native_terminal_inline",
+     "{\"native\": \"fn hew_actor_submit_native_terminal_inline( "
+     "HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, "
+     "Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut "
+     "HewReleaseCursor, *const HewCallerStamp, *const "
+     "hew_cabi::value::HewValueLayout, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_submit_native_terminal_inline( HewLocalPidId, i32, *const "
+     "c_void, usize, HewMsgEnvelopeDropFn, "
+     "Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut "
+     "HewReleaseCursor, *const HewCallerStamp, *const "
+     "hew_cabi::value::HewValueLayout, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_submit_take",
@@ -664,6 +727,18 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "OneShot\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_timer_new_inline",
+     "{\"native\": \"fn hew_actor_timer_new_inline( HewLocalPidId, i32, *const "
+     "c_void, usize, HewMsgEnvelopeDropFn, "
+     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, *const "
+     "HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
+     "OneShot\", \"wasm32-wasip1\": \"fn hew_actor_timer_new_inline( "
+     "HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, "
+     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, *const "
+     "HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
+     "OneShot\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_timer_release",
      "{\"native\": \"fn hew_actor_timer_release( *const OneShot)\", "
      "\"wasm32-wasip1\": \"fn hew_actor_timer_release( *const OneShot)\"}",
@@ -679,6 +754,18 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "usize, ) -> i32\"}",
      "native", "stable", "not-applicable", "length-or-count",
      HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_turn_wait_pending",
+     "{\"native\": \"fn hew_actor_turn_wait_pending( *const HewCoroState, "
+     "u64)\", \"wasm32-wasip1\": \"fn hew_actor_turn_wait_pending( *const "
+     "HewCoroState, u64)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_turn_wait_prepare",
+     "{\"native\": \"fn hew_actor_turn_wait_prepare( *const HewCoroState) -> "
+     "u64\", \"wasm32-wasip1\": \"fn hew_actor_turn_wait_prepare( *const "
+     "HewCoroState) -> u64\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_unlink",
      "{\"native\": \"fn hew_actor_unlink( *mut HewActor, *mut HewActor)\", "
      "\"wasm32-wasip1\": \"fn hew_actor_unlink( *mut HewActor, *mut "
@@ -692,36 +779,44 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_free",
-     "{\"native\": \"fn hew_actor_wait_edge_free( *const HewActorWaitEdge)\", "
-     "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_free( *const "
+     "{\"native\": \"fn hew_actor_wait_edge_free( *mut HewActorWaitEdge)\", "
+     "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_free( *mut "
      "HewActorWaitEdge)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_new",
      "{\"native\": \"fn hew_actor_wait_edge_new( *const HewCoroState, "
-     "local_handles::HewLocalPidId, i32, ) -> *const HewActorWaitEdge\", "
+     "local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge\", "
      "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new( *const HewCoroState, "
-     "local_handles::HewLocalPidId, i32, ) -> *const HewActorWaitEdge\"}",
+     "local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_wait_edge_new_for_call",
+     "{\"native\": \"fn hew_actor_wait_edge_new_for_call( *const HewCoroState, "
+     "*const HewActorCall, i32, ) -> *mut HewActorWaitEdge\", "
+     "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new_for_call( *const "
+     "HewCoroState, *const HewActorCall, i32, ) -> *mut HewActorWaitEdge\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_new_for_wait",
      "{\"native\": \"fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, "
-     "*const HewNativeActorWait, i32, ) -> *const HewActorWaitEdge\", "
+     "*const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge\", "
      "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new_for_wait( *const "
-     "HewCoroState, *const HewNativeActorWait, i32, ) -> *const "
+     "HewCoroState, *const HewNativeActorWait, i32, ) -> *mut "
      "HewActorWaitEdge\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_pending",
-     "{\"native\": \"fn hew_actor_wait_edge_pending( *const HewActorWaitEdge) "
-     "-> i32\", \"wasm32-wasip1\": \"fn hew_actor_wait_edge_pending( *const "
+     "{\"native\": \"fn hew_actor_wait_edge_pending( *mut HewActorWaitEdge) -> "
+     "i32\", \"wasm32-wasip1\": \"fn hew_actor_wait_edge_pending( *mut "
      "HewActorWaitEdge) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_edge_prepare",
-     "{\"native\": \"fn hew_actor_wait_edge_prepare( *const "
-     "HewActorWaitEdge)\", \"wasm32-wasip1\": \"fn "
-     "hew_actor_wait_edge_prepare( *const HewActorWaitEdge)\"}",
+     "{\"native\": \"fn hew_actor_wait_edge_prepare( *mut HewActorWaitEdge, "
+     "*const HewCoroState, )\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_wait_edge_prepare( *mut HewActorWaitEdge, *const HewCoroState, "
+     ")\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_free",
@@ -795,47 +890,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "\"wasm32-wasip1\": \"fn hew_arc_strong_count( *mut u8) -> usize\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_arena_free",
-     "{\"native\": \"fn hew_arena_free( *mut c_void)\", \"wasm32-wasip1\": "
-     "\"fn hew_arena_free( *mut c_void)\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_arena_free_all",
-     "{\"native\": \"fn hew_arena_free_all( *mut ActorArena)\", "
-     "\"wasm32-wasip1\": \"fn hew_arena_free_all( *mut ActorArena)\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_arena_instance_id_new",
      "{\"native\": \"fn hew_arena_instance_id_new() -> i64\", "
      "\"wasm32-wasip1\": \"fn hew_arena_instance_id_new() -> i64\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_arena_malloc",
-     "{\"native\": \"fn hew_arena_malloc( usize) -> *mut c_void\", "
-     "\"wasm32-wasip1\": \"fn hew_arena_malloc( usize) -> *mut c_void\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable", "length-or-count",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_arena_new",
-     "{\"native\": \"fn hew_arena_new() -> *mut ActorArena\", "
-     "\"wasm32-wasip1\": \"fn hew_arena_new() -> *mut ActorArena\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_arena_new_with_cap",
-     "{\"native\": \"fn hew_arena_new_with_cap( usize) -> *mut ActorArena\", "
-     "\"wasm32-wasip1\": \"fn hew_arena_new_with_cap( usize) -> *mut "
-     "ActorArena\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_arena_reset",
-     "{\"native\": \"fn hew_arena_reset( *mut ActorArena)\", "
-     "\"wasm32-wasip1\": \"fn hew_arena_reset( *mut ActorArena)\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_arena_set_current",
-     "{\"native\": \"fn hew_arena_set_current( *mut ActorArena)\", "
-     "\"wasm32-wasip1\": \"fn hew_arena_set_current( *mut ActorArena)\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_args_count", "{\"native\": \"fn hew_args_count() -> i32\"}", "native",
      "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
@@ -1679,6 +1738,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "HewWaker, *const HewCoroState, ) -> *mut HewCheckedScopeWait\", "
      "\"wasm32-wasip1\": \"fn hew_checked_scope_wait_new( *mut HewTaskScope, "
      "*const HewWaker, *const HewCoroState, ) -> *mut HewCheckedScopeWait\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_checked_scope_wait_pending",
+     "{\"native\": \"fn hew_checked_scope_wait_pending( *const "
+     "HewCheckedScopeWait, *const HewCoroState, u64, )\", \"wasm32-wasip1\": "
+     "\"fn hew_checked_scope_wait_pending( *const HewCheckedScopeWait, *const "
+     "HewCoroState, u64, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_checked_scope_wait_status",
@@ -5381,6 +5447,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1796] = {
      "\"wasm32-wasip1\": \"fn hew_msg_envelope_new( *mut c_void, usize, "
      "Option<HewMsgEnvelopeDropFn>, ) -> *mut HewMsgEnvelope\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_msg_envelope_new_inline",
+     "{\"native\": \"fn hew_msg_envelope_new_inline( *const c_void, usize, "
+     "Option<HewMsgEnvelopeDropFn>, ) -> *mut HewMsgEnvelope\", "
+     "\"wasm32-wasip1\": \"fn hew_msg_envelope_new_inline( *const c_void, "
+     "usize, Option<HewMsgEnvelopeDropFn>, ) -> *mut HewMsgEnvelope\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_msg_envelope_payload_ptr",
      "{\"native\": \"fn hew_msg_envelope_payload_ptr( *mut HewMsgEnvelope) -> "

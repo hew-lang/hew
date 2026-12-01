@@ -98,7 +98,7 @@ pub mod owned_value_budget {
 
 // Asynchronous `release_start` finalizers are outside this proof: `detached`
 // refuses them, so the actor cleanup inbox and local driver fail closed.
-pub struct NativeCompletion {
+pub struct NativeActor {
     pub cleanup: NativeCleanup,
 }
 pub struct NativeCleanup {

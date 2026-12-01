@@ -312,7 +312,6 @@ fn child_get_from_supervisor(
 ) -> ChildLookupResult {
     // Fast-path: supervisor-level shutdown check (no lock required — atomics).
     // SAFETY: caller keeps `sup` live for these atomic reads.
-    // SAFETY: caller keeps the allocation live through this atomic re-check.
     if unsafe {
         (*sup).cancelled.load(Ordering::Acquire) || (*sup).running.load(Ordering::Acquire) == 0
     } {
@@ -320,15 +319,10 @@ fn child_get_from_supervisor(
     }
 
     // Critical section: read the slot pointer AND the per-slot discriminator
-    // fields under the same lock so the (pointer, CB-state, backoff-timer)
-    // triple is consistent with one lifecycle state from the FSM in §2.2.
-    //
-    // The default scheduler runs one worker per core, so readers here race the
-    // restart machinery (store_child_slot / restart_child_from_spec) on other
-    // workers; `roster` is the exclusion that keeps the discriminator
-    // triple coherent. Future optimization: migrate to AtomicPtr<HewActor> +
-    // atomic discriminator fields so readers can avoid the mutex on the common
-    // Live path.
+    // fields under `roster` so the (pointer, CB-state, backoff-timer) triple is
+    // consistent with one lifecycle state from the FSM in §2.2. The default
+    // scheduler runs one worker per core, so readers here race the restart
+    // machinery (store_child_slot / restart_child_from_spec) on other workers.
     // SAFETY: caller keeps `sup` live through the classified roster lookup.
     let guard = unsafe { &(*sup).roster }.lock_or_recover();
     // SAFETY: the guard protects this scoped child/spec access.
@@ -432,7 +426,7 @@ pub extern "C" fn hew_local_pid_supervisor_child_get(
     result
 }
 
-/// Test-only hook fired inside [`role_resolve_current_child_id`] in the gap
+/// Test-only hook fired inside [`role_resolve_current_child`] in the gap
 /// between resolving the current child slot and returning its ID — with
 /// `roster` HELD. The forced-interleaving regression installs a closure
 /// that probes the lock from another thread at this exact point, proving the
@@ -550,7 +544,6 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
         native_spawn: None,
         backoff: RestartBackoff::default(),
         circuit_breaker: CircuitBreakerState::default(),
-        arena_cap_bytes: sp.arena_cap_bytes,
         cycle_capable: sp.cycle_capable,
         // Carried IN the spec literal  so the dynamic child's
         // initial spawn — which also routes through restart_child_from_spec —

@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-identity-down"
+intent = "A down notification names a target that reused an identity slot by its own place in spawn order."
+source = "cases/actor-identity-down.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "down local 2\ndown local 3\ndown local 4\ndown local 5\n"
+exit = 0

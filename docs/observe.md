@@ -177,7 +177,6 @@ value only increments when `HEW_OBSERVE` enables the hot tier.
 | `io.handles_live` | gauge | no | Open socket and listener handles. |
 | `pool.threads` | gauge | no | Threads in the blocking-work pool. |
 | `pool.saturations_total` | counter | no | Jobs that queued because every pool thread was busy at the cap. |
-| `arena.resets_total` | counter | no | Arena reset count. |
 | `mailbox.depth` | gauge | no | Sum of live actors' queued user messages and bounded fast-path producer reservations. |
 | `mailbox.depth_max` | gauge | no | Largest current actor mailbox depth. |
 | `mailbox.depth_p99` | gauge | no | Nearest-rank 99th percentile of current actor mailbox depths. |
@@ -201,6 +200,9 @@ owns goes through it: collection storage, `bytes` and `string` buffers, the
 per-object headers, mailbox payloads, reply values, actor state wrappers and
 serialization buffers. The coverage is structural rather than instrumented -
 there is no separate accounting call a new allocation could forget to make.
+A worker keeps a few released coroutine frames, message envelopes and call
+records for reuse: a kept block stays in `heap.live_bytes`, and reusing it adds
+to no total.
 
 Two things are outside the counters:
 
@@ -223,13 +225,17 @@ exists:
 | `actors_attributed_turns_by_handler_total` | counter | `dispatch`, `msg_type`, `handler` | Actor turn count grouped by dispatch pointer, message type id, and resolved handler name. |
 | `actors_attributed_turn_duration_ns_by_handler_total` | counter | `dispatch`, `msg_type`, `handler` | Total actor turn duration in nanoseconds for the same label set. |
 | `supervisor_restarts_by_child_total` | counter | `supervisor`, `child` | Each supervised child's lifetime restart count, one row per child across every registered supervisor tree. |
-| `mailbox_dropped_new_total` | counter | `actor`, `spawn_serial` | Incoming user messages discarded by the declared policy. |
-| `mailbox_dropped_old_total` | counter | `actor`, `spawn_serial` | Queued one-way messages evicted to admit a new message. |
-| `mailbox_coalesced_total` | counter | `actor`, `spawn_serial` | Queued user messages superseded by a matching key. |
-| `mailbox_dropped_on_stop_total` | counter | `actor`, `spawn_serial` | Queued user messages retired at terminal stop, termination or fault. |
+| `mailbox_dropped_new_total` | counter | `actor` | Incoming user messages discarded by the declared policy. |
+| `mailbox_dropped_old_total` | counter | `actor` | Queued one-way messages evicted to admit a new message. |
+| `mailbox_coalesced_total` | counter | `actor` | Queued user messages superseded by a matching key. |
+| `mailbox_dropped_on_stop_total` | counter | `actor` | Queued user messages retired at terminal stop, termination or fault. |
+| `mailbox_dropped_on_stop_by_type_total` | counter | `dispatch`, `actor_type` | The same retired messages, summed over every incarnation of an actor type. |
 
-Mailbox loss counters require the hot tier. They belong to an actor incarnation
-and disappear when its retained actor allocation is freed. A refused send is
+Mailbox loss counters require the hot tier. The per-incarnation series belong
+to one actor and disappear when its allocation is freed, which for an
+unreferenced actor follows its terminal cleanup at once. The by-type series
+lasts the whole run, so the requests a terminated pool discarded stay readable
+after its workers are gone; it holds one row per actor type. A refused send is
 not a discarded message. System-lane signals and unpublished blocked senders
 are excluded. The actor API also reports capacity, policy and these exact
 counters beside depth and the high-water mark.
@@ -251,9 +257,13 @@ How to read the labelled series:
   is not meant to be hand-decoded.
 - `dispatch` is the dispatch function pointer rendered as hex. Treat it as a
   process-local grouping key, not a stable cross-run identifier.
+- `actor` names one actor incarnation by its serial, its place in the
+  process's spawn order: `Worker#7` in a crash report, trace or `hew-observe`
+  is the same actor. No other actor of the process takes that number.
 - `child` is the declared child slot name (e.g. `store`), not the actor type.
-  `supervisor` identifies the owning supervisor by its actor id and is a
-  process-local grouping key like `dispatch`, not a stable cross-run identifier.
+  `supervisor` identifies the owning supervisor as `supervisor:` and its own
+  serial, a process-local grouping key like `dispatch`, not a stable cross-run
+  identifier.
 - The labelled series are scrape-only. Use the aggregate scalar metrics when you
   need `observe.read`.
 

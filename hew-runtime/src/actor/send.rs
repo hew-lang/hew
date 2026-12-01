@@ -62,15 +62,12 @@ pub unsafe extern "C" fn hew_actor_send_by_id(
     data: *mut c_void,
     size: usize,
 ) -> c_int {
-    // Use the liveness-pin protocol: under LIVE_ACTORS, validate the actor
-    // and increment its `send_pin_count`; release the lock; run the send;
-    // the RAII SendPinGuard decrements the pin on return.  The free path
-    // calls `untrack_actor` first (so no new pins can be taken after that
-    // point), then spins until `send_pin_count == 0` before finalizing.
-    // Because pin-increment and map-removal are both under LIVE_ACTORS, the
-    // two are mutually exclusive: this send either pins before the freer
-    // untracks (freer waits) or the freer untracks before this map lookup
-    // (lookup returns None, no pin, no UAF).
+    // Use the liveness-pin protocol: under the identity slot's lease, validate
+    // the actor and count one lifetime reference; run the send; the pin drops
+    // it on return. Every free first untracks the actor (so no new pins can
+    // be taken after that point) and frees only once the count drains, so
+    // this send either pins before the untrack (the free waits for it) or
+    // finds the actor gone (no pin, no UAF).
     //
     // The closure returns the actual `HewError` code from
     // `actor_send_result_internal` — NOT a collapsed bool. Every genuine
@@ -218,10 +215,7 @@ pub unsafe extern "C" fn hew_local_pid_actor_id(
     if out_actor_id.is_null() {
         return HewError::ErrActorStopped as i32;
     }
-    let Some(actor_id) = crate::lifetime::local_handles::resolve_current_actor(token) else {
-        return HewError::ErrActorStopped as i32;
-    };
-    let Some(pin) = live_actors::pin_actor_by_id(actor_id) else {
+    let Some(pin) = live_actors::pin_actor(token) else {
         return HewError::ErrActorStopped as i32;
     };
     // SAFETY: the caller supplied a writable out pointer; write only on success.
@@ -241,14 +235,11 @@ pub unsafe extern "C" fn hew_local_pid_send(
     data: *mut c_void,
     size: usize,
 ) -> i32 {
-    let Some(actor_id) = crate::lifetime::local_handles::resolve_current_actor(token) else {
+    let Some(pin) = live_actors::pin_actor(token) else {
         return HewError::ErrActorStopped as i32;
     };
-    live_actors::with_actor_send_by_id(actor_id, |actor| {
-        // SAFETY: the actor is pinned and data follows this function's contract.
-        unsafe { actor_send_result_internal(actor, msg_type, data, size) }
-    })
-    .unwrap_or(HewError::ErrActorStopped as i32)
+    // SAFETY: the actor is pinned and data follows this function's contract.
+    unsafe { actor_send_result_internal(pin.as_ptr(), msg_type, data, size) }
 }
 
 /// Try to send a message, returning an error code on failure.
@@ -369,9 +360,9 @@ pub(crate) unsafe fn hew_actor_request_stop(actor: *mut HewActor) {
         unsafe { mailbox::mailbox_close(mb) };
     }
     crate::timer_periodic::cancel_all_timers_for_actor(actor);
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_some_and(|completion| completion.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
+        .is_some_and(|native| native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
     {
         return;
     }
@@ -404,9 +395,9 @@ pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
         unsafe { mailbox::mailbox_close(mb) };
     }
     crate::timer_periodic::cancel_all_timers_for_actor(actor);
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_some_and(|completion| completion.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
+        .is_some_and(|native| native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
     {
         return;
     }
@@ -462,9 +453,9 @@ pub unsafe extern "C" fn hew_actor_terminate(actor: *mut HewActor) {
         unsafe { mailbox::mailbox_request_stop(mb) };
     }
     crate::timer_periodic::cancel_all_timers_for_actor(actor);
-    if a.native_completion
+    if a.native
         .as_ref()
-        .is_some_and(|completion| completion.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
+        .is_some_and(|native| native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
     {
         return;
     }

@@ -102,30 +102,6 @@ pub(crate) unsafe fn with_actor_runtime_handles<R>(
     f(handles)
 }
 
-pub(crate) unsafe fn retire_tracked_actor_route(
-    runtime: RuntimeHandle,
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    actor_id: u64,
-) {
-    let owner = runtime.as_raw();
-    assert!(
-        !owner.is_null(),
-        "tracked actor with a local handle has no owning runtime"
-    );
-    // SAFETY: `RuntimeInner` owns and outlives every tracked actor.
-    let handles = unsafe { &(*owner).local_handles };
-    let retired = handles.retire_actor(token, actor_id);
-    assert_ne!(
-        retired,
-        crate::lifetime::local_handles::RetireActorResult::Mismatch,
-        "live actor route retirement lost exact authority"
-    );
-    // The handle lock is released before taking a monitor shard. Terminal
-    // publication takes the shard first and checks identity liveness there.
-    // SAFETY: the owning runtime outlives this actor's retirement.
-    unsafe { &(*owner).monitors }.forget_unreferenced_actor_terminal(actor_id, handles);
-}
-
 #[inline]
 pub(crate) fn current_monitors() -> &'static MonitorState {
     &crate::runtime::rt_current().monitors
@@ -163,6 +139,15 @@ pub(crate) fn publish_queue_entry(entry: SchedulerQueueEntry) {
         return;
     }
     crate::scheduler::publish_queue_entry(entry);
+}
+
+#[inline]
+pub(crate) fn publish_requeue_entry(entry: SchedulerQueueEntry) {
+    if crate::driver::active() {
+        crate::driver::publish_queue_entry(entry);
+        return;
+    }
+    crate::scheduler::publish_requeue_entry(entry);
 }
 
 #[inline]
@@ -383,8 +368,9 @@ pub(crate) fn actor_runtime_matches(actor_id: u64, runtime_id: RuntimeId) -> boo
         return true;
     }
     eprintln!(
-        "hew-runtime: refused a send to actor {actor_id:#x} owned by runtime {} from runtime {} \
+        "hew-runtime: refused a send to actor {} owned by runtime {} from runtime {} \
          (cross-runtime boundary; pointer not routed)",
+        crate::pid::hew_pid_serial(actor_id),
         runtime_id.as_u64(),
         current.as_u64(),
     );

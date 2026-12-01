@@ -388,6 +388,16 @@ fn a_crash_code_is_published_before_the_terminal_state_is_visible() {
         target.wait_for_state(HewActorState::Crashed, Duration::from_secs(5)),
         "target should enter Crashed state"
     );
+    // The teardown publishes the terminal state before it reaches the hook,
+    // so wait for the hook's own observation rather than the state.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while ERROR_AT_FIRST_WAKE.load(Ordering::Acquire) == HOOK_NEVER_FIRED {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the crash teardown never reached its first wake"
+        );
+        std::thread::yield_now();
+    }
 
     assert_eq!(
         ERROR_AT_FIRST_WAKE.load(Ordering::Acquire),

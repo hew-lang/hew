@@ -49,17 +49,13 @@ impl HeapCounters {
 
 static HEAP_COUNTERS: [HeapCounters; SHARD_COUNT] = [const { HeapCounters::new() }; SHARD_COUNT];
 
-static ACTOR_TURNS_TOTAL: [AtomicU64; SHARD_COUNT] = [const { AtomicU64::new(0) }; SHARD_COUNT];
-static ACTOR_TURN_DURATION_NS_TOTAL: [AtomicU64; SHARD_COUNT] =
-    [const { AtomicU64::new(0) }; SHARD_COUNT];
-
-static SCHEDULER_PARKS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static SCHEDULER_UNPARKS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static COROUTINES_LIVE: AtomicU64 = AtomicU64::new(0);
-static COROUTINES_SUSPENDED: AtomicU64 = AtomicU64::new(0);
-static COROUTINES_RESUMES_TOTAL: AtomicU64 = AtomicU64::new(0);
-static COROUTINES_SUSPENDS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static COROUTINES_FRAME_BYTES_LIVE: AtomicU64 = AtomicU64::new(0);
+static SCHEDULER_PARKS_TOTAL: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
+static SCHEDULER_UNPARKS_TOTAL: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
+static COROUTINES_LIVE: crate::util::ShardedGauge = crate::util::ShardedGauge::new();
+static COROUTINES_SUSPENDED: crate::util::ShardedGauge = crate::util::ShardedGauge::new();
+static COROUTINES_RESUMES_TOTAL: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
+static COROUTINES_SUSPENDS_TOTAL: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
+static COROUTINES_FRAME_BYTES_LIVE: crate::util::ShardedGauge = crate::util::ShardedGauge::new();
 static REACTOR_REGISTRATIONS_LIVE: AtomicU64 = AtomicU64::new(0);
 static REACTOR_READY_EVENTS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static ACTORS_CRASHES_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -69,14 +65,10 @@ static SUPERVISOR_GIVEUPS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static CRASHES_BY_KIND: crate::lifetime::PoisonSafe<Vec<((&'static str, String), u64)>> =
     crate::lifetime::PoisonSafe::new(Vec::new());
 static ACTORS_RESTARTS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static ARENA_RESETS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static THREADS_BLOCKING_COUNT: AtomicU64 = AtomicU64::new(0);
 static IO_HANDLES_LIVE: AtomicU64 = AtomicU64::new(0);
 static POOL_THREADS: AtomicU64 = AtomicU64::new(0);
 static POOL_SATURATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
-
-static ATTRIBUTED_TURNS: PoisonSafe<Option<HashMap<(usize, i32), AttributedTurn>>> =
-    PoisonSafe::new(None);
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AttributedTurn {
@@ -109,16 +101,16 @@ pub struct RuntimeHookSnapshot {
     pub reactor_ready_events_total: u64,
     pub actors_crashes_total: u64,
     pub actors_restarts_total: u64,
-    pub arena_resets_total: u64,
     pub threads_blocking_count: u64,
     pub io_handles_live: u64,
     pub pool_threads: u64,
     pub pool_saturations_total: u64,
 }
 
+#[inline]
 #[must_use]
 pub fn observe_hot_tier_enabled() -> bool {
-    HOT_TIER_ENABLED.load(Ordering::Acquire)
+    HOT_TIER_ENABLED.load(Ordering::Relaxed)
 }
 
 pub fn set_hot_tier_enabled(enabled: bool) {
@@ -130,22 +122,30 @@ pub(crate) fn current_shard() -> usize {
     WORKER_SHARD.with(Cell::get)
 }
 
-fn shard_add(shards: &[AtomicU64; SHARD_COUNT], value: u64) {
-    shards[current_shard()].fetch_add(value, Ordering::Relaxed);
+pub(crate) fn record_actor_turn(duration_ns: u64) {
+    if observe_hot_tier_enabled() {
+        let record = &DISPATCH_SHARDS[current_shard()];
+        record.turns.fetch_add(1, Ordering::Relaxed);
+        record
+            .turn_duration_ns
+            .fetch_add(duration_ns, Ordering::Relaxed);
+    }
 }
 
-fn shard_sum(shards: &[AtomicU64; SHARD_COUNT]) -> u64 {
-    shards
+/// Turns recorded across every shard.
+fn turns_total() -> u64 {
+    DISPATCH_SHARDS
         .iter()
-        .map(|counter| counter.load(Ordering::Relaxed))
+        .map(|record| record.turns.load(Ordering::Relaxed))
         .sum()
 }
 
-pub(crate) fn record_actor_turn(duration_ns: u64) {
-    if observe_hot_tier_enabled() {
-        shard_add(&ACTOR_TURNS_TOTAL, 1);
-        shard_add(&ACTOR_TURN_DURATION_NS_TOTAL, duration_ns);
-    }
+/// Turn duration recorded across every shard.
+fn turn_duration_ns_total() -> u64 {
+    DISPATCH_SHARDS
+        .iter()
+        .map(|record| record.turn_duration_ns.load(Ordering::Relaxed))
+        .sum()
 }
 
 #[cfg(test)]
@@ -170,9 +170,7 @@ pub(crate) fn record_coroutine_suspend() {
 
 pub(crate) fn record_coroutine_resume() {
     COROUTINES_RESUMES_TOTAL.fetch_add(1, Ordering::Relaxed);
-    let _ = COROUTINES_SUSPENDED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        value.checked_sub(1)
-    });
+    COROUTINES_SUSPENDED.fetch_sub(1, Ordering::Relaxed);
 }
 
 /// Count one actor crash under its kind and actor type.
@@ -209,10 +207,6 @@ pub(crate) fn record_actor_restart() {
     ACTORS_RESTARTS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
-pub(crate) fn record_arena_reset() {
-    ARENA_RESETS_TOTAL.fetch_add(1, Ordering::Relaxed);
-}
-
 #[no_mangle]
 pub extern "C" fn hew_observe_hot_tier_enabled() -> i32 {
     i32::from(observe_hot_tier_enabled())
@@ -224,20 +218,53 @@ pub extern "C" fn hew_observe_barrier() -> i64 {
     crate::platform::host_io::observe_barrier()
 }
 
-/// The message type each worker shard is dispatching, for failure records and
-/// the hang snapshot. Zero when the shard is between turns.
-static TURN_MSG_TYPE: [std::sync::atomic::AtomicI32; SHARD_COUNT] =
-    [const { std::sync::atomic::AtomicI32::new(0) }; SHARD_COUNT];
-/// The actor each worker shard is dispatching, or zero.
-static TURN_ACTOR: [AtomicU64; SHARD_COUNT] = [const { AtomicU64::new(0) }; SHARD_COUNT];
-/// The dispatch function of each shard's actor, the handler registry's key.
-static TURN_DISPATCH: [AtomicU64; SHARD_COUNT] = [const { AtomicU64::new(0) }; SHARD_COUNT];
+/// One shard's dispatch in progress, its dispatch counts and its hot-tier
+/// turn attribution.
+///
+/// Only the shard's own thread writes the record on a worker shard, so each
+/// record sits on its own cache lines: packed per-field arrays made every
+/// dispatch begin and close invalidate seven other workers' lines, and one
+/// attribution map took a global lock on every hot-tier turn. Readers merge
+/// the shards.
+#[repr(align(128))]
+struct DispatchShard {
+    /// The actor being dispatched, or zero between turns.
+    actor: AtomicU64,
+    /// The dispatch function of that actor, the handler registry's key.
+    dispatch: AtomicU64,
+    /// The message type being dispatched, for failure records and the hang
+    /// snapshot. Zero between turns.
+    msg_type: std::sync::atomic::AtomicI32,
+    /// Dispatches begun on this shard.
+    begun: AtomicU64,
+    /// Dispatches that reached attribution or were abandoned on this shard.
+    closed: AtomicU64,
+    /// Hot tier: turns run on this shard and their total duration.
+    turns: AtomicU64,
+    turn_duration_ns: AtomicU64,
+    /// Hot tier: this shard's turns by dispatch function and message type.
+    attributed: PoisonSafe<Option<HashMap<(usize, i32), AttributedTurn>>>,
+}
 
-static NEXT_DISPATCH_TICKET: AtomicU64 = AtomicU64::new(0);
-static PUBLISHED_DISPATCH_TICKET: AtomicU64 = AtomicU64::new(0);
+impl DispatchShard {
+    const fn new() -> Self {
+        Self {
+            actor: AtomicU64::new(0),
+            dispatch: AtomicU64::new(0),
+            msg_type: std::sync::atomic::AtomicI32::new(0),
+            begun: AtomicU64::new(0),
+            closed: AtomicU64::new(0),
+            turns: AtomicU64::new(0),
+            turn_duration_ns: AtomicU64::new(0),
+            attributed: PoisonSafe::new(None),
+        }
+    }
+}
+
+static DISPATCH_SHARDS: [DispatchShard; SHARD_COUNT] =
+    [const { DispatchShard::new() }; SHARD_COUNT];
+
 static DISPATCH_BARRIER_WAITERS: AtomicU64 = AtomicU64::new(0);
-static DISPATCH_ACTIVE_TICKETS: [AtomicU64; SHARD_COUNT] =
-    [const { AtomicU64::new(0) }; SHARD_COUNT];
 #[cfg(test)]
 static DISPATCH_BARRIER_MUTEX_ACQUISITIONS: AtomicU64 = AtomicU64::new(0);
 
@@ -251,8 +278,12 @@ struct DispatchBarrier {
     cond: Condvar,
 }
 
+/// An open dispatch, closed on the shard it began on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ObserveDispatchTicket(u64);
+#[must_use]
+pub(crate) struct ObserveDispatchTicket {
+    shard: usize,
+}
 
 fn dispatch_barrier_lock() -> std::sync::MutexGuard<'static, ()> {
     #[cfg(test)]
@@ -260,65 +291,33 @@ fn dispatch_barrier_lock() -> std::sync::MutexGuard<'static, ()> {
     DISPATCH_BARRIER.lock.lock_or_recover()
 }
 
-fn publish_dispatch_begin(ticket: u64) {
-    while PUBLISHED_DISPATCH_TICKET
-        .compare_exchange(
-            ticket.saturating_sub(1),
-            ticket,
-            Ordering::Release,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
-        std::hint::spin_loop();
-    }
-}
-
+/// Publish a dispatch start on the calling thread's shard.
+///
+/// The count needs no ordering of its own: whatever lets a barrier caller
+/// learn of this dispatch (a reply, a message) is sequenced after it, so the
+/// barrier's read of the count happens after it too.
 pub(crate) fn observe_dispatch_begin(
     actor_id: u64,
     dispatch: usize,
     msg_type: i32,
 ) -> ObserveDispatchTicket {
     let shard = current_shard();
-    TURN_ACTOR[shard].store(actor_id, Ordering::Relaxed);
-    TURN_DISPATCH[shard].store(dispatch as u64, Ordering::Relaxed);
-    TURN_MSG_TYPE[shard].store(msg_type, Ordering::Relaxed);
-    let ticket = NEXT_DISPATCH_TICKET
-        .fetch_add(1, Ordering::Relaxed)
-        .saturating_add(1);
-    DISPATCH_ACTIVE_TICKETS[current_shard()].store(ticket, Ordering::Release);
-    publish_dispatch_begin(ticket);
-    ObserveDispatchTicket(ticket)
-}
-
-fn clear_active_dispatch_ticket(ticket: ObserveDispatchTicket) {
-    let shard = current_shard();
-    TURN_ACTOR[shard].store(0, Ordering::Relaxed);
-    TURN_MSG_TYPE[shard].store(0, Ordering::Relaxed);
-    if DISPATCH_ACTIVE_TICKETS[shard]
-        .compare_exchange(ticket.0, 0, Ordering::SeqCst, Ordering::Relaxed)
-        .is_ok()
-    {
-        return;
-    }
-
-    for slot in &DISPATCH_ACTIVE_TICKETS {
-        if slot
-            .compare_exchange(ticket.0, 0, Ordering::SeqCst, Ordering::Relaxed)
-            .is_ok()
-        {
-            return;
-        }
-    }
-
-    debug_assert!(
-        false,
-        "observe dispatch ticket closed without an active slot"
-    );
+    let record = &DISPATCH_SHARDS[shard];
+    record.actor.store(actor_id, Ordering::Relaxed);
+    record.dispatch.store(dispatch as u64, Ordering::Relaxed);
+    record.msg_type.store(msg_type, Ordering::Relaxed);
+    record.begun.fetch_add(1, Ordering::Relaxed);
+    ObserveDispatchTicket { shard }
 }
 
 fn observe_dispatch_close(ticket: ObserveDispatchTicket) {
-    clear_active_dispatch_ticket(ticket);
+    let record = &DISPATCH_SHARDS[ticket.shard];
+    record.actor.store(0, Ordering::Relaxed);
+    record.msg_type.store(0, Ordering::Relaxed);
+    // Releases the attribution writes to the barrier; SeqCst pairs with the
+    // barrier's waiter registration, so either it sees this close or this
+    // sees its registration and notifies.
+    record.closed.fetch_add(1, Ordering::SeqCst);
 
     if DISPATCH_BARRIER_WAITERS.load(Ordering::SeqCst) > 0 {
         let _guard = dispatch_barrier_lock();
@@ -343,7 +342,7 @@ pub extern "C" fn hew_observe_probe_turn(
     if !observe_hot_tier_enabled() || dispatch_ptr.is_null() || duration_ns == 0 {
         return;
     }
-    ATTRIBUTED_TURNS.access(|slot| {
+    DISPATCH_SHARDS[current_shard()].attributed.access(|slot| {
         let entry = slot
             .get_or_insert_with(HashMap::new)
             .entry((dispatch_ptr as usize, msg_type))
@@ -364,8 +363,8 @@ pub extern "C" fn hew_observe_probe_suspend(dispatch_ptr: *const c_void) {
 #[must_use]
 pub fn hot_counters_snapshot() -> HotCounterSnapshot {
     let mut snapshot = HotCounterSnapshot {
-        actor_turns_total: shard_sum(&ACTOR_TURNS_TOTAL),
-        actor_turn_duration_ns_total: shard_sum(&ACTOR_TURN_DURATION_NS_TOTAL),
+        actor_turns_total: turns_total(),
+        actor_turn_duration_ns_total: turn_duration_ns_total(),
         ..HotCounterSnapshot::default()
     };
     for counters in &HEAP_COUNTERS {
@@ -398,30 +397,39 @@ pub fn coroutine_snapshot() -> CoroutineSnapshot {
     }
 }
 
+impl AttributedTurn {
+    fn add(&mut self, other: &Self) {
+        self.turns_total = self.turns_total.saturating_add(other.turns_total);
+        self.duration_ns_total = self
+            .duration_ns_total
+            .saturating_add(other.duration_ns_total);
+    }
+}
+
 #[must_use]
 pub fn attributed_turns_snapshot() -> Vec<((usize, i32), AttributedTurn)> {
-    ATTRIBUTED_TURNS.access(|slot| {
-        slot.as_ref()
-            .map(|map| map.iter().map(|(key, value)| (*key, *value)).collect())
-            .unwrap_or_default()
-    })
+    let mut merged = HashMap::<(usize, i32), AttributedTurn>::new();
+    for record in &DISPATCH_SHARDS {
+        record.attributed.access(|slot| {
+            for (key, turn) in slot.iter().flatten() {
+                merged.entry(*key).or_default().add(turn);
+            }
+        });
+    }
+    merged.into_iter().collect()
 }
 
 #[must_use]
 fn attributed_turns_totals() -> AttributedTurn {
-    ATTRIBUTED_TURNS.access(|slot| {
-        slot.as_ref().map_or_else(AttributedTurn::default, |turns| {
-            turns
-                .values()
-                .fold(AttributedTurn::default(), |mut totals, turn| {
-                    totals.turns_total = totals.turns_total.saturating_add(turn.turns_total);
-                    totals.duration_ns_total = totals
-                        .duration_ns_total
-                        .saturating_add(turn.duration_ns_total);
-                    totals
-                })
-        })
-    })
+    let mut totals = AttributedTurn::default();
+    for record in &DISPATCH_SHARDS {
+        record.attributed.access(|slot| {
+            for turn in slot.iter().flat_map(HashMap::values) {
+                totals.add(turn);
+            }
+        });
+    }
+    totals
 }
 
 #[must_use]
@@ -431,7 +439,6 @@ pub fn runtime_hook_snapshot() -> RuntimeHookSnapshot {
         reactor_ready_events_total: REACTOR_READY_EVENTS_TOTAL.load(Ordering::Relaxed),
         actors_crashes_total: ACTORS_CRASHES_TOTAL.load(Ordering::Relaxed),
         actors_restarts_total: ACTORS_RESTARTS_TOTAL.load(Ordering::Relaxed),
-        arena_resets_total: ARENA_RESETS_TOTAL.load(Ordering::Relaxed),
         threads_blocking_count: THREADS_BLOCKING_COUNT.load(Ordering::Relaxed),
         io_handles_live: IO_HANDLES_LIVE.load(Ordering::Relaxed),
         pool_threads: POOL_THREADS.load(Ordering::Relaxed),
@@ -456,8 +463,8 @@ pub fn read_u64(name: &str) -> Option<u64> {
         "heap.frees_total" => Some(heap_counter_sum(|counters| &counters.frees)),
         "scheduler.parks_total" => Some(crate::observe::scheduler_parks_total()),
         "scheduler.unparks_total" => Some(crate::observe::scheduler_unparks_total()),
-        "actors.turns_total" => Some(shard_sum(&ACTOR_TURNS_TOTAL)),
-        "actors.turn_duration_ns_total" => Some(shard_sum(&ACTOR_TURN_DURATION_NS_TOTAL)),
+        "actors.turns_total" => Some(turns_total()),
+        "actors.turn_duration_ns_total" => Some(turn_duration_ns_total()),
         "actors.attributed_turns_total" => Some(attributed_turns_totals().turns_total),
         "actors.attributed_turn_duration_ns_total" => {
             Some(attributed_turns_totals().duration_ns_total)
@@ -476,7 +483,6 @@ pub fn read_u64(name: &str) -> Option<u64> {
         "io.handles_live" => Some(IO_HANDLES_LIVE.load(Ordering::Relaxed)),
         "pool.threads" => Some(POOL_THREADS.load(Ordering::Relaxed)),
         "pool.saturations_total" => Some(POOL_SATURATIONS_TOTAL.load(Ordering::Relaxed)),
-        "arena.resets_total" => Some(ARENA_RESETS_TOTAL.load(Ordering::Relaxed)),
         _ => crate::platform::host_io::read_host_observe_u64(name)
             .or_else(|| crate::metrics::read_u64(name)),
     }
@@ -519,7 +525,6 @@ fn observe_series() -> &'static [(&'static str, &'static str)] {
         ("io.handles_live", "gauge"),
         ("pool.threads", "gauge"),
         ("pool.saturations_total", "counter"),
-        ("arena.resets_total", "counter"),
         ("node.peers", "gauge"),
         ("node.routes", "gauge"),
         ("node.gossip_in_total", "counter"),
@@ -568,6 +573,10 @@ const MAILBOX_LOSS_SERIES: [&str; 4] = [
     "mailbox.coalesced_total",
     "mailbox.dropped_on_stop_total",
 ];
+
+/// Canonical name of the terminal-loss series labelled by actor type, which
+/// outlives the incarnations it counts.
+const MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES: &str = "mailbox.dropped_on_stop_by_type_total";
 
 /// Rendered Prometheus series names of the user-metric registry self-metrics
 /// the scrape emits from [`push_user_metric_self_series`]. Already in rendered
@@ -619,6 +628,7 @@ fn reserved_rendered_names() -> impl Iterator<Item = String> {
         .chain(
             MAILBOX_LOSS_SERIES
                 .iter()
+                .chain([&MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES])
                 .map(|name| render_prometheus_name(name)),
         )
         .chain(SELF_METRIC_NAMES.iter().map(|s| (*s).to_string()))
@@ -832,6 +842,19 @@ fn push_user_metric_self_series(out: &mut String) {
 
 fn push_mailbox_loss_series(out: &mut String) {
     crate::platform::host_io::append_mailbox_loss_series(out, &MAILBOX_LOSS_SERIES);
+    let name = render_prometheus_name(MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES);
+    let mut counts = crate::mailbox::terminal_losses_by_type();
+    counts.sort_unstable();
+    let _ = writeln!(out, "# TYPE {name} counter");
+    for (dispatch, retired) in counts {
+        let actor_type =
+            crate::profiler::actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch);
+        let _ = writeln!(
+            out,
+            "{name}{{dispatch=\"0x{dispatch:x}\",actor_type=\"{}\"}} {retired}",
+            prometheus_label_value(&actor_type),
+        );
+    }
 }
 
 #[must_use]
@@ -877,7 +900,10 @@ pub fn series_text() -> String {
         out.push_str(name);
         out.push('\n');
     }
-    for name in MAILBOX_LOSS_SERIES {
+    for name in MAILBOX_LOSS_SERIES
+        .iter()
+        .chain([&MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES])
+    {
         out.push_str(name);
         out.push('\n');
     }
@@ -936,15 +962,13 @@ mod native {
     #[cfg(feature = "profiler")]
     use super::{current_shard, observe_hot_tier_enabled, observe_series, read_u64, PoisonSafe};
     use super::{
-        dispatch_barrier_lock, AtomicU64, Ordering, ACTORS_CRASHES_TOTAL, ACTORS_RESTARTS_TOTAL,
-        ACTOR_TURNS_TOTAL, ACTOR_TURN_DURATION_NS_TOTAL, ARENA_RESETS_TOTAL, ATTRIBUTED_TURNS,
+        dispatch_barrier_lock, Ordering, ACTORS_CRASHES_TOTAL, ACTORS_RESTARTS_TOTAL,
         COROUTINES_FRAME_BYTES_LIVE, COROUTINES_LIVE, COROUTINES_RESUMES_TOTAL,
-        COROUTINES_SUSPENDED, COROUTINES_SUSPENDS_TOTAL, CRASHES_BY_KIND, DISPATCH_ACTIVE_TICKETS,
-        DISPATCH_BARRIER, DISPATCH_BARRIER_WAITERS, HEAP_COUNTERS, HOT_TIER_ENABLED,
-        IO_HANDLES_LIVE, NEXT_DISPATCH_TICKET, OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL,
-        POOL_THREADS, PUBLISHED_DISPATCH_TICKET, REACTOR_READY_EVENTS_TOTAL,
-        REACTOR_REGISTRATIONS_LIVE, SCHEDULER_PARKS_TOTAL, SCHEDULER_UNPARKS_TOTAL, SHARD_COUNT,
-        SUPERVISOR_GIVEUPS_TOTAL, THREADS_BLOCKING_COUNT, TURN_ACTOR, TURN_DISPATCH, TURN_MSG_TYPE,
+        COROUTINES_SUSPENDED, COROUTINES_SUSPENDS_TOTAL, CRASHES_BY_KIND, DISPATCH_BARRIER,
+        DISPATCH_BARRIER_WAITERS, DISPATCH_SHARDS, HEAP_COUNTERS, HOT_TIER_ENABLED,
+        IO_HANDLES_LIVE, OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL, POOL_THREADS,
+        REACTOR_READY_EVENTS_TOTAL, REACTOR_REGISTRATIONS_LIVE, SCHEDULER_PARKS_TOTAL,
+        SCHEDULER_UNPARKS_TOTAL, SHARD_COUNT, SUPERVISOR_GIVEUPS_TOTAL, THREADS_BLOCKING_COUNT,
         WORKER_SHARD,
     };
     use std::time::{Duration, Instant};
@@ -956,7 +980,6 @@ mod native {
     const OBSERVE_BARRIER_TIMEOUT: Duration = Duration::from_secs(30);
 
     static SHARDS_IN_USE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-    pub(super) static DISPATCH_COMPLETION_WATERMARK: AtomicU64 = AtomicU64::new(0);
 
     struct DispatchBarrierWaiter;
 
@@ -1019,19 +1042,35 @@ mod native {
             SHARDS_IN_USE.load(Ordering::Relaxed)
         }
 
+        #[cold]
+        #[inline(never)]
+        fn record_heap_alloc_slow(size: u64) {
+            let shard = current_shard();
+            let counters = &HEAP_COUNTERS[shard];
+            counters.allocations.fetch_add(1, Ordering::Relaxed);
+            counters.allocated.fetch_add(size, Ordering::Relaxed);
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn record_heap_free_slow(size: u64) {
+            let shard = current_shard();
+            let counters = &HEAP_COUNTERS[shard];
+            counters.frees.fetch_add(1, Ordering::Relaxed);
+            counters.freed.fetch_add(size, Ordering::Relaxed);
+        }
+
+        #[inline]
         pub(crate) fn record_heap_alloc(size: u64) {
             if observe_hot_tier_enabled() {
-                let counters = &HEAP_COUNTERS[current_shard()];
-                counters.allocations.fetch_add(1, Ordering::Relaxed);
-                counters.allocated.fetch_add(size, Ordering::Relaxed);
+                record_heap_alloc_slow(size);
             }
         }
 
+        #[inline]
         pub(crate) fn record_heap_free(size: u64) {
             if observe_hot_tier_enabled() {
-                let counters = &HEAP_COUNTERS[current_shard()];
-                counters.frees.fetch_add(1, Ordering::Relaxed);
-                counters.freed.fetch_add(size, Ordering::Relaxed);
+                record_heap_free_slow(size);
             }
         }
 
@@ -1073,12 +1112,6 @@ mod native {
         let shard = worker_id.saturating_add(1).min(SHARD_COUNT - 1);
         SHARDS_IN_USE.fetch_max(shard + 1, Ordering::Relaxed);
         WORKER_SHARD.with(|slot| slot.set(shard));
-    }
-
-    fn shard_reset(shards: &[AtomicU64; SHARD_COUNT]) {
-        for counter in shards {
-            counter.store(0, Ordering::Relaxed);
-        }
     }
 
     pub(crate) fn record_scheduler_park() {
@@ -1136,15 +1169,16 @@ mod native {
     /// What every worker shard is dispatching now.
     #[must_use]
     pub(crate) fn busy_workers() -> Vec<BusyWorker> {
-        (0..SHARD_COUNT)
-            .filter_map(|shard| {
-                let actor_id = TURN_ACTOR[shard].load(Ordering::Relaxed);
+        DISPATCH_SHARDS
+            .iter()
+            .enumerate()
+            .filter_map(|(shard, record)| {
+                let actor_id = record.actor.load(Ordering::Relaxed);
                 (actor_id != 0).then(|| BusyWorker {
                     worker_id: shard,
                     actor_id,
-                    dispatch: usize::try_from(TURN_DISPATCH[shard].load(Ordering::Relaxed))
-                        .unwrap_or(0),
-                    msg_type: TURN_MSG_TYPE[shard].load(Ordering::Relaxed),
+                    dispatch: usize::try_from(record.dispatch.load(Ordering::Relaxed)).unwrap_or(0),
+                    msg_type: record.msg_type.load(Ordering::Relaxed),
                 })
             })
             .collect()
@@ -1161,33 +1195,23 @@ mod native {
             });
     }
 
-    fn computed_dispatch_watermark() -> u64 {
-        let published_ticket = PUBLISHED_DISPATCH_TICKET.load(Ordering::Acquire);
-        DISPATCH_ACTIVE_TICKETS
-            .iter()
-            .filter_map(|slot| {
-                let ticket = slot.load(Ordering::SeqCst);
-                (ticket != 0 && ticket <= published_ticket).then_some(ticket)
-            })
-            .min()
-            .map_or(published_ticket, |ticket| ticket.saturating_sub(1))
+    /// The barrier's cut: the dispatches each shard had begun when it started.
+    pub(super) type DispatchCut = [u64; SHARD_COUNT];
+
+    pub(super) fn dispatch_cut() -> DispatchCut {
+        std::array::from_fn(|shard| DISPATCH_SHARDS[shard].begun.load(Ordering::Acquire))
     }
 
-    fn publish_dispatch_watermark() -> u64 {
-        let watermark = computed_dispatch_watermark();
-        let mut current = DISPATCH_COMPLETION_WATERMARK.load(Ordering::Acquire);
-        while watermark > current {
-            match DISPATCH_COMPLETION_WATERMARK.compare_exchange(
-                current,
-                watermark,
-                Ordering::Release,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return watermark,
-                Err(actual) => current = actual,
-            }
-        }
-        current
+    /// Whether every dispatch inside `cut` has closed. A worker shard runs one
+    /// dispatch at a time, so its close count reaching its begin count at the
+    /// cut means the dispatch open at the cut closed. A dispatch nests only on
+    /// the single-thread driver, whose root has none open when it can call
+    /// this.
+    pub(super) fn cut_closed(cut: &DispatchCut) -> bool {
+        DISPATCH_SHARDS
+            .iter()
+            .zip(cut)
+            .all(|(record, &begun)| record.closed.load(Ordering::SeqCst) >= begun)
     }
 
     /// Wait until in-flight attributed dispatches settle and return 0, or a
@@ -1198,8 +1222,8 @@ mod native {
             return OBSERVE_BARRIER_ERR_WORKER_CONTEXT;
         }
 
-        let target_ticket = PUBLISHED_DISPATCH_TICKET.load(Ordering::Acquire);
-        if DISPATCH_COMPLETION_WATERMARK.load(Ordering::Acquire) >= target_ticket {
+        let cut = dispatch_cut();
+        if cut_closed(&cut) {
             return OBSERVE_BARRIER_OK;
         }
 
@@ -1208,7 +1232,7 @@ mod native {
         DISPATCH_BARRIER_WAITERS.fetch_add(1, Ordering::SeqCst);
         let _waiter = DispatchBarrierWaiter;
 
-        while publish_dispatch_watermark() < target_ticket {
+        while !cut_closed(&cut) {
             let now = Instant::now();
             if now >= deadline {
                 crate::set_last_error("observe.barrier: timed out after 30 seconds");
@@ -1232,8 +1256,15 @@ mod native {
             counters.allocations.store(0, Ordering::Relaxed);
             counters.frees.store(0, Ordering::Relaxed);
         }
-        shard_reset(&ACTOR_TURNS_TOTAL);
-        shard_reset(&ACTOR_TURN_DURATION_NS_TOTAL);
+        for record in &DISPATCH_SHARDS {
+            record.turns.store(0, Ordering::Relaxed);
+            record.turn_duration_ns.store(0, Ordering::Relaxed);
+            record.attributed.access(|slot| {
+                if let Some(map) = slot.as_mut() {
+                    map.clear();
+                }
+            });
+        }
         SCHEDULER_PARKS_TOTAL.store(0, Ordering::Relaxed);
         SCHEDULER_UNPARKS_TOTAL.store(0, Ordering::Relaxed);
         COROUTINES_RESUMES_TOTAL.store(0, Ordering::Relaxed);
@@ -1243,12 +1274,6 @@ mod native {
         SUPERVISOR_GIVEUPS_TOTAL.store(0, Ordering::Relaxed);
         CRASHES_BY_KIND.access(Vec::clear);
         ACTORS_RESTARTS_TOTAL.store(0, Ordering::Relaxed);
-        ARENA_RESETS_TOTAL.store(0, Ordering::Relaxed);
-        ATTRIBUTED_TURNS.access(|slot| {
-            if let Some(map) = slot.as_mut() {
-                map.clear();
-            }
-        });
     }
 
     /// Reset observe/session counters after the runtime has quiesced.
@@ -1261,15 +1286,6 @@ mod native {
         THREADS_BLOCKING_COUNT.store(0, Ordering::Relaxed);
 
         crate::metrics::session_reset_metrics();
-        let _guard = dispatch_barrier_lock();
-        NEXT_DISPATCH_TICKET.store(0, Ordering::Release);
-        PUBLISHED_DISPATCH_TICKET.store(0, Ordering::Release);
-        DISPATCH_COMPLETION_WATERMARK.store(0, Ordering::Release);
-        DISPATCH_BARRIER_WAITERS.store(0, Ordering::Release);
-        for slot in &DISPATCH_ACTIVE_TICKETS {
-            slot.store(0, Ordering::Release);
-        }
-        DISPATCH_BARRIER.cond.notify_all();
     }
 
     pub(crate) fn register_reset_hooks() {
@@ -1288,13 +1304,13 @@ pub(crate) use native::{
     record_scheduler_unpark, register_reset_hooks, reset_live_safe_counters,
     set_current_worker_shard,
 };
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use native::{cut_closed, dispatch_cut, reset_all, OBSERVE_BARRIER_ERR_WORKER_CONTEXT};
 #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 pub(crate) use native::{
     rc_live_by_type, record_heap_alloc, record_heap_free, record_rc_allocation, record_rc_free,
     runtime_series_snapshot, shards_in_use,
 };
-#[cfg(all(test, not(target_arch = "wasm32")))]
-use native::{reset_all, DISPATCH_COMPLETION_WATERMARK, OBSERVE_BARRIER_ERR_WORKER_CONTEXT};
 
 #[cfg(test)]
 mod tests {
@@ -1351,6 +1367,9 @@ mod tests {
         ));
         assert!(rendered_name_collides_with_builtin(
             "hew_metrics_collision_rejected_total"
+        ));
+        assert!(rendered_name_collides_with_builtin(
+            MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES
         ));
         // A genuinely user-owned name is not reserved.
         assert!(!rendered_name_collides_with_builtin("app.requests"));
@@ -1563,62 +1582,93 @@ mod tests {
             );
         }
 
+        /// Pin the test thread to a shard no worker or other test uses, so a
+        /// concurrent dispatch elsewhere cannot move this test's counts.
+        fn use_private_shard(index: usize) {
+            set_current_worker_shard(crate::actor::HEW_MAX_WORKERS - 1 - index);
+        }
+
+        /// Each shard attributes its own turns; readers merge them, and a
+        /// live-safe reset clears every shard.
         #[test]
-        fn observe_barrier_wakes_when_concurrent_dispatch_is_attributed() {
+        fn attributed_turns_merge_across_shards() {
             let _guard = crate::runtime_test_guard();
             reset_all();
-            set_current_worker_shard(0);
-            let ticket = observe_dispatch_begin(0, 0, 0);
+            set_hot_tier_enabled(true);
+            let dispatch = fake_dispatch as *const c_void;
+            use_private_shard(0);
+            hew_observe_probe_turn(dispatch, 9, 5);
+            record_actor_turn(5);
+            use_private_shard(1);
+            hew_observe_probe_turn(dispatch, 9, 7);
+            record_actor_turn(7);
 
-            let worker = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(25));
-                observe_dispatch_attributed(ticket);
-            });
+            let merged: Vec<_> = attributed_turns_snapshot()
+                .into_iter()
+                .filter(|((key, msg_type), _)| *key == dispatch as usize && *msg_type == 9)
+                .collect();
+            assert_eq!(merged.len(), 1, "one row per handler, whatever the shard");
+            assert_eq!(merged[0].1.turns_total, 2);
+            assert_eq!(merged[0].1.duration_ns_total, 12);
+            let private = |index: usize| &DISPATCH_SHARDS[crate::actor::HEW_MAX_WORKERS - index];
+            for (index, duration) in [(0, 5), (1, 7)] {
+                assert_eq!(private(index).turns.load(Ordering::Relaxed), 1);
+                assert_eq!(
+                    private(index).turn_duration_ns.load(Ordering::Relaxed),
+                    duration
+                );
+            }
 
-            let started = Instant::now();
-            assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
-            assert!(
-                started.elapsed() < Duration::from_secs(1),
-                "barrier should wake on attribution notify"
-            );
-            worker.join().unwrap();
+            crate::observe::reset_live_safe_counters();
+            assert!(attributed_turns_snapshot()
+                .iter()
+                .all(|((key, _), _)| *key != dispatch as usize));
+            assert_eq!(private(0).turns.load(Ordering::Relaxed), 0);
+            assert_eq!(private(1).turns.load(Ordering::Relaxed), 0);
+            set_hot_tier_enabled(false);
         }
 
         #[test]
-        fn observe_barrier_holds_for_earlier_ticket_when_later_ticket_closes_first() {
+        fn observe_barrier_holds_for_earlier_dispatch_when_later_dispatch_closes_first() {
             let _guard = crate::runtime_test_guard();
-            reset_all();
-            set_current_worker_shard(0);
-            let ticket_a = observe_dispatch_begin(0, 0, 0);
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            use_private_shard(0);
+            let earlier = observe_dispatch_begin(0, 0, 0);
+            let cut = dispatch_cut();
 
+            use_private_shard(1);
+            let later = observe_dispatch_begin(0, 0, 0);
+            observe_dispatch_attributed(later);
+            assert!(
+                !cut_closed(&cut),
+                "a later close must not settle a cut that holds an earlier open dispatch"
+            );
+
+            observe_dispatch_attributed(earlier);
+            assert!(
+                cut_closed(&cut),
+                "closing the earlier dispatch settles the cut"
+            );
+            assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
+        }
+
+        #[test]
+        fn observe_barrier_wakes_when_its_cut_closes() {
+            let _guard = crate::runtime_test_guard();
+            use_private_shard(0);
+            let open = observe_dispatch_begin(0, 0, 0);
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
             let waiter = std::thread::spawn(move || {
                 done_tx.send(hew_observe_barrier()).unwrap();
             });
-
-            let wait_started = Instant::now();
-            while DISPATCH_BARRIER_WAITERS.load(Ordering::Acquire) == 0 {
-                assert!(
-                    wait_started.elapsed() < Duration::from_secs(1),
-                    "barrier did not start waiting"
-                );
-                std::thread::yield_now();
-            }
-
-            set_current_worker_shard(1);
-            let ticket_b = observe_dispatch_begin(0, 0, 0);
-            observe_dispatch_attributed(ticket_b);
-
-            std::thread::sleep(Duration::from_millis(50));
+            wait_for_barrier_waiters(1);
             assert!(
                 done_rx.try_recv().is_err(),
-                "later ticket must not release a barrier targeting an earlier incomplete ticket"
+                "a barrier waits while its cut holds an open dispatch"
             );
 
-            set_current_worker_shard(0);
-            observe_dispatch_attributed(ticket_a);
+            observe_dispatch_attributed(open);
             assert_eq!(
-                done_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+                done_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
                 OBSERVE_BARRIER_OK
             );
             waiter.join().unwrap();
@@ -1657,8 +1707,7 @@ mod tests {
         #[test]
         fn observe_barriers_keep_distinct_cuts_when_future_dispatch_remains_live() {
             let _guard = crate::runtime_test_guard();
-            reset_all();
-            set_current_worker_shard(0);
+            use_private_shard(0);
             let first = observe_dispatch_begin(0, 0, 0);
             let (first_tx, first_rx) = std::sync::mpsc::channel();
             let first_waiter = std::thread::spawn(move || {
@@ -1666,7 +1715,7 @@ mod tests {
             });
             wait_for_barrier_waiters(1);
 
-            set_current_worker_shard(1);
+            use_private_shard(1);
             let second = observe_dispatch_begin(0, 0, 0);
             let (second_tx, second_rx) = std::sync::mpsc::channel();
             let second_waiter = std::thread::spawn(move || {
@@ -1674,7 +1723,6 @@ mod tests {
             });
             wait_for_barrier_waiters(2);
 
-            set_current_worker_shard(0);
             observe_dispatch_attributed(first);
             assert_eq!(
                 first_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1684,12 +1732,7 @@ mod tests {
                 second_rx.try_recv().is_err(),
                 "a later cut still owns its live dispatch"
             );
-            assert_eq!(
-                DISPATCH_COMPLETION_WATERMARK.load(Ordering::Acquire),
-                first.0
-            );
 
-            set_current_worker_shard(1);
             observe_dispatch_abandon(second);
             assert_eq!(
                 second_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1698,8 +1741,20 @@ mod tests {
             first_waiter.join().unwrap();
             second_waiter.join().unwrap();
             assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
+        }
+
+        /// A session reset clears metrics, not the dispatch counts: a barrier
+        /// after the reset still waits for a dispatch that opened before it.
+        #[test]
+        fn session_reset_keeps_an_open_dispatch_inside_the_next_cut() {
+            let _guard = crate::runtime_test_guard();
+            use_private_shard(0);
+            let open = observe_dispatch_begin(0, 0, 0);
             reset_all();
-            assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
+            let cut = dispatch_cut();
+            assert!(!cut_closed(&cut));
+            observe_dispatch_abandon(open);
+            assert!(cut_closed(&cut));
         }
 
         #[test]
@@ -1715,29 +1770,6 @@ mod tests {
             });
             observe_dispatch_attributed(ticket);
             drop(guard);
-            assert_eq!(
-                done_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-                OBSERVE_BARRIER_OK
-            );
-            waiter.join().unwrap();
-        }
-
-        #[test]
-        fn observe_barrier_excludes_a_dispatch_until_begin_is_published() {
-            let _guard = crate::runtime_test_guard();
-            reset_all();
-            set_current_worker_shard(0);
-            let ticket = NEXT_DISPATCH_TICKET.fetch_add(1, Ordering::Relaxed) + 1;
-            DISPATCH_ACTIVE_TICKETS[current_shard()].store(ticket, Ordering::Release);
-            assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
-            publish_dispatch_begin(ticket);
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
-            let waiter = std::thread::spawn(move || {
-                done_tx.send(hew_observe_barrier()).unwrap();
-            });
-            wait_for_barrier_waiters(1);
-            assert!(done_rx.try_recv().is_err());
-            observe_dispatch_abandon(ObserveDispatchTicket(ticket));
             assert_eq!(
                 done_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
                 OBSERVE_BARRIER_OK

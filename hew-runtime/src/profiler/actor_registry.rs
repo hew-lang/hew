@@ -198,7 +198,7 @@ pub fn lookup_dispatch_for_actor_id(actor_id: u64) -> Option<usize> {
 pub(crate) fn actor_identity(actor: &HewActor) -> hew_observe_protocol::ActorIdentity {
     hew_observe_protocol::ActorIdentity {
         actor_id: actor.id,
-        spawn_serial: Some(actor.spawn_serial),
+        spawn_serial: Some(actor.spawn_serial()),
         actor_type: lookup_registered_dispatch_type_by_ptr_owned(
             actor.dispatch.map_or(0, |dispatch| dispatch as usize),
         ),
@@ -285,8 +285,6 @@ pub unsafe fn unregister(actor: *mut HewActor) {
 pub struct ActorSnapshot {
     /// Actor ID.
     pub id: u64,
-    /// Actor PID.
-    pub pid: u64,
     /// Hew actor type name, e.g. `"Counter"`.  Defaults to `"Actor"` when the
     /// type has not been registered via `hew_actor_register_type`.
     ///
@@ -364,7 +362,6 @@ pub fn snapshot_all() -> Vec<ActorSnapshot> {
 
             result.push(ActorSnapshot {
                 id: a.id,
-                pid: a.id,
                 actor_type,
                 state: state_name,
                 messages_processed: a.prof_messages_processed.load(Ordering::Relaxed),
@@ -729,11 +726,10 @@ mod tests {
 
         register_dispatch_type(Some(fake_dispatch_reclaim), "RetainedActor".to_owned());
 
-        // SAFETY: zero-initialising a #[repr(C)] HewActor is sound — every atomic
-        // field has a valid zero value and every pointer field is null. `mailbox`
-        // is null so snapshot_all skips the mailbox read. We unregister before the
-        // Box drops so the registry never holds a dangling pointer.
-        let mut actor: Box<HewActor> = unsafe { Box::new(std::mem::zeroed()) };
+        // `mailbox` is null so snapshot_all skips the mailbox read. We
+        // unregister before the Box drops so the registry never holds a
+        // dangling pointer.
+        let mut actor = Box::new(crate::test_actor::stub_actor());
         actor.id = 0x0bad_f00d_dead_0001;
         actor.dispatch = Some(fake_dispatch_reclaim);
         let actor_ptr: *mut HewActor = &raw mut *actor;
@@ -810,11 +806,9 @@ mod tests {
         // snapshot_all skips the mailbox-depth read.  `dispatch` is set to
         // fake_dispatch_e so lookup_dispatch_type returns the registered name.
         //
-        // SAFETY: zero-initialising a #[repr(C)] struct where every atomic field
-        // has a valid zero value and every raw-pointer field is null is safe.
         // We unregister before the Box is dropped so the registry never holds a
         // dangling pointer.
-        let mut actor: Box<HewActor> = unsafe { Box::new(std::mem::zeroed()) };
+        let mut actor = Box::new(crate::test_actor::stub_actor());
         actor.id = 0xdead_beef_cafe_1234;
         actor.dispatch = Some(fake_dispatch_e);
 
@@ -882,9 +876,7 @@ mod tests {
 
         register_dispatch_type(Some(fake_dispatch_e), "CooperativeActor".to_owned());
 
-        // SAFETY: zero-init of a #[repr(C)] HewActor is sound — every atomic
-        // field has a valid zero pattern and every pointer field is null.
-        let mut actor: Box<HewActor> = unsafe { Box::new(std::mem::zeroed()) };
+        let mut actor = Box::new(crate::test_actor::stub_actor());
         actor.id = 0x1234_5678_9abc_def0;
         actor.dispatch = Some(fake_dispatch_e);
 
@@ -1033,9 +1025,7 @@ mod tests {
             }
         });
 
-        let mut actor: Box<crate::actor::HewActor> =
-            // SAFETY: zero-initialising is valid for all atomic and ptr fields.
-            unsafe { Box::new(std::mem::zeroed()) };
+        let mut actor = Box::new(crate::test_actor::stub_actor());
         actor.id = 0x1234_5678_9abc_def0;
         actor.dispatch = Some(fake_dispatch_for_id_lookup);
 

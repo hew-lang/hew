@@ -7,7 +7,6 @@ use crate::resolved_ty::{BoundaryError, ResolvedTy};
 use crate::traits::MarkerTrait;
 use crate::ty::{Ty, TypeVar};
 use crate::type_facts::{TypeFactContext, TypeFactService, TypeFacts, TypeInstanceKey};
-use crate::unify::unify;
 use crate::{WasmFeatureDisposition, WasmUnsupportedFeature};
 use hew_parser::ast::condition_exprs;
 use hew_parser::ast::{
@@ -64,6 +63,7 @@ mod generator_send;
 mod generics;
 mod items;
 mod lints;
+mod literals;
 /// The one exhaustive AST walk, shared with tools that rewrite source.
 pub use lints::{walk_block, walk_expr, NodeVisitor};
 mod race;
@@ -133,8 +133,8 @@ pub use self::types::{
 };
 use self::util::{
     collect_unresolved_inference_vars, extract_float_literal_value, extract_integer_literal_value,
-    first_infer_span_in_extern_fn, first_infer_span_in_type_expr, float_fits_type,
-    integer_fits_type, integer_type_info, integer_type_range, is_float_literal, is_integer_literal,
+    first_infer_span_in_extern_fn, first_infer_span_in_type_expr, integer_fits_type,
+    integer_type_info, integer_type_range, is_float_literal, is_integer_literal,
     lookup_scoped_item, scoped_module_item_name,
 };
 use crate::lowering_facts::LoweringFact;
@@ -3091,7 +3091,6 @@ impl Checker {
                 .current_module_direct_import_bindings
                 .clone(),
             actor_handler_state_guards: self.actor_handler_state_guards.clone(),
-            actor_max_heap: self.actor_max_heap.clone(),
             consume_receiver_methods: self.consume_receiver_methods.clone(),
             pending_lowering_facts: self.pending_lowering_facts.clone(),
             deferred_hashmap_admission: self.deferred_hashmap_admission.clone(),
@@ -3105,8 +3104,8 @@ impl Checker {
             method_call_rewrites: self.method_call_rewrites.clone(),
             serial_layouts: self.serial_layouts.clone(),
             resolved_calls: self.resolved_calls.clone(),
-            width_cast_lowerings: self.width_cast_lowerings.clone(),
-            try_width_cast_lowerings: self.try_width_cast_lowerings.clone(),
+            width_casts: self.width_casts.clone(),
+            try_width_casts: self.try_width_casts.clone(),
             actor_method_dispatch: self.actor_method_dispatch.clone(),
             actor_delivery_calls: self.actor_delivery_calls.clone(),
             machine_method_dispatch: self.machine_method_dispatch.clone(),
@@ -3302,7 +3301,8 @@ impl Checker {
             finalization_memo: self.finalization_memo.fork(),
             wasm_warning_spans: self.wasm_warning_spans.clone(),
             wasm_reject_spans: self.wasm_reject_spans.clone(),
-            const_values: self.const_values.clone(),
+            open_rewrites: self.open_rewrites.clone(),
+            open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
             call_type_args: self.call_type_args.clone(),
             callable_value_specializations: self.callable_value_specializations.clone(),
@@ -3310,8 +3310,6 @@ impl Checker {
             builtin_result_output_type_args: self.builtin_result_output_type_args.clone(),
             deferred_bound_checks: self.deferred_bound_checks.clone(),
             deferred_wire_codecs: self.deferred_wire_codecs.clone(),
-            deferred_range_bounds: self.deferred_range_bounds.clone(),
-            literal_binding_value_spans: self.literal_binding_value_spans.clone(),
             intrinsic_declarations: self.intrinsic_declarations.clone(),
             pending_pattern_resolutions: self.pending_pattern_resolutions.clone(),
             variant_constructor_plans: self.variant_constructor_plans.clone(),
@@ -3664,20 +3662,10 @@ impl Checker {
         // positively proven `Local` or `Forked`.
         self.classify_closure_escapes(program);
 
-        // Fail-closed defense: every closure literal in the program
-        // must have BOTH a `ClosureCaptureFact` ledger AND a
-        // `ClosureEscapeFact` by the time the checker hands off to
-        // MIR-lowering. A missing entry is a structural bug in this
-        // checker (the lambda site was never visited by `check_lambda`
-        // or `classify_closure_escapes`) — not a user-code shape — so
-        // we emit a hard diagnostic rather than letting MIR observe a
-        // silently-defaulted closure.
-        self.validate_closure_facts_complete(program);
-
         self.prepare_associated_schema_parameters();
 
         // Apply final substitutions to all recorded types
-        let mut expr_types: HashMap<SpanKey, Ty> = self
+        let expr_types: HashMap<SpanKey, Ty> = self
             .expr_types
             .iter()
             .map(|(k, v)| (k.clone(), self.normalize_for_use(v)))
@@ -3726,9 +3714,8 @@ impl Checker {
 
         self.emit_dead_code_warnings();
 
-        // Re-record range bound spans with their concrete element types
-        // (resolved after inference + defaulting) and validate fits.
-        self.apply_deferred_range_bound_types(&mut expr_types);
+        self.report_literal_misfits(&expr_types);
+        self.settle_open_rewrites();
         // Drain deferred trait-bound checks after inference/defaulting settles,
         // but before unresolved-hole reporting so concrete bound failures stay
         // specific and unresolved holes remain authoritative.
@@ -4215,10 +4202,17 @@ impl Checker {
             supervisor_wiring: std::mem::take(&mut self.supervisor_wiring),
             supervisor_startup_order: std::mem::take(&mut self.supervisor_startup_order),
             expr_types: resolved_expr_types,
-            interpolation_display_types: std::mem::take(&mut self.interpolation_display_types),
+            // An alias that owns a `Display` impl keeps its authored head.
+            interpolation_display_types: std::mem::take(&mut self.interpolation_display_types)
+                .into_iter()
+                .map(|(key, ty)| (key, self.subst.resolve(&ty).materialize_literal_defaults()))
+                .collect(),
             unrendered_assertion_operands: std::mem::take(&mut self.unrendered_assertion_operands),
             user_comparison_dispatch: std::mem::take(&mut self.user_comparison_dispatch),
-            numeric_operand_coercions: std::mem::take(&mut self.numeric_operand_coercions),
+            numeric_operand_coercions: std::mem::take(&mut self.numeric_operand_coercions)
+                .into_iter()
+                .map(|(key, ty)| (key, self.finalize_type_for_handoff(&ty)))
+                .collect(),
             extern_method_signatures: std::mem::take(&mut self.extern_method_signatures),
             actor_self_state_fields: std::mem::take(&mut self.actor_self_state_fields),
             actor_deferred_field_decls: std::mem::take(&mut self.actor_deferred_field_decls),
@@ -4241,7 +4235,6 @@ impl Checker {
             ),
             opaque_resource_candidates,
             actor_handler_state_guards: std::mem::take(&mut self.actor_handler_state_guards),
-            actor_max_heap: std::mem::take(&mut self.actor_max_heap),
             supervisor_child_slots: std::mem::take(&mut self.supervisor_child_slots),
             pool_accessor_sites: std::mem::take(&mut self.pool_accessor_sites),
             lowering_facts: resolved_lowering_facts,
@@ -4251,8 +4244,8 @@ impl Checker {
             module_import_bindings: std::mem::take(&mut self.module_import_bindings),
             published_bare_const_owners: std::mem::take(&mut self.published_bare_const_owners),
             import_fn_name_aliases: std::mem::take(&mut self.import_fn_name_aliases),
-            width_cast_lowerings: std::mem::take(&mut self.width_cast_lowerings),
-            try_width_cast_lowerings: std::mem::take(&mut self.try_width_cast_lowerings),
+            width_cast_lowerings: self.width_cast_lowerings(),
+            try_width_cast_lowerings: self.try_width_cast_lowerings(),
             actor_method_dispatch: std::mem::take(&mut self.actor_method_dispatch),
             actor_delivery_calls: std::mem::take(&mut self.actor_delivery_calls),
             machine_method_dispatch: std::mem::take(&mut self.machine_method_dispatch),
@@ -4307,7 +4300,21 @@ impl Checker {
             dyn_trait_method_calls: std::mem::take(&mut self.dyn_trait_method_calls),
             trait_object_layouts,
             closure_capture_facts: resolved_closure_capture_facts,
-            generator_capture_facts: self.generator_capture_facts.clone(),
+            generator_capture_facts: self
+                .generator_capture_facts
+                .iter()
+                .map(|(body, facts)| {
+                    let facts = facts
+                        .iter()
+                        .cloned()
+                        .map(|mut fact| {
+                            fact.ty = self.finalize_type_for_handoff(&fact.ty);
+                            fact
+                        })
+                        .collect();
+                    (body.clone(), facts)
+                })
+                .collect(),
             closure_escape_facts: std::mem::take(&mut self.closure_escape_facts),
             actor_protocol_descriptors,
             lambda_actor_declarations: std::mem::take(&mut self.lambda_actor_declarations),
@@ -4534,6 +4541,16 @@ impl Checker {
         }
         if program.module_graph.is_some() {
             self.current_module_idx = 0;
+        }
+        // The walk refines the answer for the bodies it reaches. A literal
+        // anywhere else keeps the conservative one.
+        for site in self.closure_capture_facts.keys() {
+            self.closure_escape_facts
+                .entry(site.clone())
+                .or_insert(ClosureEscapeFact {
+                    kind: ClosureEscapeKind::Escapes,
+                    rule: ClosureEscapeRule::NoStaticBinding,
+                });
         }
     }
 
@@ -4771,9 +4788,9 @@ impl Checker {
                 for rec in &actor.receive_fns {
                     self.classify_escapes_in_block(&rec.body, false);
                 }
-            }
-            Item::Machine(machine) => {
-                let _ = machine; // machine bodies traversed via transitions/entry/exit elsewhere
+                if let Some(init) = &actor.init {
+                    self.classify_escapes_in_block(&init.body, false);
+                }
             }
             Item::Trait(trait_decl) => {
                 for trait_item in &trait_decl.items {
@@ -5350,509 +5367,6 @@ impl Checker {
             | Expr::MacroCall(_)
             | Expr::MacroInvocation { .. }
             | Expr::ByteArrayLiteral(_) => {}
-        }
-    }
-
-    /// Post-pass: walk the program once collecting every closure
-    /// literal span, then verify `closure_capture_facts` and
-    /// `closure_escape_facts` each carry an entry for that span. A
-    /// missing entry trips the corresponding fail-closed diagnostic
-    /// (`ClosureCaptureModeUnresolved` / `ClosureEscapeKindUnresolved`).
-    ///
-    /// The pass is a defensive contract enforcer for the
-    /// checker→MIR-lowering boundary: it is intentionally noisy when
-    /// the checker has a structural gap and silent when the contract
-    /// holds. It does NOT classify or default; it only reports gaps.
-    fn validate_closure_facts_complete(&mut self, program: &Program) {
-        let mut sites: Vec<(Span, Option<String>, u32)> = Vec::new();
-        collect_closure_literal_spans(program, &self.file_span_indices, &mut sites);
-        let mut diagnostics = Vec::new();
-        emit_unresolved_closure_diagnostics(
-            &sites,
-            &self.closure_capture_facts,
-            &self.closure_escape_facts,
-            &mut diagnostics,
-        );
-        for err in diagnostics {
-            self.errors.push(err);
-        }
-    }
-}
-
-/// Walk a program's AST and append every closure literal span
-/// (`Expr::Lambda` / `Expr::SpawnLambdaActor`) it finds, paired with
-/// the capture-name when the literal is the value of a top-level
-/// `let <name> = |...| ...` binding (None otherwise — for diagnostic
-/// hint only) and the owning `module_idx` (0 for the root unit, otherwise
-/// the per-file index of the declaring file).
-///
-/// Read each item's canonical file discriminator from the admitted graph
-/// index used by body checking. Directory peers retain distinct identities,
-/// and capture/escape lookups share those identities without reallocating
-/// or reproducing the graph's numbering.
-fn collect_closure_literal_spans(
-    program: &Program,
-    span_indices: &hew_parser::module::FileSpanIndices,
-    out: &mut Vec<(Span, Option<String>, u32)>,
-) {
-    let mut root_sites: Vec<(Span, Option<String>)> = Vec::new();
-    for (item, _) in &program.items {
-        collect_lambda_spans_in_item(item, &mut root_sites);
-    }
-    for (span, name) in root_sites {
-        out.push((span, name, 0));
-    }
-    if let Some(mg) = &program.module_graph {
-        for mod_id in &mg.topo_order {
-            if *mod_id == mg.root {
-                continue;
-            }
-            if let Some(module) = mg.modules.get(mod_id) {
-                for (item_idx, (item, _)) in module.items.iter().enumerate() {
-                    let module_idx = span_indices
-                        .item_index(mod_id, item_idx)
-                        .unwrap_or_default();
-                    let mut item_sites: Vec<(Span, Option<String>)> = Vec::new();
-                    collect_lambda_spans_in_item(item, &mut item_sites);
-                    for (span, name) in item_sites {
-                        out.push((span, name, module_idx));
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn collect_lambda_spans_in_item(item: &Item, out: &mut Vec<(Span, Option<String>)>) {
-    match item {
-        Item::Function(fn_decl) => collect_lambda_spans_in_block(&fn_decl.body, out),
-        Item::Impl(impl_decl) => {
-            for method in &impl_decl.methods {
-                collect_lambda_spans_in_block(&method.body, out);
-            }
-        }
-        Item::Actor(actor) => {
-            for field in &actor.fields {
-                if let Some((default, span)) = &field.default {
-                    collect_lambda_spans_in_expr(default, span, out);
-                }
-            }
-            for method in &actor.methods {
-                collect_lambda_spans_in_block(&method.body, out);
-            }
-            for rec in &actor.receive_fns {
-                collect_lambda_spans_in_block(&rec.body, out);
-            }
-        }
-        Item::Trait(trait_decl) => {
-            for trait_item in &trait_decl.items {
-                if let TraitItem::Method(trait_method) = trait_item {
-                    if let Some(body) = &trait_method.body {
-                        collect_lambda_spans_in_block(body, out);
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_lambda_spans_in_block(block: &Block, out: &mut Vec<(Span, Option<String>)>) {
-    for (stmt, _) in &block.stmts {
-        collect_lambda_spans_in_stmt(stmt, out);
-    }
-    if let Some(tail) = &block.trailing_expr {
-        collect_lambda_spans_in_expr(&tail.0, &tail.1, out);
-    }
-}
-
-#[allow(
-    clippy::too_many_lines,
-    clippy::match_same_arms,
-    reason = "Statement visitor over the full Stmt surface; arm-per-variant \
-              is the clearest form"
-)]
-fn collect_lambda_spans_in_stmt(stmt: &Stmt, out: &mut Vec<(Span, Option<String>)>) {
-    match stmt {
-        Stmt::Let {
-            value, else_block, ..
-        } => {
-            if let Some((e, s)) = value {
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-            if let Some(block) = else_block {
-                collect_lambda_spans_in_block(block, out);
-            }
-        }
-        Stmt::Var { value, .. } => {
-            if let Some((e, s)) = value {
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-        }
-        Stmt::Assign { target, value, .. } => {
-            collect_lambda_spans_in_expr(&target.0, &target.1, out);
-            collect_lambda_spans_in_expr(&value.0, &value.1, out);
-        }
-        Stmt::If {
-            condition,
-            then_block,
-            else_block,
-        } => {
-            collect_lambda_spans_in_expr(&condition.0, &condition.1, out);
-            collect_lambda_spans_in_block(then_block, out);
-            if let Some(eb) = else_block {
-                if let Some(b) = &eb.block {
-                    collect_lambda_spans_in_block(b, out);
-                }
-                if let Some(if_stmt) = &eb.if_stmt {
-                    collect_lambda_spans_in_stmt(&if_stmt.0, out);
-                }
-            }
-        }
-        Stmt::IfLet {
-            conditions,
-            body,
-            else_body,
-        } => {
-            for expr in condition_exprs(conditions) {
-                collect_lambda_spans_in_expr(&expr.0, &expr.1, out);
-            }
-            collect_lambda_spans_in_block(body, out);
-            if let Some(else_expr) = else_body {
-                collect_lambda_spans_in_expr(&else_expr.0, &else_expr.1, out);
-            }
-        }
-        Stmt::Match { scrutinee, arms } => {
-            collect_lambda_spans_in_expr(&scrutinee.0, &scrutinee.1, out);
-            for arm in arms {
-                if let Some((g, gs)) = &arm.guard {
-                    collect_lambda_spans_in_expr(g, gs, out);
-                }
-                collect_lambda_spans_in_expr(&arm.body.0, &arm.body.1, out);
-            }
-        }
-        Stmt::Loop { body, .. } => collect_lambda_spans_in_block(body, out),
-        Stmt::For { iterable, body, .. } => {
-            collect_lambda_spans_in_expr(&iterable.0, &iterable.1, out);
-            collect_lambda_spans_in_block(body, out);
-        }
-        Stmt::While {
-            condition, body, ..
-        } => {
-            collect_lambda_spans_in_expr(&condition.0, &condition.1, out);
-            collect_lambda_spans_in_block(body, out);
-        }
-        Stmt::WhileLet {
-            conditions, body, ..
-        } => {
-            for expr in condition_exprs(conditions) {
-                collect_lambda_spans_in_expr(&expr.0, &expr.1, out);
-            }
-            collect_lambda_spans_in_block(body, out);
-        }
-        Stmt::Break { .. } | Stmt::Continue { .. } => {}
-        Stmt::Return(opt) => {
-            if let Some((e, s)) = opt {
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-        }
-        Stmt::Defer { body: boxed, .. } => {
-            collect_lambda_spans_in_expr(&boxed.0, &boxed.1, out);
-        }
-        Stmt::Expression((e, s)) => collect_lambda_spans_in_expr(e, s, out),
-    }
-}
-
-fn collect_lambda_spans_in_expr(
-    expr: &Expr,
-    expr_span: &Span,
-    out: &mut Vec<(Span, Option<String>)>,
-) {
-    hew_parser::stack::ensure_sufficient_stack(|| {
-        collect_lambda_spans_in_expr_inner(expr, expr_span, out);
-    });
-}
-
-#[allow(
-    clippy::too_many_lines,
-    clippy::match_same_arms,
-    reason = "Expression visitor over the full Expr surface; arm-per-variant \
-              is the clearest form"
-)]
-fn collect_lambda_spans_in_expr_inner(
-    expr: &Expr,
-    expr_span: &Span,
-    out: &mut Vec<(Span, Option<String>)>,
-) {
-    match expr {
-        Expr::Lambda { body, .. } | Expr::SpawnLambdaActor { body, .. } => {
-            out.push((expr_span.clone(), None));
-            collect_lambda_spans_in_expr(&body.0, &body.1, out);
-        }
-        Expr::Block(block) => collect_lambda_spans_in_block(block, out),
-        Expr::If {
-            condition,
-            then_block,
-            else_block,
-        } => {
-            collect_lambda_spans_in_expr(&condition.0, &condition.1, out);
-            collect_lambda_spans_in_expr(&then_block.0, &then_block.1, out);
-            if let Some(eb) = else_block {
-                collect_lambda_spans_in_expr(&eb.0, &eb.1, out);
-            }
-        }
-        Expr::IfLet {
-            conditions,
-            body,
-            else_body,
-        } => {
-            for expr in condition_exprs(conditions) {
-                collect_lambda_spans_in_expr(&expr.0, &expr.1, out);
-            }
-            collect_lambda_spans_in_block(body, out);
-            if let Some(else_expr) = else_body {
-                collect_lambda_spans_in_expr(&else_expr.0, &else_expr.1, out);
-            }
-        }
-        Expr::Match { scrutinee, arms } => {
-            collect_lambda_spans_in_expr(&scrutinee.0, &scrutinee.1, out);
-            for arm in arms {
-                if let Some((g, gs)) = &arm.guard {
-                    collect_lambda_spans_in_expr(g, gs, out);
-                }
-                collect_lambda_spans_in_expr(&arm.body.0, &arm.body.1, out);
-            }
-        }
-        Expr::Call { function, args, .. } => {
-            collect_lambda_spans_in_expr(&function.0, &function.1, out);
-            for arg in args {
-                let (e, s) = arg.expr();
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-        }
-        Expr::MethodCall { receiver, args, .. } => {
-            collect_lambda_spans_in_expr(&receiver.0, &receiver.1, out);
-            for arg in args {
-                let (e, s) = arg.expr();
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-        }
-        Expr::Spawn { target, args, .. } => {
-            collect_lambda_spans_in_expr(&target.0, &target.1, out);
-            for (_, (e, s)) in args {
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-        }
-        Expr::StructInit { fields, base, .. } => {
-            for (_, (e, s)) in fields {
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-            if let Some(b) = base {
-                collect_lambda_spans_in_expr(&b.0, &b.1, out);
-            }
-        }
-        Expr::ContextVariant(context) => {
-            if let Some(record) = &context.record {
-                for (_, (e, s)) in &record.fields {
-                    collect_lambda_spans_in_expr(e, s, out);
-                }
-                if let Some(base) = &record.base {
-                    collect_lambda_spans_in_expr(&base.0, &base.1, out);
-                }
-            }
-        }
-        Expr::GenericApplySuffix { target, .. } => {
-            collect_lambda_spans_in_expr(&target.0, &target.1, out);
-        }
-        Expr::RecordInitSuffix {
-            target,
-            fields,
-            base,
-        } => {
-            collect_lambda_spans_in_expr(&target.0, &target.1, out);
-            for (_, (e, s)) in fields {
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-            if let Some(base) = base {
-                collect_lambda_spans_in_expr(&base.0, &base.1, out);
-            }
-        }
-        Expr::Tuple(items) => {
-            for (e, s) in items {
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-        }
-        Expr::Array(elements) => {
-            for element in elements {
-                let (operand, operand_span) = element.expr();
-                collect_lambda_spans_in_expr(operand, operand_span, out);
-            }
-        }
-        Expr::ArrayRepeat { value, count } => {
-            collect_lambda_spans_in_expr(&value.0, &value.1, out);
-            collect_lambda_spans_in_expr(&count.0, &count.1, out);
-        }
-        Expr::MapLiteral { entries } => {
-            for ((k, ks), (v, vs)) in entries {
-                collect_lambda_spans_in_expr(k, ks, out);
-                collect_lambda_spans_in_expr(v, vs, out);
-            }
-        }
-        Expr::Binary { first, steps } => {
-            for operand in Expr::binary_operands(first, steps) {
-                collect_lambda_spans_in_expr(&operand.0, &operand.1, out);
-            }
-        }
-        Expr::Coalesce { left, right }
-        | Expr::OptionalChain {
-            receiver: left,
-            body: right,
-        } => {
-            collect_lambda_spans_in_expr(&left.0, &left.1, out);
-            collect_lambda_spans_in_expr(&right.0, &right.1, out);
-        }
-        Expr::Handle {
-            operand: left,
-            body: right,
-            ..
-        } => {
-            collect_lambda_spans_in_expr(&left.0, &left.1, out);
-            collect_lambda_spans_in_expr(&right.0, &right.1, out);
-        }
-        Expr::Unary { operand, .. } | Expr::ReturnError(operand) | Expr::Clone(operand) => {
-            collect_lambda_spans_in_expr(&operand.0, &operand.1, out);
-        }
-        Expr::FieldAccess { object, .. } => {
-            collect_lambda_spans_in_expr(&object.0, &object.1, out);
-        }
-        Expr::Index { object, index } => {
-            collect_lambda_spans_in_expr(&object.0, &object.1, out);
-            collect_lambda_spans_in_expr(&index.0, &index.1, out);
-        }
-        Expr::Cast { expr, .. } => collect_lambda_spans_in_expr(&expr.0, &expr.1, out),
-        Expr::PostfixTry(inner) => collect_lambda_spans_in_expr(&inner.0, &inner.1, out),
-        Expr::Range { start, end, .. } => {
-            if let Some(s) = start {
-                collect_lambda_spans_in_expr(&s.0, &s.1, out);
-            }
-            if let Some(e) = end {
-                collect_lambda_spans_in_expr(&e.0, &e.1, out);
-            }
-        }
-        Expr::Is { lhs, rhs } => {
-            collect_lambda_spans_in_expr(&lhs.0, &lhs.1, out);
-            collect_lambda_spans_in_expr(&rhs.0, &rhs.1, out);
-        }
-        Expr::Scope { body } => collect_lambda_spans_in_block(body, out),
-        Expr::ForkChild { expr, .. } => {
-            collect_lambda_spans_in_expr(&expr.0, &expr.1, out);
-        }
-        Expr::ForkBlock { body } => collect_lambda_spans_in_block(body, out),
-        Expr::ScopeDeadline { duration, body } => {
-            collect_lambda_spans_in_expr(&duration.0, &duration.1, out);
-            collect_lambda_spans_in_block(body, out);
-        }
-        Expr::Select { arms, timeout } => {
-            for arm in arms {
-                collect_lambda_spans_in_expr(&arm.source.0, &arm.source.1, out);
-                collect_lambda_spans_in_expr(&arm.body.0, &arm.body.1, out);
-            }
-            if let Some(t) = timeout {
-                collect_lambda_spans_in_expr(&t.duration.0, &t.duration.1, out);
-                collect_lambda_spans_in_expr(&t.body.0, &t.body.1, out);
-            }
-        }
-        Expr::Race(items) => {
-            for (e, s) in items {
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-        }
-        Expr::UnsafeBlock(block) => collect_lambda_spans_in_block(block, out),
-        Expr::Yield(opt) => {
-            if let Some(boxed) = opt {
-                collect_lambda_spans_in_expr(&boxed.0, &boxed.1, out);
-            }
-        }
-        Expr::Await(inner) => {
-            collect_lambda_spans_in_expr(&inner.0, &inner.1, out);
-        }
-        Expr::InterpolatedString(parts) => {
-            for part in parts {
-                if let StringPart::Expr((e, s)) | StringPart::StructuralExpr((e, s)) = part {
-                    collect_lambda_spans_in_expr(e, s, out);
-                }
-            }
-        }
-        Expr::MachineEmit { fields, .. } => {
-            for (_, (e, s)) in fields {
-                collect_lambda_spans_in_expr(e, s, out);
-            }
-        }
-        Expr::GenBlock { body } => collect_lambda_spans_in_block(body, out),
-        Expr::Return(opt) => {
-            if let Some(boxed) = opt {
-                collect_lambda_spans_in_expr(&boxed.0, &boxed.1, out);
-            }
-        }
-        Expr::Literal(_)
-        | Expr::Ident(_)
-        | Expr::QualifiedAssoc(_)
-        | Expr::ChainValue
-        | Expr::RegexLiteral(_)
-        | Expr::ByteStringLiteral(_)
-        | Expr::MacroCall(_)
-        | Expr::MacroInvocation { .. }
-        | Expr::ByteArrayLiteral(_) => {}
-    }
-}
-
-/// Fail-closed defense: for every collected closure literal span,
-/// emit the corresponding `Unresolved` diagnostic if a fact is missing.
-/// Pure function so unit tests can drive it with synthetic maps.
-pub(crate) fn emit_unresolved_closure_diagnostics(
-    sites: &[(Span, Option<String>, u32)],
-    capture_facts: &HashMap<SpanKey, Vec<ClosureCaptureFact>>,
-    escape_facts: &HashMap<SpanKey, ClosureEscapeFact>,
-    out: &mut Vec<TypeError>,
-) {
-    for (span, hint_name, module_idx) in sites {
-        // Key each site with its owning module index (assigned by
-        // `collect_closure_literal_spans` to mirror the checker), so the
-        // lookup matches the `SpanKey::in_module(span, current_module_idx)`
-        // the capture/escape facts were stamped with.
-        let key = SpanKey::in_module(span, *module_idx);
-        if !capture_facts.contains_key(&key) {
-            let name = hint_name.clone().unwrap_or_else(|| "<closure>".to_string());
-            out.push(TypeError {
-                fixes: Vec::new(),
-                severity: crate::error::Severity::Error,
-                kind: TypeErrorKind::ClosureCaptureModeUnresolved { name: name.clone() },
-                span: span.clone(),
-                message: format!(
-                    "internal: closure literal `{name}` reached checker output \
-                     without a resolved capture-mode ledger; the \
-                     checker→MIR contract requires every closure to \
-                     have a `ClosureCaptureFact` set"
-                ),
-                notes: vec![],
-                suggestions: vec![],
-                source_module: None,
-            });
-        }
-        if !escape_facts.contains_key(&key) {
-            out.push(TypeError {
-                fixes: Vec::new(),
-                severity: crate::error::Severity::Error,
-                kind: TypeErrorKind::ClosureEscapeKindUnresolved,
-                span: span.clone(),
-                message: "internal: closure literal reached checker output without \
-                     a resolved `ClosureEscapeKind`; the checker→MIR contract \
-                     requires every closure literal to be classified"
-                    .to_string(),
-                notes: vec![],
-                suggestions: vec![],
-                source_module: None,
-            });
         }
     }
 }

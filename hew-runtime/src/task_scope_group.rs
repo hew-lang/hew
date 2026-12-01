@@ -1,7 +1,7 @@
 use super::{
     checked, hew_cancel_token_cancel, hew_checked_scope_wait_cancel_losers,
     hew_checked_scope_wait_status, hew_checked_scope_wait_take_fault, hew_checked_task_wait_take,
-    hew_fault_combine, HewCheckedScopeWait, HewCheckedTaskWait, HewCoroState, HewFault,
+    hew_fault_combine, AtomicBool, HewCheckedScopeWait, HewCheckedTaskWait, HewCoroState, HewFault,
     HewReleaseCursor, HewTask, HewWaker, Mutex, MutexExt, ReleaseDriver, ScopeCancellation,
     ScopeResultClose, PENDING, READY,
 };
@@ -105,6 +105,7 @@ impl RaceGroup {
                 tasks,
                 cancellation: ScopeCancellation::Ordinary,
                 subset: true,
+                awaits_tasks: AtomicBool::new(false),
                 close: Mutex::new(ScopeResultClose {
                     // SAFETY: cleanup ignores cancellation and retains readiness.
                     state: unsafe { crate::coro_state::hew_coro_state_cleanup_child(state) },
@@ -122,7 +123,12 @@ impl RaceGroup {
         }
     }
 
-    pub(super) unsafe fn poll(&mut self, state: *mut HewCoroState, fault: *mut *mut HewFault) {
+    /// Whether the group now waits for a member, which is a task of its turn.
+    pub(super) unsafe fn poll(
+        &mut self,
+        state: *mut HewCoroState,
+        fault: *mut *mut HewFault,
+    ) -> bool {
         // SAFETY: one executor poll exclusively owns the group and output slots.
         unsafe {
             if self.cancellation == 0 && hew_coro_state_is_cancelled(state) != 0 {
@@ -148,7 +154,7 @@ impl RaceGroup {
                     })
                     .min_by_key(|(order, _, _)| *order);
                 let Some((_, index, outcome)) = first else {
-                    return;
+                    return true;
                 };
                 self.selected = true;
                 if outcome == READY {
@@ -166,7 +172,7 @@ impl RaceGroup {
             let cleanup = self.wait.close.lock_or_recover().state;
             crate::coro_state::abandon_cleanup_io(cleanup);
             if hew_checked_scope_wait_status(&raw const *self.wait) == PENDING {
-                return;
+                return self.wait.awaits_tasks();
             }
             if self.release.is_none() {
                 let mut drained = ptr::null_mut();
@@ -186,13 +192,14 @@ impl RaceGroup {
             if let Some(release) = &mut self.release {
                 let cleanup = self.wait.close.lock_or_recover().state;
                 if !release.poll(cleanup) {
-                    return;
+                    return false;
                 }
                 self.fault = hew_fault_combine(self.fault, release.take_fault());
             }
             let status = self.fault.as_ref().map_or(0, HewFault::code);
             fault.write(std::mem::replace(&mut self.fault, ptr::null_mut()));
             hew_coro_state_finish(state, status);
+            false
         }
     }
 }

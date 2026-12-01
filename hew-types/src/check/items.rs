@@ -616,10 +616,10 @@ impl Checker {
 
             // The count expr must type as an integer. Synthesise (not
             // check_against a single width) so `config.workers` resolves and an
-            // integer-literal stays `IntLiteral`; reject a non-integer result.
+            // integer literal stays open; reject a non-integer result.
             let count_ty = self.synthesize(&count_expr.0, &count_expr.1);
             let resolved = self.subst.resolve(&count_ty);
-            if !resolved.is_integer() && !matches!(resolved, Ty::IntLiteral | Ty::Error) {
+            if !resolved.is_integer() && !matches!(resolved, Ty::Error) {
                 self.errors.push(TypeError::new(
                     TypeErrorKind::SupervisorError {
                         subkind: SupervisorErrorKind::PoolCountType,
@@ -1176,6 +1176,10 @@ impl Checker {
             );
         }
 
+        // A result inferred from the body is the body's own: its open literals
+        // take their defaults here, so no caller chooses them.
+        self.commit_literal_defaults(&expected_ret);
+
         // Borrowed affine parameters must be cloned before they escape.
         if !fd.is_generator {
             self.warn_affine_param_escape(fd);
@@ -1400,15 +1404,6 @@ impl Checker {
                 })
                 .collect(),
         );
-
-        // Record the per-actor arena cap from `#[max_heap(N)]` if present.
-        // The parser already converted suffixes (kb, mb) to bytes; we record
-        // `None`-absent as "no annotation" (unbounded) and `Some(cap)` as the
-        // caller-supplied cap. Codegen reads `actor_max_heap` to decide between
-        // `hew_arena_new` (unbounded) and `hew_arena_new_with_cap(cap)` (bounded).
-        if let Some(cap) = ad.max_heap_bytes {
-            self.actor_max_heap.insert(identity.clone(), cap);
-        }
 
         let previous_function = self.current_function.replace(format!("{identity}::init"));
         let previous_effect_body = self.enter_named_effect_body(&identity);

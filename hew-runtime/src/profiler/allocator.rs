@@ -21,6 +21,9 @@
 //! bytes change by the size difference; peak tracks live requested storage,
 //! excluding any temporary storage internal to the system allocator. Failed
 //! allocation/reallocation leaves every counter unchanged.
+//!
+//! Runtime object pools sit above this allocator: a block a pool retains stays
+//! live until the pool returns it, and reusing that block is not an event.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};

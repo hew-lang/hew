@@ -581,17 +581,17 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
             // A completed cleanup may leave newly created peers alive. Stop
             // that next wave only after the previous cleanup and its accepted
             // descendant calls settle; never cancel a peer they still await.
-            for id in crate::lifetime::live_actors::snapshot_live_actor_ids() {
-                if requested.contains(&id) {
+            for live in crate::lifetime::live_actors::snapshot_live_incarnations() {
+                if requested.contains(&live) {
                     continue;
                 }
-                let Some(pin) = crate::lifetime::live_actors::pin_actor_by_id(id) else {
+                let Some(pin) = crate::lifetime::live_actors::pin_incarnation(live) else {
                     continue;
                 };
-                let Some(completion) = pin.actor().native_completion.clone() else {
+                let Some(completion) = pin.actor().native_completion().cloned() else {
                     continue;
                 };
-                requested.insert(id);
+                requested.insert(live);
                 if !completion.is_finished() {
                     // SAFETY: the identity pin retains this exact allocation
                     // for the request. Workers own its cleanup continuation.
@@ -1234,6 +1234,8 @@ mod tests {
         reset_shutdown_state();
         shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
 
+        // The preceding test's reactor may still be settling a waiter it woke.
+        reactor::reactor_shutdown();
         let timeout = Duration::from_millis(250);
         assert!(scheduler::drain_is_idle() && reactor::drain_is_idle());
         assert!(drain_until_idle(timeout), "idle drain must converge");
@@ -1317,9 +1319,6 @@ mod tests {
         unsafe { hew_shutdown_register_supervisor(sup) };
         shutdown_phase_store(PHASE_QUIESCE, Ordering::Release);
 
-        let _simtime = crate::deterministic::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::deterministic::hew_simtime_enable(1_000);
         let clock = SimulatedClock;
         // Keep the drain loop from ever converging.

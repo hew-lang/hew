@@ -62,7 +62,7 @@ pub mod actor {
     pub struct HewActor {
         pub id: usize,
         #[cfg(feature = "vector")]
-        pub native_completion: Option<crate::vector_host::NativeCompletion>,
+        pub native: Option<crate::vector_host::NativeActor>,
     }
     // No proof installs an actor dispatch context.
     #[cfg(feature = "vector")]
@@ -83,6 +83,14 @@ pub mod lifetime {
     }
 }
 
+// A model actor has no route slot, so its serial is its id.
+#[cfg(feature = "channel")]
+pub mod pid {
+    pub extern "C" fn hew_pid_serial(pid: u64) -> u64 {
+        pid
+    }
+}
+
 #[cfg(not(any(
     feature = "cancellation_delivery",
     feature = "await_race",
@@ -96,14 +104,9 @@ type Token = ();
 ))]
 type Token = crate::cancel_token::HewCancellationToken;
 
-#[cfg(feature = "arena")]
-type Arena = crate::arena::ActorArena;
-#[cfg(not(feature = "arena"))]
-type Arena = ();
 pub mod execution_context {
     use super::*;
     pub struct Context {
-        pub arena: *mut Arena,
         pub cancel_token: *mut Token,
         pub request_deadline: crate::request_deadline::RequestDeadline,
     }
@@ -210,7 +213,7 @@ pub mod timer_periodic {
     }
 }
 
-#[cfg(any(feature = "arena", feature = "semaphore", feature = "vector"))]
+#[cfg(any(feature = "semaphore", feature = "vector"))]
 pub mod internal {
     pub mod types {
         pub const HEW_TRAP_INDEX_OUT_OF_BOUNDS: i32 = 205;
@@ -218,7 +221,7 @@ pub mod internal {
         pub const HEW_TRAP_USER_PANIC: i32 = 1;
     }
 }
-#[cfg(any(feature = "arena", feature = "vector"))]
+#[cfg(feature = "vector")]
 pub mod trap_code {
     pub unsafe fn write_stderr(_: &[u8]) {}
     pub fn fmt_decimal_usize(_: usize, _: &mut [u8; 20]) -> &[u8] {
@@ -230,10 +233,6 @@ pub mod trap_code {
     pub fn stamp_current_actor_error_code(_: i32) -> bool {
         true
     }
-}
-#[cfg(feature = "arena")]
-pub mod observe {
-    pub fn record_arena_reset() {}
 }
 
 #[cfg(feature = "read_slot")]

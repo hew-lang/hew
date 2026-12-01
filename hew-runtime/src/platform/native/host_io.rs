@@ -251,9 +251,6 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
             let (Some(identity), Some(mailbox)) = (&actor.identity, &actor.mailbox) else {
                 continue;
             };
-            let Some(serial) = identity.spawn_serial else {
-                continue;
-            };
             let values = [
                 mailbox.dropped_new,
                 mailbox.dropped_old,
@@ -262,8 +259,9 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
             ];
             let _ = writeln!(
                 out,
-                "{name}{{actor=\"{}\",spawn_serial=\"{serial}\"}} {}",
-                identity.actor_id, values[index]
+                "{name}{{actor=\"{}\"}} {}",
+                crate::pid::hew_pid_serial(identity.actor_id),
+                values[index]
             );
         }
     }
@@ -380,12 +378,6 @@ impl ImportedActorCall {
         std::mem::replace(&mut self.request, std::ptr::null_mut())
     }
 
-    #[inline]
-    pub(crate) fn has_deadline(&self) -> bool {
-        // SAFETY: this call owns its optional live remote operation.
-        unsafe { self.operation.as_ref() }.is_some_and(crate::hew_node::HewRemoteCall::has_deadline)
-    }
-
     /// # Safety
     /// This call exclusively drives the imported operation.
     #[inline]
@@ -456,9 +448,14 @@ pub(crate) struct ImportedActorBinding {
     service: Arc<crate::hew_node::service_api::ImportedService>,
 }
 
-pub(crate) struct DroppedImportedActor(
-    #[expect(dead_code, reason = "dropped outside the handle lock")] Option<ImportedActorBinding>,
-);
+pub(crate) struct DroppedImportedActor(Option<ImportedActorBinding>);
+
+impl DroppedImportedActor {
+    #[inline]
+    pub(crate) fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ImportedActorRegistry {

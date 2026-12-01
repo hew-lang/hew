@@ -35,6 +35,7 @@ impl<'a> InstanceService<'a> {
             synthetic_sources: HashMap::new(),
             closures_by_instance: HashMap::new(),
             closure_sources: Vec::new(),
+            specialized_closure_entries: 0,
             callable_specializations: Vec::new(),
             callable_demands: BTreeMap::new(),
             callable_coercions: BTreeSet::new(),
@@ -1613,8 +1614,13 @@ impl<'a> InstanceService<'a> {
         {
             return Ok(entry.body);
         }
-        if self.table.callables.len() >= SIR_GENERIC_INSTANCE_CAP + self.table.admissible.len() {
-            return Err("callable specialization limit exceeded".to_string().into());
+        if specialization.is_some() {
+            if self.specialized_closure_entries >= SIR_GENERIC_INSTANCE_CAP {
+                return Err(SirLoweringError::Limit(format!(
+                    "SIR closure specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded; refuse unbounded semantic specialization"
+                )));
+            }
+            self.specialized_closure_entries += 1;
         }
         let invocation_ty = match specialization {
             Some(id) => environment
@@ -1722,7 +1728,9 @@ impl<'a> InstanceService<'a> {
         } else {
             let index = self.callable_specializations.len();
             if index >= SIR_GENERIC_INSTANCE_CAP {
-                return Err("callable specialization limit exceeded".to_string().into());
+                return Err(SirLoweringError::Limit(format!(
+                    "SIR callable specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded; refuse unbounded semantic specialization"
+                )));
             }
             self.callable_specializations.push(arguments);
             index

@@ -1,0 +1,87 @@
+// A direct ask charges the asking actor for the replying handler's whole
+// envelope while it is delivered: the declared-failure result a `fails`
+// handler returns, and a string's backing as well as its slot.
+actor Worker {
+    receive fn checked(n: i64) -> i64 fails i64 {
+        if n > 0 {
+            return n;
+        }
+        return error 9;
+    }
+
+    receive fn text() -> string {
+        "seven"
+    }
+}
+
+#[max_heap(20)]
+actor CheckedExact {
+    let worker: Worker;
+    receive fn run() -> i64 {
+        match worker.checked(7) {
+            .Ok(n) => n,
+            _ => 0,
+        }
+    }
+}
+
+#[max_heap(19)]
+actor CheckedShort {
+    let worker: Worker;
+    receive fn run() -> i64 {
+        match worker.checked(7) {
+            .Ok(n) => n,
+            _ => 0,
+        }
+    }
+}
+
+#[max_heap(21)]
+actor TextExact {
+    let worker: Worker;
+    receive fn run() -> i64 {
+        let text = worker.text().expect("reply");
+        text.len()
+    }
+}
+
+#[max_heap(20)]
+actor TextShort {
+    let worker: Worker;
+    receive fn run() -> i64 {
+        let text = worker.text().expect("reply");
+        text.len()
+    }
+}
+
+fn heap_exceeded(result: Result<i64, ActorError>) -> bool {
+    match result {
+        .Err(.Trapped(info)) => match info.kind {
+            .HeapExceeded => true,
+            _ => false,
+        }
+        _ => false,
+    }
+}
+
+fn main() -> i64 {
+    let worker = spawn Worker;
+    let checked = spawn CheckedExact { worker: worker };
+    println(checked.run().expect("a declared-failure envelope fits"));
+    stop(checked);
+    stopped(checked);
+    let checked_short = spawn CheckedShort { worker: worker };
+    assert(heap_exceeded(checked_short.run()));
+    stopped(checked_short);
+    let text = spawn TextExact { worker: worker };
+    println(text.run().expect("a string reply and its backing fit"));
+    stop(text);
+    stopped(text);
+    let text_short = spawn TextShort { worker: worker };
+    assert(heap_exceeded(text_short.run()));
+    stopped(text_short);
+    println(worker.checked(3).expect("the replier survived both refusals"));
+    stop(worker);
+    stopped(worker);
+    0
+}

@@ -8,12 +8,13 @@ use crate::wake::{HewWaker, OwnedWaker, ReadinessRegistrations};
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Completion is published only after the checked turn and typed state cleanup.
-/// Actors reserve phase 1 for cleanup; supervisors use their teardown claim.
-/// Actor phase 3 publishes terminal notifications after cleanup. Phase 2 makes
-/// the final result observable after either owner finishes.
+/// What a native actor allocation owns for its turns and terminal cleanup:
+/// the cleanup driver and its code, Rc and value owners, the crash hook and
+/// construction state. It is freed with the allocation; observers that outlive
+/// it, including the identity slot, keep only [`NativeActorCompletion`].
 #[derive(Debug, Default)]
-pub struct NativeActorCompletion {
+pub(crate) struct NativeActor {
+    pub(crate) completion: Arc<NativeActorCompletion>,
     pub(crate) cleanup: super::cleanup::Cleanup,
     pub(crate) crash: Option<crate::actor::HewNativeCrashFn>,
     pub(crate) crash_action: AtomicI32,
@@ -24,16 +25,12 @@ pub struct NativeActorCompletion {
     pub(crate) construction: Mutex<Option<crate::coro_state::RetainedCancellation>>,
     pub(crate) construction_budget:
         Mutex<Option<crate::owned_value_budget::actor::ConstructionBudget>>,
-    phase: AtomicU8,
-    code: AtomicI32,
-    ready: ReadinessRegistrations,
     terminal_notice: Mutex<Option<crate::actor::TerminalNotification>>,
-    close_fault_record: AtomicU64,
+    /// The fault that ended the incarnation's turns.
     fault: Mutex<Option<crate::fault::HewFault>>,
-    close_fault: Mutex<Option<crate::fault::HewFault>>,
 }
 
-impl NativeActorCompletion {
+impl NativeActor {
     pub(crate) fn with_crash(crash: Option<crate::actor::HewNativeCrashFn>) -> Self {
         Self {
             crash,
@@ -53,17 +50,8 @@ impl NativeActorCompletion {
 
     pub(crate) fn crash_action(&self) -> Option<i32> {
         self.crash
-            .filter(|_| self.phase.load(Ordering::Acquire) >= 2)
+            .filter(|_| self.completion.phase.load(Ordering::Acquire) >= 2)
             .map(|_| self.crash_action.load(Ordering::Relaxed))
-    }
-
-    pub(crate) fn is_finished(&self) -> bool {
-        self.phase.load(Ordering::Acquire) == 2
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn cleanup_in_progress(&self) -> bool {
-        matches!(self.phase.load(Ordering::Acquire), 1 | 3)
     }
 
     pub(crate) fn defer_terminal_notification(&self, notice: crate::actor::TerminalNotification) {
@@ -113,9 +101,17 @@ impl NativeActorCompletion {
         let code = super::report_checked_failure(fault);
         // The actor's code root is still retained here, before a waiter or
         // terminal cleanup can outlive its source tables.
-        // SAFETY: this completion retains the actor's code root.
+        // SAFETY: this allocation's cleanup retains the actor's code root.
         let _ = unsafe { fault.snapshot() };
         code
+    }
+
+    /// The same owned failure published to the crash hook and reply waiter.
+    pub(crate) fn fault_snapshot(&self) -> Option<Arc<crate::failure_snapshot::FailureSnapshot>> {
+        let fault = self.fault.lock_or_recover();
+        // SAFETY: this allocation's cleanup retains the code root; ordinary
+        // checked faults have already captured the snapshot at their origin.
+        unsafe { fault.as_ref()?.snapshot() }
     }
 
     pub(crate) fn fault_message(&self) -> Option<String> {
@@ -125,26 +121,10 @@ impl NativeActorCompletion {
             .map(|fault| fault.message().to_owned())
     }
 
-    /// The same owned failure published to the crash hook and reply waiter.
-    pub(crate) fn fault_snapshot(&self) -> Option<Arc<crate::failure_snapshot::FailureSnapshot>> {
-        let fault = self.fault.lock_or_recover();
-        // SAFETY: this completion retains the code root; ordinary checked
-        // faults have already captured the snapshot at their origin.
-        unsafe { fault.as_ref()?.snapshot() }
-    }
-
     /// Retain a fault raised by terminal hooks or state release separately
     /// from the crash that caused cleanup. `stopped` observes only this fault.
     pub(crate) fn record_close_fault(&self, fault: crate::fault::HewFault) -> i32 {
-        let retained = {
-            let mut retained = self.close_fault.lock_or_recover();
-            if let Some(primary) = retained.as_mut() {
-                primary.append(fault);
-            } else {
-                *retained = Some(fault);
-            }
-            retained.as_ref().expect("retained close fault").clone()
-        };
+        let retained = self.completion.retain_close_fault(fault);
         let code = retained.code();
         // Preserve the original crash as the primary report while keeping
         // cleanup diagnostics separate for `stopped`. HewFault clones share
@@ -154,10 +134,72 @@ impl NativeActorCompletion {
             original.append(retained);
             original
         } else {
-            retained.clone()
+            retained
         };
         let _ = super::report_checked_failure(&report);
         code
+    }
+
+    /// Give the completion the fault its result reports, and copy the source
+    /// facts of what it keeps while this allocation still holds the code root:
+    /// a completion that outlives the allocation never reads the code image.
+    /// A crash that ends without a close fault reports none, so its own fault
+    /// goes with the allocation.
+    fn publish_result_fault(&self, code: i32) {
+        let completion = &self.completion;
+        if code != 0 && completion.close_fault.lock_or_recover().is_none() {
+            let ended = self.fault.lock_or_recover().clone();
+            *completion.fault.lock_or_recover() = ended;
+        }
+        for retained in [&completion.fault, &completion.close_fault] {
+            if let Some(fault) = retained.lock_or_recover().as_ref() {
+                // SAFETY: this allocation's cleanup retains the code root.
+                let _ = unsafe { fault.snapshot() };
+            }
+        }
+    }
+}
+
+/// The terminal result of one actor or supervisor incarnation, shared with
+/// every observer that can outlive its allocation.
+///
+/// Completion is published only after the checked turn and typed state cleanup.
+/// Actors reserve phase 1 for cleanup; supervisors use their teardown claim.
+/// Actor phase 3 publishes terminal notifications after cleanup. Phase 2 makes
+/// the final result observable after either owner finishes.
+#[derive(Debug, Default)]
+pub struct NativeActorCompletion {
+    phase: AtomicU8,
+    code: AtomicI32,
+    ready: ReadinessRegistrations,
+    close_fault_record: AtomicU64,
+    /// The fault a failed result reports when cleanup raised none of its own.
+    fault: Mutex<Option<crate::fault::HewFault>>,
+    close_fault: Mutex<Option<crate::fault::HewFault>>,
+}
+
+impl NativeActorCompletion {
+    pub(crate) fn is_finished(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == 2
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cleanup_in_progress(&self) -> bool {
+        matches!(self.phase.load(Ordering::Acquire), 1 | 3)
+    }
+
+    /// Add a fault to the ones terminal cleanup raised, and return them all.
+    pub(crate) fn retain_close_fault(
+        &self,
+        fault: crate::fault::HewFault,
+    ) -> crate::fault::HewFault {
+        let mut retained = self.close_fault.lock_or_recover();
+        if let Some(primary) = retained.as_mut() {
+            primary.append(fault);
+        } else {
+            *retained = Some(fault);
+        }
+        retained.as_ref().expect("retained close fault").clone()
     }
 
     pub(crate) fn close_fault_payload(&self) -> Option<(i32, String)> {
@@ -176,17 +218,20 @@ impl NativeActorCompletion {
     }
 
     /// Wake `waker` when this incarnation's terminal cleanup finishes. The
-    /// registration is weak, and one made after the finish never fires, so the
+    /// registration is weak, and one made after the finish is not kept, so the
     /// caller keeps the waker and checks [`Self::is_finished`] afterwards.
     pub(crate) fn wake_on_finish(&self, waker: &Arc<OwnedWaker>) {
         self.ready.register(waker);
+        if self.is_finished() {
+            self.ready.unregister(waker);
+        }
     }
 
     /// Publish after the unique terminal owner has released all target state.
     pub(crate) fn finish(&self, code: i32) {
         self.code.store(code, Ordering::Relaxed);
         self.phase.store(2, Ordering::Release);
-        self.ready.notify();
+        self.ready.finish();
     }
 }
 
@@ -211,13 +256,14 @@ pub(crate) unsafe fn finish_native_terminal(actor: &HewActor) {
 /// The caller retains the allocation and has completed or skipped its terminate
 /// callback. No checked turn may still borrow the state.
 pub(crate) unsafe fn finish_native_terminal_after_terminate(actor: &HewActor) {
-    let Some(completion) = &actor.native_completion else {
+    let Some(native) = &actor.native else {
         return;
     };
     let state = actor.actor_state.load(Ordering::Acquire);
     if !matches!(state, s if s == HewActorState::Stopped as i32 || s == HewActorState::Crashed as i32)
         || !actor.checked_invocation.load(Ordering::Acquire).is_null()
-        || completion
+        || native
+            .completion
             .phase
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -227,19 +273,19 @@ pub(crate) unsafe fn finish_native_terminal_after_terminate(actor: &HewActor) {
     // A pending timer owns a registered payload. Retire it before terminal
     // cleanup closes the inbox and waits for its remaining owners.
     crate::timer_periodic::cancel_all_timers_for_actor(std::ptr::from_ref(actor).cast_mut());
-    if completion.crash.is_some() || completion.cleanup.needs_terminal_cleanup() {
+    if native.crash.is_some() || native.cleanup.needs_terminal_cleanup() {
         // SAFETY: the terminal claim retains state until scheduler cleanup
         // completes; raw actor reclamation must observe this pending claim.
-        unsafe { completion.cleanup.begin_terminal(actor, state) };
+        unsafe { native.cleanup.begin_terminal(actor, state) };
         return;
     }
     // SAFETY: this terminal owner has reserved completion before taking the
     // actor's existing exactly-once state destructor authority.
     unsafe { crate::actor::drop_initialized_actor_state(actor) };
-    if !completion.cleanup.rc.close_empty() {
+    if !native.cleanup.rc.close_empty() {
         // SAFETY: any allocations made during synchronous state release belong
         // to this same terminal owner and drain before completion publication.
-        unsafe { completion.cleanup.begin_terminal(actor, state) };
+        unsafe { native.cleanup.begin_terminal(actor, state) };
         return;
     }
     finish_actor_terminal(actor, state);
@@ -247,15 +293,28 @@ pub(crate) unsafe fn finish_native_terminal_after_terminate(actor: &HewActor) {
 
 /// Publish the terminal result after consuming payload and state cleanup.
 pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
-    let Some(completion) = actor.native_completion.clone() else {
+    let Some(native) = &actor.native else {
         return;
     };
-    let code = actor.error_code.load(Ordering::Acquire);
+    let completion = native.completion.clone();
     let close_fault_code = completion
         .close_fault
         .lock_or_recover()
         .as_ref()
         .map(crate::fault::HewFault::code);
+    // A crash was reported when it happened and already counts toward the
+    // exit status (or its supervisor's ruling). Only a distinct fault raised
+    // by terminal cleanup passes through `stopped`.
+    let result = close_fault_code.unwrap_or({
+        if state == HewActorState::Crashed as i32 {
+            0
+        } else {
+            actor.error_code.load(Ordering::Acquire)
+        }
+    });
+    // Retirement can free the allocation, and its code root with it, while
+    // observers keep the completion.
+    native.publish_result_fault(result);
     if state == HewActorState::Stopped as i32 && close_fault_code.is_some() {
         // A clean stop has no crash record to account for failed cleanup. A
         // crashed actor's existing record remains owned by its supervisor;
@@ -268,7 +327,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     }
     let actor_id = actor.id;
     crate::platform::host_io::retire_current_actor_names(actor_id);
-    let notice = completion.terminal_notice.lock_or_recover().take();
+    let notice = native.terminal_notice.lock_or_recover().take();
     // Cleanup is complete, including the crash hook's decision, but close
     // observers stay pending until all terminal notifications are published.
     completion.phase.store(3, Ordering::Release);
@@ -277,7 +336,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
         unsafe { notice.publish_terminal_notification(completion.close_fault_payload().as_ref()) };
     } else if state == HewActorState::Stopped as i32 {
         crate::actor::notify_monitors_on_death(
-            actor_id,
+            live_actors::ActorIncarnation::from_parts(actor_id, actor.local_pid_id),
             state,
             0,
             crate::internal::types::ActorEndReason::from_terminal(
@@ -287,6 +346,9 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
             ),
             completion.close_fault_payload().as_ref(),
         );
+        // Pairs with a concurrent adoption: past the terminal state, an
+        // adopter that did not refuse this actor has its edge visible here.
+        std::sync::atomic::fence(Ordering::SeqCst);
         if !actor.supervisor.is_null() {
             if let Ok(child_index) = u32::try_from(actor.supervisor_child_index) {
                 // SAFETY: the supervisor remains the child's parent through
@@ -308,56 +370,30 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
             }
         }
     }
-    // A crash was reported when it happened and already counts toward the
-    // exit status (or its supervisor's ruling). Only a distinct fault raised
-    // by terminal cleanup passes through `stopped`.
-    completion.finish(close_fault_code.unwrap_or({
-        if state == HewActorState::Crashed as i32 {
-            0
-        } else {
-            code
-        }
-    }));
+    // Observers hold the completion, not the allocation: an unsupervised
+    // actor is freed once its last reference is released. Its liveness ends
+    // before `stopped` can return, so no observer then reaches it.
+    // SAFETY: terminal cleanup is complete and the caller retains the actor.
+    unsafe { crate::actor::retire_terminal_runtime_actor(actor) };
+    completion.finish(result);
 }
 
 /// Request cooperative stop through a stable actor identity.
 #[no_mangle]
 pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
-    if let Some(id) = local_handles::resolve_current_actor(token) {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the guard pins the actor while admission closes.
-            unsafe { crate::actor::hew_actor_request_stop(actor) };
-        });
-        return;
-    }
-    {
-        if let Some((id, serial)) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_identity(id, serial, |actor| {
-                // SAFETY: the identity pin protects the selected incarnation.
-                unsafe { crate::actor::hew_actor_request_stop(actor.as_ptr()) };
-            });
-        }
-    }
+    local_handles::with_current_actor(token, |actor| {
+        // SAFETY: the guard pins the actor while admission closes.
+        unsafe { crate::actor::hew_actor_request_stop(actor) };
+    });
 }
 
 /// Request forceful termination through a stable actor identity.
 #[no_mangle]
 pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId) {
-    if let Some(id) = local_handles::resolve_current_actor(token) {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the guard pins the actor while cancellation is latched.
-            unsafe { crate::actor::hew_actor_terminate(actor) };
-        });
-        return;
-    }
-    {
-        if let Some((id, serial)) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_identity(id, serial, |actor| {
-                // SAFETY: the identity pin protects the selected incarnation.
-                unsafe { crate::actor::hew_actor_terminate(actor.as_ptr()) };
-            });
-        }
-    }
+    local_handles::with_current_actor(token, |actor| {
+        // SAFETY: the guard pins the actor while cancellation is latched.
+        unsafe { crate::actor::hew_actor_terminate(actor) };
+    });
 }
 
 #[derive(Debug)]
@@ -387,7 +423,7 @@ pub(crate) unsafe fn wait_from_target(
         .map_or(live_actors::ActorIncarnation::NONE, |target| target.actor);
     let completion = target.map(|target| target.completion);
     if let Some(completion) = &completion {
-        completion.ready.register(&waker);
+        completion.wake_on_finish(&waker);
     }
     Box::into_raw(Box::new(HewNativeActorWait {
         completion,
@@ -413,7 +449,7 @@ pub unsafe extern "C" fn hew_actor_wait_new(
     if let Some((completion, imported)) = imported_wait {
         // SAFETY: this borrow remains live while retaining the descriptor.
         let owned = Arc::new(unsafe { OwnedWaker::retain(&*waker) });
-        completion.ready.register(&owned);
+        completion.wake_on_finish(&owned);
         return Box::into_raw(Box::new(HewNativeActorWait {
             completion: Some(completion),
             imported,
@@ -432,20 +468,12 @@ pub unsafe extern "C" fn hew_actor_wait_new(
             )
         };
     }
-    let target = local_handles::resolve_current_actor(token).and_then(|id| {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the send guard pins this exact actor during registration.
-            unsafe { &*actor }
-                .native_completion
-                .clone()
-                .map(|completion| NativeWaitTarget {
-                    completion,
-                    // SAFETY: the send guard keeps this actor live during capture.
-                    actor: unsafe { live_actors::ActorIncarnation::of(actor) },
-                    supervisor_token: None,
-                })
-        })
-        .flatten()
+    // The identity retains its completion after the actor allocation is
+    // reclaimed, so a late wait still reads the incarnation's own result.
+    let target = live_actors::token_completion(token).map(|(completion, actor)| NativeWaitTarget {
+        completion,
+        actor,
+        supervisor_token: None,
     });
     // A supervisor completion is retained by the shared local-PID control
     // table after its actor route has closed.
@@ -522,18 +550,18 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     #[test]
     fn competing_external_traps_publish_one_shared_failure() {
-        let completion = Arc::new(NativeActorCompletion::default());
+        let native = Arc::new(NativeActor::default());
         let pending = Arc::new(AtomicI32::new(0));
         let ready = Arc::new(std::sync::Barrier::new(3));
         let threads: Vec<_> = [200, 212]
             .into_iter()
             .map(|code| {
-                let completion = Arc::clone(&completion);
+                let native = Arc::clone(&native);
                 let pending = Arc::clone(&pending);
                 let ready = Arc::clone(&ready);
                 std::thread::spawn(move || {
                     ready.wait();
-                    (code, completion.claim_external_trap(&pending, code, 0, 0))
+                    (code, native.claim_external_trap(&pending, code, 0, 0))
                 })
             })
             .collect();
@@ -544,8 +572,8 @@ mod tests {
             .filter_map(|(code, won)| won.then_some(code))
             .collect();
         assert_eq!(winners.len(), 1);
-        let first = completion.fault_snapshot().expect("failure snapshot");
-        let second = completion.fault_snapshot().expect("same failure snapshot");
+        let first = native.fault_snapshot().expect("failure snapshot");
+        let second = native.fault_snapshot().expect("same failure snapshot");
         assert_eq!(first.code, winners[0]);
         assert_eq!(pending.load(Ordering::Acquire), winners[0]);
         assert!(Arc::ptr_eq(&first, &second));
@@ -570,10 +598,11 @@ mod tests {
             let mut actor = crate::test_actor::stub_actor();
             actor.state = storage.as_mut_ptr().cast();
             actor.state_drop_fn = Some(drop_state);
-            let completion = Arc::new(NativeActorCompletion::default());
-            actor.native_completion = Some(completion.clone());
+            let native = NativeActor::default();
+            let completion = native.completion.clone();
+            actor.native = Some(native);
             let waker = Arc::new(waker);
-            completion.ready.register(&waker);
+            completion.wake_on_finish(&waker);
             let wait = Box::into_raw(Box::new(HewNativeActorWait {
                 completion: Some(completion),
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
@@ -605,19 +634,40 @@ mod tests {
             }
         }
     }
+    /// The result outlives the actor, so a finished completion keeps no
+    /// waiter, whether it registered before the finish or after it.
+    #[test]
+    fn a_finished_completion_keeps_no_waiter() {
+        let completion = NativeActorCompletion::default();
+        let (early_ready, early) = crate::wake::blocking::Readiness::new();
+        let (late_ready, late) = crate::wake::blocking::Readiness::new();
+        let (early, late) = (Arc::new(early), Arc::new(late));
+        completion.wake_on_finish(&early);
+        assert_eq!(Arc::weak_count(&early), 1);
+        completion.finish(0);
+        assert!(early_ready.take_ready());
+        assert_eq!(Arc::weak_count(&early), 0);
+        completion.wake_on_finish(&late);
+        assert!(completion.is_finished());
+        assert!(!late_ready.take_ready());
+        assert_eq!(Arc::weak_count(&late), 0);
+    }
+
     #[test]
     fn close_fault_requires_transfer_to_a_close_observer() {
         let _runtime = crate::runtime_test_guard();
         for observe in [false, true] {
             crate::exit_status::reset_process_exit_status();
             let mut actor = crate::test_actor::stub_actor();
-            let completion = Arc::new(NativeActorCompletion::default());
-            actor.native_completion = Some(completion.clone());
+            let native = NativeActor::default();
+            let completion = native.completion.clone();
+            actor.native = Some(native);
             actor
                 .actor_state
                 .store(HewActorState::Stopped as i32, Ordering::Release);
             actor.error_code.store(212, Ordering::Release);
-            completion.record_close_fault(crate::fault::HewFault::with_message(
+            let native = actor.native.as_ref().expect("native actor");
+            native.record_close_fault(crate::fault::HewFault::with_message(
                 212,
                 "state close failed".into(),
             ));
@@ -794,16 +844,16 @@ mod tests {
         let _runtime = crate::runtime_test_guard();
         crate::exit_status::reset_process_exit_status();
         let mut actor = crate::test_actor::stub_actor();
-        let completion = Arc::new(NativeActorCompletion::default());
-        actor.native_completion = Some(completion.clone());
+        let native = NativeActor::default();
+        let completion = native.completion.clone();
+        actor.native = Some(native);
         actor
             .actor_state
             .store(HewActorState::Crashed as i32, Ordering::Release);
         actor.error_code.store(212, Ordering::Release);
-        completion.record_fault(crate::fault::HewFault::with_message(
-            212,
-            "original handler crash".into(),
-        ));
+        actor.native.as_ref().expect("native actor").record_fault(
+            crate::fault::HewFault::with_message(212, "original handler crash".into()),
+        );
         // SAFETY: this fixture owns the completed crashed actor.
         finish_actor_terminal(&actor, HewActorState::Crashed as i32);
         let (_, waker) = crate::wake::blocking::Readiness::new();
@@ -822,17 +872,19 @@ mod tests {
         crate::exit_status::reset_process_exit_status();
         let crash_record = crate::exit_status::open_supervised_fault();
         let mut actor = crate::test_actor::stub_actor();
-        let completion = Arc::new(NativeActorCompletion::default());
-        actor.native_completion = Some(completion.clone());
+        let native = NativeActor::default();
+        let completion = native.completion.clone();
+        actor.native = Some(native);
         actor
             .actor_state
             .store(HewActorState::Crashed as i32, Ordering::Release);
         actor.error_code.store(212, Ordering::Release);
-        completion.record_fault(crate::fault::HewFault::with_message(
+        let native = actor.native.as_ref().expect("native actor");
+        native.record_fault(crate::fault::HewFault::with_message(
             212,
             "original handler crash".into(),
         ));
-        completion.record_close_fault(crate::fault::HewFault::with_message(
+        native.record_close_fault(crate::fault::HewFault::with_message(
             213,
             "crash hook failed".into(),
         ));

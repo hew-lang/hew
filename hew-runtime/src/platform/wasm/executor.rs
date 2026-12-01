@@ -70,23 +70,6 @@ pub(crate) unsafe fn with_actor_runtime_handles<R>(
     f(current_handles())
 }
 
-pub(crate) unsafe fn retire_tracked_actor_route(
-    _runtime: RuntimeHandle,
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    actor_id: u64,
-) {
-    let retired = current_handles().map_or(
-        crate::lifetime::local_handles::RetireActorResult::AlreadyRetired,
-        |handles| handles.retire_actor(token, actor_id),
-    );
-    assert_ne!(
-        retired,
-        crate::lifetime::local_handles::RetireActorResult::Mismatch,
-        "live actor route retirement lost exact authority"
-    );
-    crate::monitor::forget_unreferenced_actor_terminal(actor_id);
-}
-
 #[inline]
 pub(crate) fn current_monitors() -> &'static MonitorState {
     WASM_MONITORS.get_or_init(MonitorState::new)
@@ -122,6 +105,12 @@ pub(crate) fn publish_queue_entry(entry: SchedulerQueueEntry) {
     if crate::driver::active() {
         crate::driver::publish_queue_entry(entry);
     }
+}
+
+/// The cooperative driver's ready list is already FIFO.
+#[inline]
+pub(crate) fn publish_requeue_entry(entry: SchedulerQueueEntry) {
+    publish_queue_entry(entry);
 }
 
 #[inline]
@@ -261,7 +250,7 @@ pub(crate) fn drain_to_quiescence() -> i32 {
     ) {
         return 1;
     }
-    crate::lifetime::local_handles::assert_current_actor_routes_empty();
+    crate::lifetime::live_actors::assert_current_actor_routes_retired();
     crate::lifetime::local_handles::assert_current_supervisors_empty();
     0
 }

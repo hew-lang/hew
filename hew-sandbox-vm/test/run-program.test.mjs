@@ -460,6 +460,45 @@ test("actor-owned select charges the actual reply envelope and preserves the sen
   assert.equal(result.exit_code, 1, JSON.stringify(result));
 });
 
+test("actor-owned direct ask charges a small plain reply exactly", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/actor-owned-budget-inline-reply.hew",
+    ),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(result.stdout, "7\n7\n7\n", JSON.stringify(result));
+  assert.equal(result.exit_code, 1, JSON.stringify(result));
+});
+
+test("actor-owned direct ask charges the replying handler's whole envelope", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/actor-owned-budget-direct-reply.hew",
+    ),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(result.stdout, "7\n5\n3\n", JSON.stringify(result));
+  assert.equal(result.exit_code, 1, JSON.stringify(result));
+});
+
+test("actor-owned asks type every reply shape through its handler", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/actor-owned-budget-reply-shapes.hew",
+    ),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(result.stdout, "12\n", JSON.stringify(result));
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+});
+
 test("actor-owned select retains the complete declared failure envelope", async () => {
   const source = fs.readFileSync(
     path.join(
@@ -651,7 +690,7 @@ test("actor-owned supervised restart releases the old incarnation before fresh c
   const result = await runProgram(source, "");
   assert.equal(
     result.stdout,
-    "fresh account after cleanup\n",
+    "incarnation 0 kept its limit\nincarnation 1 kept its limit\nfresh account under the same limit after each restart\n",
     JSON.stringify(result),
   );
   assert.equal(result.exit_code, 0, JSON.stringify(result));

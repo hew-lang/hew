@@ -139,7 +139,7 @@ pub const SPAN_MONITOR_CREATED: i32 = 30;
 /// `DOWN` notification delivered to a monitoring actor (`actor_id` = watcher,
 /// `msg_type` = `HewDownMessage::reason_kind`).
 pub const SPAN_MONITOR_DOWN: i32 = 31;
-/// Actor exceeded its configured arena or managed heap limit
+/// Actor exceeded its configured `#[max_heap]` owned-value budget
 /// (`msg_type` = `HEW_TRAP_HEAP_EXCEEDED`).
 pub const SPAN_MAX_HEAP_EXCEEDED: i32 = 32;
 /// Cluster membership confirmed a peer node unreachable (`MEMBER_DEAD`)
@@ -1083,7 +1083,7 @@ pub(crate) fn record_rc_survivors(
         Some("actor"),
         Some(actor.id),
         Some(actor.id),
-        Some(actor.spawn_serial),
+        Some(actor.spawn_serial()),
         actor.dispatch.map_or(0, |dispatch| dispatch as usize),
         None,
         None,
@@ -1143,7 +1143,7 @@ pub(crate) fn record_delivery_refused(
         Some("actor"),
         Some(context.actor_id),
         Some(context.actor_id),
-        actor.map(|actor| actor.spawn_serial),
+        actor.map(crate::actor::HewActor::spawn_serial),
         actor
             .and_then(|actor| actor.dispatch)
             .map_or(0, |dispatch| dispatch as usize),
@@ -3435,25 +3435,17 @@ mod tests {
         crate::scheduler::hew_runtime_cleanup();
     }
 
-    /// Arena `max_heap` enforcement emits `SPAN_MAX_HEAP_EXCEEDED`.
+    /// Managed `ValueOwner` `max_heap` enforcement emits `SPAN_MAX_HEAP_EXCEEDED`.
     #[test]
-    fn substrate_max_heap_span_emits_on_arena_cap_exceeded() {
+    fn substrate_max_heap_span_emits_on_value_budget_exceeded() {
         let _guard = setup();
 
-        let arena = crate::arena::hew_arena_new_with_cap(64);
-        assert!(!arena.is_null());
-        // SAFETY: `arena` is live until freed below.
-        unsafe {
-            crate::arena::hew_arena_set_current(arena);
-            let ok = crate::arena::hew_arena_malloc(64);
-            assert!(!ok.is_null());
-            // Without an unwind boundary installed, hew_arena_malloc returns
-            // null after emitting the max-heap trace span.
-            let over = crate::arena::hew_arena_malloc(1);
-            assert!(over.is_null());
-            crate::arena::hew_arena_set_current(std::ptr::null_mut());
-            crate::arena::hew_arena_free_all(arena);
-        }
+        let owner = crate::owned_value_budget::ValueOwner::new(Some(64));
+        let mut actor = crate::test_actor::stub_actor();
+        actor.id = 77;
+        // SAFETY: `actor` is a valid initialized `HewActor` on this stack frame.
+        unsafe { owner.bind_incarnation(&raw mut actor) };
+        owner.heap_exceeded();
 
         let snapshot = trace_snapshot(None, None, 16).expect("max_heap snapshot");
         let max_heap = snapshot

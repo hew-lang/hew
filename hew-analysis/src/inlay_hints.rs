@@ -739,7 +739,6 @@ mod tests {
             intrinsic_declarations: HashMap::new(),
             stack_hints: Vec::new(),
             actor_handler_state_guards: HashMap::new(),
-            actor_max_heap: HashMap::new(),
             supervisor_child_slots: HashMap::new(),
             pool_accessor_sites: HashMap::new(),
             dyn_trait_coercions: HashMap::new(),

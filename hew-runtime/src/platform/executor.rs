@@ -53,22 +53,6 @@ pub(crate) unsafe fn with_actor_runtime_handles<R>(
     unsafe { imp::executor::with_actor_runtime_handles(runtime, f) }
 }
 
-/// Retire a tracked live actor's local route and clear unreferenced terminal
-/// monitor metadata under its owning runtime authority.
-///
-/// # Safety
-/// `runtime`, on native targets, must point to the live runtime that spawned
-/// this tracked actor.
-#[inline]
-pub(crate) unsafe fn retire_tracked_actor_route(
-    runtime: RuntimeHandle,
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    actor_id: u64,
-) {
-    // SAFETY: forwarded from caller contract.
-    unsafe { imp::executor::retire_tracked_actor_route(runtime, token, actor_id) }
-}
-
 /// Resolve the active runtime's monitor table, panicking on native targets if
 /// no runtime is installed.
 #[inline]
@@ -114,6 +98,13 @@ pub(crate) fn admit_external_work() -> Result<ExternalIngressPermit, ()> {
 #[inline]
 pub(crate) fn publish_queue_entry(entry: SchedulerQueueEntry) {
     imp::executor::publish_queue_entry(entry);
+}
+
+/// Publish a running actor's own requeue at the FIFO tail of the active
+/// cooperative driver or the native scheduler.
+#[inline]
+pub(crate) fn publish_requeue_entry(entry: SchedulerQueueEntry) {
+    imp::executor::publish_requeue_entry(entry);
 }
 
 /// Return whether the active scheduler or cooperative driver has queued work.

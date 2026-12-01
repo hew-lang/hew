@@ -1,0 +1,42 @@
+// A forked call in a real wait cycle beside a task that sleeps. While the
+// sleeper can still wake, `a`'s turn is not stuck and nothing is reported; when
+// it ends, only the cycle is left, and it is reported instead of hanging.
+actor A {
+    receive fn run(b: B) -> i64 {
+        let call = fork b.call_back(self);
+        let nap = fork {
+            sleep(300ms);
+            println("nap ended");
+            4
+        };
+        let answer = match await call {
+            .Ok(v) => v,
+            .Err(_) => -1,
+        };
+        answer + await nap
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor B {
+    receive fn call_back(a: A) -> i64 {
+        sleep(100ms);
+        a.ping().expect("a cannot answer while it waits on b")
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    let b = spawn B;
+    match a.run(b) {
+        .Ok(v) => println(f"missed {v}"),
+        .Err(_) => println("wait cycle reported"),
+    }
+    stop(a);
+    stopped(a);
+    stop(b);
+    stopped(b);
+}

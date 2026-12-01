@@ -38,7 +38,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             CodegenError::FailClosed("ask requires a resumable invocation".into())
         })?;
         let operation =
-            self.emit_actor_call_start(actor, message, policy, sealed, args, Some(unwind))?;
+            self.emit_actor_call_start(actor, message, policy, sealed, args, Some(unwind), true)?;
         frame.bind_operation(
             self.ctx,
             &self.builder,
@@ -55,8 +55,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "ask must borrow its target".into(),
             ));
         };
-        let wait_edge =
-            self.new_actor_wait_edge(self.load_actor_target(target, "ask.wait.target")?.into(), 0)?;
+        let wait_edge = self.new_actor_wait_edge_for_call(operation, 0)?;
         let poll = self.ctx.append_basic_block(self.value, "ask.poll");
         let inspect = self.ctx.append_basic_block(self.value, "ask.inspect");
         let pending = self.ctx.append_basic_block(self.value, "ask.pending");
@@ -69,7 +68,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll completion")?;
         self.builder.position_at_end(poll);
-        self.free_handle("hew_actor_wait_edge_prepare", wait_edge)?;
+        self.prepare_actor_wait_edge(wait_edge)?;
         let cancelling = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
         let cancelling = self
             .builder
@@ -153,6 +152,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         sealed: bool,
         args: &[ArgumentTransfer],
         unwind: Option<&PhysicalEdge>,
+        in_shared_slot: bool,
     ) -> CodegenResult<PointerValue<'ctx>> {
         let frame = self.frame.as_ref().ok_or_else(|| {
             CodegenError::FailClosed("completion start requires an invocation state".into())
@@ -184,9 +184,38 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let size_ty = self.ctx.ptr_sized_int_type(target, None);
         let wrapper_ty = message_type(self.module, self.ctx, handler)?;
         let size = target.get_abi_size(&wrapper_ty);
+        let use_inline = !sealed && size <= hew_runtime::cow_envelope::INLINE_PAYLOAD_CAP as u64;
+        let call_slot = if in_shared_slot {
+            frame.shared_actor_call_storage(self.ctx)?
+        } else {
+            frame.select_actor_call_storage(self.ctx)?
+        };
         let wrapper = if sealed {
             self.load(sources[1], "ask.sealed.request")?
                 .into_pointer_value()
+        } else if use_inline {
+            let slot =
+                frame.storage_aligned(self.ctx, wrapper_ty.into(), 16, "ask.request.inline")?;
+            coro::emit_lifetime_start(self.ctx, self.llvm, &self.builder, slot)?;
+            super::actor::initialize_message_occupancy(
+                self.module,
+                self.ctx,
+                &self.builder,
+                handler,
+                slot,
+            )?;
+            for (index, source) in sources.iter().skip(1).enumerate() {
+                let field = self
+                    .builder
+                    .build_struct_gep(wrapper_ty, slot, (index + 1) as u32, "ask.request.field")
+                    .llvm_ctx("address request field")?;
+                self.value_emitter().store_value(
+                    field,
+                    &self.storage(*source)?.layout,
+                    self.load(*source, "ask.argument")?,
+                )?;
+            }
+            slot
         } else {
             let allocate = get_or_declare_external(
                 self.llvm,
@@ -269,16 +298,17 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .return_layout
             .as_ref()
             .map_or(0, |layout| layout.size);
-        let mut types: Vec<inkwell::types::BasicMetadataTypeEnum<'ctx>> =
-            vec![size_ty.into(), self.ctx.i32_type().into(), ptr.into()];
-        let mut arguments: Vec<inkwell::values::BasicMetadataValueEnum<'ctx>> = vec![
-            self.load_actor_target(sources[0], "ask.target")?.into(),
-            self.ctx
-                .i32_type()
-                .const_int(u64::from(message), false)
-                .into(),
-            wrapper.into(),
+        let mut types: Vec<inkwell::types::BasicMetadataTypeEnum<'ctx>> = vec![
+            ptr.into(),
+            size_ty.into(),
+            self.ctx.i32_type().into(),
+            ptr.into(),
         ];
+        let mut arguments = CallArgs::new();
+        arguments.push(call_slot);
+        arguments.push(self.load_actor_target(sources[0], "ask.target")?);
+        arguments.push(self.ctx.i32_type().const_int(u64::from(message), false));
+        arguments.pass_wrapper(wrapper, use_inline);
         if !sealed {
             let drop_request = self
                 .llvm
@@ -288,10 +318,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 size_ty.into(),
                 ptr.into(),
             ]);
-            arguments.extend::<[inkwell::values::BasicMetadataValueEnum<'ctx>; 2]>([
-                size_ty.const_int(size, false).into(),
-                drop_request.as_global_value().as_pointer_value().into(),
-            ]);
+            arguments.push(size_ty.const_int(size, false));
+            arguments.push(drop_request.as_global_value().as_pointer_value());
         }
         types.extend::<[inkwell::types::BasicMetadataTypeEnum<'ctx>; 5]>([
             size_ty.into(),
@@ -300,45 +328,38 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.ctx.i64_type().into(),
             self.ctx.i32_type().into(),
         ]);
-        arguments.extend::<[inkwell::values::BasicMetadataValueEnum<'ctx>; 5]>([
-            size_ty.const_int(reply_size, false).into(),
-            drop_reply.into(),
-            waker.into(),
-            self.request_deadline()?.into(),
-            self.ctx
-                .i32_type()
-                .const_int(
-                    u64::from(policy == hew_types::actor_delivery::SendPolicy::Reject),
-                    false,
-                )
-                .into(),
-        ]);
+        arguments.push(size_ty.const_int(reply_size, false));
+        arguments.push(drop_reply);
+        arguments.push(waker);
+        arguments.push(self.request_deadline()?);
+        arguments.push(self.ctx.i32_type().const_int(
+            u64::from(policy == hew_types::actor_delivery::SendPolicy::Reject),
+            false,
+        ));
         if !sealed {
             types.push(ptr.into());
-            arguments.push(message_release(self.llvm, self.ctx, actor.id, message).into());
+            arguments.push(message_release(self.llvm, self.ctx, actor.id, message));
         }
         types.push(ptr.into());
-        arguments.push(
-            actor_value_release(
-                self.ctx,
-                self.target_data,
-                self.llvm,
-                self.module,
-                &handler.return_ty,
-            )?
-            .into(),
-        );
+        arguments.push(actor_value_release(
+            self.ctx,
+            self.target_data,
+            self.llvm,
+            self.module,
+            &handler.return_ty,
+        )?);
         types.push(ptr.into());
-        arguments.push(self.sender_stamp()?.into());
+        let stamp = self.sender_stamp()?;
+        arguments.lend(stamp);
         types.push(ptr.into());
         let dispatch = self
             .llvm
             .get_function(&symbol(actor.id, "dispatch"))
             .ok_or_else(|| CodegenError::FailClosed("actor call lacks its dispatch key".into()))?;
-        arguments.push(dispatch.as_global_value().as_pointer_value().into());
+        arguments.push(dispatch.as_global_value().as_pointer_value());
         if !sealed {
             types.push(ptr.into());
-            arguments.push(message_layout(self.llvm, actor.id, message)?.into());
+            arguments.push(message_layout(self.llvm, actor.id, message)?);
         }
         types.push(ptr.into());
         arguments.push(
@@ -347,37 +368,45 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .ok_or_else(|| {
                     CodegenError::FailClosed("actor reply lacks its value descriptor".into())
                 })?
-                .as_pointer_value()
-                .into(),
+                .as_pointer_value(),
         );
         let quota_status = if sealed {
             None
         } else {
             let status = frame.storage(self.ctx, self.ctx.i32_type().into(), "ask.seal.status")?;
+            coro::emit_lifetime_start(self.ctx, self.llvm, &self.builder, status)?;
             self.builder
                 .build_store(status, self.ctx.i32_type().const_zero())
                 .llvm_ctx("initialize checked request sealing")?;
             types.push(ptr.into());
-            arguments.push(status.into());
+            arguments.lend(status);
             Some(status)
         };
         let start = get_or_declare_external(
             self.llvm,
             if sealed {
-                "hew_actor_call_resume"
+                "hew_actor_call_resume_in_place"
+            } else if use_inline {
+                "hew_actor_call_init_inline"
             } else {
-                "hew_actor_call_new"
+                "hew_actor_call_init_in_place"
             },
             ptr.fn_type(&types, false),
         )?;
-        let operation =
-            call_value(&self.builder, start, &arguments, "ask.operation")?.into_pointer_value();
-        if let Some(status) = quota_status {
+        let operation = arguments
+            .value(&self.builder, start, "ask.operation")?
+            .into_pointer_value();
+        coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, stamp)?;
+        if use_inline {
+            coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, wrapper)?;
+        }
+        if let Some(status_slot) = quota_status {
             let status = self
                 .builder
-                .build_load(self.ctx.i32_type(), status, "ask.seal.status")
+                .build_load(self.ctx.i32_type(), status_slot, "ask.seal.status")
                 .llvm_ctx("read request quota admission")?
                 .into_int_value();
+            coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, status_slot)?;
             let accepted = self.ctx.append_basic_block(self.value, "ask.sealed");
             let refused = self.ctx.append_basic_block(self.value, "ask.quota.refused");
             let ok = self
@@ -395,10 +424,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.builder.position_at_end(refused);
             // The SIR actor boundary consumes these operands on either exit.
             // A refused acquisition leaves them initialized for this cleanup.
-            let free = external_drop(self.ctx, self.llvm, "hew_actor_payload_free")?;
-            self.builder
-                .build_call(free, &[wrapper.into()], "")
-                .llvm_ctx("free refused shallow request wrapper")?;
+            if !use_inline {
+                let free = external_drop(self.ctx, self.llvm, "hew_actor_payload_free")?;
+                self.builder
+                    .build_call(free, &[wrapper.into()], "")
+                    .llvm_ctx("free refused shallow request wrapper")?;
+            }
             self.initialize_active_fault(hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED)?;
             for source in sources.iter().skip(1) {
                 if let Some(action) = self
@@ -477,17 +508,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "hew_actor_call_take",
             self.ctx.i32_type().fn_type(&[ptr.into(); 3], false),
         )?;
-        let status = call_value(
-            &self.builder,
-            take,
-            &[
-                operation.into(),
-                reply.unwrap_or(ptr.const_null()).into(),
-                request.into(),
-            ],
-            "ask.outcome",
-        )?
-        .into_int_value();
+        let mut arguments = CallArgs::new();
+        arguments.push(operation);
+        arguments.lend(reply.unwrap_or(ptr.const_null()));
+        arguments.lend(request);
+        let status = arguments
+            .value(&self.builder, take, "ask.outcome")?
+            .into_int_value();
         let done = self.ctx.append_basic_block(self.value, "ask.taken");
         if policy == hew_types::actor_delivery::SendPolicy::Reject {
             let rejected = self.ctx.append_basic_block(self.value, "ask.rejected");
@@ -511,18 +538,45 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .llvm_ctx("finish rejected request")?;
             self.builder.position_at_end(replied);
         }
+        let is_ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                self.ctx.i32_type().const_zero(),
+                "ask.take.ok",
+            )
+            .llvm_ctx("skip failure lookup on successful ask")?;
+        let ok_block = self.builder.get_insert_block().unwrap();
+        let fetch_failure = self.ctx.append_basic_block(self.value, "ask.fetch.failure");
+        let materialize = self.ctx.append_basic_block(self.value, "ask.materialize");
+        self.builder
+            .build_conditional_branch(is_ok, materialize, fetch_failure)
+            .llvm_ctx("branch around failure lookup on success")?;
+        self.builder.position_at_end(fetch_failure);
         let failure_fn = get_or_declare_external(
             self.llvm,
             "hew_actor_call_failure",
             ptr.fn_type(&[ptr.into()], false),
         )?;
-        let failure = call_value(
+        let fetched_failure = call_value(
             &self.builder,
             failure_fn,
             &[operation.into()],
             "ask.failure",
         )?
         .into_pointer_value();
+        self.builder
+            .build_unconditional_branch(materialize)
+            .llvm_ctx("join fetched ask failure")?;
+        self.builder.position_at_end(materialize);
+        let failure = self
+            .builder
+            .build_phi(ptr, "ask.failure.phi")
+            .llvm_ctx("select ask failure pointer")?;
+        let null_ptr = ptr.const_null();
+        failure.add_incoming(&[(&null_ptr, ok_block), (&fetched_failure, fetch_failure)]);
+        let failure = failure.as_basic_value().into_pointer_value();
         self.emit_ask_result(result, status, reply, &handler.return_ty, Some(failure))?;
         self.builder
             .build_unconditional_branch(done)

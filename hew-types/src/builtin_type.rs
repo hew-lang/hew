@@ -428,10 +428,11 @@ impl BuiltinType {
             | Self::ActorFn
             | Self::CancellationToken
             | Self::MonitorRef
-            // The runtime marker differs from the value-class decision for actor handles.
-            | Self::ActorHandle => BuiltinTypeMarker::Resource,
-            Self::SupervisorPool
-            | Self::NodeId
+            // The runtime marker differs from the value-class decision for actor
+            // handles and for the pool view that carries one.
+            | Self::ActorHandle
+            | Self::SupervisorPool => BuiltinTypeMarker::Resource,
+            Self::NodeId
             | Self::Location
             | Self::MonitorId
             | Self::DownTarget

@@ -1,0 +1,72 @@
+// One real wait cycle through every way a turn waits on its own tasks: `b`
+// calls back into an actor whose handler waits on a task that waits on `b`.
+// `b`'s call closes the cycle and fails, so each turn resumes.
+actor A {
+    receive fn nested(b: B) -> i64 {
+        let outer = fork {
+            let inner = fork b.call_back(self);
+            match await inner {
+                .Ok(v) => v,
+                .Err(_) => 1,
+            }
+        };
+        await outer
+    }
+
+    receive fn joined(b: B) -> i64 {
+        scope {
+            fork b.call_back(self);
+        };
+        2
+    }
+
+    receive fn unawaited(b: B) -> i64 {
+        fork b.call_back(self);
+        3
+    }
+
+    receive fn selected(b: B) -> i64 {
+        let call = fork b.call_back(self);
+        select {
+            answer from call => match answer {
+                .Ok(v) => v,
+                .Err(_) => 4,
+            }
+        }
+    }
+
+    receive fn raced(b: B, c: B) -> i64 {
+        match await race [
+            b.call_back(self),
+            c.call_back(self),
+        ] {
+            .Ok(v) => v,
+            .Err(_) => 5,
+        }
+    }
+
+    receive fn ping() -> i64 {
+        -1
+    }
+}
+
+actor B {
+    receive fn call_back(a: A) -> i64 {
+        sleep(20ms);
+        match a.ping() {
+            .Ok(v) => v,
+            .Err(_) => -2,
+        }
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    println(a.nested(spawn B).expect("nested"));
+    println(a.joined(spawn B).expect("joined"));
+    println(a.unawaited(spawn B).expect("unawaited"));
+    println(a.selected(spawn B).expect("selected"));
+    println(a.raced(spawn B, spawn B).expect("raced"));
+    stop(a);
+    stopped(a);
+}

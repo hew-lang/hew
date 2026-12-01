@@ -1,0 +1,17 @@
+[[case]]
+id = "actor-field-capture-refused"
+intent = "A state field with no copy operation is captured only by move, and a moved field that is never seated again is refused."
+source = "cases/actor-field-capture-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "ClosureExplicitMoveRequired"
+line = 16
+column = 23
+
+[[case.expected.diagnostics]]
+code = "UseAfterConsume"
+line = 21
+column = 20

@@ -7,13 +7,14 @@ use super::{checked, retain, HewCheckedTaskWait, HewTask, COMPLETION_ORDER, PEND
 use crate::actor_call_native::{hew_actor_call_poll, HewActorCall};
 use crate::actor_native::wait_graph::{
     hew_actor_wait_edge_fault, hew_actor_wait_edge_free, hew_actor_wait_edge_pending,
-    hew_actor_wait_edge_prepare, select_alternatives, HewActorWaitEdge,
+    hew_actor_wait_edge_prepare, polled_in_turn, select_alternatives, Alternatives,
+    HewActorWaitEdge,
 };
 use crate::async_io::{hew_async_io_free, hew_async_io_status, AsyncIoStatus, HewAsyncIo};
 use crate::coro_sleep::{
     hew_coro_sleep_free, hew_coro_sleep_new, hew_coro_sleep_status, HewCoroSleep,
 };
-use crate::coro_state::CoroStatus;
+use crate::coro_state::{hew_coro_state_is_cancelled, CoroStatus};
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::stream::{HewStream, SelectReadiness};
 use crate::util::MutexExt;
@@ -43,6 +44,9 @@ enum SelectSource {
         ready_order: Option<u64>,
         waker: Arc<OwnedWaker>,
         readable: *const HewAsyncIo,
+        /// The actors a pending generator waits on. `None` when a source
+        /// outside the graph can make the stream ready.
+        waits_on: Option<Vec<ActorIncarnation>>,
     },
 }
 
@@ -52,10 +56,10 @@ pub struct HewCheckedTaskSelect {
     sources: Vec<SelectSource>,
     timer: *mut HewCoroSleep,
     waker: *const HewWaker,
-    owner: ActorIncarnation,
     /// Borrowed invocation retained by the generated selection's lexical life.
     invocation: *mut crate::coro_state::HewCoroState,
-    wait: *const HewActorWaitEdge,
+    /// Its actor turn's wait on every alternative at once.
+    wait: *mut HewActorWaitEdge,
     /// A source this selection cannot observe. The poll answers the cycle
     /// status so the selecting actor traps with this message on its own turn,
     /// instead of the process aborting under a program the checker admits.
@@ -91,9 +95,8 @@ pub unsafe extern "C" fn hew_checked_task_select_new(
         sources: Vec::new(),
         timer: ptr::null_mut(),
         waker,
-        owner: ActorIncarnation::NONE,
         invocation: ptr::null_mut(),
-        wait: ptr::null(),
+        wait: ptr::null_mut(),
         refusal: None,
     }))
 }
@@ -109,10 +112,7 @@ pub unsafe extern "C" fn hew_checked_task_select_set_context(
     state: *const crate::coro_state::HewCoroState,
 ) {
     // SAFETY: the caller retains the invocation through the selection's lifetime.
-    unsafe {
-        (*selection).owner = (*state).execution().actor_turn;
-        (*selection).invocation = state.cast_mut();
-    }
+    unsafe { (*selection).invocation = state.cast_mut() };
 }
 
 /// Register a borrowed ephemeral actor completion in source order.
@@ -200,6 +200,7 @@ pub unsafe extern "C" fn hew_checked_task_select_add_stream(
         // SAFETY: the caller's retained waker descriptor is live.
         waker: Arc::new(unsafe { OwnedWaker::retain(&*selection.waker) }),
         readable,
+        waits_on: None,
     });
 }
 
@@ -249,145 +250,203 @@ pub unsafe extern "C" fn hew_checked_task_select_poll_first(
     unsafe { poll(selection, true) }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one readiness sweep over every source kind; splitting it would hide the order"
-)]
 unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> i64 {
     // SAFETY: caller retains the observation throughout this poll.
     let selection = unsafe { &mut *selection };
     if selection.refusal.is_some() {
         return -3;
     }
-    if selection.wait.is_null() && !selection.owner.is_none() {
-        let mut targets = Vec::new();
-        let mut external_progress = !selection.timer.is_null();
-        for source in &selection.sources {
-            match source {
-                SelectSource::ActorCall { operation, .. } => {
-                    // SAFETY: the surrounding SIR lifetime retains every call.
-                    let operation = unsafe { &**operation };
-                    external_progress |= operation.has_deadline();
-                    if let Some(target) = operation.target {
-                        targets.push(target);
-                    } else {
-                        external_progress = true;
-                    }
-                }
-                SelectSource::Task(_) | SelectSource::Stream { .. } => external_progress = true,
-            }
+    let mut alternatives = selection.alternatives();
+    loop {
+        // SAFETY: the selection owns its wait; arming it precedes every
+        // predicate.
+        unsafe { selection.rearm(alternatives.as_deref()) };
+        // SAFETY: the selection's invocation polls it.
+        if let Some(index) = unsafe { selection.poll_sources(first_completion) } {
+            return index;
         }
-        selection.wait = select_alternatives(selection.owner, targets, external_progress);
+        // A source can resolve its target, or a generator park, only as it is
+        // polled: arm what they wait on before checking the sources again.
+        let parked = selection.alternatives();
+        if parked == alternatives {
+            break;
+        }
+        alternatives = parked;
     }
-    // SAFETY: the selection owns its candidate; prepare precedes every predicate.
-    unsafe { hew_actor_wait_edge_prepare(selection.wait) };
-    let mut first = None;
-    for index in 0..selection.sources.len() {
-        let order = match &mut selection.sources[index] {
-            SelectSource::ActorCall {
-                operation,
-                ready_order,
-            } => {
-                if let Some(order) = *ready_order {
-                    order
-                } else {
-                    // SAFETY: readiness borrows the owned operation without taking.
-                    let status = unsafe { hew_actor_call_poll(*operation) };
-                    if status == -1 {
-                        continue;
-                    }
-                    if status < 0 {
-                        return -2;
-                    }
-                    let order = COMPLETION_ORDER.fetch_add(1, Ordering::Relaxed);
-                    *ready_order = Some(order);
-                    order
-                }
-            }
-            SelectSource::Task(wait) => {
-                // SAFETY: each wait independently retains the checked task storage.
-                let state = unsafe { checked(wait.task) }.lock_or_recover();
-                let status = state.outcome();
-                if status == TAKEN {
-                    return -2;
-                }
-                if status == PENDING {
-                    continue;
-                }
-                state.order
-            }
-            SelectSource::Stream {
-                stream,
-                ready_order,
-                waker,
-                readable,
-            } => {
-                if let Some(order) = *ready_order {
-                    order
-                } else {
-                    if stream.is_null() {
-                        return -2;
-                    }
-                    // SAFETY: the stream is borrowed for the selection and
-                    // the waker descriptor is live per the caller's contract.
-                    let ready = match unsafe { (**stream).pipe_core() } {
-                        Some(core) => core.poll_recv_ready(waker) != 0,
-                        None if readable.is_null() => {
-                            if selection.invocation.is_null()
-                                && matches!(
-                                    // SAFETY: the selection retains its Stream loan.
-                                    unsafe { (**stream).select_readiness() },
-                                    SelectReadiness::Generator
-                                )
-                            {
-                                return -2;
-                            }
-                            // SAFETY: set_context retains the parent invocation,
-                            // and the selection exclusively polls its borrowed Stream.
-                            unsafe { (**stream).poll_select_generator(selection.invocation) }
-                                .unwrap_or(true)
-                        }
-                        None => {
-                            // SAFETY: the selection owns this live watch.
-                            let status = unsafe { hew_async_io_status(*readable) };
-                            status != AsyncIoStatus::Pending as i32
-                        }
-                    };
-                    if !ready {
-                        continue;
-                    }
-                    // A closed, faulted or failed stream is ready too: the
-                    // winning arm's receive resolves it to `None` or its fault.
-                    let order = COMPLETION_ORDER.fetch_add(1, Ordering::Relaxed);
-                    *ready_order = Some(order);
-                    order
-                }
-            }
-        };
-        if !first_completion {
-            return i64::try_from(index).unwrap_or(-2);
-        }
-        let candidate = (order, index);
-        first = Some(first.map_or(candidate, |previous| std::cmp::min(previous, candidate)));
-    }
-    if let Some((_, index)) = first {
-        return i64::try_from(index).unwrap_or(-2);
-    }
-    if !selection.timer.is_null() {
-        // SAFETY: the selection owns its timer until detached.
-        let status = unsafe { hew_coro_sleep_status(selection.timer) };
-        if status == CoroStatus::Complete as i32 {
-            return i64::try_from(selection.sources.len()).unwrap_or(-2);
-        }
-        if status != CoroStatus::Pending as i32 {
-            return -2;
-        }
+    // A cancellation that fired before the wait was armed has its wake pending,
+    // and the next poll leaves the selection.
+    // SAFETY: a selection with a wait retains its invocation.
+    if selection.wait.is_null() || unsafe { hew_coro_state_is_cancelled(selection.invocation) } != 0
+    {
+        return -1;
     }
     // SAFETY: all alternatives are still pending after the matching prepare.
-    if unsafe { hew_actor_wait_edge_pending(selection.wait) } != 0 {
-        -3
-    } else {
-        -1
+    match unsafe { hew_actor_wait_edge_pending(selection.wait) } {
+        0 => -1,
+        _ => -3,
+    }
+}
+
+impl HewCheckedTaskSelect {
+    /// The actors this selection waits on, besides tasks of its own turn.
+    /// `None` when a source outside the graph can resume it.
+    fn alternatives(&self) -> Option<Vec<ActorIncarnation>> {
+        // SAFETY: a bound selection retains its invocation.
+        let in_turn = !self.invocation.is_null() && unsafe { polled_in_turn(self.invocation) };
+        if !self.timer.is_null() || !in_turn {
+            return None;
+        }
+        let mut targets = Vec::new();
+        for source in &self.sources {
+            match source {
+                SelectSource::Task(_) => {}
+                SelectSource::ActorCall { operation, .. } => {
+                    // SAFETY: the surrounding SIR lifetime retains every call.
+                    targets.push(unsafe { &**operation }.target?);
+                }
+                SelectSource::Stream { waits_on, .. } => targets.extend(waits_on.as_ref()?),
+            }
+        }
+        Some(targets)
+    }
+
+    /// Arm the wait on `alternatives`, or withdraw it when there is none.
+    ///
+    /// # Safety
+    /// The selection's invocation polls it.
+    unsafe fn rearm(&mut self, alternatives: Option<&[ActorIncarnation]>) {
+        // SAFETY: the selection exclusively owns its wait.
+        unsafe {
+            let current = self.wait.as_ref();
+            let replaced = match (current, alternatives) {
+                (Some(wait), Some(targets)) => !wait.waits_on(targets),
+                (wait, targets) => wait.is_some() || targets.is_some(),
+            };
+            if replaced {
+                hew_actor_wait_edge_free(self.wait);
+                self.wait = alternatives.map_or(ptr::null_mut(), |targets| {
+                    select_alternatives(targets.to_vec())
+                });
+            }
+            hew_actor_wait_edge_prepare(self.wait, self.invocation);
+        }
+    }
+
+    /// Sweep every source once, returning the poll result of one that is ready.
+    ///
+    /// # Safety
+    /// The selection retains every source, and its invocation polls it.
+    unsafe fn poll_sources(&mut self, first_completion: bool) -> Option<i64> {
+        let mut first = None;
+        for (index, source) in self.sources.iter_mut().enumerate() {
+            let order = match source {
+                SelectSource::ActorCall {
+                    operation,
+                    ready_order,
+                } => {
+                    if let Some(order) = *ready_order {
+                        order
+                    } else {
+                        // SAFETY: readiness borrows the owned operation without taking.
+                        let status = unsafe { hew_actor_call_poll(*operation) };
+                        if status == -1 {
+                            continue;
+                        }
+                        if status < 0 {
+                            return Some(-2);
+                        }
+                        let order = COMPLETION_ORDER.fetch_add(1, Ordering::Relaxed);
+                        *ready_order = Some(order);
+                        order
+                    }
+                }
+                SelectSource::Task(wait) => {
+                    // SAFETY: each wait independently retains the checked task storage.
+                    let state = unsafe { checked(wait.task) }.lock_or_recover();
+                    let status = state.outcome();
+                    if status == TAKEN {
+                        return Some(-2);
+                    }
+                    if status == PENDING {
+                        continue;
+                    }
+                    state.order
+                }
+                SelectSource::Stream {
+                    stream,
+                    ready_order,
+                    waker,
+                    readable,
+                    waits_on,
+                } => {
+                    if let Some(order) = *ready_order {
+                        order
+                    } else {
+                        if stream.is_null() {
+                            return Some(-2);
+                        }
+                        // SAFETY: the stream is borrowed for the selection and
+                        // the waker descriptor is live per the caller's contract.
+                        let ready = match unsafe { (**stream).pipe_core() } {
+                            Some(core) => core.poll_recv_ready(waker) != 0,
+                            None if readable.is_null() => {
+                                if self.invocation.is_null()
+                                    && matches!(
+                                        // SAFETY: the selection retains its Stream loan.
+                                        unsafe { (**stream).select_readiness() },
+                                        SelectReadiness::Generator
+                                    )
+                                {
+                                    return Some(-2);
+                                }
+                                // SAFETY: set_context retains the parent invocation,
+                                // and the selection exclusively polls its borrowed Stream.
+                                unsafe {
+                                    let collecting = (!self.invocation.is_null())
+                                        .then(|| Alternatives::begin(self.invocation))
+                                        .flatten();
+                                    let ready = (**stream).poll_select_generator(self.invocation);
+                                    *waits_on = collecting.and_then(Alternatives::end);
+                                    ready.unwrap_or(true)
+                                }
+                            }
+                            None => {
+                                // SAFETY: the selection owns this live watch.
+                                let status = unsafe { hew_async_io_status(*readable) };
+                                status != AsyncIoStatus::Pending as i32
+                            }
+                        };
+                        if !ready {
+                            continue;
+                        }
+                        // A closed, faulted or failed stream is ready too: the
+                        // winning arm's receive resolves it to `None` or its fault.
+                        let order = COMPLETION_ORDER.fetch_add(1, Ordering::Relaxed);
+                        *ready_order = Some(order);
+                        order
+                    }
+                }
+            };
+            if !first_completion {
+                return Some(i64::try_from(index).unwrap_or(-2));
+            }
+            let candidate = (order, index);
+            first = Some(first.map_or(candidate, |previous| std::cmp::min(previous, candidate)));
+        }
+        if let Some((_, index)) = first {
+            return Some(i64::try_from(index).unwrap_or(-2));
+        }
+        if !self.timer.is_null() {
+            // SAFETY: the selection owns its timer until detached.
+            let status = unsafe { hew_coro_sleep_status(self.timer) };
+            if status == CoroStatus::Complete as i32 {
+                return Some(i64::try_from(self.sources.len()).unwrap_or(-2));
+            }
+            if status != CoroStatus::Pending as i32 {
+                return Some(-2);
+            }
+        }
+        None
     }
 }
 

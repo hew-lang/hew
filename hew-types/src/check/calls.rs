@@ -555,8 +555,9 @@ impl Checker {
                 .filter(|(site, _)| *site == key)
                 .map(|(_, ty)| ty.clone())
             {
+                let expected = self.normalize_for_use(&expected);
                 let snapshot = self.subst.snapshot();
-                if !self.try_unify_inference_with_owner_identity(&expected, &freshened_ret) {
+                if crate::unify::unify(&mut self.subst, &expected, &freshened_ret).is_err() {
                     self.subst.restore(snapshot);
                 }
             }
@@ -1618,6 +1619,56 @@ impl Checker {
             .then_some(member)
     }
 
+    /// A forked call or a `select` source runs apart from the actor's turn, so
+    /// it cannot be a call to one of the actor's own methods.
+    pub(super) fn refuse_concurrent_actor_method(&mut self, call: &Span) {
+        let key = SpanKey::in_module(call, self.current_module_idx);
+        let Some(CallTarget::User(declaration)) = self.direct_call_targets.get(&key) else {
+            return;
+        };
+        let declaration = *declaration;
+        if let Some(owner) = self.actor_method_owner(declaration) {
+            self.report_actor_method_outside(declaration, owner, call);
+        }
+    }
+
+    fn report_actor_method_outside(
+        &mut self,
+        method: crate::DefId,
+        owner: crate::DefId,
+        span: &Span,
+    ) {
+        let leaf = self.defs.name(method).to_string();
+        let actor = self.defs.path(owner).to_string();
+        let (remedy, suggestions) = if self.current_actor_declaration() == Some(owner) {
+            (
+                "this code runs apart from the actor's turn",
+                vec![format!(
+                    "call `{leaf}` in the handler and capture its result"
+                )],
+            )
+        } else {
+            ("send a message instead", Vec::new())
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::ActorMethodOutsideActor,
+            span,
+            format!(
+                "E_ACTOR_METHOD_OUTSIDE: actor methods are reachable only from inside the actor; \
+                 {remedy} (`{leaf}` is declared in actor `{actor}`)"
+            ),
+            suggestions,
+        );
+    }
+
+    fn current_actor_declaration(&self) -> Option<crate::DefId> {
+        self.current_actor_type
+            .as_ref()
+            .and_then(Ty::head)
+            .and_then(crate::TypeHead::nominal)
+            .map(crate::NominalId::declaration)
+    }
+
     /// The owning actor of a callable method, excluding runtime lifecycle hooks.
     fn actor_method_owner(&self, declaration: crate::DefId) -> Option<crate::DefId> {
         if self.defs.kind(declaration) != crate::DeclarationKind::ActorMethod
@@ -2569,29 +2620,18 @@ impl Checker {
         // An actor method reads and writes the actor's own state, so it is
         // entered with the caller's execution context and state pointer. Only
         // the actor's own handlers, hooks, `init`, and sibling methods hold
-        // those; from anywhere else the mailbox is the surface. Refuse the
-        // qualified spelling here rather than letting it type-check and reach
-        // HIR with a target no call site can supply.
+        // those. A closure, task, generator or lambda actor written inside one
+        // runs apart from the turn with captured values alone, so it stands
+        // outside the actor too. Refuse the call here rather than letting it
+        // type-check and reach HIR with a target no call site can supply.
         if let Some(owner) = declaration.and_then(|id| self.actor_method_owner(id)) {
-            let current_actor = self
-                .current_actor_type
-                .as_ref()
-                .and_then(Ty::head)
-                .and_then(crate::TypeHead::nominal)
-                .map(crate::NominalId::declaration);
-            if current_actor != Some(owner) {
-                let leaf = declaration
-                    .map(|id| self.defs.name(id))
-                    .expect("selected method has a declaration");
-                let owner = self.defs.path(owner);
-                self.report_error(
-                    TypeErrorKind::ActorMethodOutsideActor,
+            if self.current_actor_declaration() != Some(owner)
+                || self.lambda_capture_depth.is_some()
+            {
+                self.report_actor_method_outside(
+                    declaration.expect("selected method has a declaration"),
+                    owner,
                     span,
-                    format!(
-                        "E_ACTOR_METHOD_OUTSIDE: actor methods are reachable only from inside \
-                         the actor; send a message instead (`{leaf}` is declared in actor \
-                         `{owner}`)"
-                    ),
                 );
                 return Ty::Error;
             }
@@ -2734,15 +2774,14 @@ impl Checker {
                         .materialize_literal_defaults();
                     self.validate_rc_payload_type(&resolved_payload, arg_span);
                     self.reject_borrowed_parameter_consumption(arg_expr, arg_span, "Rc.new");
-                    if let Ok(payload_ty) = ResolvedTy::from_ty(&resolved_payload) {
-                        self.method_call_rewrites.insert(
-                            SpanKey::in_module(span, self.current_module_idx),
-                            MethodCallRewrite::RcIntrinsic {
-                                op: RcIntrinsicOp::New,
-                                payload_ty,
-                            },
-                        );
-                    }
+                    let payload_ty = payload_ty.clone();
+                    self.record_typed_rewrite(span, &[payload_ty], |types| {
+                        let [payload_ty] = types.try_into().expect("one payload type");
+                        MethodCallRewrite::RcIntrinsic {
+                            op: RcIntrinsicOp::New,
+                            payload_ty,
+                        }
+                    });
                 }
             }
 
@@ -3363,6 +3402,7 @@ impl Checker {
         // Synthesize the operand without executing the ordinary await's
         // ownership transition. Select prepares every handle before choosing.
         let ty = self.synthesize(operand, operand_span);
+        self.refuse_concurrent_actor_method(operand_span);
         let ty = self.subst.resolve(&ty);
         if let Ty::Task(result) = &ty {
             return (

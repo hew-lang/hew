@@ -713,6 +713,31 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     .basic()
                     .ok_or_else(|| CodegenError::FailClosed("actor retain returned void".into()))
             }
+            CloneAction::PoolRetain => {
+                let view = value.into_struct_value();
+                let token = self
+                    .builder
+                    .build_extract_value(view, 0, "pool.view.supervisor")
+                    .llvm_ctx("read the pool view's supervisor")?;
+                let function = get_or_declare_external(
+                    self.llvm,
+                    "hew_actor_handle_retain",
+                    token.get_type().fn_type(&[token.get_type().into()], false),
+                )?;
+                let shared = self
+                    .builder
+                    .build_call(function, &[token.into()], "pool.view.retain")
+                    .llvm_ctx("share the pool view's supervisor")?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| CodegenError::FailClosed("actor retain returned void".into()))?;
+                Ok(self
+                    .builder
+                    .build_insert_value(view, shared, 0, "pool.view.clone")
+                    .llvm_ctx("copy the pool view")?
+                    .into_struct_value()
+                    .into())
+            }
             CloneAction::StringRetain => {
                 let pointer = value.into_pointer_value();
                 let function = external_unary_ptr(self.ctx, self.llvm, "hew_string_clone")?;
@@ -909,6 +934,23 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     .llvm_ctx("release actor descriptor")?;
                 Ok(())
             }
+            DestroyAction::PoolRelease => {
+                let token = self
+                    .builder
+                    .build_extract_value(value.into_struct_value(), 0, "pool.view.supervisor")
+                    .llvm_ctx("read the pool view's supervisor")?;
+                let function = get_or_declare_external(
+                    self.llvm,
+                    "hew_actor_handle_release",
+                    self.ctx
+                        .void_type()
+                        .fn_type(&[token.get_type().into()], false),
+                )?;
+                self.builder
+                    .build_call(function, &[token.into()], "")
+                    .llvm_ctx("release the pool view's supervisor")?;
+                Ok(())
+            }
             DestroyAction::Callable => {
                 let slot =
                     self.entry_scratch(llvm_type(self.ctx, &layout.repr)?, "callable.drop.slot")?;
@@ -958,6 +1000,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease
                     | DestroyAction::ActorRelease
+                    | DestroyAction::PoolRelease
                     | DestroyAction::Aggregate(_) => {
                         unreachable!("matched primitive release")
                     }
@@ -983,6 +1026,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease
                     | DestroyAction::ActorRelease
+                    | DestroyAction::PoolRelease
                     | DestroyAction::Aggregate(_) => {
                         unreachable!("matched primitive release")
                     }

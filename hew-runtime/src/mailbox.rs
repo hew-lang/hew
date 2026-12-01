@@ -39,10 +39,9 @@ use crate::set_last_error;
 
 /// Messages this process has sent and received. The scheduler reports them as
 /// its own counters; the mailbox is what increments them.
-pub(crate) static MESSAGES_SENT: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-pub(crate) static MESSAGES_RECEIVED: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static MESSAGES_SENT: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
+pub(crate) static MESSAGES_RECEIVED: crate::util::ShardedCounter =
+    crate::util::ShardedCounter::new();
 use crate::tracing::HewTraceContext;
 
 // Exact ask-node identity ledger for ownership regressions. A queued ask moves
@@ -90,8 +89,8 @@ pub(crate) fn ask_node_for_reply_channel_for_test(reply_channel: *mut c_void) ->
 ///
 /// The queue is deliberately inconsistent at this seam: a consumer observes
 /// the new head but cannot yet reach the node from its tail. Targeting the hook
-/// by reply-channel identity prevents unrelated concurrent mailbox tests from
-/// participating.
+/// by reply-channel or queue identity prevents unrelated concurrent mailbox
+/// tests from participating.
 #[cfg(test)]
 type MpscPostSwapPreLinkHook = (
     usize,
@@ -245,8 +244,10 @@ pub(crate) struct SysCountPublicationHookGuard;
 
 #[cfg(test)]
 impl SysCountPublicationHookGuard {
+    /// Pause system sends to `mailbox` only, so a concurrent test's system
+    /// message cannot take the barriers.
     pub(crate) fn install(
-        sys_msg: HewSysMsg,
+        mailbox: &HewMailbox,
     ) -> (
         Self,
         std::sync::Arc<std::sync::Barrier>,
@@ -257,7 +258,7 @@ impl SysCountPublicationHookGuard {
         SYS_COUNT_PUBLICATION_HOOK.access(|hook| {
             assert!(hook.is_none(), "system-count hook already installed");
             *hook = Some((
-                usize::try_from(sys_msg.as_i32()).expect("system kind is non-negative"),
+                ptr::from_ref(mailbox).addr(),
                 entered.clone(),
                 release.clone(),
             ));
@@ -274,13 +275,10 @@ impl Drop for SysCountPublicationHookGuard {
 }
 
 #[cfg(test)]
-fn run_sys_count_publication_hook(node: *mut HewMsgNode) {
-    // SAFETY: producer exclusively owns the initialized node at either seam.
-    let msg_type = unsafe { (*node).msg_type };
+fn run_sys_count_publication_hook(mailbox: &HewMailbox) {
     let rendezvous = SYS_COUNT_PUBLICATION_HOOK.access(|hook| {
         hook.as_ref().and_then(|(target, entered, release)| {
-            (i32::try_from(*target).ok() == Some(msg_type))
-                .then(|| (entered.clone(), release.clone()))
+            (*target == ptr::from_ref(mailbox).addr()).then(|| (entered.clone(), release.clone()))
         })
     });
     if let Some((entered, release)) = rendezvous {
@@ -384,8 +382,9 @@ impl MpscPostSwapPreLinkHookGuard {
         (Self { system: false }, entered, release)
     }
 
+    /// Pause pushes onto `mailbox`'s system queue only.
     pub(crate) fn install_system(
-        sys_msg: HewSysMsg,
+        mailbox: &HewMailbox,
     ) -> (
         Self,
         std::sync::Arc<std::sync::Barrier>,
@@ -399,7 +398,7 @@ impl MpscPostSwapPreLinkHookGuard {
                 "system MPSC delayed-link hook already installed"
             );
             *hook = Some((
-                usize::try_from(sys_msg.as_i32()).expect("system kind is non-negative"),
+                ptr::from_ref(&mailbox.sys_queue).addr(),
                 entered.clone(),
                 release.clone(),
             ));
@@ -420,7 +419,7 @@ impl Drop for MpscPostSwapPreLinkHookGuard {
 }
 
 #[cfg(test)]
-fn run_mpsc_post_swap_pre_link_hook(node: *mut HewMsgNode) {
+fn run_mpsc_post_swap_pre_link_hook(queue: &MpscQueue, node: *mut HewMsgNode) {
     // SAFETY: enqueue owns `node` exclusively until it publishes the
     // predecessor link, and the hook only reads the initialized channel field.
     let reply_channel = unsafe { (*node).reply_channel };
@@ -433,11 +432,11 @@ fn run_mpsc_post_swap_pre_link_hook(node: *mut HewMsgNode) {
         entered.wait();
         release.wait();
     }
-    // SAFETY: as above; msg_type is initialized before queue publication.
-    let msg_type = unsafe { (*node).msg_type };
+    // A consumer re-pushing the queue's stub is not the producer under test.
+    let producer_node = node != queue.stub_ptr();
     let sys_rendezvous = MPSC_SYS_POST_SWAP_PRE_LINK_HOOK.access(|hook| {
         hook.as_ref().and_then(|(target, entered, release)| {
-            (i32::try_from(*target).ok() == Some(msg_type))
+            (producer_node && *target == ptr::from_ref(queue).addr())
                 .then(|| (entered.clone(), release.clone()))
         })
     });
@@ -450,10 +449,8 @@ fn run_mpsc_post_swap_pre_link_hook(node: *mut HewMsgNode) {
 pub use crate::cow_envelope::{HewMsgEnvelope, HewMsgEnvelopeDropFn};
 pub use crate::mailbox_header::HewSysMsg;
 pub use crate::mailbox_header::{
-    HEW_MSG_ENVELOPE_ALIAS_ACTIVE, HEW_MSG_ENVELOPE_ARENA_BACKED,
-    HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER, HEW_MSG_ENVELOPE_FORKED,
-    HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK, HEW_MSG_ENVELOPE_RESERVED_DELTA_A,
-    HEW_MSG_ENVELOPE_RESERVED_DELTA_B, HEW_MSG_ENVELOPE_RESERVED_GAMMA_A,
+    HEW_MSG_ENVELOPE_ALIAS_ACTIVE, HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER, HEW_MSG_ENVELOPE_FORKED,
+    HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK, HEW_MSG_ENVELOPE_RESERVED_GAMMA_A,
     HEW_MSG_ENVELOPE_RESERVED_GAMMA_B, HEW_MSG_ENVELOPE_SHARED_FROZEN,
 };
 
@@ -525,16 +522,26 @@ fn mailbox_malloc(size: usize) -> *mut c_void {
     crate::mem::buf_try_alloc(size)
 }
 
+fn mailbox_envelope_alloc() -> *mut HewMsgEnvelope {
+    #[cfg(test)]
+    {
+        if should_fail_mailbox_alloc() {
+            return ptr::null_mut();
+        }
+    }
+    crate::cow_envelope::allocate_storage()
+}
+
 // ── Message node ────────────────────────────────────────────────────────
 
 /// A single message in a mailbox queue.
 ///
-/// Allocated with the sized-block allocator and freed by the caller (or by
-/// [`hew_msg_node_free`]).
-///
-/// Every message owns one envelope. Raw C ingress copies its bytes into an
-/// envelope before publication; typed requests transfer their envelope.
-/// The `data` fields are borrowed C ABI views and never own allocations.
+/// Every message owns one envelope, and its node is that envelope's embedded
+/// node: an envelope has one owner and is queued at most once, so queueing
+/// allocates nothing and releasing the envelope retires the node. Raw C
+/// ingress copies its bytes into an envelope before publication; typed
+/// requests transfer their envelope. The `data` fields are borrowed C ABI
+/// views and never own allocations.
 #[repr(C)]
 #[derive(Debug)]
 pub struct HewMsgNode {
@@ -584,18 +591,35 @@ pub unsafe extern "C" fn hew_msg_envelope_new(
     drop_glue: Option<HewMsgEnvelopeDropFn>,
 ) -> *mut HewMsgEnvelope {
     // SAFETY: forwarded unchanged to the shared envelope lifecycle.
-    unsafe { crate::cow_envelope::new(payload, payload_size, drop_glue, mailbox_malloc) }
+    unsafe { crate::cow_envelope::new(payload, payload_size, drop_glue, mailbox_envelope_alloc) }
 }
 
-/// Release one live envelope ownership reference.
+/// Allocate a fresh owned envelope copying `payload_size` bytes from `src`
+/// into the envelope's 64-byte inline buffer when `payload_size <= 64`.
 ///
 /// # Safety
 ///
-/// `env` must be live and the caller must own exactly one reference.
+/// `src` must be null (when `payload_size == 0`) or point to at least
+/// `payload_size` readable bytes for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_msg_envelope_new_inline(
+    src: *const c_void,
+    payload_size: usize,
+    drop_glue: Option<HewMsgEnvelopeDropFn>,
+) -> *mut HewMsgEnvelope {
+    // SAFETY: forwarded unchanged to the shared inline envelope constructor.
+    unsafe { crate::cow_envelope::new_inline(src, payload_size, drop_glue, mailbox_envelope_alloc) }
+}
+
+/// Release an owned envelope and its payload.
+///
+/// # Safety
+///
+/// `env` must be live and owned by the caller.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_msg_envelope_release(env: *mut HewMsgEnvelope) {
     cabi_guard!(env.is_null());
-    // SAFETY: the C ABI contract requires a live envelope reference.
+    // SAFETY: the C ABI contract transfers a live, owned envelope.
     unsafe { crate::cow_envelope::release(env) }
 }
 
@@ -690,6 +714,16 @@ unsafe fn msg_node_alloc_sys(
     }
 }
 
+/// The queue node embedded in an unqueued envelope the caller owns.
+///
+/// # Safety
+/// `envelope` is live, exclusively owned and not queued.
+#[inline]
+unsafe fn envelope_node(envelope: *mut HewMsgEnvelope) -> *mut HewMsgNode {
+    // SAFETY: the caller's exclusive envelope owns its embedded node storage.
+    unsafe { (*envelope).embedded_node.get().cast::<HewMsgNode>() }
+}
+
 /// Allocate a [`HewMsgNode`], deep-copying `data` and stamping the provided
 /// `trace_context` onto the node.
 ///
@@ -712,51 +746,45 @@ unsafe fn msg_node_alloc_with_trace(
         set_last_error("msg_node_alloc_with_trace: null payload with non-zero size");
         return ptr::null_mut();
     }
-    // SAFETY: malloc(sizeof HewMsgNode) — POD-like struct, no drop glue.
-    let node = mailbox_malloc(std::mem::size_of::<HewMsgNode>()).cast::<HewMsgNode>();
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    // SAFETY: `node` is non-null, properly aligned, and we own it exclusively.
-    unsafe {
-        ptr::write(&raw mut (*node).next, AtomicPtr::new(ptr::null_mut()));
-        (*node).msg_type = msg_type;
-        (*node).data_size = data_size;
-        (*node).reply_channel = reply_channel;
-        (*node).obligated = !reply_channel.is_null();
-        (*node).envelope = ptr::null_mut();
-        (*node).trace_context = trace_context;
-        // Explicit zero-init for the mailbox-envelope ABI fields.
-        // These fields are NEW; mailbox_malloc uses buf_try_alloc (not a zeroing
-        // allocator like calloc) so they are NOT zero-initialized. An uninitialized
-        // payload_class byte that happened to equal SerializedCrossNode (3)
-        // would silently pass the cross-node gate — defeating the fail-closed
-        // invariant. Zero maps to the canonical sentinels:
-        //   payload_class = 0  →  MailboxPayloadClass::Unit
-        //   cancel_token  = 0  →  CANCEL_TOKEN_NONE
-        (*node).payload_class = 0;
-        (*node).caller = caller;
-        (*node).cancel_token_handle = 0;
-
-        // Deep-copy message data for actor isolation.
-        if data_size > 0 {
+    // SAFETY: copies `<= 64B` inline into the envelope (1 allocation total),
+    // or allocates an external buffer + envelope for `> 64B` payloads.
+    let envelope = unsafe {
+        if data_size <= crate::cow_envelope::INLINE_PAYLOAD_CAP {
+            let src = if data_size > 0 { data } else { ptr::null() };
+            hew_msg_envelope_new_inline(src, data_size, None)
+        } else {
             let buf = mailbox_malloc(data_size);
             if buf.is_null() {
-                crate::mem::buf_free(node.cast());
                 return ptr::null_mut();
             }
             libc::memcpy(buf, data, data_size);
-            (*node).data = buf;
-        } else {
-            (*node).data = ptr::null_mut();
+            let env = hew_msg_envelope_new(buf, data_size, None);
+            if env.is_null() {
+                crate::mem::buf_free(buf);
+                return ptr::null_mut();
+            }
+            env
         }
-        (*node).envelope = hew_msg_envelope_new((*node).data, data_size, None);
-        if (*node).envelope.is_null() {
-            crate::mem::buf_free((*node).data);
-            crate::mem::buf_free(node.cast());
-            return ptr::null_mut();
-        }
-        crate::request_state::bind_reply((*node).envelope, reply_channel.cast());
+    };
+    if envelope.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: the fresh envelope is unqueued and owned here.
+    let node = unsafe { envelope_node(envelope) };
+    // SAFETY: `node` points to `(*envelope).embedded_node` owned exclusively.
+    unsafe {
+        ptr::write(&raw mut (*node).next, AtomicPtr::new(ptr::null_mut()));
+        (*node).msg_type = msg_type;
+        (*node).data = (*envelope).payload;
+        (*node).data_size = data_size;
+        (*node).reply_channel = reply_channel;
+        (*node).obligated = !reply_channel.is_null();
+        (*node).envelope = envelope;
+        (*node).trace_context = trace_context;
+        (*node).payload_class = 0;
+        (*node).caller = caller;
+        (*node).cancel_token_handle = 0;
+        crate::request_state::bind_reply(envelope, reply_channel.cast());
     }
 
     #[cfg(test)]
@@ -764,35 +792,21 @@ unsafe fn msg_node_alloc_with_trace(
     node
 }
 
-/// Allocate a [`HewMsgNode`] that takes an existing owned envelope.
-///
-/// The caller transfers one refcount on `envelope` to the new node;
-/// on `hew_msg_node_free` the node releases that refcount via
-/// [`hew_msg_envelope_release`].
+/// Initialize the queue node of an existing owned envelope.
 ///
 /// # Safety
 ///
-/// `envelope` must be a live envelope obtained from
-/// [`hew_msg_envelope_new`]. The caller must not release
-/// its own reference if it intends the new node to own it; this
-/// function consumes one refcount.
-///
-/// Live envelope path: reached from [`admit_native_request`] (and through
-/// it from [`crate::actor::try_submit_native_request`]). On `malloc`
-/// failure the node is null and the envelope refcount is **not**
-/// consumed — the caller releases it.
-unsafe fn msg_node_alloc_owned(
+/// `envelope` must be a live, unqueued envelope obtained from
+/// [`hew_msg_envelope_new`] or [`hew_msg_envelope_new_inline`].
+unsafe fn msg_node_init_owned(
     msg_type: i32,
     envelope: *mut HewMsgEnvelope,
     reply_channel: *mut c_void,
 ) -> *mut HewMsgNode {
-    // SAFETY: malloc(sizeof HewMsgNode) — POD-like struct, no drop glue.
-    let node = mailbox_malloc(std::mem::size_of::<HewMsgNode>()).cast::<HewMsgNode>();
-    if node.is_null() {
-        return ptr::null_mut();
-    }
+    // SAFETY: the caller transfers its unqueued envelope.
+    let node = unsafe { envelope_node(envelope) };
 
-    // SAFETY: `node` is non-null, properly aligned, and we own it exclusively.
+    // SAFETY: `node` is the envelope's own node, owned exclusively.
     unsafe {
         ptr::write(&raw mut (*node).next, AtomicPtr::new(ptr::null_mut()));
         (*node).msg_type = msg_type;
@@ -805,7 +819,6 @@ unsafe fn msg_node_alloc_owned(
         crate::request_state::bind_reply(envelope, reply_channel.cast());
         (*node).trace_context = crate::tracing::current_context();
         // Explicit zero-init for the mailbox-envelope ABI fields.
-        // See msg_node_alloc for the rationale; same invariant applies here.
         (*node).payload_class = 0;
         (*node).caller = crate::actor_caller::local_sender();
         (*node).cancel_token_handle = 0;
@@ -828,17 +841,6 @@ pub(crate) unsafe fn retire_orphaned_ask_sender_ref(reply_channel: *mut c_void) 
             reply_channel.cast(),
         );
     }
-}
-
-unsafe fn retire_msg_node_ask_sender_ref(node: *mut HewMsgNode) {
-    // SAFETY: caller guarantees exclusive ownership of `node`.
-    let reply_channel = unsafe { (*node).reply_channel };
-    // SAFETY: caller guarantees exclusive ownership of `node`.
-    unsafe {
-        (*node).reply_channel = ptr::null_mut();
-    }
-    // SAFETY: the detached reply channel (if any) belonged to this queued ask node.
-    unsafe { retire_orphaned_ask_sender_ref(reply_channel) };
 }
 
 /// Nodes detached from a terminal mailbox under its single-consumer lock.
@@ -911,6 +913,7 @@ impl DetachedTerminalNodes {
 /// single-consumer contract documented on [`mailbox_reclaim_queued_terminal`].
 unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTerminalNodes {
     let mut detached = DetachedTerminalNodes::new();
+    let mut retired = 0;
 
     // Do not route terminal detachment through mailbox_try_recv_with_origin:
     // its corruption fallback destroys an undecodable system node inline.
@@ -941,7 +944,7 @@ unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTermina
                 .remove(index)
                 .expect("located terminal node");
             let previous = mailbox.count.fetch_sub(1, Ordering::Release);
-            mailbox.record_loss(3);
+            retired += 1;
             debug_assert!(previous > 0, "slow user queue count underflow");
             MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
             detached.notify_not_full = true;
@@ -957,7 +960,7 @@ unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTermina
                 break;
             }
             let previous = mailbox.count.fetch_sub(1, Ordering::AcqRel);
-            mailbox.record_loss(3);
+            retired += 1;
             debug_assert!(previous > 0, "fast user queue count underflow");
             MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
             detached.notify_not_full = true;
@@ -965,6 +968,7 @@ unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTermina
             unsafe { detached.push(node) };
         }
     }
+    mailbox.record_terminal_losses(retired);
 
     detached
 }
@@ -1124,32 +1128,31 @@ where
     unsafe { detached.retire(mailbox) };
 }
 
-/// Free a [`HewMsgNode`] and its payload.
+/// Release a message: its envelope, payload and the node inside the envelope.
 ///
 /// # Safety
 ///
-/// `node` must have been allocated by [`msg_node_alloc`],
-/// [`msg_node_alloc_owned`], or the sized-block allocator with the same
-/// layout and must not be used after this call.
+/// `node` is a message node the caller exclusively owns, from
+/// [`msg_node_alloc`] or [`msg_node_init_owned`], and is not used after this
+/// call. A node whose envelope was already taken releases nothing.
 #[no_mangle]
 pub unsafe extern "C" fn hew_msg_node_free(node: *mut HewMsgNode) {
     cabi_guard!(node.is_null());
     #[cfg(test)]
     untrack_ask_node_for_test(node);
-    // SAFETY: caller guarantees `node` came from the sized-block allocator and is exclusively owned.
+    // SAFETY: the caller exclusively owns `node`, which lives inside its
+    // envelope: take every field before releasing the envelope frees it.
     unsafe {
-        // A queued native ask keeps its sender reference until typed payload
-        // cleanup completes, so its caller cannot pass that cleanup barrier.
-        if !(*node).envelope.is_null() && (*(*node).envelope).release_start.is_some() {
-            (*(*node).envelope).release_reply =
-                std::mem::replace(&mut (*node).reply_channel, ptr::null_mut());
+        let env = std::mem::replace(&mut (*node).envelope, ptr::null_mut());
+        let reply_channel = std::mem::replace(&mut (*node).reply_channel, ptr::null_mut());
+        if !env.is_null() && (*env).release_start.is_some() {
+            (*env).release_reply = reply_channel;
+            crate::cow_envelope::release(env);
+            return;
         }
         // Payload cleanup settles before the sender's completion reference.
-        // Stubs and unpublished detached nodes legitimately have no envelope.
-        crate::cow_envelope::release((*node).envelope);
-        (*node).envelope = ptr::null_mut();
-        retire_msg_node_ask_sender_ref(node);
-        crate::mem::buf_free(node.cast());
+        crate::cow_envelope::release(env);
+        retire_orphaned_ask_sender_ref(reply_channel);
     }
 }
 
@@ -1204,8 +1207,7 @@ fn alloc_stub_node() -> *mut HewMsgNode {
         (*node).data_size = 0;
         (*node).reply_channel = ptr::null_mut();
         (*node).obligated = false;
-        // The stub never carries an envelope payload; zero so that
-        // hew_msg_node_free safely releases its absent envelope.
+        // The stub never carries an envelope.
         (*node).envelope = ptr::null_mut();
         (*node).trace_context = HewTraceContext::default();
         // Explicit zero-init for the mailbox-envelope ABI fields.
@@ -1223,7 +1225,9 @@ fn alloc_stub_node() -> *mut HewMsgNode {
 /// consumer dequeues from `tail`. A heap-allocated stub node remains live for
 /// the queue's full lifetime so producers never race a freed former stub.
 struct MpscQueue {
-    head: AtomicPtr<HewMsgNode>,
+    /// Producer-contended swap target isolated on its own cache line so
+    /// producer pushes do not false-share with the consumer's `tail`/`stub`.
+    head: crate::util::CachePadded<AtomicPtr<HewMsgNode>>,
     tail: UnsafeCell<*mut HewMsgNode>,
     stub: *mut HewMsgNode,
 }
@@ -1262,7 +1266,7 @@ impl MpscQueue {
             return None;
         }
         Some(Self {
-            head: AtomicPtr::new(stub),
+            head: crate::util::CachePadded(AtomicPtr::new(stub)),
             tail: UnsafeCell::new(stub),
             stub,
         })
@@ -1309,7 +1313,7 @@ impl MpscQueue {
 
         let prev = self.head.swap(node, Ordering::AcqRel);
         #[cfg(test)]
-        run_mpsc_post_swap_pre_link_hook(node);
+        run_mpsc_post_swap_pre_link_hook(self, node);
         // SAFETY: `prev` is either the stable stub or a previously-enqueued
         // live node. Linking with Release publishes `node` to the consumer.
         unsafe {
@@ -1466,10 +1470,10 @@ impl MpscQueue {
             // SAFETY: dequeue transferred exclusive ownership of `node`.
             unsafe { hew_msg_node_free(node) };
         }
-        // Free the stable stub last.
-        // SAFETY: the stub was heap-allocated at queue creation and is still
-        // exclusively owned during teardown.
-        unsafe { hew_msg_node_free(self.stub_ptr()) };
+        // Free the stable stub last: the one node not inside an envelope.
+        // SAFETY: the stub was allocated by `mailbox_malloc` at queue creation
+        // and is still exclusively owned during teardown.
+        unsafe { crate::mem::buf_free(self.stub_ptr().cast()) };
     }
 }
 
@@ -1601,6 +1605,9 @@ pub struct HewMailbox {
     /// High-water mark: maximum `count` value observed.
     pub(crate) high_water_mark: AtomicI64,
     losses: [AtomicU64; 4],
+    /// The owning actor type's dispatch function, keying the terminal losses
+    /// that outlive this incarnation; zero until an actor adopts the mailbox.
+    pub(crate) owner_type: AtomicUsize,
     /// Whether this mailbox uses the slow (mutex) path for user messages.
     use_slow_path: bool,
 }
@@ -1608,11 +1615,38 @@ pub struct HewMailbox {
 const ADMISSION_CLOSED: usize = 1 << (usize::BITS - 1);
 const ADMISSION_COUNT: usize = ADMISSION_CLOSED - 1;
 
+/// Queued user messages retired at terminal stop, by the owning actor type's
+/// dispatch function. Each incarnation's own count goes with its allocation;
+/// this one lasts the process and is bounded by the program's actor types.
+static TERMINAL_LOSSES_BY_TYPE: crate::lifetime::PoisonSafe<Vec<(usize, u64)>> =
+    crate::lifetime::PoisonSafe::new(Vec::new());
+
+/// Every actor type's terminal losses, as `(dispatch function, count)`.
+pub(crate) fn terminal_losses_by_type() -> Vec<(usize, u64)> {
+    TERMINAL_LOSSES_BY_TYPE.access(|counts| counts.clone())
+}
+
 impl HewMailbox {
     fn record_loss(&self, policy: usize) {
         if crate::observe::observe_hot_tier_enabled() {
             self.losses[policy].fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Count the queued user messages one terminal pass retired, on this
+    /// incarnation and on its actor type.
+    fn record_terminal_losses(&self, retired: u64) {
+        if retired == 0 || !crate::observe::observe_hot_tier_enabled() {
+            return;
+        }
+        self.losses[3].fetch_add(retired, Ordering::Relaxed);
+        let owner_type = self.owner_type.load(Ordering::Relaxed);
+        TERMINAL_LOSSES_BY_TYPE.access(|counts| {
+            match counts.iter_mut().find(|(key, _)| *key == owner_type) {
+                Some((_, count)) => *count += retired,
+                None => counts.push((owner_type, retired)),
+            }
+        });
     }
 
     #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
@@ -1837,6 +1871,7 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
         not_full: Condvar::new(),
         high_water_mark: AtomicI64::new(0),
         losses: std::array::from_fn(|_| AtomicU64::new(0)),
+        owner_type: AtomicUsize::new(0),
         use_slow_path: false,
     }))
 }
@@ -1884,6 +1919,7 @@ pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailb
         not_full: Condvar::new(),
         high_water_mark: AtomicI64::new(0),
         losses: std::array::from_fn(|_| AtomicU64::new(0)),
+        owner_type: AtomicUsize::new(0),
         use_slow_path: needs_slow_path(policy),
     }))
 }
@@ -1940,7 +1976,8 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
         not_full: Condvar::new(),
         high_water_mark: AtomicI64::new(0),
         losses: std::array::from_fn(|_| AtomicU64::new(0)),
-        use_slow_path: needs_slow_path(policy),
+        owner_type: AtomicUsize::new(0),
+        use_slow_path: cap > 0 && needs_slow_path(policy),
     }))
 }
 
@@ -2553,26 +2590,15 @@ impl NativeReservation<'_> {
                     .position(|entry| *entry == self.victim)
                     .expect("reserved policy victim remains pinned");
                 if self.coalesced {
-                    // SAFETY: reservation excludes every consumer/replacer.
-                    let displaced = unsafe {
-                        (*self.victim).caller = (*node).caller;
-                        (*self.victim).data = (*node).data;
-                        (*self.victim).data_size = (*node).data_size;
-                        (*self.victim).trace_context = (*node).trace_context;
-                        (*self.victim).payload_class = (*node).payload_class;
-                        (*self.victim).cancel_token_handle = (*node).cancel_token_handle;
-                        let old = std::mem::replace(&mut (*self.victim).envelope, (*node).envelope);
-                        (*node).envelope = ptr::null_mut();
-                        (*node).reply_channel = ptr::null_mut();
-                        old
-                    };
+                    let displaced = self.victim;
+                    queue.user_queue[index] = node;
                     self.node = ptr::null_mut();
                     drop(queue);
                     mb.record_loss(2);
-                    // SAFETY: no queued message retains this displaced payload.
+                    // SAFETY: replacing the slot in-place preserves queue order
+                    // and avoids UAF when `displaced` is embedded inside its envelope.
                     unsafe {
-                        hew_msg_envelope_release(displaced);
-                        hew_msg_node_free(node);
+                        hew_msg_node_free(displaced);
                     }
                     mb.native_capacity.notify();
                     return SendOutcome::Coalesced;
@@ -2629,10 +2655,7 @@ pub(crate) unsafe fn reserve_native_request(
         (*envelope).admission_pending = false;
     }
     // SAFETY: this wrapper borrows both caller-owned references until commit.
-    let node = unsafe { msg_node_alloc_owned(msg_type, envelope, reply) };
-    if node.is_null() {
-        return Err(SendOutcome::Oom);
-    }
+    let node = unsafe { msg_node_init_owned(msg_type, envelope, reply) };
     // SAFETY: the node is fresh and not reachable from either queue.
     unsafe {
         (*node).obligated = obligated;
@@ -2692,8 +2715,10 @@ pub(crate) unsafe fn reserve_native_request(
             match declared_admission(declared) {
                 DeclaredAdmission::DiscardIncoming => {
                     drop(queue);
+                    drop(reservation);
                     mb.record_loss(0);
-                    // SAFETY: declared loss consumes the caller's one incoming reference.
+                    // SAFETY: declared loss consumes the caller's one incoming reference
+                    // after `reservation` has detached its embedded node.
                     unsafe {
                         hew_msg_envelope_release(envelope);
                     }
@@ -2722,8 +2747,10 @@ pub(crate) unsafe fn reserve_native_request(
     } else if mb.capacity > 0 && !terminal {
         if !try_reserve_fast_path_capacity(mb) {
             if mb.overflow == HewOverflowPolicy::DropNew && !obligated {
+                drop(reservation);
                 mb.record_loss(0);
-                // SAFETY: the caller's incoming reference transfers to declared loss.
+                // SAFETY: the caller's incoming reference transfers to declared loss
+                // after `reservation` has detached its embedded node.
                 unsafe {
                     hew_msg_envelope_release(envelope);
                 }
@@ -3343,7 +3370,7 @@ unsafe fn enqueue_sys_node_inner(
     let sys_queue_len = if publish_count_first {
         let len = mb.sys_count.fetch_add(1, Ordering::AcqRel) + 1;
         #[cfg(test)]
-        run_sys_count_publication_hook(node);
+        run_sys_count_publication_hook(mb);
         len
     } else {
         0
@@ -3354,7 +3381,7 @@ unsafe fn enqueue_sys_node_inner(
     let sys_queue_len = if publish_count_first {
         sys_queue_len
     } else {
-        run_sys_count_publication_hook(node);
+        run_sys_count_publication_hook(mb);
         mb.sys_count.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
     };
     #[cfg(not(test))]
@@ -3552,44 +3579,49 @@ pub(crate) unsafe fn mailbox_try_recv_with_origin(mb: *mut HewMailbox) -> RecvNo
     // SAFETY: Caller guarantees `mb` is valid and single-consumer.
     let mb = unsafe { &*mb };
 
-    // System messages have priority (lock-free dequeue).
-    // SAFETY: single-consumer invariant satisfied by caller.
-    match unsafe { mb.sys_queue.try_dequeue() } {
-        TryDequeueResult::Node(sys_node) => {
-            mb.sys_count.fetch_sub(1, Ordering::AcqRel);
-            MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
-            // SAFETY: `sys_node` is the non-null node just dequeued and is owned here.
-            let raw = unsafe { (*sys_node).msg_type };
-            let Some(kind) = HewSysMsg::from_raw(raw) else {
-                // Fail-closed: a system-queue node whose kind does not decode is
-                // NOT downgraded to a user message (that would hand it to the
-                // application trampoline). Every runtime producer goes through the
-                // typed `mailbox_send_sys*`, and the C entry point validates, so
-                // reaching here means memory corruption. Drop it and report.
-                eprintln!(
-                    "[mailbox] refusing system-queue node with undecodable kind {raw} \
-                     (mailbox {mb:p}); dropping"
-                );
-                // SAFETY: `sys_node` is exclusively owned here and not published.
-                unsafe { hew_msg_node_free(sys_node) };
+    // System messages have priority (lock-free dequeue). Skip touching
+    // `sys_queue` entirely on the common path when `sys_count == 0`.
+    // `enqueue_sys_node_inner` publishes `sys_count` before `sys_queue.enqueue`,
+    // so an Acquire load of 0 guarantees no system node is reachable.
+    if mb.sys_count.load(Ordering::Acquire) != 0 {
+        // SAFETY: single-consumer invariant satisfied by caller.
+        match unsafe { mb.sys_queue.try_dequeue() } {
+            TryDequeueResult::Node(sys_node) => {
+                mb.sys_count.fetch_sub(1, Ordering::AcqRel);
+                MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
+                // SAFETY: `sys_node` is the non-null node just dequeued and is owned here.
+                let raw = unsafe { (*sys_node).msg_type };
+                let Some(kind) = HewSysMsg::from_raw(raw) else {
+                    // Fail-closed: a system-queue node whose kind does not decode is
+                    // NOT downgraded to a user message (that would hand it to the
+                    // application trampoline). Every runtime producer goes through the
+                    // typed `mailbox_send_sys*`, and the C entry point validates, so
+                    // reaching here means memory corruption. Drop it and report.
+                    eprintln!(
+                        "[mailbox] refusing system-queue node with undecodable kind {raw} \
+                         (mailbox {mb:p}); dropping"
+                    );
+                    // SAFETY: `sys_node` is exclusively owned here and not published.
+                    unsafe { hew_msg_node_free(sys_node) };
+                    return RecvNode {
+                        node: ptr::null_mut(),
+                        origin: Origin::User,
+                    };
+                };
+                return RecvNode {
+                    node: sys_node,
+                    origin: Origin::Sys(kind),
+                };
+            }
+            TryDequeueResult::Inconsistent => {
+                // A system signal is mid-link; do not bypass it with a user message.
                 return RecvNode {
                     node: ptr::null_mut(),
                     origin: Origin::User,
                 };
-            };
-            return RecvNode {
-                node: sys_node,
-                origin: Origin::Sys(kind),
-            };
+            }
+            TryDequeueResult::Empty => {}
         }
-        TryDequeueResult::Inconsistent => {
-            // A system signal is mid-link; do not bypass it with a user message.
-            return RecvNode {
-                node: ptr::null_mut(),
-                origin: Origin::User,
-            };
-        }
-        TryDequeueResult::Empty => {}
     }
 
     // User messages: slow path uses mutex, fast path uses lock-free queue.
@@ -3636,7 +3668,9 @@ pub(crate) unsafe fn mailbox_try_recv_with_origin(mb: *mut HewMailbox) -> RecvNo
         if let TryDequeueResult::Node(node) = unsafe { mb.user_fast.try_dequeue() } {
             mb.count.fetch_sub(1, Ordering::Release);
             MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
-            mb.native_capacity.notify();
+            if mb.capacity > 0 {
+                mb.native_capacity.notify();
+            }
             return RecvNode {
                 node,
                 origin: Origin::User,
@@ -4097,6 +4131,7 @@ mod tests {
 
     #[test]
     fn cooperative_block_ask_is_admitted_without_a_capacity_wait_slot() {
+        let _runtime = crate::runtime_test_guard();
         // SAFETY: this test exclusively owns the mailbox.
         let mb = unsafe { hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block) };
         // SAFETY: mailbox and zero-sized payload are valid.
@@ -4153,6 +4188,39 @@ mod tests {
             let mb = hew_mailbox_new();
             assert_eq!(hew_mailbox_has_messages(mb), 0);
             hew_mailbox_free(mb);
+        }
+    }
+
+    #[test]
+    fn unbounded_mailbox_with_policy_uses_lock_free_fast_path() {
+        // SAFETY: test owns each mailbox exclusively.
+        unsafe {
+            for policy in [
+                HewOverflowPolicy::Block,
+                HewOverflowPolicy::DropNew,
+                HewOverflowPolicy::DropOld,
+                HewOverflowPolicy::Fail,
+                HewOverflowPolicy::Coalesce,
+            ] {
+                let mb = hew_mailbox_new_with_policy(0, policy);
+                assert!(!mb.is_null());
+                assert_eq!((*mb).capacity, -1);
+                assert!(!(*mb).use_slow_path);
+                let val: i32 = 99;
+                let rc =
+                    hew_mailbox_send(mb, 7, (&raw const val).cast_mut().cast(), size_of::<i32>());
+                assert_eq!(rc, 0);
+                let node = hew_mailbox_try_recv(mb);
+                assert!(!node.is_null());
+                assert_eq!(*((*node).data.cast::<i32>()), 99);
+                hew_msg_node_free(node);
+                hew_mailbox_free(mb);
+            }
+
+            let bounded_block = hew_mailbox_new_with_policy(2, HewOverflowPolicy::Block);
+            assert!(!bounded_block.is_null());
+            assert!((*bounded_block).use_slow_path);
+            hew_mailbox_free(bounded_block);
         }
     }
 
@@ -4302,7 +4370,7 @@ mod tests {
 
         const SENDERS: usize = 16;
 
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for (policy, is_coalesce) in [
             (HewOverflowPolicy::Block, false),
             (HewOverflowPolicy::DropOld, false),
@@ -4404,7 +4472,7 @@ mod tests {
 
         const SENDERS: usize = 16;
 
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for (policy, is_coalesce) in [
             (HewOverflowPolicy::Block, false),
             (HewOverflowPolicy::DropOld, false),
@@ -4437,8 +4505,8 @@ mod tests {
                     producers.push(thread::spawn(move || {
                         let mb_send = mb_send;
                         let payload = alloc_test_payload(&[u8::try_from(producer).unwrap_or(0)]);
-                        // SAFETY: this producer transfers its one refcount to
-                        // the send state machine exactly once.
+                        // SAFETY: this producer transfers its envelope to the
+                        // send state machine exactly once.
                         let env = hew_msg_envelope_new(payload, 1, Some(envelope_test_drop_glue));
                         assert!(!env.is_null());
                         start.wait();
@@ -4593,7 +4661,7 @@ mod tests {
 
     #[test]
     fn message_drop_consumes_drop_new_payload_exactly_once() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: test owns the mailbox and both stack payloads for each
         // synchronous send call.
@@ -4633,24 +4701,118 @@ mod tests {
         }
     }
 
+    /// The hot tier counts a declared loss when it happens and a queued
+    /// message when terminal reclaim retires it, on the incarnation's own
+    /// mailbox; with the tier off neither is counted.
+    #[cfg(feature = "profiler")]
+    #[test]
+    fn hot_tier_counts_declared_and_terminal_losses() {
+        struct HotTier;
+        impl Drop for HotTier {
+            fn drop(&mut self) {
+                crate::observe::set_hot_tier_enabled(false);
+            }
+        }
+
+        // SAFETY: the caller owns `mb` and no activation consumes it.
+        unsafe fn fill_then_reclaim(
+            mb: *mut HewMailbox,
+        ) -> (
+            hew_observe_protocol::MailboxStats,
+            hew_observe_protocol::MailboxStats,
+        ) {
+            let payload: i32 = 1;
+            let send = || {
+                // SAFETY: the stack payload outlives this synchronous send.
+                unsafe {
+                    send_with_overflow(
+                        &*mb,
+                        7,
+                        (&raw const payload).cast(),
+                        size_of::<i32>(),
+                        false,
+                        ptr::null_mut(),
+                        crate::actor_caller::local_sender(),
+                    )
+                }
+            };
+            assert!(matches!(send(), SendOutcome::Enqueued));
+            assert!(matches!(send(), SendOutcome::Dropped));
+            // SAFETY: the caller keeps `mb` live.
+            let live = unsafe { (*mb).stats() };
+            // SAFETY: nothing else consumes this mailbox.
+            unsafe { mailbox_reclaim_queued_terminal(mb) };
+            // SAFETY: the caller keeps `mb` live.
+            (live, unsafe { (*mb).stats() })
+        }
+
+        let _guard = crate::runtime_test_guard();
+        let _hot = HotTier;
+        // SAFETY: the test owns each mailbox until it frees it.
+        unsafe {
+            crate::observe::set_hot_tier_enabled(false);
+            let mb = hew_mailbox_new_bounded(1);
+            let (live, stopped) = fill_then_reclaim(mb);
+            assert_eq!((live.dropped_new, stopped.dropped_on_stop), (0, 0));
+            hew_mailbox_free(mb);
+
+            crate::observe::set_hot_tier_enabled(true);
+            let mb = hew_mailbox_new_bounded(1);
+            let (live, stopped) = fill_then_reclaim(mb);
+            assert_eq!((live.capacity, live.policy.as_str()), (1, "drop_new"));
+            assert_eq!((live.dropped_new, live.dropped_on_stop), (1, 0));
+            assert_eq!(
+                (
+                    stopped.dropped_new,
+                    stopped.dropped_old,
+                    stopped.coalesced,
+                    stopped.dropped_on_stop
+                ),
+                (1, 0, 0, 1)
+            );
+            // A later terminal pass finds nothing left to retire.
+            mailbox_reclaim_queued_terminal(mb);
+            assert_eq!((*mb).stats().dropped_on_stop, 1);
+            hew_mailbox_free(mb);
+        }
+    }
+
     #[test]
     fn raw_ingress_allocation_failures_preserve_sender_fields() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: this test owns the mailbox and payload for every submission.
         unsafe {
             let mb = hew_mailbox_new();
             hew_mailbox_set_message_drop_fn(mb, Some(message_test_drop_glue));
             let payload = 42i32;
-            // Node, payload buffer and envelope allocations can each refuse.
-            for allocation in 0..3 {
-                let failure = fail_mailbox_alloc_on_nth(allocation);
+            // <= 64B send allocates a single combined envelope (inline SBO + embedded node).
+            {
+                let failure = fail_mailbox_alloc_on_nth(0);
                 assert_eq!(
                     hew_mailbox_try_send(
                         mb,
                         7,
                         (&raw const payload).cast_mut().cast(),
                         size_of::<i32>()
+                    ),
+                    HewError::ErrOom as i32,
+                );
+                assert!(!mailbox_alloc_failure_still_armed());
+                drop(failure);
+                assert_eq!(MESSAGE_DROP_COUNT.load(Ordering::SeqCst), 0);
+                assert_eq!(hew_mailbox_len(mb), 0);
+            }
+            // > 64B send allocates external payload buffer + envelope (with embedded node).
+            let large_payload = [7u8; 128];
+            for allocation in 0..2 {
+                let failure = fail_mailbox_alloc_on_nth(allocation);
+                assert_eq!(
+                    hew_mailbox_try_send(
+                        mb,
+                        7,
+                        (&raw const large_payload).cast_mut().cast(),
+                        large_payload.len()
                     ),
                     HewError::ErrOom as i32,
                 );
@@ -4711,7 +4873,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn cooperative_close_after_copy_preserves_source_ownership() {
         let _runtime = crate::runtime_test_guard();
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for ask in [false, true] {
             MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
             // SAFETY: this test keeps the mailbox and channel live through the
@@ -4877,7 +5039,7 @@ mod tests {
     /// window; no timing delay or follow-up notification participates.
     #[test]
     fn block_close_in_check_to_park_gap_wakes_copy_sender() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         // SAFETY: the mailbox remains live until both spawned threads join.
         unsafe {
             let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block);
@@ -4940,7 +5102,7 @@ mod tests {
 
     #[test]
     fn block_one_capacity_wake_then_close_wakes_remaining_sender() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         // SAFETY: the mailbox remains live until both senders join.
         unsafe {
             let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block);
@@ -5113,7 +5275,7 @@ mod tests {
             };
             assert!(!node.is_null());
 
-            let (hook, entered, release) = SysCountPublicationHookGuard::install(HewSysMsg::Exit);
+            let (hook, entered, release) = SysCountPublicationHookGuard::install(unsafe { &*mb });
             // SAFETY: mailbox and node outlive the joined producer.
             let mb_send = unsafe { crate::send_ptr::SendPtr::new(mb) };
             // SAFETY: node remains live until consumed or freed by this test.
@@ -5407,6 +5569,8 @@ mod tests {
         use std::sync::{Arc, Barrier};
         use std::thread;
         use std::time::Duration;
+        // Reply channels are counted process-wide.
+        let _guard = crate::runtime_test_guard();
 
         // SAFETY: all raw pointers are valid; ownership is carefully tracked.
         unsafe {
@@ -5776,10 +5940,10 @@ mod tests {
 
     /// Drop-glue probe used by envelope tests; bumps a counter so the
     /// test can assert that the final release fires `drop_glue` exactly
-    /// once. Each test that touches this state takes
-    /// `ENVELOPE_DROP_LOCK` to serialise — the counter is process-wide.
+    /// once. The counter is process-wide, so each test that touches it holds
+    /// `runtime_test_guard`, which also serialises the runtime state the
+    /// submissions reach.
     static ENVELOPE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static ENVELOPE_DROP_LOCK: Mutex<()> = Mutex::new(());
     static MESSAGE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "C" fn envelope_test_drop_glue(_payload: *mut c_void) {
@@ -5805,11 +5969,11 @@ mod tests {
     }
 
     /// A refusing declaration - `fail`, `block` - hands the message back intact
-    /// so its sender may park, retry or readdress it. The sender keeps the one
-    /// refcount, so nothing is released until it says so.
+    /// so its sender may park, retry or readdress it. The sender keeps the
+    /// envelope, so nothing is released until it says so.
     #[test]
     fn a_refusing_declaration_preserves_the_rejected_message() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for policy in [HewOverflowPolicy::Fail, HewOverflowPolicy::Block] {
             ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
             // SAFETY: this test owns both mailboxes and the unpublished envelope.
@@ -5842,7 +6006,6 @@ mod tests {
                 ));
                 assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
                 assert_eq!((*envelope).payload, payload);
-                assert_eq!((*envelope).refcount.load(Ordering::SeqCst), 1);
                 assert!(matches!(
                     try_admit_native_request(
                         &*backup,
@@ -5868,7 +6031,7 @@ mod tests {
     /// evicted. Neither hands anything back, so neither is retryable.
     #[test]
     fn a_discarding_declaration_answers_a_full_queue_itself() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         for policy in [HewOverflowPolicy::DropNew, HewOverflowPolicy::DropOld] {
             ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
             // SAFETY: this test owns the mailbox and both unpublished envelopes.
@@ -5936,7 +6099,8 @@ mod tests {
         reason = "keeps both drop-old obligation boundaries and their owned cleanup in one scenario"
     )]
     fn drop_old_evicts_a_queued_submission_and_never_a_queued_ask() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _runtime = crate::runtime_test_guard();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: this test owns the mailbox, the reply channel and each envelope.
         unsafe {
@@ -6050,29 +6214,14 @@ mod tests {
     }
 
     #[test]
-    fn native_admission_preserves_message_on_close_and_allocation_failure() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+    fn native_admission_preserves_message_on_close_and_allocates_nothing() {
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: the mailbox and envelope are private to this test.
         unsafe {
             let mailbox = hew_mailbox_new();
             let payload = alloc_test_payload(b"retained");
             let envelope = hew_msg_envelope_new(payload, 8, Some(envelope_test_drop_glue));
-            {
-                let _fail = fail_mailbox_alloc_on_nth(0);
-                assert!(matches!(
-                    try_admit_native_request(
-                        &*mailbox,
-                        7,
-                        envelope,
-                        ptr::null_mut(),
-                        false,
-                        crate::actor_caller::local_sender()
-                    ),
-                    SendOutcome::Oom
-                ));
-            }
-            assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
             mailbox_close(mailbox);
             assert!(matches!(
                 try_admit_native_request(
@@ -6087,27 +6236,26 @@ mod tests {
             ));
             assert_eq!((*envelope).payload, payload);
             assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
+            // The envelope's own node carries the message, so admission
+            // allocates nothing even when `mailbox_malloc` is armed to fail.
+            let live_mailbox = hew_mailbox_new();
+            {
+                let _fail = fail_mailbox_alloc_on_nth(0);
+                assert!(matches!(
+                    try_admit_native_request(
+                        &*live_mailbox,
+                        7,
+                        envelope,
+                        ptr::null_mut(),
+                        false,
+                        crate::actor_caller::local_sender()
+                    ),
+                    SendOutcome::Enqueued
+                ));
+                assert!(mailbox_alloc_failure_still_armed());
+            }
             hew_mailbox_free(mailbox);
-            hew_msg_envelope_release(envelope);
-            assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 1);
-        }
-    }
-
-    #[test]
-    fn envelope_new_starts_at_refcount_one_no_alias() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
-        ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
-        // SAFETY: standard envelope-new + release contract.
-        unsafe {
-            let payload = alloc_test_payload(b"hello envelope");
-            let env = hew_msg_envelope_new(payload, 14, Some(envelope_test_drop_glue));
-            assert!(!env.is_null());
-            assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
-            assert_eq!((*env).header_bits.load(Ordering::SeqCst), 0);
-            assert_eq!((*env).payload_size, 14);
-
-            // Final release: drop glue fires once, payload + envelope freed.
-            hew_msg_envelope_release(env);
+            hew_mailbox_free(live_mailbox);
             assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 1);
         }
     }
@@ -6129,10 +6277,10 @@ mod tests {
 
     /// A token that names no live actor has no destination to submit to, so
     /// the submission reports a closed destination and hands the message back
-    /// intact. Its sender keeps the one refcount and decides what happens next.
+    /// intact. Its sender keeps the envelope and decides what happens next.
     #[test]
     fn an_unresolvable_destination_refuses_and_preserves_the_message() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: standard envelope-new contract; the submission never
         // publishes the envelope, so this test stays its only owner.
@@ -6151,70 +6299,42 @@ mod tests {
             ));
             assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
             assert_eq!((*env).payload, payload);
-            assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
             hew_msg_envelope_release(env);
             assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 1);
         }
     }
 
     /// Pins the envelope-release invariant every refusing exit relies on:
-    /// releasing the caller's transferred refcount (the only refcount on a
-    /// freshly-`new`'d envelope) drops the envelope, frees the buffer
+    /// releasing a freshly-`new`'d envelope drops it, frees the buffer
     /// container, and fires `drop_glue` exactly once.
     #[test]
     fn envelope_release_after_new_drops_payload_exactly_once() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
-        // SAFETY: standard envelope-new contract; we hold the only
-        // refcount, so a single release is the final release.
+        // SAFETY: standard envelope-new contract; this test owns the envelope.
         unsafe {
             let payload = alloc_test_payload(b"release-once");
             let env = hew_msg_envelope_new(payload, 12, Some(envelope_test_drop_glue));
             assert!(!env.is_null());
-            assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
             hew_msg_envelope_release(env);
             assert_eq!(
                 ENVELOPE_DROP_COUNT.load(Ordering::SeqCst),
                 1,
-                "single-refcount release must fire drop_glue exactly once"
-            );
-        }
-    }
-
-    /// `MUST_BE_ZERO` mask covers exactly bits 9..31. The fail-closed
-    /// panic itself cannot be exercised under `panic = "abort"` (the
-    /// process would abort the test runner), so we assert the mask
-    /// shape directly. The panic site is the `header_validate` call
-    /// in `hew_msg_envelope_release`; reviewers should confirm that
-    /// path is wired by inspection.
-    #[test]
-    fn envelope_must_be_zero_mask_covers_bits_nine_through_thirtyone() {
-        for bit in 0..9 {
-            assert_eq!(
-                HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK & (1u32 << bit),
-                0,
-                "bit {bit} is in the live header range; mask must not cover it"
-            );
-        }
-        for bit in 9..32 {
-            assert_ne!(
-                HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK & (1u32 << bit),
-                0,
-                "bit {bit} is reserved-zero; mask must cover it"
+                "release must fire drop_glue exactly once"
             );
         }
     }
 
     #[test]
     fn envelope_node_free_releases_envelope_branch() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: build a node on the envelope path and free it through
         // the same `hew_msg_node_free` entry point used by the runtime.
         unsafe {
             let payload = alloc_test_payload(b"node-envelope");
             let env = hew_msg_envelope_new(payload, 13, Some(envelope_test_drop_glue));
-            let node = msg_node_alloc_owned(7, env, ptr::null_mut());
+            let node = msg_node_init_owned(7, env, ptr::null_mut());
             assert!(!node.is_null());
             assert_eq!((*node).msg_type, 7);
             assert_eq!((*node).data, payload, "the C ABI view borrows the payload");
@@ -6228,18 +6348,17 @@ mod tests {
 
     /// An admitted submission delivers its payload by reference: the queued
     /// node aliases the sender's envelope rather than copying its buffer, and
-    /// the node free is the one release of that refcount.
+    /// the node free is the envelope's one release.
     #[test]
     fn envelope_admission_delivers_by_reference_and_releases_once() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: test owns the mailbox exclusively; standard envelope
-        // contract; the single refcount transfers into the send.
+        // contract; the envelope transfers into the send.
         unsafe {
             let mb = hew_mailbox_new();
             let payload = alloc_test_payload(b"aliased-delivery");
             let env = hew_msg_envelope_new(payload, 16, Some(envelope_test_drop_glue));
-            assert_eq!((*env).refcount.load(Ordering::SeqCst), 1);
 
             assert!(matches!(
                 try_admit_native_request(
@@ -6253,7 +6372,7 @@ mod tests {
                 SendOutcome::Enqueued
             ));
             assert_eq!(hew_mailbox_has_messages(mb), 1);
-            // Still no release — the queued node holds the single refcount.
+            // Still no release — the queued node owns the envelope.
             assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
 
             let node = hew_mailbox_try_recv(mb);
@@ -6287,8 +6406,8 @@ mod tests {
     }
 
     /// An actor handle inside a payload struct is reachable through the payload's
-    /// drop glue, which the envelope runs exactly once on the
-    /// transition to refcount==0. We model that with a plain
+    /// drop glue, which the envelope runs exactly once on its release.
+    /// We model that with a plain
     /// `Arc<()>` here: dropping the envelope must release exactly one
     /// strong reference, never zero (leak) and never two (double-free).
     #[test]
@@ -6390,7 +6509,6 @@ mod tests {
                 );
                 drop(reservation);
                 assert_eq!(hew_mailbox_len(mailbox), 0);
-                assert_eq!((*envelope).refcount.load(Ordering::Acquire), 1);
                 hew_msg_envelope_release(envelope);
                 hew_mailbox_free(mailbox);
             }
@@ -6435,7 +6553,6 @@ mod tests {
                     hew_mailbox_try_recv(mailbox).is_null(),
                     "reserved victim remains pinned"
                 );
-                assert_eq!((*queued).refcount.load(Ordering::Acquire), 1);
                 drop(reservation);
                 let original = hew_mailbox_try_recv(mailbox);
                 assert_eq!((*original).envelope, queued);
@@ -6475,7 +6592,7 @@ mod tests {
 
     #[test]
     fn coalescing_refreshes_the_raw_c_payload_view() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         MESSAGE_DROP_COUNT.store(0, Ordering::SeqCst);
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: the fixture owns the mailbox, raw submission and replacement.
@@ -6595,7 +6712,7 @@ mod tests {
 
     #[test]
     fn coalesce_config_preserves_fast_path_and_concurrent_updates_stay_race_free() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: mailbox stays live until senders/receivers finish and join.
         unsafe {
@@ -6672,7 +6789,7 @@ mod tests {
 
     #[test]
     fn coalesce_without_matcher_falls_back_gracefully_without_panic() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: mailbox and envelopes are uniquely owned by this test.
         unsafe {
@@ -6776,8 +6893,13 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one stalled-producer scenario drives the user lane, then the system lane"
+    )]
     fn terminal_drain_yields_and_retries_through_inconsistent_mpsc_producer() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _runtime = crate::runtime_test_guard();
+        let _guard = crate::runtime_test_guard();
         // SAFETY: mailbox stays pinned until all worker threads join.
         unsafe {
             let mb = hew_mailbox_new();
@@ -6844,7 +6966,7 @@ mod tests {
                 HewError::Ok as i32
             );
             let (sys_hook, sys_entered, sys_release) =
-                MpscPostSwapPreLinkHookGuard::install_system(HewSysMsg::DelayedRestart);
+                MpscPostSwapPreLinkHookGuard::install_system(&*mb);
             let mb_send_sys = crate::send_ptr::SendPtr::new(mb);
             let sys_producer = std::thread::spawn(move || {
                 let mb_send_sys = mb_send_sys;
@@ -6894,7 +7016,7 @@ mod tests {
 
     #[test]
     fn coalesce_replacement_updates_metadata_and_null_data_rejects_nonzero_size() {
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: mailbox, nodes, and envelopes are uniquely owned by this test.
         unsafe {
@@ -6984,7 +7106,7 @@ mod tests {
             NULL_REJECT_DROPS.fetch_add(1, Ordering::SeqCst);
         }
 
-        let _guard = ENVELOPE_DROP_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         NULL_REJECT_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: bounded and unbounded mailboxes are uniquely owned by this test.
         unsafe {

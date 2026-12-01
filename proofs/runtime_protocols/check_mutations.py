@@ -197,6 +197,30 @@ MUTATIONS = [
         "earlier_insert",
     ),
     (
+        "worker_wake_publisher_fence",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    fence(Ordering::SeqCst);\n    // A spinner takes the work",
+        "    // A spinner takes the work",
+        "park",
+    ),
+    (
+        "worker_wake_park_fence",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    parked.fetch_add(1, Ordering::SeqCst);\n    fence(Ordering::SeqCst);",
+        "    parked.fetch_add(1, Ordering::SeqCst);",
+        "park",
+    ),
+    (
+        "worker_wake_spin_fence",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    spinning.fetch_sub(1, Ordering::SeqCst);\n    fence(Ordering::SeqCst);",
+        "    spinning.fetch_sub(1, Ordering::SeqCst);",
+        "pass_on",
+    ),
+    (
         "deadline_rounding",
         "failure_properties",
         "timer_deadline.rs",
@@ -412,30 +436,6 @@ MUTATIONS = [
         "cur == entry && unsafe { (*cur).generation } == generation",
         "cur == entry",
         "core_timer_removal_preserves_sibling_links",
-    ),
-    (
-        "arena_extent",
-        "arena",
-        "arena_layout.rs",
-        "let end = start.checked_add(size)?;",
-        "let end = start.wrapping_add(size);",
-        "arena_layout_and_quota",
-    ),
-    (
-        "arena_overlap",
-        "arena",
-        "arena.rs",
-        "chunk.base.add(extent.start)",
-        "chunk.base",
-        "arena_allocation_is_disjoint",
-    ),
-    (
-        "arena_failed_charge",
-        "arena",
-        "arena.rs",
-        "let mut index = self.current_chunk;",
-        "self.used = new_used; let mut index = self.current_chunk;",
-        "arena_mapping_failure",
     ),
     (
         "wheel_generation",
@@ -802,6 +802,7 @@ FILES = [
     "timer_actor/protocol.rs",
     "timer_periodic/entry.rs",
     "reactor_wait.rs",
+    "scheduler_wake.rs",
     "timer_deadline.rs",
     "waker_target.rs",
     "ready_state.rs",
@@ -812,8 +813,6 @@ FILES = [
     "await_cancel.rs",
     "timer_entry.rs",
     "timer_wheel.rs",
-    "arena.rs",
-    "arena_layout.rs",
     "coro_sleep.rs",
     "request_deadline.rs",
     "semaphore.rs",
@@ -915,6 +914,20 @@ def main():
                     "--",
                     harness,
                 ]
+            elif feature == "worker_wake_loom":
+                args = [
+                    "cargo",
+                    "run",
+                    "--manifest-path",
+                    str(proof / "Cargo.toml"),
+                    "--locked",
+                    "--features",
+                    feature,
+                    "--bin",
+                    "worker-wake",
+                    "--",
+                    harness,
+                ]
             elif feature in ("channel_loom", "fault_loom"):
                 args = [
                     "cargo",
@@ -991,6 +1004,12 @@ def main():
                     and "panicked at" in result.stderr
                     and "reactor:" in result.stderr
                 )
+            elif feature == "worker_wake_loom":
+                detected = (
+                    result.returncode != 0
+                    and "panicked at" in result.stderr
+                    and "worker wake:" in result.stderr
+                )
             elif feature in ("channel_loom", "fault_loom"):
                 detected = (
                     result.returncode != 0
@@ -1031,7 +1050,6 @@ def main():
                     f'Failed Checks: "{prefix}:' in result.stdout
                     for prefix in (
                         "protocol",
-                        "arena",
                         "wheel",
                         "lifecycle",
                         "heap",

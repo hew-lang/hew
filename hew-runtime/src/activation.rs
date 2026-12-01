@@ -27,15 +27,14 @@ use crate::internal::types::{HewActorState, HewDispatchFn, HewSysDispatchFn};
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::mailbox::{self, hew_mailbox_has_messages, hew_msg_node_free, HewMailbox};
 use crate::mailbox_header::{HewSysMsg, Origin};
-use crate::resume::{sched_enqueue, sched_enqueue_owned};
+use crate::resume::{sched_enqueue, sched_enqueue_owned, sched_requeue_self};
 
 /// Activations running right now, and activations finished. The native
 /// scheduler reports these as its worker and task counters; the wasm32 driver
 /// has one activation at a time by construction.
-pub(crate) static ACTIVE_ACTIVATIONS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-pub(crate) static ACTIVATIONS_COMPLETED: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static ACTIVE_ACTIVATIONS: crate::util::ShardedGauge = crate::util::ShardedGauge::new();
+pub(crate) static ACTIVATIONS_COMPLETED: crate::util::ShardedCounter =
+    crate::util::ShardedCounter::new();
 
 #[cfg(any(test, debug_assertions))]
 fn dispatch_lock_seat_for_actor(
@@ -142,9 +141,10 @@ pub(crate) fn retire_suspended_reply_channel(a: &HewActor) {
 }
 /// One allocation-lifetime reference destined for a scheduler queue entry.
 ///
-/// Queue ownership shares the actor's general lifetime-pin counter with by-ID
-/// operations. This is intentional: after untracking, free waits for both
-/// admitted senders and every queued/dequeued-before-claim scheduler pointer.
+/// Queue ownership shares the actor's lifetime word with by-ID pins
+/// (`live_actors`). A dequeued entry's reference stays with the activation
+/// until it returns, so the count alone says whether anything can still reach
+/// the allocation.
 pub(crate) struct SchedulerQueueEntry {
     pub(crate) actor: *mut HewActor,
 }
@@ -157,11 +157,7 @@ impl SchedulerQueueEntry {
     pub(crate) unsafe fn retain(actor: *mut HewActor) -> Self {
         debug_assert!(!actor.is_null());
         // SAFETY: caller guarantees a live actor allocation.
-        let pins = unsafe { &(*actor).send_pin_count };
-        pins.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            current.checked_add(1)
-        })
-        .expect("scheduler queue reference count overflow");
+        unsafe { crate::lifetime::live_actors::retain_lifetime_ref(actor) };
         Self { actor }
     }
 
@@ -177,17 +173,20 @@ impl Drop for SchedulerQueueEntry {
         }
     }
 }
-/// Release one scheduler queue entry's allocation-lifetime reference.
+/// Release one scheduler queue entry's allocation-lifetime reference, freeing
+/// a retired actor when it was the last.
 ///
 /// # Safety
 ///
-/// `actor` must still be protected by this queue reference (or by dispatch
-/// ownership published before this release), and exactly one matching retain
-/// must exist.
+/// `actor` must still be protected by this queue reference, exactly one
+/// matching retain must exist, and the caller holds no lock the actor's
+/// teardown takes: a scheduler worker between activations, or shutdown.
 pub(crate) unsafe fn release_scheduler_queue_ref(actor: *mut HewActor) {
     // SAFETY: caller guarantees this queue entry keeps the allocation live.
-    let previous = unsafe { (*actor).send_pin_count.fetch_sub(1, Ordering::Release) };
-    assert!(previous > 0, "scheduler queue reference count underflow");
+    if unsafe { crate::lifetime::live_actors::release_lifetime_ref(actor) } {
+        // SAFETY: this was the last reference of a retired, untracked actor.
+        unsafe { crate::actor::reclaim_retired_actor(actor) };
+    }
 }
 /// The SUSPEND edge: park the actor's current continuation against a readiness
 /// source and return to the worker WITHOUT re-enqueuing, freeing the worker to
@@ -282,7 +281,7 @@ pub(crate) unsafe fn park_suspended_activation(actor: *mut HewActor, cont: *mut 
             )
             .is_ok()
     {
-        sched_enqueue(actor);
+        sched_requeue_self(actor);
     }
     crate::observe::record_coroutine_suspend();
     crate::observe::hew_observe_probe_suspend(
@@ -318,8 +317,8 @@ unsafe fn unobserved_stop(a: &HewActor) -> bool {
 /// the tag so a later park is still possible, RESOLVES the `ask` reply channel
 /// the cancelled handler still owed its caller (publishing the orphaned failure
 /// so the asking thread is not left blocked in `hew_reply_wait`), drops the
-/// suspend-edge cancel token, resets the per-activation arena, and hands
-/// off to [`settle_after_activation`], which runs the monitors + terminate
+/// suspend-edge cancel token, and hands off to
+/// [`settle_after_activation`], which runs the monitors + terminate
 /// callback for `Stopping`.
 ///
 /// # Safety
@@ -342,10 +341,6 @@ pub(crate) unsafe fn cancel_parked_activation_for_stop(actor: *mut HewActor) {
     // crash-reply, before dropping the cancel token.
     retire_suspended_reply_channel(a);
     clear_suspended_cancel_token(a);
-    if !a.arena.is_null() {
-        // SAFETY: arena was created at spawn; the cancelled activation is over.
-        unsafe { crate::arena::hew_arena_reset(a.arena) };
-    }
     settle_after_activation(actor, 0);
 }
 /// The RESUME re-entry: drive the actor's parked continuation to its next
@@ -413,7 +408,6 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
         flags: crate::execution_context::HEW_CTX_FLAG_UNWIND_BOUNDARY_INSTALLED,
         cancel_token: stashed_cancel_token.cast(),
         task_scope: std::ptr::null_mut(),
-        arena: a.arena,
         trace: crate::tracing::HewTraceContext::default(),
         partition_policy: std::ptr::null_mut(),
         prev_context: crate::execution_context::current_context(),
@@ -425,6 +419,7 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
         value_owner: std::ptr::null(),
         actor_message_type: message_type,
         actor_link_target: link_target,
+        task_wait: std::ptr::null(),
     };
     let prev_context = resume_context.prev_context;
     let installed_prev = crate::execution_context::set_current_context(&raw mut resume_context);
@@ -561,13 +556,6 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
             // Destroyed tag with a null slot, so a refusal here (the None
             // branch where nothing was ever parked) is harmless.
             let _ = crate::coro_exec::re_arm(a);
-            // Settle: the resumed dispatch is finished. Mirror the post-loop
-            // idle/requeue CAS so queued messages are served. Reset the arena
-            // for the completed activation.
-            if !a.arena.is_null() {
-                // SAFETY: arena was created at spawn; no references survive.
-                unsafe { crate::arena::hew_arena_reset(a.arena) };
-            }
             settle_after_activation(actor, 0);
         }
     }
@@ -597,20 +585,17 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
     #[cfg(test)]
     run_scheduler_queue_handoff_hook(&ACTIVATE_PRE_CLAIM_HOOK, actor);
 
-    // Transfer the popped queue entry's lifetime reference to activation
-    // ownership before releasing it. A terminal trap/free can run at either
-    // side of this handoff: before the claim the queue reference keeps the box
-    // live; afterward `dispatch_active` does. A self-reenqueue can be consumed
-    // before its prior owner drops, so the claim waits while state remains
-    // Runnable; duplicates that have already been claimed or terminalized fail
-    // closed without clearing another worker's ownership.
+    // The popped entry's lifetime reference stays with this activation until
+    // it returns, after the ownership guard below has dropped, so a free path
+    // or the last release of a retired actor cannot reach the box while any
+    // of this frame still reads it. A self-reenqueue can be consumed before
+    // its prior owner drops, so the claim waits while state remains Runnable;
+    // duplicates that have already been claimed or terminalized fail closed
+    // without clearing another worker's ownership.
+    let _queue_ref = SchedulerQueueEntry { actor };
     let Some(activation_ownership) = ActivationOwnership::claim_dequeued(a, actor) else {
-        // SAFETY: this popped entry still owns exactly one queue reference.
-        unsafe { release_scheduler_queue_ref(actor) };
         return;
     };
-    // SAFETY: dispatch_active is now published and keeps free from finalizing.
-    unsafe { release_scheduler_queue_ref(actor) };
 
     // Mark the activation owned BEFORE the state load/CAS so `dispatch_active`
     // is already
@@ -653,9 +638,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
     let _activation_ownership = activation_ownership;
 
     if a.checked_invocation.load(Ordering::Acquire).is_null()
-        || a.native_completion
+        || a.native
             .as_ref()
-            .is_some_and(|completion| completion.cleanup.is_driving())
+            .is_some_and(|native| native.cleanup.is_driving())
     {
         // SAFETY: this worker owns the Running activation. Cleanup resumes
         // through the same incarnation wake protocol before another handler.
@@ -732,10 +717,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
         _ => base_budget,
     };
     let mailbox = a.mailbox.cast::<HewMailbox>();
-    // Cache arena pointer before dispatch — the actor may be freed by a
-    // supervisor on another worker during crash recovery, making `a.arena`
-    // a dangling read.
-    let actor_arena = a.arena;
 
     let _activation_metrics = ActivationMetricsGuard::new();
 
@@ -801,7 +782,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         eprintln!(
                             "[scheduler] actor {} received system signal {kind:?} but \
                              registered no system dispatch; dropping",
-                            a.id
+                            crate::pid::hew_pid_serial(a.id)
                         );
                         // SAFETY: `msg` is exclusively owned by this worker.
                         unsafe { hew_msg_node_free(msg) };
@@ -941,14 +922,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 }
 
                 // Every producer publishes one owned envelope. The generated
-                // adapter takes each field and clears its typed owner bit;
-                // an aliased envelope cannot satisfy that exclusive contract.
-                // SAFETY: this dequeued node owns one live envelope reference.
+                // adapter takes each field and clears its typed owner bit.
+                // SAFETY: this dequeued node owns its live envelope.
                 let envelope = unsafe { &*msg_ref.envelope };
-                if envelope.refcount.load(Ordering::Acquire) != 1 {
-                    eprintln!("fatal: actor dispatch lacks unique envelope ownership");
-                    std::process::abort();
-                }
                 let (dispatch_data, dispatch_size) = (envelope.payload, envelope.payload_size);
 
                 let link_target = match dispatch {
@@ -971,7 +947,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     flags: crate::execution_context::HEW_CTX_FLAG_UNWIND_BOUNDARY_INSTALLED,
                     cancel_token: std::ptr::null_mut(),
                     task_scope: std::ptr::null_mut(),
-                    arena: a.arena,
                     trace: msg_ref.trace_context,
                     partition_policy: std::ptr::null_mut(),
                     prev_context: crate::execution_context::current_context(),
@@ -986,6 +961,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     value_owner: std::ptr::null(),
                     actor_message_type: msg_ref.msg_type,
                     actor_link_target: link_target,
+                    task_wait: std::ptr::null(),
                 };
                 let prev_context = execution_context.prev_context;
                 // Publish a single raw pointer to the dispatch-local context
@@ -1203,9 +1179,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                             unsafe {
                                 crate::reply_channel::publish_crash_fallback_with_failure(
                                     crash_reply.cast(),
-                                    a.native_completion
+                                    a.native
                                         .as_ref()
-                                        .and_then(|completion| completion.fault_snapshot()),
+                                        .and_then(crate::actor_native::NativeActor::fault_snapshot),
                                 );
                             }
                         }
@@ -1384,11 +1360,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
         }
     }
 
-    if !crashed && !actor_arena.is_null() {
-        // SAFETY: Arena was created during spawn; no references survive past activation.
-        unsafe { crate::arena::hew_arena_reset(actor_arena) };
-    }
-
     // An external trap defers its mailbox drain while this frame owns the
     // consumer. `dispatch_active` prevents a supervisor from freeing the actor
     // until the activation-ownership guard drops, so retire any queued nodes
@@ -1447,10 +1418,10 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             // path runs this from `hew_actor_trap`; the self-stop finalize is the
             // only place the Stopping → Stopped transition completes, so it must
             // run it too.
-            if a.native_completion.is_none() {
+            if a.native.is_none() {
                 // Native completion publishes DOWN after typed state cleanup.
                 crate::actor::notify_monitors_on_death(
-                    a.id,
+                    ActorIncarnation::from_parts(a.id, a.local_pid_id),
                     HewActorState::Stopped as i32,
                     0,
                     crate::internal::types::ActorEndReason::from_terminal(
@@ -1481,9 +1452,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
 
     // After processing: check for remaining messages.
     let cleanup_ready = a
-        .native_completion
+        .native
         .as_ref()
-        .is_some_and(|completion| completion.cleanup.has_work());
+        .is_some_and(|native| native.cleanup.has_work());
     let has_more = cleanup_ready
         || if mailbox.is_null() {
             false
@@ -1505,7 +1476,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             )
             .is_ok()
         {
-            sched_enqueue(actor);
+            sched_requeue_self(actor);
         }
     } else {
         // No more messages → RUNNING → IDLE.
@@ -1524,7 +1495,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             if !mailbox.is_null()
                 // SAFETY: mailbox pointer is valid for the actor's lifetime.
                 && (unsafe { hew_mailbox_has_messages(mailbox) != 0 }
-                || a.native_completion.as_ref().is_some_and(|completion| completion.cleanup.has_work()))
+                || a.native.as_ref().is_some_and(|native| native.cleanup.has_work()))
             {
                 // Messages appeared → IDLE → RUNNABLE, re-enqueue.
                 if a.actor_state
@@ -1556,7 +1527,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         )
                         .is_ok()
                     {
-                        sched_enqueue(actor);
+                        sched_requeue_self(actor);
                     }
                     return;
                 }
@@ -1636,8 +1607,14 @@ pub(crate) static INJECT_NULL_LOCK_SEAT_ONCE: AtomicBool = AtomicBool::new(false
 /// Idempotent (the swap yields null on a second visit), so overlapping
 /// abandon routes settle to exactly one release.
 pub(crate) fn release_parked_ask_channel(a: &HewActor) {
-    let ch =
-        crate::lifetime::live_actors::swap_slot_under_registry_lock(a.id, &a.parked_ask_channel);
+    // Fast path: most activations (including caller actors making asks) never
+    // populate `parked_ask_channel`. Only the owning activation ever stores a
+    // non-null pointer into this slot, so an empty Acquire load proves there is
+    // no retained gate reference and no drain scan can dereference one here.
+    if a.parked_ask_channel.load(Ordering::Acquire).is_null() {
+        return;
+    }
+    let ch = crate::lifetime::live_actors::swap_slot_under_registry_lock(a, &a.parked_ask_channel);
     if !ch.is_null() {
         // SAFETY: the gate slot owned this retained reference, taken on the
         // suspend edge; the swap above transferred it to this call.
@@ -1719,7 +1696,7 @@ unsafe fn settle_pending_resume(actor: *mut HewActor) {
                 )
                 .is_ok()
         {
-            sched_enqueue(actor);
+            sched_requeue_self(actor);
             return;
         }
         // Latch re-check AFTER publishing `Suspended`, mirroring the FG3 drain
@@ -1786,7 +1763,6 @@ unsafe fn finish_failed_resume(
 
     // SAFETY: caller owns `actor` via the Running CAS.
     let a = unsafe { &*actor };
-    let actor_arena = a.arena;
     let checked = matches!(&failure, crate::actor_native::DispatchFailure::Checked(_));
     let code = match failure {
         crate::actor_native::DispatchFailure::Checked(fault) => {
@@ -1864,7 +1840,7 @@ unsafe fn finish_failed_resume(
 
     // Transition `Running → Crashing` (accepting `Stopping` too, as a pending
     // self-stop is dominated by the crash) BEFORE any publication so a waiter in
-    // `hew_actor_free` cannot observe the actor terminal and free the arena out
+    // `hew_actor_free` cannot observe the actor terminal and free the actor out
     // from under this worker. Fails only if already terminal / a state this
     // worker did not set.
     let took_crashing = loop {
@@ -1897,14 +1873,6 @@ unsafe fn finish_failed_resume(
         let _ = unsafe { crate::coro_exec::abandon_resuming_after_crash(a) };
     }
 
-    // Per-activation arena cleanup BEFORE publishing terminal `Crashed`.
-    if took_crashing && !actor_arena.is_null() {
-        // SAFETY: arena was created at spawn; the crash discards all in-flight
-        // data, and `Crashing` prevents `hew_actor_free` from reclaiming it
-        // ahead of us.
-        unsafe { crate::arena::hew_arena_reset(actor_arena) };
-    }
-
     // If the handler did not already deposit its reply, send the empty crash
     // fallback so the waiting `hew_actor_ask` caller resolves to `Err` rather
     // than deadlocking. Done before publishing `Crashed` so the channel-count
@@ -1916,9 +1884,9 @@ unsafe fn finish_failed_resume(
         unsafe {
             crate::reply_channel::publish_crash_fallback_with_failure(
                 crash_reply.cast(),
-                a.native_completion
+                a.native
                     .as_ref()
-                    .and_then(|completion| completion.fault_snapshot()),
+                    .and_then(crate::actor_native::NativeActor::fault_snapshot),
             );
         }
     }
@@ -1926,8 +1894,8 @@ unsafe fn finish_failed_resume(
     // Publish terminal `Crashed` and run supervisor / link / monitor
     // notifications.
     if took_crashing {
-        // SAFETY: per-activation cleanup (frame reclaim, arena reset, late
-        // crash-reply) has already run and this frame owns the actor.
+        // SAFETY: per-activation cleanup (frame reclaim, late crash-reply)
+        // has already run and this frame owns the actor.
         unsafe { crate::actor::hew_actor_trap_from_activation(actor, code) };
     }
 }
@@ -2003,10 +1971,10 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
             // Clean self-stop on the resume path: notify monitors with the
             // Stopped reason, mirroring the crash trap and the non-resume
             // finalize. See the companion comment in `activate_actor`.
-            if a.native_completion.is_none() {
+            if a.native.is_none() {
                 // Native completion publishes DOWN after typed state cleanup.
                 crate::actor::notify_monitors_on_death(
-                    a.id,
+                    ActorIncarnation::from_parts(a.id, a.local_pid_id),
                     HewActorState::Stopped as i32,
                     0,
                     crate::internal::types::ActorEndReason::from_terminal(
@@ -2030,9 +1998,9 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
     actor::update_hibernation_state(a, msgs_processed);
 
     let cleanup_ready = a
-        .native_completion
+        .native
         .as_ref()
-        .is_some_and(|completion| completion.cleanup.has_work());
+        .is_some_and(|native| native.cleanup.has_work());
     let has_more = cleanup_ready
         || if mailbox.is_null() {
             false
@@ -2051,7 +2019,7 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
             )
             .is_ok()
         {
-            sched_enqueue(actor);
+            sched_requeue_self(actor);
         }
     } else if a
         .actor_state
@@ -2066,7 +2034,7 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
         if !mailbox.is_null()
             // SAFETY: mailbox pointer is valid for the actor's lifetime.
             && (unsafe { hew_mailbox_has_messages(mailbox) != 0 }
-                || a.native_completion.as_ref().is_some_and(|completion| completion.cleanup.has_work()))
+                || a.native.as_ref().is_some_and(|native| native.cleanup.has_work()))
         {
             if a.actor_state
                 .compare_exchange(
@@ -2094,7 +2062,7 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
                     )
                     .is_ok()
                 {
-                    sched_enqueue(actor);
+                    sched_requeue_self(actor);
                 }
                 return;
             }
@@ -2130,7 +2098,7 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
 /// The flag exists because an external `hew_actor_trap` CAS-es the actor
 /// straight to the quiescent `Crashed`/`Stopped` state out from under this
 /// worker — erasing the `Running` state while the worker is still reading
-/// `a.actor_state`, the arena, and the mailbox in its post-dispatch settle. The
+/// `a.actor_state` and the mailbox in its post-dispatch settle. The
 /// async free that the trap's supervisor-notify ultimately drives
 /// (`hew_actor_free`) treats `Crashed`/`Stopped` as quiescent and would reclaim
 /// the box + mailbox in that window — a use-after-free that surfaces as a
@@ -2173,9 +2141,9 @@ impl<'a> ActivationOwnership<'a> {
             .map(|_| Self {
                 actor,
                 _code: actor
-                    .native_completion
+                    .native
                     .as_ref()
-                    .and_then(|completion| completion.cleanup.code.clone()),
+                    .and_then(|native| native.cleanup.code.clone()),
             })
     }
 
@@ -2225,16 +2193,17 @@ impl Drop for ActivationOwnership<'_> {
         #[cfg(test)]
         run_activation_pre_terminal_lock_hook(self.actor);
 
-        let native_pin = self.actor.native_completion.as_ref().and_then(|_| {
-            crate::lifetime::live_actors::pin_actor_by_id(self.actor.id)
-                .filter(|pin| std::ptr::eq(pin.actor(), self.actor))
-        });
+        // The activation's lifetime reference outlives this guard, so the
+        // allocation stays live past `dispatch_active = false` for the
+        // terminal finish below.
+        let mut terminal = false;
         // Test terminal state, perform the final drain, and publish ownership
         // release under one terminal-reclaim lock. If an external trap gets the
         // lock first and observes this owner, this check must run afterward and
         // see its terminal publication. If this check runs first and sees
         // non-terminal, the ownership clear must precede the trap's locked
-        // quiescence check, authorizing the trap to drain.
+        // quiescence check, authorizing the trap to drain (and finish native
+        // terminal cleanup).
         //
         // The same critical section closes the producer link handoff: a node
         // linked after this drain cannot observe ownership release until the
@@ -2248,7 +2217,10 @@ impl Drop for ActivationOwnership<'_> {
                 self.actor.mailbox.cast::<HewMailbox>(),
                 || {
                     let state = self.actor.actor_state.load(Ordering::Acquire);
-                    state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32
+                    let is_terminal = state == HewActorState::Stopped as i32
+                        || state == HewActorState::Crashed as i32;
+                    terminal |= is_terminal;
+                    is_terminal
                 },
                 || {
                     // Release so a free path that subsequently observes the
@@ -2258,17 +2230,13 @@ impl Drop for ActivationOwnership<'_> {
                 },
             );
         }
-        if let Some(pin) = native_pin {
-            let actor = pin.actor();
-            let state = actor.actor_state.load(Ordering::Acquire);
-            if (state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32)
-                && !actor.dispatch_active.load(Ordering::Acquire)
-            {
-                // SAFETY: the terminal state excludes future handler execution;
-                // the pin retains the allocation after activation release. All
-                // mailbox locks have been released before invoking destructors.
-                unsafe { crate::actor_native::finish_native_terminal(actor) };
-            }
+        let actor = self.actor;
+        if terminal && actor.native.is_some() && !actor.dispatch_active.load(Ordering::Acquire) {
+            // SAFETY: the terminal state excludes future handler execution;
+            // the activation's reference retains the allocation after
+            // ownership release. All mailbox locks have been released before
+            // invoking destructors.
+            unsafe { crate::actor_native::finish_native_terminal(actor) };
         }
     }
 }
@@ -2346,148 +2314,142 @@ fn restore_current_context_after_dispatch() {
 /// this call. `cont`, if non-null, must be the continuation parked on `actor`
 /// (a `coro.begin` frame). The caller (a readiness source) owns the wake edge;
 /// the executor owns teardown.
+/// Core resume-wake state machine for an actor whose liveness is already
+/// guaranteed by the caller (either a held [`ActorPin`] or a `with_live_actor`
+/// registry lock).
+///
+/// # Safety
+///
+/// `actor` must point to `a` and remain live for the duration of this call.
+unsafe fn enqueue_resume_live(
+    a: &HewActor,
+    actor: *mut HewActor,
+    cont: *mut c_void,
+) -> (Option<SchedulerQueueEntry>, crate::runtime_id::RuntimeId) {
+    // Capture the actor's owning-runtime id while the actor is guaranteed live.
+    // The wake-routing check runs AFTER releasing any registry lock or pin, so
+    // a trap never poisons a registry lock.
+    let actor_runtime_id = a.runtime_id;
+    // If the park has not yet stored a handle, the suspend edge is mid-park.
+    // Record the wake so the suspend edge re-enqueues; do
+    // NOT store the handle ourselves (the suspend edge owns the slot write).
+    let parked = a.suspended_cont.load(Ordering::Acquire);
+    if parked.is_null() {
+        crate::coro_exec::mark_pending_wake(a);
+        // The actor is not yet `Suspended`; the CAS below would fail anyway.
+        // Re-check after marking: if the park JUST finished publishing
+        // `Suspended` between our load and the mark, fall through to the CAS
+        // so the wake is delivered now rather than waiting on the suspend
+        // edge's pending-wake drain. (Two-phase park, both directions.)
+        if a.actor_state.load(Ordering::Acquire) != HewActorState::Suspended as i32 {
+            let _ = cont; // handle is owned by the suspend edge; nothing to store.
+            return (None, actor_runtime_id);
+        }
+    }
+
+    // Own the prospective queue entry before publishing Runnable. The caller's
+    // pin or registry lock keeps the allocation live while this reference is
+    // acquired; afterward the entry itself closes the pre-publish window.
+    // SAFETY: caller guarantees `actor` is live for this call.
+    let queue_entry = unsafe { SchedulerQueueEntry::retain(actor) };
+
+    // CAS Suspended → Runnable; only enqueue on success (fail-closed against
+    // a terminal or not-yet-parked actor). A competing wake can drive a
+    // complete resume/park cycle between attempts, so every failed attempt
+    // must close its own mark-after-drain window.
+    loop {
+        match a.actor_state.compare_exchange(
+            HewActorState::Suspended as i32,
+            HewActorState::Runnable as i32,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {
+                // Direct delivery won: consume the pending marker so recorded
+                // and direct delivery collapse into ONE wake. Without this,
+                // the mark at the top of this call (mid-park window, park
+                // published `Suspended` between the slot load and the
+                // re-check) leaks past the park's own FG3 drain and fires a
+                // stale wake on the actor's NEXT park — the
+                // fabricated-timeout race (see the fn doc). Consuming a
+                // CONCURRENT racer's marker here is equally correct: its
+                // readiness deposit happens-before its mark (deposit-then-
+                // wake contract), so the single direct wake's resume scan
+                // observes that readiness too.
+                let _ = crate::coro_exec::take_pending_wake(a);
+                break (Some(queue_entry), actor_runtime_id);
+            }
+            Err(observed) if observed == HewActorState::Runnable as i32 => {
+                // `Runnable`: a delivery is ALREADY enqueued — either the
+                // park's FG3 drain (it consumed a marker and re-enqueued) or
+                // another source's direct CAS win. Marking here would be the
+                // stale-wake duplicate: if this call's own mark above was
+                // already drained, a second mark survives into a later park
+                // and fires with no readiness behind it. No wake is lost by
+                // not marking:
+                // - if the drain consumed OUR mark, its AcqRel swap reading
+                //   our Release mark orders our readiness deposit before the
+                //   drain's enqueue and hence before the resume's scan;
+                // - if another source won directly, every enqueue_resume
+                //   source settles a one-shot arbiter BEFORE waking — our
+                //   source either won it (its readiness is published before
+                //   the completion the resume edge observes, so the resume's
+                //   status-gated re-scan finds it) or lost it (the winner
+                //   carries the resume; our effect is resolved by the
+                //   arbiter).
+                break (None, actor_runtime_id);
+            }
+            Err(_) => {
+                // `Running` (dispatch park not yet published — the FG3
+                // window) or `Idle` (lifecycle park's Idle → Suspended
+                // window): the wake could genuinely be missed — record it so
+                // the park's drain delivers. Terminal actors
+                // (`Stopped`/`Crashed`) also land here; the mark is inert (a
+                // terminal actor never parks again).
+                #[cfg(test)]
+                run_enqueue_resume_cas_fail_hook(actor);
+                crate::coro_exec::mark_pending_wake(a);
+                // Mark-after-drain guard: the park can publish `Suspended`
+                // AND run its ONE-SHOT drain inside the gap between our
+                // failed CAS and the mark above. The mark then lands after
+                // the only drain that would have consumed it, stranding the
+                // actor `Suspended` with a set marker (the lifecycle park
+                // has no second drain; the dispatch park's is equally
+                // one-shot). Re-check: if the state now reads `Suspended`,
+                // retry the CAS ourselves — the `Ok` arm consumes the
+                // marker, so the retry self-cleans. A competing delivery can
+                // run another park cycle before the retry's CAS. If that CAS
+                // loses, its new mark needs the same post-mark recheck;
+                // bounding retries can strand Suspended with a set marker.
+                if a.actor_state.load(Ordering::Acquire) == HewActorState::Suspended as i32 {
+                    #[cfg(test)]
+                    if let Some(hook) = ENQUEUE_RESUME_RETRY_HOOK.access(|hook| *hook) {
+                        hook(actor);
+                    }
+                    continue;
+                }
+                break (None, actor_runtime_id);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) unsafe fn enqueue_resume_pinned(actor: *mut HewActor, cont: *mut c_void) {
     if actor.is_null() {
         return;
     }
 
-    // This entry point is reached not only by a live reply but also by orphan
-    // teardown
-    // (`hew_reply_channel_retire_orphaned_ask_sender_ref`), which the CALLEE
-    // mailbox runs during its own teardown. `cleanup_all_actors` frees actors in
-    // nondeterministic `HashMap` order, so the caller box can already be freed
-    // when the callee teardown fires this wake. Dereferencing `actor` directly
-    // would be a heap-use-after-free. (Production callers arrive through
-    // `enqueue_resume_by_incarnation`, which has already refused a wake whose
-    // incarnation is gone; this guard is what makes the raw-pointer entry point
-    // safe for the scheduler's own tests and for a pin held across the call.)
-    //
-    // `with_live_actor` makes the liveness check and the wake one atomic action:
-    // it holds the `LIVE_ACTORS` registry lock across the closure, and EVERY free
-    // path (`hew_actor_free_inner`, `drain_quiesced_actor`, `cleanup_all_actors`)
-    // removes the actor from `LIVE_ACTORS` BEFORE reclaiming the box. So while the
-    // closure runs the box cannot be freed, and if the caller was already torn
-    // down the closure never runs (the pointer is no longer tracked) — the stale
-    // wake is dropped, never dereferenced. The freed caller's continuation is
-    // already destroyed by its own C1 teardown, so dropping the wake is correct.
-    let enqueued = crate::lifetime::live_actors::with_live_actor(actor, |a| {
-        // Capture the actor's owning-runtime id under the registry lock (the
-        // actor is guaranteed live here). The wake-routing check runs
-        // AFTER `with_live_actor` returns and the lock is released (below), so a
-        // trap never poisons the registry lock.
-        let actor_runtime_id = a.runtime_id;
-        // If the park has not yet stored a handle, the suspend edge is mid-park.
-        // Record the wake so the suspend edge re-enqueues; do
-        // NOT store the handle ourselves (the suspend edge owns the slot write).
-        let parked = a.suspended_cont.load(Ordering::Acquire);
-        if parked.is_null() {
-            crate::coro_exec::mark_pending_wake(a);
-            // The actor is not yet `Suspended`; the CAS below would fail anyway.
-            // Re-check after marking: if the park JUST finished publishing
-            // `Suspended` between our load and the mark, fall through to the CAS
-            // so the wake is delivered now rather than waiting on the suspend
-            // edge's pending-wake drain. (Two-phase park, both directions.)
-            if a.actor_state.load(Ordering::Acquire) != HewActorState::Suspended as i32 {
-                let _ = cont; // handle is owned by the suspend edge; nothing to store.
-                return (None, actor_runtime_id);
-            }
-        }
-
-        // Own the prospective queue entry before publishing Runnable. The
-        // registry lock keeps the allocation live while this reference is
-        // acquired; afterward the entry itself closes the pre-publish window.
-        // SAFETY: `with_live_actor` holds registry authority for this actor.
-        let queue_entry = unsafe { SchedulerQueueEntry::retain(actor) };
-
-        // CAS Suspended → Runnable; only enqueue on success (fail-closed against
-        // a terminal or not-yet-parked actor). A competing wake can drive a
-        // complete resume/park cycle between attempts, so every failed attempt
-        // must close its own mark-after-drain window.
-        loop {
-            match a.actor_state.compare_exchange(
-                HewActorState::Suspended as i32,
-                HewActorState::Runnable as i32,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    // Direct delivery won: consume the pending marker so recorded
-                    // and direct delivery collapse into ONE wake. Without this,
-                    // the mark at the top of this call (mid-park window, park
-                    // published `Suspended` between the slot load and the
-                    // re-check) leaks past the park's own FG3 drain and fires a
-                    // stale wake on the actor's NEXT park — the
-                    // fabricated-timeout race (see the fn doc). Consuming a
-                    // CONCURRENT racer's marker here is equally correct: its
-                    // readiness deposit happens-before its mark (deposit-then-
-                    // wake contract), so the single direct wake's resume scan
-                    // observes that readiness too.
-                    let _ = crate::coro_exec::take_pending_wake(a);
-                    break (Some(queue_entry), actor_runtime_id);
-                }
-                Err(observed) if observed == HewActorState::Runnable as i32 => {
-                    // `Runnable`: a delivery is ALREADY enqueued — either the
-                    // park's FG3 drain (it consumed a marker and re-enqueued) or
-                    // another source's direct CAS win. Marking here would be the
-                    // stale-wake duplicate: if this call's own mark above was
-                    // already drained, a second mark survives into a later park
-                    // and fires with no readiness behind it. No wake is lost by
-                    // not marking:
-                    // - if the drain consumed OUR mark, its AcqRel swap reading
-                    //   our Release mark orders our readiness deposit before the
-                    //   drain's enqueue and hence before the resume's scan;
-                    // - if another source won directly, every enqueue_resume
-                    //   source settles a one-shot arbiter BEFORE waking — our
-                    //   source either won it (its readiness is published before
-                    //   the completion the resume edge observes, so the resume's
-                    //   status-gated re-scan finds it) or lost it (the winner
-                    //   carries the resume; our effect is resolved by the
-                    //   arbiter).
-                    break (None, actor_runtime_id);
-                }
-                Err(_) => {
-                    // `Running` (dispatch park not yet published — the FG3
-                    // window) or `Idle` (lifecycle park's Idle → Suspended
-                    // window): the wake could genuinely be missed — record it so
-                    // the park's drain delivers. Terminal actors
-                    // (`Stopped`/`Crashed`) also land here; the mark is inert (a
-                    // terminal actor never parks again).
-                    #[cfg(test)]
-                    run_enqueue_resume_cas_fail_hook(actor);
-                    crate::coro_exec::mark_pending_wake(a);
-                    // Mark-after-drain guard: the park can publish `Suspended`
-                    // AND run its ONE-SHOT drain inside the gap between our
-                    // failed CAS and the mark above. The mark then lands after
-                    // the only drain that would have consumed it, stranding the
-                    // actor `Suspended` with a set marker (the lifecycle park
-                    // has no second drain; the dispatch park's is equally
-                    // one-shot). Re-check: if the state now reads `Suspended`,
-                    // retry the CAS ourselves — the `Ok` arm consumes the
-                    // marker, so the retry self-cleans. A competing delivery can
-                    // run another park cycle before the retry's CAS. If that CAS
-                    // loses, its new mark needs the same post-mark recheck;
-                    // bounding retries can strand Suspended with a set marker.
-                    if a.actor_state.load(Ordering::Acquire) == HewActorState::Suspended as i32 {
-                        #[cfg(test)]
-                        if let Some(hook) = ENQUEUE_RESUME_RETRY_HOOK.access(|hook| *hook) {
-                            hook(actor);
-                        }
-                        continue;
-                    }
-                    break (None, actor_runtime_id);
-                }
-            }
-        }
+    // Raw-pointer entry point (used by scheduler unit tests, which keep the
+    // actor allocated). The id-keyed lease proves it is still tracked and
+    // holds registry authority across the wake.
+    // SAFETY: the test caller keeps `actor` allocated for the call.
+    let actor_id = unsafe { (*actor).id };
+    let enqueued = crate::lifetime::live_actors::with_live_actor_by_id(actor_id, actor, |a| {
+        // SAFETY: the lease holds registry authority for this actor.
+        unsafe { enqueue_resume_live(a, actor, cont) }
     });
 
-    // The owned entry keeps the allocation live after dropping the registry
-    // lock and until the queue consumer claims dispatch ownership.
-    //
-    // `sched_enqueue` resolves its scheduler through
-    // `get_scheduler()` → `rt_default()`, which `enter()` does not reroute, so an
-    // actor owned by a non-default runtime would wake on the WRONG scheduler.
-    // Refuse the enqueue when the actor belongs to another runtime. The runtime
-    // id was captured under the registry lock above, so this reads no freed memory.
     if let Some((Some(entry), actor_runtime_id)) = enqueued {
         assert_wake_routes_to_owning_runtime(actor_runtime_id);
         sched_enqueue_owned(entry);
@@ -2505,24 +2467,27 @@ pub(crate) unsafe fn enqueue_resume_pinned(actor: *mut HewActor, cont: *mut c_vo
 ///
 /// - the id is untracked — the actor died and its own teardown already
 ///   destroyed the continuation this wake would have resumed;
-/// - the id resolves but the `spawn_serial` differs — the address (or the id,
-///   after a 2^48 wrap that the spawn allocator refuses anyway) now belongs to
-///   a DIFFERENT incarnation. Waking it would CAS a stranger
-///   `Suspended -> Runnable` with no readiness behind it, and a suspending
-///   `select` resumed that way fabricates a timeout.
+/// - the identity slot holds a later occupant — the address (or the slot)
+///   belongs to a DIFFERENT incarnation, whose id differs. Waking
+///   it would CAS a stranger `Suspended -> Runnable` with no readiness behind
+///   it, and a suspending `select` resumed that way fabricates a timeout.
 ///
 /// The refusal happens before any mutation of the resolved actor, so a stale
 /// wake cannot leave a `pending_wake` marker on the wrong incarnation either.
-/// The pin taken during resolution is held across the enqueue, so the target
-/// cannot die or have its address reused mid-call.
+/// The pin taken during resolution keeps this incarnation live across the wake
+/// without re-scanning all `LIVE_ACTORS` shards.
 pub(crate) fn enqueue_resume_by_incarnation(target: ActorIncarnation) {
-    let _ = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
+    let enqueued = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
         // SAFETY: the pin keeps THIS incarnation's allocation live across the
         // wake; the free path drains `send_pin_count` before reclaiming it.
         // `cont` is null because the suspend edge owns the parked handle — the
         // resume edge reads it from `suspended_cont`, never from here.
-        unsafe { enqueue_resume_pinned(pin.as_ptr(), std::ptr::null_mut()) };
+        unsafe { enqueue_resume_live(pin.actor(), pin.as_ptr(), std::ptr::null_mut()) }
     });
+    if let Some((Some(entry), actor_runtime_id)) = enqueued {
+        assert_wake_routes_to_owning_runtime(actor_runtime_id);
+        sched_enqueue_owned(entry);
+    }
 }
 /// Verify that a wake uses the actor's owning runtime.
 ///

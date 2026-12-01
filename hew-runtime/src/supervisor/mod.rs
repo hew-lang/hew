@@ -97,9 +97,9 @@ fn append_supervisor_rows(
     let (self_actor, strategy) = unsafe { ((*sup).self_actor, (*sup).strategy) };
     // SAFETY: the supervisor pin retains its self actor.
     let owner = unsafe { self_actor.as_ref() }.map(crate::profiler::actor_registry::actor_identity);
-    let self_actor_id = owner.as_ref().map_or(0, |actor| actor.actor_id);
+    let self_serial = crate::pid::hew_pid_serial(owner.as_ref().map_or(0, |actor| actor.actor_id));
     let strategy = supervisor_strategy_name(strategy);
-    let label = format!("⊞ supervisor:{self_actor_id} [{strategy}]");
+    let label = format!("⊞ supervisor:{self_serial} [{strategy}]");
     rows.push(SupervisorRow {
         depth,
         label,
@@ -237,7 +237,7 @@ fn append_restart_rows(rows: &mut Vec<(String, String, u64)>, sup: *mut HewSuper
         // SAFETY: self_actor belongs to the live supervisor.
         unsafe { (*self_actor).id }
     };
-    let supervisor_label = format!("supervisor:{self_actor_id}");
+    let supervisor_label = format!("supervisor:{}", crate::pid::hew_pid_serial(self_actor_id));
 
     // Snapshot restart counts and nested pins under this node's roster, then
     // release it before recursive descent — same discipline as
@@ -782,11 +782,6 @@ pub struct HewChildSpec {
     pub overflow: c_int,
     pub coalesce_match_fn: Option<mailbox::HewCoalesceMatchFn>,
     pub coalesce_fallback: c_int,
-    /// Per-dispatch arena cap in bytes. 0 = unbounded. Mirrors
-    /// `hew_actor_spawn_opts::arena_cap_bytes`; supervisor restart path
-    /// re-applies this cap to every restarted child so `#[max_heap(N)]`
-    /// actors retain their cap across crashes.
-    pub arena_cap_bytes: usize,
     /// Non-zero when the child actor participates in an actor-ref cycle.
     /// Future consumer: cycle-detection / Machine Lane B cycle handling.
     pub cycle_capable: c_int,
@@ -1854,11 +1849,6 @@ struct InternalChildSpec {
     backoff: RestartBackoff,
     /// Circuit breaker state for this child.
     circuit_breaker: CircuitBreakerState,
-    /// Per-dispatch arena cap in bytes. 0 = unbounded. Copied from
-    /// `HewChildSpec::arena_cap_bytes` at spec-registration time and
-    /// applied by every restart path so restarted actors keep the cap
-    /// originally set by `#[max_heap(N)]`.
-    arena_cap_bytes: usize,
     /// Copied from `HewChildSpec::cycle_capable` and forwarded into
     /// `HewActorOpts` for every restart.
     cycle_capable: c_int,
@@ -2012,7 +2002,6 @@ impl Default for InternalChildSpec {
             native_spawn: None,
             backoff: RestartBackoff::default(),
             circuit_breaker: CircuitBreakerState::default(),
-            arena_cap_bytes: 0,
             cycle_capable: 0,
             lifecycle_fn: None,
             init_fn: None,

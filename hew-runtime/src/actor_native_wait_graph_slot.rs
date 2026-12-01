@@ -1,0 +1,329 @@
+//! The outgoing wait slot each continuation of an actor turn carries.
+//!
+//! Foreign threads inspect or disarm a slot without a lock: an actor's own
+//! slot under a `live_actors` pin, a task's through its retained record. The
+//! slot names its atomics through the parent's `sync` module, so the Loom
+//! models compile this same file against Loom's atomics.
+
+use super::sync::{fence, spin_loop, AtomicU64, AtomicU8, AtomicUsize, Mutex, Ordering};
+use super::OwnedWaker;
+use crate::lifetime::live_actors::ActorIncarnation;
+use crate::lifetime::local_handles::HewLocalPidId;
+use std::sync::PoisonError;
+
+/// The low bits of [`ActorWaitSlot::state`] hold the registration's mode,
+/// zero while it is disarmed.
+const MODE_MASK: u64 = 0b11;
+const ARMED: u64 = 1;
+const PENDING: u64 = 2;
+/// The bits above the mode count entries into `PENDING`.
+const EPOCH_ONE: u64 = MODE_MASK + 1;
+
+const FLAG_HAS_EXTRA: u8 = 1 << 0;
+const FLAG_SHIELDED: u8 = 1 << 1;
+
+/// A wait as its continuation registers it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Wait<'a> {
+    /// The first actor it waits on. Without one it waits on tasks of its own
+    /// turn alone.
+    pub(crate) primary: Option<ActorIncarnation>,
+    pub(crate) extra: &'a [ActorIncarnation],
+    /// Resumes the operation itself, for a report that must reach it.
+    pub(crate) waker: Option<&'a OwnedWaker>,
+    /// The operation finishes mandatory cleanup, which no report may fault.
+    pub(crate) shielded: bool,
+}
+
+/// What a registration carries beyond its first target.
+#[derive(Debug, Default)]
+struct Extra {
+    seq: u64,
+    targets: Box<[ActorIncarnation]>,
+    waker: Option<OwnedWaker>,
+}
+
+/// One continuation's outgoing wait registration: the actors whose reply,
+/// termination or mailbox admission it awaits. The default slot was never
+/// installed and is disarmed.
+#[derive(Debug, Default)]
+pub(crate) struct WaitSlot {
+    /// Monotonic seqlock/generation counter:
+    /// - `0`: never installed.
+    /// - Odd (`seq & 1 == 1`): `install` is updating target metadata.
+    /// - Even (`seq >= 2`): published registration ID (or cleared generation).
+    seq: AtomicU64,
+    /// The mode, with a count of entries into `PENDING` above it. Bumping the
+    /// count in the same RMW that enters `PENDING` lets one comparison of the
+    /// whole word prove the slot stayed pending, which a disarm and re-pend
+    /// under one registration would otherwise hide.
+    state: AtomicU64,
+    flags: AtomicU8,
+    primary_actor_id: AtomicU64,
+    primary_token: AtomicUsize,
+    /// Cold part of a registration with two or more targets, or with the waker
+    /// a turn that also runs tasks needs. A single-target wait of a turn
+    /// without tasks never locks or allocates this field.
+    extra: Mutex<Option<Box<Extra>>>,
+}
+
+/// One pending registration as a foreign walk read it.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingNode {
+    /// Registration this snapshot was read in.
+    pub(crate) seq: u64,
+    /// The state word it was pending in; equal later only if it stayed pending.
+    state: u64,
+    pub(crate) primary_target: Option<ActorIncarnation>,
+    extra_targets: Box<[ActorIncarnation]>,
+    shielded: bool,
+}
+
+impl PendingNode {
+    /// Whether the wait is one on an actor that a report may fault.
+    pub(crate) fn can_fault(&self) -> bool {
+        self.primary_target.is_some() && !self.shielded
+    }
+
+    pub(crate) fn target(&self, index: usize) -> Option<ActorIncarnation> {
+        match index.checked_sub(1) {
+            None => self.primary_target,
+            Some(extra) => self.extra_targets.get(extra).copied(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn targets(&self) -> Vec<ActorIncarnation> {
+        (0..).map_while(|index| self.target(index)).collect()
+    }
+}
+
+impl WaitSlot {
+    /// Publish a new registration and return its sequence.
+    #[inline]
+    pub(crate) fn install(&self, wait: &Wait<'_>) -> u64 {
+        self.disarm();
+
+        let mut observed = self.seq.load(Ordering::Acquire);
+        let odd = loop {
+            if (observed & 1) != 0 {
+                spin_loop();
+                observed = self.seq.load(Ordering::Acquire);
+                continue;
+            }
+            match self.seq.compare_exchange_weak(
+                observed,
+                observed + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break observed + 1,
+                Err(next) => observed = next,
+            }
+        };
+        let reg_seq = odd + 1;
+        // The odd sequence must be visible before any field store below. The
+        // CAS's release half orders only earlier writes, so without this fence
+        // a weakly ordered core can publish a new field while readers still see
+        // the old even sequence on both sides of their copy, and accept a torn
+        // target.
+        fence(Ordering::Release);
+
+        let has_extra = !wait.extra.is_empty() || wait.waker.is_some();
+        let flags = if has_extra { FLAG_HAS_EXTRA } else { 0 }
+            | if wait.shielded { FLAG_SHIELDED } else { 0 };
+        let primary = wait.primary.unwrap_or(ActorIncarnation::NONE);
+        self.primary_actor_id
+            .store(primary.actor_id(), Ordering::Relaxed);
+        self.primary_token
+            .store(primary.token().as_usize(), Ordering::Relaxed);
+        self.flags.store(flags, Ordering::Relaxed);
+
+        if has_extra {
+            *self.extra.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(Extra {
+                seq: reg_seq,
+                targets: wait.extra.into(),
+                waker: wait.waker.cloned(),
+            }));
+        }
+
+        self.seq.store(reg_seq, Ordering::Release);
+        reg_seq
+    }
+
+    /// Withdraw the registration's armed or pending state; true when it was
+    /// pending. The RMW synchronizes with `prepare`'s, so a predicate release
+    /// store sequenced before the disarm happens-before the predicate check
+    /// sequenced after `prepare`.
+    #[inline]
+    pub(crate) fn disarm(&self) -> bool {
+        self.state.fetch_and(!MODE_MASK, Ordering::SeqCst) & MODE_MASK == PENDING
+    }
+
+    /// Arm `reg_seq` before its operation checks the predicate.
+    #[inline]
+    pub(crate) fn prepare(&self, reg_seq: u64) {
+        if self.seq.load(Ordering::Acquire) != reg_seq {
+            return;
+        }
+        let _ = self
+            .state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+                Some((word & !MODE_MASK) | ARMED)
+            });
+        if self.seq.load(Ordering::Acquire) != reg_seq {
+            self.disarm();
+        }
+    }
+
+    /// Confirm an armed `reg_seq` as pending, beginning a new pending period;
+    /// false when a wake disarmed it first. The transition and every
+    /// [`Self::is_pending`] read are `SeqCst`, so two actors closing a cycle
+    /// concurrently cannot both read the other's slot as not yet pending.
+    #[inline]
+    pub(crate) fn try_mark_pending(&self, reg_seq: u64) -> bool {
+        if self.seq.load(Ordering::Acquire) != reg_seq {
+            return false;
+        }
+        let mut word = self.state.load(Ordering::Acquire);
+        loop {
+            if word & MODE_MASK != ARMED {
+                return false;
+            }
+            let pending = ((word & !MODE_MASK).wrapping_add(EPOCH_ONE)) | PENDING;
+            match self
+                .state
+                .compare_exchange(word, pending, Ordering::SeqCst, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(next) => word = next,
+            }
+        }
+        if self.seq.load(Ordering::Acquire) != reg_seq {
+            self.disarm();
+            return false;
+        }
+        true
+    }
+
+    /// The continuation's own current registration.
+    pub(crate) fn current(&self) -> u64 {
+        self.seq.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub(crate) fn is_pending(&self) -> bool {
+        self.state.load(Ordering::SeqCst) & MODE_MASK == PENDING
+    }
+
+    /// Whether this slot has stayed pending since `node` was read from it.
+    #[inline]
+    pub(crate) fn pending_since(&self, node: &PendingNode) -> bool {
+        self.state.load(Ordering::SeqCst) == node.state
+    }
+
+    /// Disarm the registration `node` read while it is still pending in the
+    /// same period; false when a wake won.
+    #[inline]
+    pub(crate) fn claim_pending(&self, node: &PendingNode) -> bool {
+        self.seq.load(Ordering::Acquire) == node.seq
+            && self
+                .state
+                .compare_exchange(
+                    node.state,
+                    node.state & !MODE_MASK,
+                    Ordering::SeqCst,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+    }
+
+    /// Retire `reg_seq` unless a newer registration already replaced it; true
+    /// when it was still pending.
+    #[inline]
+    pub(crate) fn retire(&self, reg_seq: u64) -> bool {
+        // Only the continuation that registered `reg_seq` installs or retires
+        // a registration, so its flags are still the ones published with it.
+        let current = self.seq.load(Ordering::Acquire) == reg_seq;
+        let was_pending = current && self.disarm();
+        if current && self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA == 0 {
+            let _ = self.seq.compare_exchange(
+                reg_seq,
+                reg_seq + 2,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            return was_pending;
+        }
+        let retired = {
+            let mut extra = self.extra.lock().unwrap_or_else(PoisonError::into_inner);
+            extra.take_if(|extra| extra.seq == reg_seq)
+        };
+        // A waker's last reference can free its target: release it unlocked.
+        drop(retired);
+        if current {
+            let _ = self.seq.compare_exchange(
+                reg_seq,
+                reg_seq + 2,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+        was_pending
+    }
+
+    /// The waker of the operation `node` was read from, if it left one.
+    pub(crate) fn waker(&self, node: &PendingNode) -> Option<OwnedWaker> {
+        self.extra
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|extra| extra.seq == node.seq)
+            .and_then(|extra| extra.waker.clone())
+    }
+
+    /// Read the current registration if it is pending, never a torn target.
+    ///
+    /// The state is read first: seeing it pending synchronizes with the
+    /// transition that made it so, and the sequence read after it is then no
+    /// older than that registration. The other way around, a member that
+    /// pended last could read a stale sequence and miss the cycle it closes.
+    /// A wake or a newer registration since then refutes the node later, when
+    /// [`Self::pending_since`] compares its state.
+    pub(crate) fn snapshot_if_pending(&self) -> Option<PendingNode> {
+        loop {
+            let state = self.state.load(Ordering::SeqCst);
+            if state & MODE_MASK != PENDING {
+                return None;
+            }
+            let seq = self.seq.load(Ordering::Acquire);
+            let flags = self.flags.load(Ordering::Relaxed);
+            let primary = ActorIncarnation::from_parts(
+                self.primary_actor_id.load(Ordering::Relaxed),
+                HewLocalPidId::from_usize(self.primary_token.load(Ordering::Relaxed)),
+            );
+            let extra_targets = if (flags & FLAG_HAS_EXTRA) != 0 {
+                self.extra
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .filter(|extra| extra.seq == seq)
+                    .map(|extra| extra.targets.clone())
+                    .unwrap_or_default()
+            } else {
+                Box::default()
+            };
+            fence(Ordering::Acquire);
+            if (seq & 1) == 0 && self.seq.load(Ordering::Relaxed) == seq {
+                return Some(PendingNode {
+                    seq,
+                    state,
+                    primary_target: (!primary.is_none()).then_some(primary),
+                    extra_targets,
+                    shielded: flags & FLAG_SHIELDED != 0,
+                });
+            }
+            spin_loop();
+        }
+    }
+}

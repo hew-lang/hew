@@ -85,17 +85,10 @@ impl Checker {
         args: &[CallArg],
         span: &Span,
     ) -> Option<Ty> {
-        // Default `IntLiteral` / `FloatLiteral` receivers to their canonical
-        // numeric kind before the side-table lookup.  Without this,
-        // `(42).fmt()` (literal-form receiver, never bound to a typed `let`)
-        // would short-circuit on `canonical_primitive_or_builtin_key` returning
-        // `None` for the still-polymorphic literal shape and the caller would
-        // emit `no method `fmt` on int`, even though `(42_i64).fmt()` and
-        // `let x: i64 = 42; x.fmt()` both succeed.  Mirrors the existing
-        // defaulting sites at methods.rs:49 / 125 / 129 / 157 / 161 / 202 /
-        // 254 / 317 — collapse the literal exactly at the boundary that would
-        // otherwise diagnose, never eagerly upstream.
-        let defaulted_receiver = resolved_receiver.materialize_literal_defaults();
+        // The impl of a scalar receiver is the impl of its width, so an open
+        // literal is looked up at its default and fixed there when that width
+        // has the method.
+        let defaulted_receiver = Self::scalar_dispatch_receiver(resolved_receiver);
         let canonical = Checker::canonical_primitive_or_builtin_key(&defaulted_receiver)?;
         let (trait_id, sig) = match self.lookup_primitive_trait_method(&defaulted_receiver, method)
         {
@@ -113,6 +106,9 @@ impl Checker {
                 return Some(Ty::Error);
             }
         };
+        if resolved_receiver.is_numeric_literal() {
+            self.commit_literal_defaults(resolved_receiver);
+        }
         self.defer_inferred_receiver_bound(&defaulted_receiver, trait_id, span);
         // Bind the impl's type parameters from the concrete receiver's type
         // arguments BEFORE applying the signature, and PROVE the impl's `Self`
@@ -148,40 +144,7 @@ impl Checker {
             }),
         );
         let method_key = format!("{canonical}::{method}");
-        // Concrete-specialised primitive impl (#2270): when the builtin receiver
-        // has non-empty type args (e.g. `Vec<i64>`) and the impl is a concrete
-        // specialisation (`impl Summable for Vec<i64>` — no generic impl type
-        // params), the HIR fn_registry key is the mangled form
-        // (`"Vec$$i64::total"`), not the bare `"Vec::total"`. The HIR first pass
-        // mangled the key to prevent `impl Trait for Vec<i64>` and
-        // `impl Trait for Vec<string>` from registering the same LLVM symbol.
-        // Use the mangled c_symbol here so HIR can resolve it to a
-        // `ResolvedRef::Item`; fall back to the bare key for generic impls and
-        // for any type arg that cannot be mangled.
-        let c_symbol = if let Ty::Named {
-            args: receiver_type_args,
-            ..
-        } = &defaulted_receiver
-        {
-            if receiver_type_args.is_empty() {
-                method_key.clone()
-            } else {
-                let resolved_args: Option<Vec<ResolvedTy>> = receiver_type_args
-                    .iter()
-                    .map(|ty| ResolvedTy::from_ty(ty).ok())
-                    .collect();
-                resolved_args
-                    .as_ref()
-                    .and_then(|args| crate::resolved_ty::mangle_impl_self_name(&canonical, args))
-                    .filter(|m| {
-                        self.impl_method_declaration_ids
-                            .contains_key(&format!("{m}::{method}"))
-                    })
-                    .map_or_else(|| method_key.clone(), |m| format!("{m}::{method}"))
-            }
-        } else {
-            method_key.clone()
-        };
+        let c_symbol = self.primitive_impl_symbol(&canonical, method, &defaulted_receiver);
         let target = self
             .impl_method_declaration_ids
             .get(&c_symbol)
@@ -271,6 +234,32 @@ impl Checker {
             }
         }
         false
+    }
+
+    /// The symbol a primitive impl's method is registered under.
+    ///
+    /// Concrete-specialised primitive impl (#2270): when the builtin receiver
+    /// has non-empty type args (e.g. `Vec<i64>`) and the impl is a concrete
+    /// specialisation (`impl Summable for Vec<i64>` — no generic impl type
+    /// params), the HIR `fn_registry` key is the mangled form
+    /// (`"Vec$$i64::total"`), not the bare `"Vec::total"`. The HIR first pass
+    /// mangled the key to prevent `impl Trait for Vec<i64>` and
+    /// `impl Trait for Vec<string>` from registering the same LLVM symbol.
+    /// The mangled symbol lets HIR resolve it to a `ResolvedRef::Item`; generic
+    /// impls and any type arg that cannot be mangled keep the bare key.
+    fn primitive_impl_symbol(&self, canonical: &str, method: &str, receiver: &Ty) -> String {
+        let method_key = format!("{canonical}::{method}");
+        let Ty::Named { args, .. } = receiver else {
+            return method_key;
+        };
+        let resolved_args: Option<Vec<ResolvedTy>> =
+            args.iter().map(|ty| ResolvedTy::from_ty(ty).ok()).collect();
+        resolved_args
+            .filter(|args| !args.is_empty())
+            .and_then(|args| crate::resolved_ty::mangle_impl_self_name(canonical, &args))
+            .map(|mangled| format!("{mangled}::{method}"))
+            .filter(|mangled| self.impl_method_declaration_ids.contains_key(mangled))
+            .unwrap_or(method_key)
     }
 
     /// Revisit an inferred receiver once the rest of its scope settles.
@@ -542,18 +531,10 @@ impl Checker {
         // Synthesize the receiver arg's type so we can route to the
         // canonical primitive/builtin-generic key.
         let receiver_ty = self.synthesize(first_expr, first_sp);
-        // Default `IntLiteral` / `FloatLiteral` receivers in UFCS form
-        // (e.g. `Display::fmt(42)`) for the same reason as the method-form
-        // path at try_dispatch_primitive_trait_method: without defaulting,
-        // the synthesized receiver_ty is still in literal shape and
-        // `canonical_primitive_or_builtin_key` returns `None`, causing the
-        // caller to fall through to the trait-qualified path which then
-        // mis-arities (the receiver-stripped sig has 0 params vs the 1 arg
-        // we just synthesized).
-        let resolved_receiver = self
-            .subst
-            .resolve(&receiver_ty)
-            .materialize_literal_defaults();
+        // `Display.fmt(42)` selects the impl of its operand's width, as the
+        // method form does.
+        let open_receiver = self.subst.resolve(&receiver_ty);
+        let resolved_receiver = Self::scalar_dispatch_receiver(&open_receiver);
         let canonical = Checker::canonical_primitive_or_builtin_key(&resolved_receiver)?;
         // Lookup keyed on the canonical receiver kind + trait name +
         // method.  We call into the table directly (not the
@@ -581,6 +562,9 @@ impl Checker {
                 &resolved_receiver,
             )
         })?;
+        if open_receiver.is_numeric_literal() {
+            self.commit_literal_defaults(&open_receiver);
+        }
         // Do not add an outer check_arity here.  apply_instantiated_call_signature
         // already calls check_arity on trailing_args via PositionalOnly, matching
         // the receiver-form path at try_dispatch_primitive_trait_method.  An

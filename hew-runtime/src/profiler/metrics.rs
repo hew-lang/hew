@@ -50,7 +50,6 @@ pub struct MetricsSnapshot {
     pub threads_blocking_count: u64,
     pub reactor_registrations_live: u64,
     pub reactor_ready_events_total: u64,
-    pub arena_resets_total: u64,
 
     // Allocator counters.
     pub alloc_count: u64,
@@ -109,7 +108,6 @@ impl MetricsSnapshot {
             threads_blocking_count: hooks.threads_blocking_count,
             reactor_registrations_live: hooks.reactor_registrations_live,
             reactor_ready_events_total: hooks.reactor_ready_events_total,
-            arena_resets_total: hooks.arena_resets_total,
             alloc_count: alloc.alloc_count,
             dealloc_count: alloc.dealloc_count,
             bytes_allocated: alloc.bytes_allocated,

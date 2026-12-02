@@ -51,7 +51,9 @@ console.log(`Reading template from:    ${templatePath}`);
 console.log(`Writing output to:        ${outputPath}\n`);
 
 const syntaxData = JSON.parse(readFileSync(syntaxDataPath, 'utf8'));
-const grammar = JSON.parse(readFileSync(templatePath, 'utf8'));
+const templateText = readFileSync(templatePath, 'utf8');
+const grammar = JSON.parse(templateText);
+const originalGrammar = JSON.stringify(grammar);
 
 const kw = syntaxData.keywords;
 const types = syntaxData.types;
@@ -293,7 +295,11 @@ if (!grammar.patterns.some(pattern => pattern.include === '#macros')) {
 // -- Write output ----------------------------------------------------------
 
 mkdirSync(dirname(outputPath), { recursive: true });
-writeFileSync(outputPath, JSON.stringify(grammar, null, 2) + '\n');
+// A synchronized template already has the editor repository's formatting.
+const outputText = JSON.stringify(grammar) === originalGrammar
+  ? templateText
+  : JSON.stringify(grammar, null, 2) + '\n';
+writeFileSync(outputPath, outputText);
 
 // -- Report ----------------------------------------------------------------
 

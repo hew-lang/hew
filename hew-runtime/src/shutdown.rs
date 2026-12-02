@@ -320,13 +320,15 @@ impl Drop for HostSource {
 /// Whether something outside the program's own turns and timers could still
 /// wake its work: an I/O wait, a library thread that delivers to actors, a
 /// blocking-pool job, a signal subscription, a child process's exit or a
-/// distributed node.
+/// distributed node, an admitted producer or an armed supervisor restart.
 pub(crate) fn host_can_wake() -> bool {
     reactor::has_waiters()
         || HOST_SOURCES.load(Ordering::Acquire) != 0
         || crate::blocking_pool::runtime_has_jobs()
         || crate::shutdown_signal::has_subscribers()
         || crate::program_end::awaits_external_request()
+        || !external_work_is_idle()
+        || crate::exit_status::has_armed_restarts()
         || child_exit_awaited()
         || rt_default().is_some_and(|runtime| runtime.node.is_active())
 }
@@ -377,8 +379,6 @@ fn has_wake_source() -> bool {
         || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || host_can_wake()
-        || !external_work_is_idle()
-        || crate::exit_status::has_armed_restarts()
         || timer_armed()
         || crate::lifetime::live_actors::snapshot_live_incarnations()
             .into_iter()
@@ -510,12 +510,15 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
             }
             request_wave = false;
         }
-        let settled = stopping
-            .iter()
-            .all(|(_, completion)| completion.is_finished())
-            && scheduler::drain_is_idle()
-            && reactor::drain_is_idle()
-            && scheduler::drain_is_idle();
+        let wave_settled = || {
+            stopping
+                .iter()
+                .all(|(_, completion)| completion.is_finished())
+                && scheduler::drain_is_idle()
+                && reactor::drain_is_idle()
+                && scheduler::drain_is_idle()
+        };
+        let settled = wave_settled();
         if settled {
             if drained_wave && stopping.is_empty() {
                 return true;
@@ -540,7 +543,7 @@ pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
             return false;
         }
         let interval = DRAIN_POLL_INTERVAL.min(remaining);
-        let progressed = crate::driver::drain_poll(interval, settled);
+        let progressed = crate::driver::drain_poll(interval, || !wave_settled());
         if settled {
             continue;
         }

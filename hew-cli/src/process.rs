@@ -1912,56 +1912,46 @@ mod tests {
         assert!(status.success(), "fixture failed: {status}");
     }
 
-    /// The report fixture: SIGQUIT arrives blocked from before exec, so it
-    /// waits until the handler below is installed. With
-    /// `HEW_REPORT_FIXTURE_EXIT` it answers and exits; otherwise it answers
-    /// and keeps running. With `HEW_REPORT_FIXTURE_DIR` it publishes its PID
-    /// there as `leader` and logs `quit` once it has answered.
+    /// SIGQUIT is blocked before exec. Wait for it synchronously so a request
+    /// pending before libtest starts this thread also gets an answer.
     fn report_fixture() -> ! {
-        use std::os::fd::IntoRawFd;
-        static EXITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        static LOG: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
-        extern "C" fn answer(_: libc::c_int) {
-            const REPORT: &[u8] = b"hew: held open by 1 actor\n";
-            const ANSWERED: &[u8] = b"quit\n";
-            // SAFETY: write and _exit are async-signal-safe.
-            unsafe {
-                libc::write(2, REPORT.as_ptr().cast(), REPORT.len());
-                let log = LOG.load(std::sync::atomic::Ordering::SeqCst);
-                if log >= 0 {
-                    libc::write(log, ANSWERED.as_ptr().cast(), ANSWERED.len());
-                }
-                if EXITS.load(std::sync::atomic::Ordering::SeqCst) {
-                    libc::_exit(0);
-                }
-            }
-        }
-        EXITS.store(
-            std::env::var_os("HEW_REPORT_FIXTURE_EXIT").is_some(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
-        if let Some(directory) = std::env::var_os("HEW_REPORT_FIXTURE_DIR") {
+        use std::io::Write;
+
+        let exits = std::env::var_os("HEW_REPORT_FIXTURE_EXIT").is_some();
+        let mut log = std::env::var_os("HEW_REPORT_FIXTURE_DIR").map(|directory| {
             let directory = std::path::PathBuf::from(directory);
             std::fs::write(directory.join("leader"), std::process::id().to_string()).unwrap();
-            let log = std::fs::OpenOptions::new()
+            std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(directory.join("log"))
-                .unwrap();
-            LOG.store(log.into_raw_fd(), std::sync::atomic::Ordering::SeqCst);
-        }
-        // SAFETY: installs a handler that uses only async-signal-safe calls,
-        // then unblocks the signal for this thread alone.
-        unsafe {
-            libc::signal(libc::SIGQUIT, answer as *const () as libc::sighandler_t);
+                .unwrap()
+        });
+        // SAFETY: sigemptyset initializes the set; SIGQUIT is a valid signal.
+        let set = unsafe {
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&raw mut set);
             libc::sigaddset(&raw mut set, libc::SIGQUIT);
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut());
-        }
+            set
+        };
         loop {
-            // SAFETY: waits for a signal; the handler or the kill ends this.
-            unsafe { libc::pause() };
+            let mut received = 0;
+            // SAFETY: the set contains the blocked signal and received is writable.
+            let error = unsafe { libc::sigwait(&raw const set, &raw mut received) };
+            assert_eq!(
+                error,
+                0,
+                "sigwait: {}",
+                std::io::Error::from_raw_os_error(error)
+            );
+            assert_eq!(received, libc::SIGQUIT);
+            eprintln!("hew: held open by 1 actor");
+            if let Some(log) = &mut log {
+                writeln!(log, "quit").unwrap();
+            }
+            if exits {
+                std::process::exit(0);
+            }
         }
     }
 

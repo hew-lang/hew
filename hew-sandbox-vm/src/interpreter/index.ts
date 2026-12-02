@@ -26,3 +26,4 @@ export type {
   LessonVirtualFile,
 } from "./playground.js";
 export { runProgram, type RunProgramResult } from "./run-program.js";
+export { bridgesFromWasmModule } from "./wasm-bridges.js";

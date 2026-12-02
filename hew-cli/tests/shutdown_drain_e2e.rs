@@ -156,6 +156,21 @@ fn wait_for_line(lines: &mpsc::Receiver<String>, prefix: &str) -> String {
     }
 }
 
+/// After the heading a live main heads the census. The signal can sample it
+/// on either side of parking, independently of an actor or stdout marker.
+fn stopping_census<'a>(stderr: &'a str, heading: &str) -> std::str::Lines<'a> {
+    let mut lines = stderr.lines();
+    assert_eq!(lines.next(), Some(heading), "{stderr}");
+    assert!(
+        matches!(
+            lines.next(),
+            Some("hew:   main: running" | "hew:   main: suspended")
+        ),
+        "expected main first in the census:\n{stderr}"
+    );
+    lines
+}
+
 fn wait_for_exit(child: &mut ChildGuard) -> ExitStatus {
     let deadline = Instant::now() + PROCESS_TIMEOUT;
     loop {
@@ -248,12 +263,15 @@ fn main() {
         }
         // The request names the turn it waits for and the `main` that waits
         // for it, and nothing else is said.
+        let mut actors = stopping_census(
+            &stderr,
+            "hew: stopping; finishing 1 actor (no deadline). Signal again to end now.",
+        );
         assert!(
-            stderr.starts_with(
-                "hew: stopping; finishing 1 actor (no deadline). Signal again to end now.\n\
-                 hew:   main: suspended\n\
-                 hew:   Service#"
-            ) && stderr.lines().count() == 3,
+            actors
+                .next()
+                .is_some_and(|line| line.starts_with("hew:   Service#"))
+                && actors.next().is_none(),
             "the request reports the accepted turn: {stderr}"
         );
     }
@@ -443,16 +461,17 @@ fn main() {
         let (status, stdout, stderr) = finish_fixture(fixture);
         assert_eq!(status.code(), Some(1), "O{opt_level}: {status} {stderr}");
         assert_eq!(stdout, ["STARTED", "MAIN_CLEANUP"], "O{opt_level}");
+        let census_and_cut: Vec<_> = stopping_census(
+            &stderr,
+            "hew: stopping; finishing 1 actor (within 500ms). Signal again to end now.",
+        )
+        .collect();
         assert!(
-            stderr.starts_with(
-                "hew: stopping; finishing 1 actor (within 500ms). Signal again to end now.\n\
-                 hew:   main: suspended\n\
-                 hew:   Worker#"
-            ) && stderr.contains(
-                "hew: shutdown deadline (500ms) reached; cancelled 1 actor\n\
-                 hew:   main: suspended\n\
-                 hew:   Worker#"
-            ) && stderr.lines().count() == 6,
+            matches!(census_and_cut.as_slice(),
+                [worker, "hew: shutdown deadline (500ms) reached; cancelled 1 actor",
+                 "hew:   main: suspended", cut_worker]
+                    if worker.starts_with("hew:   Worker#") && cut_worker.starts_with("hew:   Worker#")
+            ),
             "O{opt_level}: main heads both reports:\n{stderr}"
         );
     }
@@ -608,15 +627,15 @@ fn main() {
     let fixture = spawn_fixture(&binary);
     wait_for_line(&fixture.lines, "READY");
     signal(&fixture, libc::SIGTERM);
-    wait_for_line(&fixture.err_lines, "hew:   main: suspended");
+    wait_for_line(&fixture.err_lines, "hew:   main: ");
     signal(&fixture, libc::SIGTERM);
     let (status, _stdout, stderr) = finish_fixture(fixture);
     assert_eq!(status.signal(), Some(libc::SIGTERM), "{status} {stderr}");
-    assert_eq!(
-        stderr,
-        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.\n\
-         hew:   main: suspended\n"
+    let mut actors = stopping_census(
+        &stderr,
+        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.",
     );
+    assert!(actors.next().is_none(), "{stderr}");
 }
 
 /// SIGQUIT asks what holds a program open, and the program carries on. One

@@ -492,8 +492,8 @@ fn advance_to_next_timer() -> bool {
 /// What one step of the program's end loop did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Advance {
-    /// Work ran, a timer fired, or a host operation was waited for.
-    Moved,
+    /// Work progressed, the wait ended, or a source can still wake it.
+    Recheck,
     /// Nothing is ready, no timer can come due and no host operation is in
     /// flight: whatever still waits can never resume.
     Stuck,
@@ -504,12 +504,18 @@ pub(crate) enum Advance {
 /// Runs ready work and due timers without moving the clock, so the end loop
 /// sees the program done before any later timer fires. Otherwise moves the
 /// clock to the next timer, periodic ones and a shutdown deadline included.
-pub(crate) fn advance_program() -> Advance {
+pub(crate) fn advance_program(still_waiting: impl FnOnce() -> bool) -> Advance {
     if run_to_quiescence() || advance_to_next_timer() {
-        return Advance::Moved;
+        return Advance::Recheck;
     }
     if await_host() {
-        return Advance::Moved;
+        return Advance::Recheck;
+    }
+    // A host completion publishes its wake before retiring its registration.
+    // It may have finished the last wait since the caller sampled it. Conversely
+    // a wake can land during this new sample: read its sources before the queue.
+    if !still_waiting() || host_work_in_flight() || next_timer().is_some() || has_queued_work() {
+        return Advance::Recheck;
     }
     Advance::Stuck
 }
@@ -679,8 +685,11 @@ pub extern "C" fn hew_guest_resume() {
 /// whatever the caller waits for can never happen. The clock never moves to
 /// end a wait: a wait the driver cannot satisfy is stuck, not late. The
 /// threaded runtime always reports progress; its workers move on their own.
-/// `_settled` is the caller's last observation and does not change the poll.
-pub(crate) fn drain_poll(interval: std::time::Duration, _settled: bool) -> bool {
+/// On the driver, confirm the caller is still waiting before declaring a stall.
+pub(crate) fn drain_poll(
+    interval: std::time::Duration,
+    still_waiting: impl FnOnce() -> bool,
+) -> bool {
     if !active() {
         if crate::deterministic::simtime_now().is_some() {
             std::thread::yield_now();
@@ -689,12 +698,54 @@ pub(crate) fn drain_poll(interval: std::time::Duration, _settled: bool) -> bool 
         }
         return true;
     }
-    advance_program() == Advance::Moved
+    advance_program(still_waiting) == Advance::Recheck
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host event can retire the last wait or publish a wake after the
+    /// driver's empty poll, before the program's end loop decides to stop.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_stall_requires_work_still_waiting_without_a_wake() {
+        const NAME: &str = "driver::tests::a_stall_requires_work_still_waiting_without_a_wake";
+        if std::env::var_os("HEW_TEST_DRIVER_STALL").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env("HEW_DETERMINISTIC", "")
+                .env("HEW_TEST_DRIVER_STALL", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let _runtime = crate::runtime_test_guard();
+        let permit = crate::shutdown::admit_external_work().expect("open admission");
+        assert!(crate::shutdown::work_remains());
+        assert_eq!(
+            advance_program(crate::shutdown::work_remains),
+            Advance::Recheck,
+            "an admitted host producer can still publish a wake"
+        );
+        drop(permit);
+        assert_eq!(
+            advance_program(crate::shutdown::work_remains),
+            Advance::Recheck
+        );
+
+        let (ready, _waker) = Readiness::new();
+        assert_eq!(
+            advance_program(|| {
+                publish_root(ready);
+                true
+            }),
+            Advance::Recheck
+        );
+        assert!(run_to_quiescence(), "the published wake must run");
+        assert_eq!(advance_program(|| true), Advance::Stuck);
+    }
 
     #[test]
     fn splitmix_matches_the_sandbox_vm_sequence() {

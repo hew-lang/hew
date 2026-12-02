@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-02
+
+### Program lifetime and shutdown
+
 - A program now runs until its work is done: returning from `main` no longer
   starts a five-second drain that abandons accepted work and skips stop hooks.
   Queued turns, sleeps, pending `mailbox(self, after: d)` timers and restart
@@ -18,6 +22,8 @@
 - Preserve data transfers across shutdown, including pipes, sockets, child
   output and HTTP bodies. Idle HTTP and WebSocket sessions close at request
   and message boundaries. Armed restart backoffs continue during Finish.
+  A deterministic run that finishes its last socket transfer exits cleanly
+  when the socket wake and the final shutdown check overlap.
 - Add `os.wait_for_shutdown()` for code that waits for Close, including
   `select` arms. A daemon can wait in `main` and retain default signal
   handling. Both `exit` and `shutdown(code:)` accept an `i64` status.
@@ -40,10 +46,18 @@
   SIGINT shutdown now ends by SIGINT (status 130) and SIGTERM exits with the
   program's final status; status 124 and the `hew run` signal grace period are
   gone. A closed standard output ends the program by SIGPIPE.
-- C embedders call `hew_shutdown_request(within_ns, code, has_code)` in place
-  of `hew_shutdown_initiate`.
+- C embedders should replace `hew_shutdown_initiate(drain_timeout_ms)` with
+  `hew_shutdown_request(within_ns, code, has_code)`. Convert a deadline from
+  milliseconds to nanoseconds. Pass `(-1, 0, false)` for an unbounded request
+  with no requested exit status.
 - The `chat_server` example loops over `listener.incoming()`, so it stops
   accepting when a termination request arrives.
+
+### Actors and observability
+
+- Add `.Restarting` to `ActorError` and `SendError`. Update exhaustive matches
+  on supervised role calls and sends to handle this transient result during
+  restart, backoff or circuit-breaker cooldown.
 - An unsupervised actor that stops or crashes is now freed when its terminal
   cleanup ends, instead of at runtime cleanup, so a program that spawns an
   actor per request runs in memory bounded by the actors alive at once. Handle
@@ -62,6 +76,15 @@
 - `observe.scrape()` adds `mailbox_dropped_on_stop_by_type_total`, the queued
   messages each actor type's incarnations lost at stop, termination or fault.
   It keeps counting after those actors are freed, unlike the per-actor series.
+
+### Language and tooling
+
+- `hew eval` and the REPL accept a sequence of statements followed by an
+  expression without an enclosing block. The language server refreshes
+  imported definitions after edits and reads a closed file from disk. Hover
+  and signature help distinguish actor methods from same-named functions.
+  Workspace search includes unsaved files when the workspace path uses a
+  filesystem alias or contains directories that have yet to be created.
 - A literal without a contextual type takes the type its first constraining use
   selects through every value built from it, such as a generic record, a
   collection, arithmetic, a call result or a closure, instead of failing in
@@ -77,11 +100,43 @@
   instead of hanging. A selection inside `scope within` reports a cycle at
   once, as a plain call does. The sandbox reports the same cycles in place of
   an internal error.
+
+### Standard library and portable targets
+
+- Add `fmt.fixed` for fixed-point decimal formatting, `math.is_nan`,
+  `math.is_infinite` and `math.is_finite`, and `os.args_tail()` for arguments
+  after the program name. Add `string.strip_prefix`, `string.strip_suffix`,
+  `string.trim_start`, `string.trim_end` and `path.stem`.
+- Typed TOML encoding writes scalar fields before tables regardless of record
+  field order. The checker diagnoses nested types TOML cannot represent.
+  Standard-library errors implement `Error`, and file and socket error
+  conversion recognizes WASI preview 1 error numbers on WASI.
+- On `wasm32-wasip1`, add cryptographic randomness, AES-256-GCM and Ed25519,
+  URL parsing, UUID generation, and support for compression, Markdown,
+  MessagePack, Protobuf and XML. IP network parsing and UUID validation
+  share their Hew implementations across native, WASI and the sandbox.
+- The browser sandbox uses the same Unicode character properties, URL parsing
+  and deterministic hash and HMAC operations as native Hew. Browser hosts can
+  pass the options returned by `bridgesFromWasmModule(compiler)` to `runBytecode`
+  to connect the VM to the initialized `@hew-lang/wasm` module.
+  `runProgram` returns program stderr, including shutdown reports, and
+  honours the host’s replay settings.
+
+### Performance and reliability
+
 - Actors on different workers no longer meet at one lock on every message, so
   independent actors scale with the workers that run them.
 - The `heap.*` counters report what reaches the allocator, as documented. A
   coroutine frame or message envelope the runtime keeps for reuse stays live,
-  and reusing it adds to no total.
+  and reusing it adds to no total. Native scalar vector writes and numeric
+  loops have lower per-iteration overhead. Actor replies are charged to the
+  receiving actor’s heap budget, including inline replies.
+
+### Security
+
+- Update `snow` to 0.10.3 to fix cipher-state rollback after a failed Noise
+  handshake, and `curve25519-dalek` to 5.1.0 to correct scalar multiplication
+  on its AVX-512 backend. [RUSTSEC-2026-0626](https://rustsec.org/advisories/RUSTSEC-2026-0626.html) · [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
 
 ## [0.11.2] - 2026-11-23
 

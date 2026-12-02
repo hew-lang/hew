@@ -6,11 +6,11 @@ with the Hew compiler, runtime, and tools. Hew itself is dual-licensed under
 MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE in this archive).
 
 License summary by SPDX identifier:
-  Apache License 2.0 (389 packages)
+  Apache License 2.0 (394 packages)
   MIT License (106 packages)
   Unicode License v3 (19 packages)
   ISC License (9 packages)
-  BSD 3-Clause "New" or "Revised" License (8 packages)
+  BSD 3-Clause "New" or "Revised" License (7 packages)
   Boost Software License 1.0 (2 packages)
   Community Data License Agreement Permissive 2.0 (2 packages)
   BSD Zero Clause License (1 package)
@@ -668,7 +668,7 @@ Apache License 2.0
 Apache License 2.0
   * ayaml 0.1.3 — https://github.com/asamarts/ayaml
   * cmov 0.5.4 — https://github.com/RustCrypto/utils
-  * ctutils 0.4.4 — https://github.com/RustCrypto/utils
+  * ctutils 0.4.8 — https://github.com/RustCrypto/utils
   * lru-slab 0.1.3 — https://github.com/Ralith/lru-slab
   * siphasher 1.0.4 — https://github.com/jedisct1/rust-siphash
   * static_assertions 1.1.0 — https://github.com/nvzqz/static-assertions-rs
@@ -6714,6 +6714,7 @@ Apache License 2.0
   * bit-set 0.8.0 — https://github.com/contain-rs/bit-set
   * bit-vec 0.8.0 — https://github.com/contain-rs/bit-vec
   * cargo-config2 0.1.45 — https://github.com/taiki-e/cargo-config2
+  * libtest-mimic 0.8.2 — https://github.com/LukasKalbertodt/libtest-mimic
   * minimal-lexical 0.2.1 — https://github.com/Alexhuszagh/minimal-lexical
 
                               Apache License
@@ -6922,44 +6923,48 @@ limitations under the License.
 ================================================================================
 Apache License 2.0
   * aes-gcm 0.10.3 — https://github.com/RustCrypto/AEADs
+  * aes-gcm 0.11.1 — https://github.com/RustCrypto/AEADs
   * aes 0.8.4 — https://github.com/RustCrypto/block-ciphers
+  * aes 0.9.4 — https://github.com/RustCrypto/block-ciphers
   * argon2 0.6.0 — https://github.com/RustCrypto/password-hashes
   * base64ct 1.8.3 — https://github.com/RustCrypto/formats
-  * blake2 0.10.6 — https://github.com/RustCrypto/hashes
   * blake2 0.11.0 — https://github.com/RustCrypto/hashes
-  * block-buffer 0.10.4 — https://github.com/RustCrypto/utils
   * block-buffer 0.12.1 — https://github.com/RustCrypto/utils
   * chacha20 0.10.2 — https://github.com/RustCrypto/stream-ciphers
-  * chacha20 0.9.1 — https://github.com/RustCrypto/stream-ciphers
-  * chacha20poly1305 0.10.1 — https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305
+  * chacha20poly1305 0.11.0 — https://github.com/RustCrypto/AEADs
   * cipher 0.4.4 — https://github.com/RustCrypto/traits
+  * cipher 0.5.2 — https://github.com/RustCrypto/traits
   * const-oid 0.10.2 — https://github.com/RustCrypto/formats
+  * cpubits 0.1.1 — https://github.com/RustCrypto/utils
   * cpufeatures 0.2.17 — https://github.com/RustCrypto/utils
   * cpufeatures 0.3.1 — https://github.com/RustCrypto/utils
   * crypto-common 0.1.7 — https://github.com/RustCrypto/traits
   * crypto-common 0.2.2 — https://github.com/RustCrypto/traits
+  * ctr 0.10.1 — https://github.com/RustCrypto/block-modes
   * ctr 0.9.2 — https://github.com/RustCrypto/block-modes
   * der 0.8.2 — https://github.com/RustCrypto/formats
-  * digest 0.10.7 — https://github.com/RustCrypto/traits
   * digest 0.11.3 — https://github.com/RustCrypto/traits
   * ghash 0.5.1 — https://github.com/RustCrypto/universal-hashes
+  * ghash 0.6.0 — https://github.com/RustCrypto/universal-hashes
   * hmac 0.13.0 — https://github.com/RustCrypto/MACs
   * hybrid-array 0.4.15 — https://github.com/RustCrypto/hybrid-array
   * inout 0.1.4 — https://github.com/RustCrypto/utils
+  * inout 0.2.6 — https://github.com/RustCrypto/utils
   * md-5 0.11.0 — https://github.com/RustCrypto/hashes
   * opaque-debug 0.3.1 — https://github.com/RustCrypto/utils
   * password-hash 0.6.1 — https://github.com/RustCrypto/traits
   * phc 0.6.1 — https://github.com/RustCrypto/formats
   * pkcs8 0.11.0 — https://github.com/RustCrypto/formats
-  * poly1305 0.8.0 — https://github.com/RustCrypto/universal-hashes
+  * poly1305 0.9.1 — https://github.com/RustCrypto/universal-hashes
   * polyval 0.6.2 — https://github.com/RustCrypto/universal-hashes
+  * polyval 0.7.3 — https://github.com/RustCrypto/universal-hashes
   * sha1 0.11.0 — https://github.com/RustCrypto/hashes
-  * sha2 0.10.9 — https://github.com/RustCrypto/hashes
   * sha2 0.11.0 — https://github.com/RustCrypto/hashes
   * signature 2.2.0 — https://github.com/RustCrypto/traits/tree/master/signature
   * signature 3.0.0 — https://github.com/RustCrypto/traits
   * spki 0.8.0 — https://github.com/RustCrypto/formats
   * universal-hash 0.5.1 — https://github.com/RustCrypto/traits
+  * universal-hash 0.6.1 — https://github.com/RustCrypto/traits
 
                               Apache License
                         Version 2.0, January 2004
@@ -7167,6 +7172,7 @@ limitations under the License.
 ================================================================================
 Apache License 2.0
   * aead 0.5.2 — https://github.com/RustCrypto/traits
+  * aead 0.6.1 — https://github.com/RustCrypto/traits
 
                               Apache License
                         Version 2.0, January 2004
@@ -8646,7 +8652,6 @@ Apache License 2.0
   * dunce 1.0.5 — https://gitlab.com/kornelski/dunce
   * dyn-clone 1.0.20 — https://github.com/dtolnay/dyn-clone
   * fastbloom 0.17.0 — https://github.com/tomtomwombat/fastbloom/
-  * fiat-crypto 0.2.9 — https://github.com/mit-plv/fiat-crypto
   * fiat-crypto 0.3.0 — https://github.com/mit-plv/fiat-crypto
   * finl_unicode 1.5.0 — https://github.com/dahosek/finl_unicode
   * half 2.7.1 — https://github.com/VoidStarKat/half-rs
@@ -8686,7 +8691,7 @@ Apache License 2.0
   * serde_json 1.0.154 — https://github.com/serde-rs/json
   * shlex 2.0.1 — https://github.com/comex/rust-shlex
   * simdutf8 0.1.5 — https://github.com/rusticstuff/simdutf8
-  * snow 0.10.0 — https://github.com/mcginty/snow
+  * snow 0.10.3 — https://github.com/mcginty/snow
   * syn 2.0.119 — https://github.com/dtolnay/syn
   * syn 3.0.10 — https://github.com/dtolnay/syn
   * sync_wrapper 1.0.2 — https://github.com/Actyx/sync_wrapper
@@ -8885,10 +8890,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
 BSD 3-Clause "New" or "Revised" License
-  * curve25519-dalek 5.0.0 — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
+  * curve25519-dalek 5.1.0 — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
@@ -8955,7 +8961,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ================================================================================
 BSD 3-Clause "New" or "Revised" License
   * aws-lc-sys 0.46.0 — https://github.com/aws/aws-lc-rs
-  * curve25519-dalek 4.1.3 — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 
 Copyright (c) <year> <owner>. 
 

@@ -1033,7 +1033,7 @@ fn quiesce_until(timeout: Duration, settled: impl Fn() -> bool) {
         if deadline.remaining().is_zero() {
             return;
         }
-        crate::driver::drain_poll(SHUTDOWN_QUIESCE_POLL, false);
+        crate::driver::drain_poll(SHUTDOWN_QUIESCE_POLL, || !settled());
         deadline.polled(SHUTDOWN_QUIESCE_POLL);
     }
 }

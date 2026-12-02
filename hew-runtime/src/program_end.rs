@@ -704,7 +704,9 @@ pub(crate) fn finish_root() -> End {
             return End::Done;
         }
         if crate::driver::active() {
-            if crate::driver::advance_program() == crate::driver::Advance::Stuck {
+            if crate::driver::advance_program(crate::platform::executor::program_work_remains)
+                == crate::driver::Advance::Stuck
+            {
                 return End::Stalled;
             }
         } else if has_stalled() {

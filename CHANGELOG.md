@@ -22,6 +22,8 @@
 - Preserve data transfers across shutdown, including pipes, sockets, child
   output and HTTP bodies. Idle HTTP and WebSocket sessions close at request
   and message boundaries. Armed restart backoffs continue during Finish.
+  A deterministic run that finishes its last socket transfer exits cleanly
+  when the socket wake and the final shutdown check overlap.
 - Add `os.wait_for_shutdown()` for code that waits for Close, including
   `select` arms. A daemon can wait in `main` and retain default signal
   handling. Both `exit` and `shutdown(code:)` accept an `i64` status.

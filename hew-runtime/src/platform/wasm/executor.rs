@@ -298,7 +298,11 @@ fn await_stops(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> boo
         if stopping.is_empty() {
             return true;
         }
-        if crate::driver::drain_poll(std::time::Duration::ZERO, false) {
+        if crate::driver::drain_poll(std::time::Duration::ZERO, || {
+            stopping
+                .iter()
+                .any(|(_, completion)| !completion.is_finished())
+        }) {
             continue;
         }
         if terminated {

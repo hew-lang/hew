@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.11.3] - 2026-12-01
+## [0.11.3] - 2026-12-02
 
 ### Program lifetime and shutdown
 

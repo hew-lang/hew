@@ -81,6 +81,8 @@
   expression without an enclosing block. The language server refreshes
   imported definitions after edits and reads a closed file from disk. Hover
   and signature help distinguish actor methods from same-named functions.
+  Workspace search includes unsaved files when the workspace path uses a
+  filesystem alias or contains directories that have yet to be created.
 - A literal without a contextual type takes the type its first constraining use
   selects through every value built from it, such as a generic record, a
   collection, arithmetic, a call result or a closure, instead of failing in

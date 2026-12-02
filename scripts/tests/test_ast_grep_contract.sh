@@ -15,7 +15,23 @@ cp "$ROOT/tools/ast-grep.lock" "$tmp/tools/"
 cp "$ROOT/tools/downstream/tree-sitter.lock" "$tmp/tools/downstream/"
 cp "$archive" "$tmp/.ast-grep/cache/tree-sitter-hew.tar.gz"
 mkdir -p "$tmp/.ast-grep/tree-sitter-tool/bin"
-cp "$ROOT/.ast-grep/tree-sitter-tool/bin/tree-sitter" "$tmp/.ast-grep/tree-sitter-tool/bin/"
+# A copied npm launcher would attempt to start itself. The sentinel never
+# spawns a child: it records an incorrect invocation and exits immediately.
+tool="$tmp/.ast-grep/tree-sitter-tool/bin/tree-sitter"
+cat >"$tool" <<'JS'
+#!/usr/bin/env node
+require("node:fs").writeFileSync(process.env.HEW_LAUNCHER_RAN, "");
+process.exit(1);
+JS
+chmod +x "$tool"
+export HEW_LAUNCHER_RAN="$tmp/launcher-ran"
+if "$tmp/scripts/build-ast-grep-lang.sh" >"$tmp/launcher.log" 2>&1; then
+    echo "a detached npm launcher unexpectedly passed" >&2
+    exit 1
+fi
+[[ ! -e "$HEW_LAUNCHER_RAN" ]]
+grep -q 'adjacent native binary' "$tmp/launcher.log"
+rm "$tool"
 
 # A bootstrap install must keep compiler-loaded build dependencies unstripped.
 # Use the real pinned binary after recording the Cargo invocation, so the rest
@@ -29,13 +45,12 @@ set -euo pipefail
 while [[ $# -gt 0 && "$1" != --root ]]; do shift; done
 [[ $# -eq 2 ]]
 mkdir -p "$2/bin"
-cp "$HEW_BOOTSTRAP_TREE_SITTER" "$2/bin/tree-sitter"
+ln -s "$HEW_BOOTSTRAP_TREE_SITTER" "$2/bin/tree-sitter"
 printf '%s\n' "$CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP" >"$HEW_BOOTSTRAP_RECEIPT"
 EOF
 chmod +x "$tmp/bootstrap-bin/cargo"
 export HEW_BOOTSTRAP_TREE_SITTER="$ROOT/.ast-grep/tree-sitter-tool/bin/tree-sitter"
 export HEW_BOOTSTRAP_RECEIPT="$tmp/bootstrap-strip"
-rm "$tmp/.ast-grep/tree-sitter-tool/bin/tree-sitter"
 PATH="$tmp/bootstrap-bin:$PATH" "$tmp/scripts/build-ast-grep-lang.sh" --bootstrap
 [[ "$(cat "$HEW_BOOTSTRAP_RECEIPT")" == none ]]
 rm "$tmp/.ast-grep/hew-lang.so" "$tmp/.ast-grep/hew-lang.stamp"

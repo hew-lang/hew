@@ -130,9 +130,27 @@ fn failed_test_event_uses_fault_site_operands_and_seed_lens() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn workspace_index_finds_unsaved_files_under_an_aliased_missing_root() {
+    let dir = TestDir::new("unsaved-workspace");
+    let alias = dir.path().join("editor");
+    std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+    let root = alias.join("new-project");
+    let uri = Url::from_checked_file_path(root.join("main.hew")).unwrap();
+    let index = WorkspaceIndex::new();
+    index.upsert_open_document(&uri, "fn helper() {}\n", std::slice::from_ref(&uri));
+
+    let (definition, _) = index
+        .find_definition_in_root(&root, "helper", &HashSet::new(), std::slice::from_ref(&uri))
+        .expect("an unsaved definition under the editor’s workspace root");
+    assert_eq!(definition, uri);
+}
+
 #[test]
 fn test_inventory_uses_open_document_and_exact_identity() {
-    let root = std::env::temp_dir().join("hew-lsp-inventory-project");
+    let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let root = temp.join("hew-lsp-inventory-project");
     let file = root.join("cart_test.hew");
     let uri = Url::from_checked_file_path(&file).unwrap();
     let documents = DashMap::new();
@@ -150,8 +168,9 @@ fn test_inventory_uses_open_document_and_exact_identity() {
 
 #[test]
 fn test_inventory_keeps_same_named_tests_in_two_roots_distinct() {
-    let first_root = std::env::temp_dir().join("hew-lsp-inventory-first");
-    let second_root = std::env::temp_dir().join("hew-lsp-inventory-second");
+    let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let first_root = temp.join("hew-lsp-inventory-first");
+    let second_root = temp.join("hew-lsp-inventory-second");
     let first_file = first_root.join("cart_test.hew");
     let second_file = second_root.join("cart_test.hew");
     let first = Url::from_checked_file_path(&first_file).unwrap();

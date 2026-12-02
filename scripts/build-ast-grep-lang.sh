@@ -10,7 +10,6 @@ CACHE_DIR="$ARTIFACT_DIR/cache"
 GRAMMAR_ARCHIVE="$CACHE_DIR/tree-sitter-hew.tar.gz"
 GRAMMAR_DIR="$CACHE_DIR/tree-sitter-hew"
 TREE_SITTER_ROOT="$ARTIFACT_DIR/tree-sitter-tool"
-TREE_SITTER="$TREE_SITTER_ROOT/bin/tree-sitter"
 OUT="$ARTIFACT_DIR/hew-lang.so"
 BOOTSTRAP=0
 
@@ -39,6 +38,27 @@ TREE_SITTER_HEW_ARCHIVE_SHA256="$(grammar_lock_value archive_sha256)"
     exit 1
 }
 
+# The npm CLI is a Node launcher for an adjacent native executable. Copying
+# that launcher to bin/tree-sitter makes its child path refer to itself.
+# Resolve the installation before even the version probe can start a process.
+select_tree_sitter() {
+    TREE_SITTER="$TREE_SITTER_ROOT/bin/tree-sitter"
+    [[ -x "$TREE_SITTER" ]] || return 0
+    local interpreter companion
+    if [[ "$(head -c 2 "$TREE_SITTER")" == '#!' ]]; then
+        IFS= read -r interpreter <"$TREE_SITTER"
+        if [[ "$interpreter" =~ (^|[[:space:]/])node([[:space:]]|$) ]]; then
+            companion=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().with_name("tree-sitter"))' "$TREE_SITTER")
+            if [[ ! -f "$companion" || ! -x "$companion" || "$companion" -ef "$TREE_SITTER" || "$(head -c 2 "$companion")" == '#!' ]]; then
+                echo "error: tree-sitter's npm launcher requires its adjacent native binary; use the complete npm installation or bootstrap a fresh pinned CLI" >&2
+                return 1
+            fi
+            TREE_SITTER="$companion"
+        fi
+    fi
+}
+select_tree_sitter
+
 if [[ "$BOOTSTRAP" == 1 ]] && {
     [[ ! -x "$TREE_SITTER" ]] ||
         [[ "$("$TREE_SITTER" --version)" != "tree-sitter $TREE_SITTER_CLI_VERSION" ]]
@@ -53,6 +73,7 @@ if [[ "$BOOTSTRAP" == 1 ]] && {
     CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=none \
         cargo install "$TREE_SITTER_CLI_CARGO_PACKAGE" \
         --version "$TREE_SITTER_CLI_VERSION" --locked --root "$TREE_SITTER_ROOT"
+    select_tree_sitter
 fi
 [[ -x "$TREE_SITTER" ]] || {
     echo "error: pinned tree-sitter $TREE_SITTER_CLI_VERSION is absent; run '$0 --bootstrap' once (network required)." >&2

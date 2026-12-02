@@ -5845,6 +5845,10 @@ mod tests {
         let cluster = HewCluster::new(make_config(1));
         cluster.upsert_member(2, MEMBER_ALIVE, 1, &[]);
         cluster.upsert_member(3, MEMBER_ALIVE, 1, &[]);
+        // Both peers join at the start of the simulated protocol timeline.
+        for member in cluster.members.lock_or_recover().iter_mut() {
+            member.last_seen_ms = 0;
+        }
         let mut suspected = false;
         for now in (0..120_000u64).step_by(100) {
             if now % 1_000 == 0 && cluster.run_protocol_period(now) == Some(3) {

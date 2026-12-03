@@ -122,7 +122,7 @@ published Hew release; nothing here pushes into them.
   `hew-release.sha256`, then tag. Its `release.yml` bundles `hew` and
   `std/` from the pinned archives, starts the language server with `hew lsp`,
   and publishes to the Marketplace behind its
-  `vs-marketplace` environment (Entra ID OIDC, no PAT).
+  `vs-marketplace` environment with Marketplace Trusted Publishing.
 - **tree-sitter-hew**: tag after a grammar change; `publish.yml` publishes
   `@hew-lang/tree-sitter-hew` to npmjs by trusted publishing behind its `npm`
   environment.

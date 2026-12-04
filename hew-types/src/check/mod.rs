@@ -3331,7 +3331,6 @@ impl Checker {
             repl_fragment: self.repl_fragment.clone(),
             is_stdlib_source: self.is_stdlib_source.clone(),
             in_stdlib_registration: self.in_stdlib_registration.clone(),
-            #[cfg(any(test, feature = "test"))]
             allow_prelude_redeclaration: self.allow_prelude_redeclaration,
             selected_builtin_program: self.selected_builtin_program.clone(),
             has_checked_program: self.has_checked_program.clone(),

@@ -4460,7 +4460,6 @@ pub struct Checker {
     pub(super) in_stdlib_registration: bool,
     /// Allows test fixtures to redeclare prelude traits/types (`Iterator`,
     /// `Display`, `Option`, `Result`) in the root module.
-    #[cfg(any(test, feature = "test"))]
     pub(crate) allow_prelude_redeclaration: bool,
     /// The compilation's one builtin AST, including nested builtin checking.
     pub(super) selected_builtin_program: Option<std::sync::Arc<hew_parser::ast::Program>>,
@@ -4668,14 +4667,7 @@ impl Checker {
     }
 
     pub(super) fn allows_prelude_redeclaration(&self) -> bool {
-        #[cfg(any(test, feature = "test"))]
-        {
-            self.allow_prelude_redeclaration
-        }
-        #[cfg(not(any(test, feature = "test")))]
-        {
-            false
-        }
+        self.allow_prelude_redeclaration
     }
 
     /// Allow the root compilation unit in a unit or integration test to
@@ -4953,7 +4945,6 @@ impl Checker {
             repl_fragment: false,
             is_stdlib_source: false,
             in_stdlib_registration: false,
-            #[cfg(any(test, feature = "test"))]
             allow_prelude_redeclaration: false,
             selected_builtin_program: None,
             must_use_types: HashSet::new(),

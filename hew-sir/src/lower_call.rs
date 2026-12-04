@@ -586,7 +586,8 @@ impl Builder<'_, '_> {
 
     /// A state field the body cannot publish back leaves as a copy, so the seat
     /// keeps its value for the actor's lifetime. A field without a copy cannot
-    /// leave that way.
+    /// leave that way: every owned transfer of it - a `let`, a consuming
+    /// argument, an aggregate field - takes it out of its mutable seat.
     pub(super) fn state_field_leaves_as_copy(
         &mut self,
         place: PlaceId,
@@ -603,11 +604,7 @@ impl Builder<'_, '_> {
         if self.service.checked_facts.rows()[&TypeInstanceKey(ty)].clone
             == hew_types::CloneKind::None
         {
-            if matches!(
-                expression.intent,
-                IntentKind::Consume | IntentKind::Discharge
-            ) && self.binding_root_is_mutable(expression)?
-            {
+            if self.binding_root_is_mutable(expression)? {
                 return Ok(false);
             }
             return Err(

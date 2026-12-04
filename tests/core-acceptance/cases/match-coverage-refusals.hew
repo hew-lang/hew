@@ -1,0 +1,26 @@
+// Every match covers every value: integers and strings need a wildcard or
+// binding arm, and a guarded arm covers nothing.
+
+fn integer(n: i64) -> string {
+    match n {
+        1 => "one",
+        2 => "two",
+    }
+}
+
+fn text(s: string) -> i64 {
+    match s {
+        "a" => 1,
+    }
+}
+
+fn guarded(o: Option<i64>) -> i64 {
+    match o {
+        .Some(n) if n > 2 => n,
+        .None => 0,
+    }
+}
+
+fn main() {
+    println(f"{integer(1)} {text("a")} {guarded(.None)}");
+}

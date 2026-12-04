@@ -1,0 +1,12 @@
+[[case]]
+id = "consume-callable-type"
+intent = "A parameter mode is part of the function type: fn(consume i64) -> i64 is not a fn(i64) -> i64."
+source = "cases/consume-callable-type.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 9
+column = 19

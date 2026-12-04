@@ -1,0 +1,10 @@
+// A parameter's mode is part of its function's type: a function taking
+// `consume n: i64` is not a `fn(i64) -> i64`.
+
+fn take(consume n: i64) -> i64 { n * 2 }
+
+fn apply(f: fn(i64) -> i64, value: i64) -> i64 { f(value) }
+
+fn main() {
+    println(apply(take, 3));
+}

@@ -684,6 +684,40 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "cleanup_ladder_fault_combine",
         source_rel: "tests/core-acceptance/cases/cleanup-ladder-fault-combine.hew",
     },
+    ParityCase {
+        // Range bounds once, snapshot iteration, fresh bindings and labelled
+        // exits run the same loop semantics in both engines.
+        test_name: "loop_evaluation_order",
+        source_rel: "tests/core-acceptance/cases/loop-evaluation-order.hew",
+    },
+    ParityCase {
+        test_name: "evaluation_order",
+        source_rel: "tests/core-acceptance/cases/evaluation-order.hew",
+    },
+    ParityCase {
+        test_name: "evaluation_order_fault_store",
+        source_rel: "tests/core-acceptance/cases/evaluation-order-fault-store.hew",
+    },
+    ParityCase {
+        test_name: "evaluation_order_fault_compound",
+        source_rel: "tests/core-acceptance/cases/evaluation-order-fault-compound.hew",
+    },
+    ParityCase {
+        test_name: "evaluation_order_fault_argument",
+        source_rel: "tests/core-acceptance/cases/evaluation-order-fault-argument.hew",
+    },
+    ParityCase {
+        test_name: "match_selection",
+        source_rel: "tests/core-acceptance/cases/match-selection.hew",
+    },
+    ParityCase {
+        test_name: "literal_lexical_forms",
+        source_rel: "tests/core-acceptance/cases/literal-lexical-forms.hew",
+    },
+    ParityCase {
+        test_name: "consume_copyable_parameters",
+        source_rel: "tests/core-acceptance/cases/consume-copyable-parameters.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[

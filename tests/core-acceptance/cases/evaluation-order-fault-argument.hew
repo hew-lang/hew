@@ -1,0 +1,18 @@
+// A trap in one argument stops the call: earlier arguments have run, later
+// ones and the call itself have not.
+
+fn note(label: string, value: i64) -> i64 {
+    println(f"eval {label}");
+    value
+}
+
+fn three(x: i64, y: i64, z: i64) -> i64 {
+    println("called");
+    x + y + z
+}
+
+fn main() {
+    let big: i64 = 9223372036854775807;
+    let total = three(note("a", 1), note("b", big) + 1, note("c", 2));
+    println(f"not reached {total}");
+}

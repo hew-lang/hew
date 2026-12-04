@@ -1,0 +1,12 @@
+// A store's index and value evaluate before its bounds check traps.
+
+fn note(label: string, value: i64) -> i64 {
+    println(f"eval {label}");
+    value
+}
+
+fn main() {
+    var slots = [0, 0, 0];
+    slots[note("index", 10)] = note("value", 5);
+    println("not reached");
+}

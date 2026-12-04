@@ -1,0 +1,18 @@
+// Each literal below is refused at the literal with its own reason, and the
+// parser recovers so every refusal is reported once.
+
+fn main() {
+    let unknown = "a\qb";
+    let short_hex = "\x4";
+    let empty_unicode = "\u{}";
+    let surrogate = "\u{D800}";
+    let beyond = "\u{110000}";
+    let braces = "\{";
+    let suffix = 1u8;
+    let float_suffix = 2.0f32;
+    let exponent = 1e10;
+    let radix = 0xFG;
+    let two_chars = 'ab';
+    let byte_escape = b"\q";
+    let char_escape = '\q';
+}

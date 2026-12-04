@@ -1,0 +1,46 @@
+// Operands evaluate left to right as written, each once; precedence groups
+// them without reordering, and short-circuit operators skip their right side.
+
+type Pair {
+    first: i64;
+    second: i64;
+}
+
+fn note(label: string, value: i64) -> i64 {
+    println(f"eval {label}");
+    value
+}
+
+fn three(x: i64, y: i64, z: i64) -> i64 {
+    x + y + z
+}
+
+fn main() {
+    let sum = note("a", 1) + note("b", 2) * note("c", 3);
+    println(f"sum {sum}");
+    let less = note("left", 1) < note("right", 2);
+    println(f"less {less}");
+    println(f"call {three(note("x", 1), note("y", 2), note("z", 3))}");
+    let pair = Pair { second: note("second", 2), first: note("first", 1) };
+    println(f"pair {pair.first} {pair.second}");
+    let values = [note("v0", 0), note("v1", 1)];
+    let tuple = (note("t0", 0), note("t1", 1));
+    println(f"literals {values.len()} {tuple.1}");
+    let found = [note("receiver", 1)].contains(note("argument", 1));
+    println(f"method {found}");
+    let and = note("and-left", 0) > 0 && note("and-right", 1) > 0;
+    let or = note("or-left", 1) > 0 || note("or-right", 1) > 0;
+    let both = (note("bitand-left", 0) > 0) & (note("bitand-right", 1) > 0);
+    println(f"logic {and} {or} {both}");
+    let present: Option<i64> = .Some(1);
+    let absent: Option<i64> = .None;
+    let coalesced = (present ?? note("first-default", 2)) + (absent ?? note("second-default", 3));
+    println(f"coalesce {coalesced}");
+    println(f"parts {note("p1", 1)}-{note("p2", 2)}");
+    var slots = [0, 0, 0];
+    slots[note("index", 1)] = note("value", 5);
+    slots[note("compound-index", 2)] += note("compound-value", 7);
+    println(f"slots {slots[1]} {slots[2]}");
+    let chosen = if note("condition", 1) > 0 { note("then", 1) } else { note("else", 2) };
+    println(f"if {chosen}");
+}

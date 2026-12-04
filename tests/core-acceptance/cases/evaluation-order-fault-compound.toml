@@ -1,0 +1,10 @@
+[[case]]
+id = "evaluation-order-fault-compound"
+intent = "A compound assignment reads its target, with the bounds check, before it evaluates the right-hand side."
+source = "cases/evaluation-order-fault-compound.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "eval index\n"
+exit = 1

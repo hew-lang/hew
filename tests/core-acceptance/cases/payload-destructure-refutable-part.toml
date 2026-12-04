@@ -1,0 +1,57 @@
+[[case]]
+id = "payload-destructure-refutable-part"
+intent = "A literal, constructor or or-pattern inside a tuple or record destructure in a variant payload is refused at compile time instead of reaching lowering."
+source = "cases/payload-destructure-refutable-part.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 17
+column = 15
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 24
+column = 15
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 25
+column = 15
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 32
+column = 15
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 39
+column = 15
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 40
+column = 16
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 41
+column = 24
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 48
+column = 13
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 52
+column = 15
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 59
+column = 18

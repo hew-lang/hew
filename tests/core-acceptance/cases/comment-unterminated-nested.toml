@@ -1,0 +1,12 @@
+[[case]]
+id = "comment-unterminated-nested"
+intent = "A block comment closes at its matching */, so an inner close leaves the outer comment unterminated."
+source = "cases/reject/comment-unterminated-nested.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidLiteral"
+line = 6
+column = 1

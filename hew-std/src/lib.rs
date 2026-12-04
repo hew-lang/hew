@@ -83,6 +83,8 @@ mod network_runtime;
 // last-error regression tests (#2659) — a single runtime-guard/actor-context
 // helper reused by all three so their tests serialize on one process-global
 // scheduler slot instead of racing on independent per-module locks.
+#[cfg(all(test, target_os = "linux"))]
+mod forked_child;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod net_error_slot_test_support;
 #[cfg(all(test, not(target_family = "wasm")))]

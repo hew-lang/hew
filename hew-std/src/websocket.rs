@@ -1632,6 +1632,8 @@ impl HewWsServer {
 impl Drop for HewWsServer {
     fn drop(&mut self) {
         self.close_handle();
+        // An accept that just ended may still hold the listener.
+        library::stop_listening(&self.inner.listener);
     }
 }
 
@@ -2237,6 +2239,27 @@ mod tests {
     fn recv_event(rx: &Receiver<ActorEvent>) -> ActorEvent {
         rx.recv()
             .unwrap_or_else(|err| panic!("expected an actor event: {err:?}"))
+    }
+
+    /// A child process between fork and exec holds a copy of the listener,
+    /// so closing the server's own descriptor alone leaves the address bound.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_closed_server_gives_its_address_back_while_a_child_holds_it() {
+        let server = unsafe { hew_ws_server_new(ManagedString::new("127.0.0.1:0").as_ptr()) };
+        assert!(!server.is_null(), "server should bind successfully");
+        let addr = ManagedString::new(format!("127.0.0.1:{}", unsafe {
+            hew_ws_server_port(server)
+        }));
+        let child = crate::forked_child::ForkedChild::hold_descriptors();
+        unsafe { hew_ws_server_close(server) };
+        let again = unsafe { hew_ws_server_new(addr.as_ptr()) };
+        drop(child);
+        assert!(
+            !again.is_null(),
+            "the closed server's address should be free"
+        );
+        unsafe { hew_ws_server_close(again) };
     }
 
     fn attach_test_conn() -> (

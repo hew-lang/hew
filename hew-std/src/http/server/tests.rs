@@ -441,6 +441,23 @@ fn a_closed_server_gives_its_address_back() {
     }
 }
 
+/// A child process between fork and exec holds a copy of the listener, so
+/// closing the server's own descriptor alone leaves the address bound.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_closed_server_gives_its_address_back_while_a_child_holds_it() {
+    let server = Server::new();
+    let addr = ManagedString::new(format!("127.0.0.1:{}", server.port()));
+    let child = crate::forked_child::ForkedChild::hold_descriptors();
+    drop(server);
+    // SAFETY: addr is a live managed string.
+    let again = unsafe { hew_http_server_new(addr.as_ptr()) };
+    drop(child);
+    assert!(!again.is_null(), "{}", http_last_error_text());
+    // SAFETY: the server is released once.
+    unsafe { hew_http_server_close(again) };
+}
+
 #[test]
 fn limits_must_be_positive() {
     let server = Server::new();

@@ -5162,12 +5162,17 @@ pub(crate) fn defer_drain_suffix(
     let Some(body) = blocks.get(&block) else {
         return false;
     };
+    // Releases, and the infallible writeback that returns a failed `var self`
+    // call's handed-back receiver to its seat: the owners rebuilt around it
+    // and the store into the place it was taken from.
     if body.ops.iter().any(|op| {
         !matches!(
             op.kind,
             SemOpKind::EndBorrow { .. }
                 | SemOpKind::DestroyValue { .. }
                 | SemOpKind::EndLifetime { .. }
+                | SemOpKind::AggregateMake { .. }
+                | SemOpKind::StoreInit { .. }
         )
     }) {
         return false;

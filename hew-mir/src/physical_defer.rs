@@ -576,10 +576,17 @@ pub(super) fn verify_regions(
     Ok(plan)
 }
 
+/// Releases, and the infallible writeback that returns a failed `var self`
+/// call's handed-back receiver to its seat: the owners rebuilt around it and
+/// the transfer into the place it was taken from.
 fn pure(op: &PhysicalOp) -> bool {
     matches!(
         op,
-        PhysicalOp::Destroy { .. } | PhysicalOp::StorageDead { .. } | PhysicalOp::EndBorrow { .. }
+        PhysicalOp::Destroy { .. }
+            | PhysicalOp::StorageDead { .. }
+            | PhysicalOp::EndBorrow { .. }
+            | PhysicalOp::AggregateMake { .. }
+            | PhysicalOp::Transfer { .. }
     )
 }
 

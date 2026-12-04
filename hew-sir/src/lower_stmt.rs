@@ -179,20 +179,31 @@ impl Builder<'_, '_> {
         let result = self.lower_block(block, tail_binding_use)?;
         if self.is_open() {
             self.end_scopes(floor)?;
-            // Temporaries created inside the block die with it, exactly as its
-            // bindings do. Only the block's own result leaves; without this a
-            // conditional block hands its leftover owners to the join, which
-            // then sees predecessors with different live temporaries.
-            let mut keep = live_before;
-            if let Some(result) = &result {
-                if let Some(ty) = self.owned_live.get(&result.value) {
-                    keep.insert(result.value, ty.clone());
-                }
-            }
-            self.destroy_live_since(&keep)?;
+            self.leave_scope();
+            self.destroy_temporaries_since(live_before, result.as_ref())?;
+        } else {
+            self.leave_scope();
         }
-        self.leave_scope();
         Ok(result)
+    }
+
+    /// Temporaries created inside a block die with it, exactly as its
+    /// bindings do. Only the block's own result leaves; without this a
+    /// conditional block hands its leftover owners to the join, which then
+    /// sees predecessors with different live temporaries. The block's scope
+    /// has already ended, so a failing release does not end its bindings
+    /// again.
+    pub(super) fn destroy_temporaries_since(
+        &mut self,
+        mut keep: std::collections::BTreeMap<ValueId, ResolvedTy>,
+        result: Option<&Operand>,
+    ) -> Result<(), SirLoweringError> {
+        if let Some(result) = result {
+            if let Some(ty) = self.owned_live.get(&result.value) {
+                keep.insert(result.value, ty.clone());
+            }
+        }
+        self.destroy_live_since(&keep)
     }
 
     pub(super) fn lower_assignment(

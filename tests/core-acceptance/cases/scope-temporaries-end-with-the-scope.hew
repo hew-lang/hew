@@ -1,0 +1,37 @@
+// A temporary created inside a `scope` body or a block ends when the block
+// does, after its bindings; only the block's result leaves. A `scope ... handle` joins
+// the same owners on its normal and recovered paths, and every temporary
+// closes exactly once, before the statement that used the scope moves on.
+#[resource]
+type Ticket { id: i64; }
+impl Ticket { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn issue(id: i64) -> Ticket { Ticket { id: id } }
+fn pick(values: Vec<i64>, at: i64) -> i64 { values[at] }
+
+fn main() {
+    let values: Vec<i64> = [1, 2];
+    let plain = scope { issue(1).id };
+    println(plain);
+    let handled = scope { issue(2).id + pick(values, 1) } handle _ { -1 };
+    println(handled);
+    let recovered = scope { issue(3).id + pick(values, 5) } handle _ { -1 };
+    println(recovered);
+    let bound = scope {
+        let t = issue(4);
+        t.id + issue(5).id
+    } handle _ { -1 };
+    println(bound);
+    let ready = true;
+    let branch = if ready {
+        let t = issue(8);
+        t.id + issue(9).id
+    } else {
+        0
+    };
+    println(branch);
+    var total = 0;
+    defer { println(f"deferred {scope { issue(6).id }} {total}"); }
+    total = scope { issue(7).id } + 1;
+    println(total);
+}

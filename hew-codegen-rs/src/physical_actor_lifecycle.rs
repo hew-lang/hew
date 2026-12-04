@@ -688,6 +688,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
 
     /// Publish the default linked failure through the checked activation.
     /// The callback has the C ABI, so it must never call an unwinding trap.
+    /// A link reports a crash by its nonzero code. A link made after its
+    /// target's clean end reports zero and leaves the actor running, as the
+    /// same end after the link does.
     fn emit_unhandled_actor_exit(
         &self,
         builder: &Builder<'ctx>,
@@ -725,31 +728,25 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             std::mem::offset_of!(hew_runtime::link::ExitMessage, reason),
             32,
         )?;
-        let clean = builder
+        let crashed = builder
             .build_int_compare(
-                IntPredicate::EQ,
+                IntPredicate::NE,
                 reason,
                 self.ctx.i32_type().const_zero(),
-                "exit.clean",
+                "exit.crashed",
             )
             .llvm_ctx("classify linked terminal reason")?;
-        let code = builder
-            .build_select(
-                clean,
-                self.ctx.i32_type().const_int(
-                    hew_runtime::internal::types::HewActorState::Crashed as u64,
-                    false,
-                ),
-                reason,
-                "exit.crash.code",
-            )
-            .llvm_ctx("make an unhandled clean EXIT a crash")?;
+        let raise = self.ctx.append_basic_block(function, "exit.crash");
+        builder
+            .build_conditional_branch(crashed, raise, done)
+            .llvm_ctx("ignore a clean linked end")?;
+        builder.position_at_end(raise);
         let new_fault = get_or_declare_external(
             &self.llvm,
             "hew_fault_new",
             ptr.fn_type(&[self.ctx.i32_type().into()], false),
         )?;
-        let fault = call_value(builder, new_fault, &[code.into()], "exit.fault")?;
+        let fault = call_value(builder, new_fault, &[reason.into()], "exit.fault")?;
         let publish = get_or_declare_external(
             &self.llvm,
             "hew_actor_dispatch_set_fault",

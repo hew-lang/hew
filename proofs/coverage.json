@@ -41,7 +41,7 @@
     ],
     "basis": "Full-width layout arithmetic; bounded real API lifecycles; allocator contracts",
     "confidence": "Strong arithmetic; bounded allocator lifecycles",
-    "missing": "Arbitrary allocation histories, sized blocks and their headers, 32-bit sizes, OS allocator behavior and OOM abort execution.",
+    "missing": "Arbitrary allocation histories, sized blocks and their headers, 32-bit sizes, OS allocator behaviour and OOM abort execution.",
     "summary": "Layouts are representable, and realloc preserves its owner."
   },
   {

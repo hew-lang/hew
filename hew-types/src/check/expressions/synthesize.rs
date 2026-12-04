@@ -955,15 +955,57 @@ impl Checker {
                         );
                         Ty::Error
                     }
+                } else if self.refuse_non_integer_range_bound(&start_ty, &s.1)
+                    || self.refuse_non_integer_range_bound(&end_ty, &e.1)
+                {
+                    Ty::Error
                 } else {
                     self.expect_type(&start_ty, &end_ty, &e.1);
                     Ty::range(start_ty)
                 }
             }
-            (Some(s), None) => Ty::range(self.synthesize(&s.0, &s.1)),
-            (None, Some(e)) => Ty::range(self.synthesize(&e.0, &e.1)),
+            (Some(bound), None) | (None, Some(bound)) => {
+                let bound_ty = self.synthesize(&bound.0, &bound.1);
+                if self.refuse_non_integer_range_bound(&bound_ty, &bound.1) {
+                    Ty::Error
+                } else {
+                    Ty::range(bound_ty)
+                }
+            }
             (None, None) => Ty::range(Ty::I64),
         }
+    }
+
+    /// A range's elements are integers. Refuse any other concrete bound type
+    /// here; an unresolved bound is left to inference.
+    pub(in crate::check) fn refuse_non_integer_range_bound(
+        &mut self,
+        ty: &Ty,
+        span: &Span,
+    ) -> bool {
+        let resolved = self.normalize_for_use(ty);
+        if resolved.is_integer() || matches!(resolved, Ty::Var(_) | Ty::Error) {
+            return false;
+        }
+        let help = if resolved == Ty::Char {
+            vec![
+                "a range pattern such as `'a'..='z'` matches characters; to step through them, \
+                 range over the `u32` scalar values and convert each with `try_to_char()`"
+                    .to_string(),
+            ]
+        } else {
+            Vec::new()
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::RangeBoundTypes,
+            span,
+            format!(
+                "a range's bounds are integers; found `{}`",
+                resolved.user_facing()
+            ),
+            help,
+        );
+        true
     }
 
     pub(in crate::check) fn synthesize_cast(

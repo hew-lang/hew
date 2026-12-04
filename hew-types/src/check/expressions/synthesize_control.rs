@@ -1925,22 +1925,6 @@ impl Checker {
                         Ty::Error
                     }
                 } else if left_resolved.is_numeric() && right_resolved.is_numeric() {
-                    if Self::concrete_integer_float_mismatch(
-                        &left_resolved,
-                        &right_resolved,
-                        self.pointer_width(),
-                    ) {
-                        self.report_error(
-                            TypeErrorKind::BinaryOperandTypes,
-                            left.span(),
-                            format!(
-                                "cannot mix `{}` and `{}` in arithmetic; convert one operand with `as`",
-                                left_resolved.user_facing(),
-                                right_resolved.user_facing()
-                            ),
-                        );
-                        return Ty::Error;
-                    }
                     if let Some(common_ty) =
                         common_numeric_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
@@ -2078,22 +2062,6 @@ impl Checker {
                         );
                     }
                 } else if left_resolved.is_numeric() && right_resolved.is_numeric() {
-                    if Self::concrete_integer_float_mismatch(
-                        &left_resolved,
-                        &right_resolved,
-                        self.pointer_width(),
-                    ) {
-                        self.report_error(
-                            TypeErrorKind::BinaryOperandTypes,
-                            left.span(),
-                            format!(
-                                "cannot compare `{}` with `{}`; convert one operand with `as`",
-                                left_resolved.user_facing(),
-                                right_resolved.user_facing()
-                            ),
-                        );
-                        return Ty::Bool;
-                    }
                     if let Some(common_ty) =
                         common_numeric_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
@@ -2172,6 +2140,10 @@ impl Checker {
                         );
                         Ty::Error
                     }
+                } else if self.refuse_non_integer_range_bound(&left_ty, left.span())
+                    || self.refuse_non_integer_range_bound(&right_ty, &right.1)
+                {
+                    Ty::Error
                 } else {
                     self.expect_type(&left_ty, &right_ty, &right.1);
                     Ty::range(left_ty)

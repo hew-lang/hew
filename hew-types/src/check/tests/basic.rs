@@ -1320,6 +1320,24 @@ fn for_range_mixed_width_bounds_resolves_to_wider_type() {
     );
 }
 
+/// Branch values join like operands: an `i32` and an `i64` meet at `i64`,
+/// while an integer and a float never meet without `as`.
+#[test]
+fn branch_values_join_like_operands() {
+    let widened = check_source(
+        "fn main() { let a: i32 = 1; let b: i64 = 2; let c = true;\n\
+         let v = if c { a } else { b }; let w: i64 = v; println(w); }\n",
+    );
+    assert!(widened.errors.is_empty(), "{:#?}", widened.errors);
+    for source in [
+        "fn main() { let a: i32 = 1; let g: f64 = 0.5; let v = if true { a } else { g }; println(v); }\n",
+        "fn main() { let a: i32 = 1; let g: f64 = 0.5; let v = if true { g } else { a }; println(v); }\n",
+    ] {
+        let output = check_source(source);
+        assert_eq!(output.errors.len(), 1, "{source}: {:#?}", output.errors);
+    }
+}
+
 /// `for i in 0 .. n` where BOTH bounds are unannotated literal-coercible
 /// (the start literal `0` and an unannotated `let n = 6;` local) — and the
 /// loop variable `i` is later forced to `i32` by a use-site constraint

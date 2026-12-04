@@ -47,7 +47,17 @@ pub(super) fn common_integer_type(a: &Ty, b: &Ty, ptr_width: u8) -> Option<Ty> {
     }
 }
 
+/// Resolve the common numeric type for two operands or branch values, or
+/// `None` when they cannot combine. Integers follow [`common_integer_type`];
+/// floats meet at the wider float; an integer meets a float only when one side
+/// is still an open literal.
 pub(super) fn common_numeric_type(a: &Ty, b: &Ty, ptr_width: u8) -> Option<Ty> {
+    let concrete_mix = |int: &Ty, float: &Ty| {
+        integer_type_info(int, ptr_width).is_some() && float.is_float() && !float.is_float_literal()
+    };
+    if concrete_mix(a, b) || concrete_mix(b, a) {
+        return None;
+    }
     if a.is_float() && b.is_float() {
         if *a == Ty::F64 || *b == Ty::F64 {
             Some(Ty::F64)

@@ -1234,11 +1234,16 @@ impl Checker {
             return;
         };
         if low > high || (!inclusive && low == high) {
+            let rule = if inclusive {
+                "an inclusive range's start must not be above its end"
+            } else {
+                "an exclusive range's start must be below its end"
+            };
             self.report_error(
                 TypeErrorKind::InvalidOperation,
                 span,
                 format!(
-                    "range pattern `{}` matches no value; its start must be below its end",
+                    "range pattern `{}` matches no value; {rule}",
                     range_pattern_spelling(&start.0, &end.0, inclusive)
                 ),
             );

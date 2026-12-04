@@ -75,6 +75,24 @@ fn an_empty_range_is_refused() {
         "fn f(n: i64) -> i64 { match n { 3..3 => 0, _ => 1 } }\n",
         "matches no value",
     );
+    // A one-value inclusive range is not empty.
+    assert_clean("fn f(n: i64) -> i64 { match n { 5..=5 => 0, _ => 1 } }\n");
+}
+
+#[test]
+fn a_range_expression_holds_integers() {
+    for source in [
+        "fn main() { for c in 'a'..='e' { println(c); } }\n",
+        "fn main() { let r = 1.0..2.5; for x in r { println(x); } }\n",
+        "fn main() { let c = 'a'..'z'; for x in c { println(x); } }\n",
+        "fn main() { for x in 0.0..3.0 { println(x); } }\n",
+        "fn main() { let s = \"a\"; let r = s..s; for x in r { println(x); } }\n",
+    ] {
+        let (errors, _) = check(source);
+        assert_eq!(errors.len(), 1, "{source}: {errors:#?}");
+        assert_eq!(errors[0].kind, TypeErrorKind::RangeBoundTypes, "{source}");
+    }
+    assert_clean("fn main() { let lo: i32 = 1; for i in lo..4 { println(i); } }\n");
 }
 
 #[test]

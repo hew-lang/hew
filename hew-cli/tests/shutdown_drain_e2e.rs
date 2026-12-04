@@ -934,7 +934,7 @@ fn main() {
     println("main done");
 }
 "#,
-        "main done\nticker stop 0\nidle stop\n",
+        "main done\nidle stop\nticker stop 0\n",
         0,
         0,
     ),

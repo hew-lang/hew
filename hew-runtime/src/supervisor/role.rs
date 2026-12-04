@@ -1039,6 +1039,11 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
                 current.tag == 2 && (current_role.is_none() || !restart_wait_owner_ending(sup)),
             );
         }
+        // A sibling's crash under a group strategy replaces this nested
+        // owner, and with it the role below.
+        if sibling_fault_restarts_role(sup, &pending_fault_roles(sup), *slot, true) {
+            return 0;
+        }
         let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(*role) else {
             return 0;
         };
@@ -1074,10 +1079,84 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
         slot: wait.slot,
         nested: wait.nested,
     };
+    if !role_holds_running_incarnation(sup, wait.slot, wait.nested) {
+        return 0;
+    }
+    let pending = pending_fault_roles(sup);
     c_int::from(
-        role_holds_running_incarnation(sup, wait.slot, wait.nested)
-            && !crate::exit_status::role_has_unsettled_fault(role),
+        !pending.contains(&role)
+            && !sibling_fault_restarts_role(sup, &pending, wait.slot, wait.nested),
     )
+}
+
+/// The roles of `sup` a crash is still pending under. An armed delayed restart
+/// whose role a group restart has replaced since is not: its timer is
+/// absorbed when it fires.
+fn pending_fault_roles(sup: *mut HewSupervisor) -> Vec<RoleKey> {
+    // SAFETY: the caller's pin retains `sup`; its identity is immutable.
+    let faults = crate::exit_status::unsettled_fault_roles(unsafe { (*sup).local_pid_id });
+    if !faults.iter().any(|(_, armed)| *armed) {
+        return faults.into_iter().map(|(role, _)| role).collect();
+    }
+    // SAFETY: the caller's pin retains `sup` and its roster.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    let replaced = |role: RoleKey| {
+        let slot = role.slot as usize;
+        if role.nested {
+            roster
+                .child_supervisor_specs
+                .get(slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|spec| spec.backoff.replaced_since_armed())
+        } else {
+            roster
+                .child_specs
+                .get(slot)
+                .is_some_and(|spec| spec.backoff.replaced_since_armed())
+        }
+    };
+    faults
+        .into_iter()
+        .filter(|(role, armed)| !armed || !replaced(*role))
+        .map(|(role, _)| role)
+        .collect()
+}
+
+/// Whether a sibling's crash still awaiting its supervisor's ruling will
+/// restart the role at `slot` with it: any sibling's under `one_for_all`, an
+/// earlier sibling's under `rest_for_one`. The ruling may still decline, and
+/// settling it wakes the restart waiters to read the role again.
+fn sibling_fault_restarts_role(
+    sup: *mut HewSupervisor,
+    faulted: &[RoleKey],
+    slot: u32,
+    nested: bool,
+) -> bool {
+    // SAFETY: the caller's pin retains `sup`; the strategy is immutable.
+    let strategy = unsafe { (*sup).strategy };
+    if strategy == STRATEGY_ONE_FOR_ONE || strategy == STRATEGY_SIMPLE_ONE_FOR_ONE {
+        return false;
+    }
+    if faulted
+        .iter()
+        .all(|role| role.slot == slot && role.nested == nested)
+    {
+        return false;
+    }
+    // SAFETY: the caller's pin retains `sup` and its roster.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    let Some(waited) = restart::strategy_role_at(&roster, slot, nested) else {
+        return false;
+    };
+    let roles = restart::strategy_roles(&roster);
+    faulted
+        .iter()
+        .filter(|role| role.slot != slot || role.nested != nested)
+        .filter_map(|role| restart::strategy_role_at(&roster, role.slot, role.nested))
+        .any(|failed| {
+            super::restart_policy::choose_roles(roles.iter().copied(), strategy, failed)
+                .contains(&waited)
+        })
 }
 
 fn restart_wait_owner_ending(sup: *mut HewSupervisor) -> bool {

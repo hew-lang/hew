@@ -6823,9 +6823,12 @@ fn main() {
   restart signal, so it is not an operand. The form resumes when the role holds
   a live incarnation with no crash still awaiting a supervisor's ruling, or when
   the role is permanently gone; a role with nothing pending resumes at once. A
-  crash the caller has already observed — its own completion call returned `Err`
-  — is pending by then, so `let _ = child.fail(); restarted(sup.child);` waits
-  for the ruling. A crash from a one-way mailbox submission that has not been
+  sibling's crash whose restart takes the role with it counts as the role's
+  own: any sibling's under `one_for_all`, an earlier one's under
+  `rest_for_one`. A crash the caller has already observed — its own completion
+  call returned `Err` — is pending by then, so
+  `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and
+  `let _ = sup.sibling.fail(); restarted(sup.child);` waits for the group. A crash from a one-way mailbox submission that has not been
   processed when `restarted` is entered is not yet pending and is not waited
   for. Direct-incarnation and imported references have no local role replacement
   to settle and return immediately; this does not establish their liveness or

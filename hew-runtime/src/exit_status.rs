@@ -244,10 +244,6 @@ impl RoleFaultIndex {
             .find(|(id, _)| *id == record.as_raw())
             .and_then(|(_, roles)| roles.first().copied())
     }
-
-    fn pending(state: &RoleFaultState, role: RoleKey) -> bool {
-        state.open.iter().any(|(_, roles)| roles.contains(&role))
-    }
 }
 
 static ROLE_FAULTS: RoleFaultIndex = RoleFaultIndex::new();
@@ -257,10 +253,23 @@ pub(crate) fn attribute_supervised_fault(record: FaultRecord, roles: Vec<RoleKey
     ROLE_FAULTS.attribute(record, roles);
 }
 
-/// Whether a fault is still pending under this role.
-pub(crate) fn role_has_unsettled_fault(role: RoleKey) -> bool {
-    let state = ROLE_FAULTS.state.lock_or_recover();
-    RoleFaultIndex::pending(&state, role)
+/// The roles of one supervisor that a fault is still pending under, each with
+/// whether that fault's restart is armed and waiting out its delay.
+pub(crate) fn unsettled_fault_roles(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+) -> Vec<(RoleKey, bool)> {
+    let open: Vec<(u64, RoleKey)> = ROLE_FAULTS
+        .state
+        .lock_or_recover()
+        .open
+        .iter()
+        .flat_map(|(id, roles)| roles.iter().map(move |role| (*id, *role)))
+        .filter(|(_, role)| role.owner == owner)
+        .collect();
+    let armed = ARMED_RESTARTS.lock_or_recover();
+    open.into_iter()
+        .map(|(id, role)| (role, armed.iter().any(|record| record.as_raw() == id)))
+        .collect()
 }
 
 /// Whether this runtime's fault accounting is still moving.

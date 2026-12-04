@@ -6,13 +6,10 @@
 use super::*;
 
 pub(crate) use super::restart_policy::RestartChildRole;
-unsafe fn restart_roles_for_strategy(
-    sup: *mut HewSupervisor,
-    strategy: c_int,
-    failed: RestartChildRole,
-) -> Vec<RestartChildRole> {
-    // SAFETY: the caller retains the supervisor through this roster snapshot.
-    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+
+/// Every declared role on `roster` as a strategy chooses among them, each
+/// with whether it is spent.
+pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<(RestartChildRole, bool)> {
     let actors = roster
         .child_specs
         .iter()
@@ -33,7 +30,37 @@ unsafe fn restart_roles_for_strategy(
                     )
                 })
             });
-    super::restart_policy::choose_roles(actors.chain(supervisors), strategy, failed)
+    actors.chain(supervisors).collect()
+}
+
+/// The declared role at one roster slot: an actor child, or with `nested` a
+/// child supervisor.
+pub(super) fn strategy_role_at(
+    roster: &SupervisorRoster,
+    slot: u32,
+    nested: bool,
+) -> Option<RestartChildRole> {
+    let index = slot as usize;
+    if nested {
+        let spec = roster.child_supervisor_specs.get(index)?.as_ref()?;
+        Some(RestartChildRole::Supervisor {
+            index,
+            identity: spec.identity,
+        })
+    } else {
+        let spec = roster.child_specs.get(index)?;
+        Some(RestartChildRole::Actor(spec.identity))
+    }
+}
+
+unsafe fn restart_roles_for_strategy(
+    sup: *mut HewSupervisor,
+    strategy: c_int,
+    failed: RestartChildRole,
+) -> Vec<RestartChildRole> {
+    // SAFETY: the caller retains the supervisor through this roster snapshot.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    super::restart_policy::choose_roles(strategy_roles(&roster).into_iter(), strategy, failed)
 }
 
 /// Apply one restart strategy across both child kinds in declaration order:

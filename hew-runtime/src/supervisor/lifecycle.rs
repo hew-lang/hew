@@ -1145,7 +1145,9 @@ mod tests {
                     .construction_events
                     .is_empty());
             }
-            assert!(!crate::exit_status::role_has_unsettled_fault(role));
+            assert!(!crate::exit_status::unsettled_fault_roles(role.owner)
+                .iter()
+                .any(|(pending, _)| *pending == role));
             hew_supervisor_stop(sup);
         }
     }
@@ -1257,7 +1259,9 @@ mod tests {
                 assert!(records
                     .iter()
                     .all(|record| crate::exit_status::supervised_fault_is_open(*record)));
-                assert!(crate::exit_status::role_has_unsettled_fault(role));
+                assert!(crate::exit_status::unsettled_fault_roles(role.owner)
+                    .iter()
+                    .any(|(pending, _)| *pending == role));
                 mailbox::mailbox_close(mailbox);
                 if reclaim_before_free {
                     mailbox::mailbox_reclaim_queued_terminal(mailbox);
@@ -1269,7 +1273,9 @@ mod tests {
                 assert!(records
                     .iter()
                     .all(|record| !crate::exit_status::supervised_fault_is_open(*record)));
-                assert!(!crate::exit_status::role_has_unsettled_fault(role));
+                assert!(!crate::exit_status::unsettled_fault_roles(role.owner)
+                    .iter()
+                    .any(|(pending, _)| *pending == role));
                 assert_eq!(crate::exit_status::final_exit_code(0), 1);
                 hew_supervisor_stop(sup);
                 crate::exit_status::reset_process_exit_status();

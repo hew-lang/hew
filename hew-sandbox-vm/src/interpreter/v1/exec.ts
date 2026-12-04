@@ -7780,12 +7780,39 @@ class ExecutorV1 {
     return true;
   }
 
+  /// The roles a restart of `child` takes with it under the supervisor's
+  /// strategy: every unspent sibling under `one_for_all`, the later ones
+  /// under `rest_for_one`, and the child itself.
+  private restartGroup(owner: SupervisorInstance, child: number): number[] {
+    return owner.children
+      .map((_, index) => index)
+      .filter(
+        (index) =>
+          !owner.spent.has(index) &&
+          (owner.layout.strategy === "one_for_all" ||
+            (owner.layout.strategy === "rest_for_one" && index >= child) ||
+            index === child),
+      );
+  }
+
   private roleRestartPending(role: RoleSlot): boolean {
     const parent = this.roles.get(role.ownerId);
     if (parent && this.roleRestartPending(parent)) return true;
     if (this.rolePending(role)) return true;
     const owner = this.roleOwner(role);
     if (owner?.alive && owner.groupSettling.has(role.child)) return true;
+    // A sibling still awaiting its restart takes this role with it under a
+    // group strategy, so the role is pending before the group restart
+    // begins, through a backoff delay or a crash hook (matching native).
+    if (
+      owner?.alive &&
+      [...owner.recovering].some(
+        (failed) =>
+          failed !== role.child &&
+          this.restartGroup(owner, failed).includes(role.child),
+      )
+    )
+      return true;
     const value = this.roleValue(role) ?? role.latest;
     if (value?.kind === "actor") {
       const actor = this.actorFor(value);
@@ -7872,15 +7899,7 @@ class ExecutorV1 {
     }
     owner.restartTimes.push(now);
     owner.restarting = debts;
-    const affected = owner.children
-      .map((_, index) => index)
-      .filter(
-        (index) =>
-          !owner.spent.has(index) &&
-          (owner.layout.strategy === "one_for_all" ||
-            (owner.layout.strategy === "rest_for_one" && index >= child) ||
-            index === child),
-      );
+    const affected = this.restartGroup(owner, child);
     for (const index of affected) {
       owner.recovering.add(index);
       owner.groupSettling.add(index);

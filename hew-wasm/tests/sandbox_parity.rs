@@ -978,6 +978,21 @@ fn supervisor_wiring_matches_native() {
     }
 }
 
+// A sibling's wait follows the group restart its sibling's crash takes it
+// into, in both executors.
+#[cfg(unix)]
+#[test]
+fn supervisor_group_restart_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [ParityCase {
+        test_name: "supervisor-group-restart-wait",
+        source_rel: "tests/core-acceptance/cases/supervisor-group-restart-wait.hew",
+    }] {
+        assert_case(&case, "");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn machine_parallel_regions_match_native() {

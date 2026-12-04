@@ -37,6 +37,9 @@
   a non-actor is refused at that call instead of faulting or stopping the
   compiler.
 - A `defer` body's warnings are reported once, not once per exit.
+- `restarted(role)` after a sibling's crash under `one_for_all`, or an earlier
+  sibling's under `rest_for_one`, waits for the group restart; before, it
+  could return with the incarnation the restart was about to replace.
 - A crash report names the incarnation it was restarted from only within its
   own supervisor; a new supervisor's first crash no longer names a child of an
   ended one. The sandbox reports the same line.

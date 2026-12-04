@@ -32,7 +32,7 @@ fn descriptor(trace: &Arc<AtomicUsize>) -> HewWaker {
     }
 }
 
-fn semaphore(abandon: bool, timed: bool) {
+fn semaphore(abandon: bool, timed: bool, successor: bool) {
     model().check(move || unsafe {
         use crate::semaphore::*;
         use crate::timer_wheel::*;
@@ -41,10 +41,10 @@ fn semaphore(abandon: bool, timed: bool) {
         let wheel = hew_timer_wheel_new();
         crate::timer_periodic::WHEEL.store(wheel, std::sync::atomic::Ordering::Relaxed);
         let sem = hew_semaphore_new(0);
-        // One queued operation, followed by a live successor. The operations
+        // With a successor the permit passes to the next waiter. All operations
         // must retain backing after the creator's handle is dropped.
         let first = hew_semaphore_acquire_new(sem, if timed { 1 } else { -1 }, &descriptor(&trace));
-        let second = hew_semaphore_acquire_new(sem, -1, &descriptor(&trace));
+        let second = successor.then(|| hew_semaphore_acquire_new(sem, -1, &descriptor(&trace)));
         let releaser = hew_semaphore_clone(sem) as usize;
         hew_semaphore_free(sem);
         let a = first as usize;
@@ -72,27 +72,33 @@ fn semaphore(abandon: bool, timed: bool) {
         let taken = worker.join().unwrap();
         release_thread.join().unwrap();
         ticker.join().unwrap();
-        assert_eq!(
-            hew_semaphore_acquire_status(second),
-            if taken == 0 { 1 } else { 0 },
-            "lifecycle: live semaphore waiter was stranded despite an available permit"
-        );
+        let second_taken = second.map_or(0, |second| {
+            assert_eq!(
+                hew_semaphore_acquire_status(second),
+                i32::from(taken == 0),
+                "lifecycle: live semaphore waiter was stranded despite an available permit"
+            );
+            assert_eq!(
+                hew_semaphore_count(releaser as *mut _),
+                0,
+                "lifecycle: semaphore parked a waiter while retaining a permit"
+            );
+            let claimed = if taken == 0 {
+                hew_semaphore_acquire_take(second)
+            } else {
+                0
+            };
+            hew_semaphore_acquire_free(second);
+            claimed
+        });
+        let remaining = 1 - taken - second_taken;
         assert_eq!(
             hew_semaphore_count(releaser as *mut _),
-            0,
-            "lifecycle: semaphore parked a waiter while retaining a permit"
-        );
-        let second_taken = if hew_semaphore_acquire_status(second) != 0 {
-            hew_semaphore_acquire_take(second)
-        } else {
-            0
-        };
-        hew_semaphore_acquire_free(second);
-        assert_eq!(
-            taken + second_taken + hew_semaphore_count(releaser as *mut _),
-            1,
+            remaining,
             "lifecycle: semaphore lost or duplicated a released permit"
         );
+        assert_eq!(hew_semaphore_try_acquire(releaser as *mut _), remaining);
+        assert_eq!(hew_semaphore_try_acquire(releaser as *mut _), 0);
         assert!(
             trace.load(Ordering::SeqCst) <= 2,
             "lifecycle: semaphore issued duplicate completion notifications"
@@ -114,6 +120,15 @@ fn semaphore(abandon: bool, timed: bool) {
     });
 }
 
+/// A released permit remains claimable or passes directly to the next waiter.
+pub fn semaphore_abandonment() {
+    semaphore(true, false, false);
+    for timed in [false, true] {
+        semaphore(true, timed, true);
+    }
+}
+
+#[cfg(feature = "loom")]
 fn supervisor() {
     model().check(|| {
         let pins = Arc::new(crate::pin_state::PinState::new());
@@ -205,6 +220,7 @@ fn supervisor() {
     });
 }
 
+#[cfg(feature = "loom")]
 fn budget_aliases(bytes: u64, limit: u64) {
     model().check(move || {
         use crate::managed_budget::{ManagedStorage, ValueOwner};
@@ -271,6 +287,7 @@ fn budget_aliases(bytes: u64, limit: u64) {
     });
 }
 
+#[cfg(feature = "loom")]
 fn budget_rollback() {
     model().check(|| {
         use crate::managed_budget::{ManagedStorage, ValueOwner};
@@ -327,6 +344,7 @@ fn budget_rollback() {
     });
 }
 
+#[cfg(feature = "loom")]
 fn read_slot(attached: bool) {
     model().check(move || unsafe {
         use crate::read_slot::*;
@@ -406,13 +424,13 @@ fn read_slot(attached: bool) {
     });
 }
 
+#[cfg(feature = "loom")]
 pub fn verify(name: &str) {
     match name {
         "semaphore" => {
-            for abandon in [false, true] {
-                for timed in [false, true] {
-                    semaphore(abandon, timed);
-                }
+            semaphore_abandonment();
+            for timed in [false, true] {
+                semaphore(false, timed, true);
             }
         }
         "supervisor" => supervisor(),

@@ -488,34 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_racing_release_preserves_exactly_one_permit() {
-        let _guard = wheel_test_guard();
-        for _ in 0..64 {
-            let sem = hew_semaphore_new(0);
-            let (_, waker) = crate::wake::blocking::Readiness::new();
-            // SAFETY: the test keeps the semaphore live until both threads join;
-            // only this thread owns and frees the acquisition.
-            unsafe {
-                let operation = hew_semaphore_acquire_new(sem, -1, waker.descriptor());
-                let address = sem as usize;
-                let barrier = Arc::new(std::sync::Barrier::new(2));
-                let producer_barrier = barrier.clone();
-                let producer = thread::spawn(move || {
-                    producer_barrier.wait();
-                    hew_semaphore_release(address as *mut HewSemaphore);
-                });
-                barrier.wait();
-                hew_semaphore_acquire_free(operation);
-                producer.join().expect("release thread");
-                assert_eq!(hew_semaphore_count(sem), 1);
-                assert_eq!(hew_semaphore_try_acquire(sem), 1);
-                assert_eq!(hew_semaphore_try_acquire(sem), 0);
-                hew_semaphore_free(sem);
-            }
-        }
-    }
-
-    #[test]
     fn timeout_and_release_have_one_winner() {
         let _guard = wheel_test_guard();
         for timeout_first in [false, true] {

@@ -308,6 +308,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 | CallableInstance::SupervisorChild { .. }
                 | CallableInstance::SupervisorPoolCount { .. }
                 | CallableInstance::SupervisorBackoff { .. }
+                | CallableInstance::SupervisorStopBound { .. }
                 | CallableInstance::ActorConstruction { .. },
                 true,
             ) => {}

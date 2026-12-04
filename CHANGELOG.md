@@ -87,6 +87,9 @@
   `terminate` selected, so `stop(role); stopped(role);` on a permanent child
   returns once that incarnation's cleanup is done instead of waiting on its
   replacement.
+- A child's `stop:` bound may be a constant, a call or arithmetic over the
+  supervisor's parameters, evaluated once at construction; such a bound
+  previously stopped the build with an internal error.
 
 ## [0.11.3] - 2026-12-02
 

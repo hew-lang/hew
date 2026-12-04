@@ -5139,7 +5139,11 @@ const schema19 = {
           minimum: 0,
           type: "integer",
         },
-        stop_config: { format: "uint", minimum: 0, type: ["integer", "null"] },
+        stop_bound: {
+          description:
+            "Construction transfers this child's evaluated stop bound as one\nduration argument after the delay pairs, in declaration order. A\nnegative bound has already passed and acts as `0s`.",
+          type: "boolean",
+        },
         stop_ns: {
           format: "uint64",
           maximum: 9223372036854776000,
@@ -73589,7 +73593,11 @@ const schema113 = {
       minimum: 0,
       type: "integer",
     },
-    stop_config: { format: "uint", minimum: 0, type: ["integer", "null"] },
+    stop_bound: {
+      description:
+        "Construction transfers this child's evaluated stop bound as one\nduration argument after the delay pairs, in declaration order. A\nnegative bound has already passed and acts as `0s`.",
+      type: "boolean",
+    },
     stop_ns: {
       format: "uint64",
       maximum: 9223372036854776000,
@@ -74254,47 +74262,19 @@ function validate329(
                       var valid0 = true;
                     }
                     if (valid0) {
-                      if (data.stop_config !== undefined) {
-                        let data8 = data.stop_config;
+                      if (data.stop_bound !== undefined) {
                         const _errs15 = errors;
-                        if (
-                          !(
-                            typeof data8 == "number" &&
-                            !(data8 % 1) &&
-                            !isNaN(data8) &&
-                            isFinite(data8)
-                          ) &&
-                          data8 !== null
-                        ) {
+                        if (typeof data.stop_bound !== "boolean") {
                           validate329.errors = [
                             {
-                              instancePath: instancePath + "/stop_config",
-                              schemaPath: "#/properties/stop_config/type",
+                              instancePath: instancePath + "/stop_bound",
+                              schemaPath: "#/properties/stop_bound/type",
                               keyword: "type",
-                              params: {
-                                type: schema113.properties.stop_config.type,
-                              },
-                              message: "must be integer,null",
+                              params: { type: "boolean" },
+                              message: "must be boolean",
                             },
                           ];
                           return false;
-                        }
-                        if (errors === _errs15) {
-                          if (typeof data8 == "number" && isFinite(data8)) {
-                            if (data8 < 0 || isNaN(data8)) {
-                              validate329.errors = [
-                                {
-                                  instancePath: instancePath + "/stop_config",
-                                  schemaPath:
-                                    "#/properties/stop_config/minimum",
-                                  keyword: "minimum",
-                                  params: { comparison: ">=", limit: 0 },
-                                  message: "must be >= 0",
-                                },
-                              ];
-                              return false;
-                            }
-                          }
                         }
                         var valid0 = _errs15 === errors;
                       } else {
@@ -74397,7 +74377,7 @@ validate329.evaluated = {
     restart: true,
     role: true,
     spawn: true,
-    stop_config: true,
+    stop_bound: true,
     stop_ns: true,
   },
   dynamicProps: false,

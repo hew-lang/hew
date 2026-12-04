@@ -579,6 +579,15 @@ mod supervised_actor_lifecycle {
     }
 
     #[test]
+    fn supervisor_stop_bounds_are_evaluated_at_construction() {
+        assert_native_wasi_cases(&[
+            "supervisor-stop-bound-evaluated",
+            "supervisor-stop-bound-faults-construction",
+            "imported-supervisor-stop-bound",
+        ]);
+    }
+
+    #[test]
     fn supervisor_wired_stop_during_reconstruction() {
         assert_native_wasi_cases(&["supervisor-wired-stop-during-reconstruction"]);
     }

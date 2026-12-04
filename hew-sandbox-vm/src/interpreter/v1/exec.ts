@@ -314,6 +314,8 @@ interface SupervisorInstance {
   restartTimes: number[];
   /// Effective restart delay per slot; `null` or a zero initial restarts at once.
   backoffs: Array<{ initial: bigint; maximum: bigint } | null>;
+  /// Evaluated stop bound per slot, in nanoseconds; `null` reads the spec.
+  stopBounds: Array<number | null>;
   restartDelays: Map<number, { delay: bigint; publishedAt: number | null }>;
   /// The children whose restart waits on its backoff, with the faults it
   /// would recover.
@@ -6581,10 +6583,16 @@ class ExecutorV1 {
         if (isPool && count?.kind !== "i64")
           throw new Error("pool construction has no count");
         const configured = isPool ? args.slice(0, -1) : args;
-        // Config, then each backoff child's `(initial, maximum)` pair in
-        // declaration order.
+        // Config, then each backoff child's `(initial, maximum)` pair and each
+        // evaluated stop bound, both in declaration order.
         const pairs = layout.children.filter((child) => child.backoff).length;
-        const config = configured.slice(0, configured.length - 2 * pairs);
+        const bounds = layout.children.filter(
+          (child) => child.stop_bound,
+        ).length;
+        const config = configured.slice(
+          0,
+          configured.length - 2 * pairs - bounds,
+        );
         let pair = config.length;
         const declared = layout.children.map((child) => {
           if (!child.backoff) return null;
@@ -6594,6 +6602,15 @@ class ExecutorV1 {
           return initial?.kind === "i64" && maximum?.kind === "i64"
             ? { initial: initial.value, maximum: maximum.value }
             : undefined;
+        });
+        let bound = pair;
+        // A bound already passed acts as `0s`.
+        const stopBounds = layout.children.map((child) => {
+          if (!child.stop_bound) return null;
+          const value = configured[bound++];
+          if (value?.kind !== "i64")
+            throw new Error("child stop bound is not a duration");
+          return value.value < 0n ? 0 : Number(value.value);
         });
         const validBackoff = declared.every(
           (backoff) =>
@@ -6657,6 +6674,9 @@ class ExecutorV1 {
           restartTimes: [],
           backoffs: declared.flatMap((backoff) =>
             Array.from({ length: members }, () => backoff ?? null),
+          ),
+          stopBounds: stopBounds.flatMap((bound) =>
+            Array.from({ length: members }, () => bound),
           ),
           restartDelays: new Map(),
           restartTimers: new Map(),
@@ -8109,15 +8129,10 @@ class ExecutorV1 {
     owner: SupervisorInstance,
     child: number,
   ): number | null {
-    const spec = owner.specs[child]!;
-    if (spec.stop_config != null) {
-      const duration = owner.config[spec.stop_config];
-      if (duration?.kind !== "i64" || duration.value < 0n)
-        throw new Error("child stop budget is not a non-negative duration");
-      return Number(duration.value);
-    }
+    const evaluated = owner.stopBounds[child];
+    if (evaluated != null) return evaluated;
     // A child without a `stop:` clause has no limit on its stop hooks.
-    return spec.stop_ns ?? null;
+    return owner.specs[child]!.stop_ns ?? null;
   }
 
   private stopSupervisor(owner: SupervisorInstance, force = false): void {

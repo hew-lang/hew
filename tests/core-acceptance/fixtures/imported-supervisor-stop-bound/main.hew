@@ -1,0 +1,12 @@
+import lib.{Store, Cache};
+
+fn main() {
+    let store = spawn Store { limit: 1s };
+    stop(store);
+    stopped(store);
+    println("store stopped");
+    let cache = spawn Cache { seed: "text", limit: 1s };
+    stop(cache);
+    stopped(cache);
+    println("cache stopped");
+}

@@ -904,6 +904,9 @@ impl ActorOperation {
                 for _ in supervisor.backoff_children() {
                     arguments.extend([ResolvedTy::Duration, ResolvedTy::Duration]);
                 }
+                for _ in supervisor.stop_bound_children() {
+                    arguments.push(ResolvedTy::Duration);
+                }
                 if supervisor
                     .children
                     .iter()

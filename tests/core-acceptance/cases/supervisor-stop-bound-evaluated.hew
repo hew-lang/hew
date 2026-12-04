@@ -1,0 +1,59 @@
+// A child's `stop:` bound may be any duration expression: a constant, a call,
+// or arithmetic over the supervisor's parameters. It is evaluated once when the
+// supervisor is constructed, in declaration order after the delay policies and
+// before a pool's count, and a bound that has already passed acts as `0s`.
+//
+// Negative control: reading the negative bound as no limit also prints
+// "BOUNDS passed flushed".
+import std.restart;
+
+actor Flusher {
+    let name: string;
+    let pause: duration = 0ns;
+
+    #[on(stop)]
+    fn finish() {
+        sleep(pause);
+        println(f"{name} flushed");
+    }
+}
+
+const short: duration = 100ms;
+
+fn slack() -> duration {
+    100ms
+}
+
+fn traced(what: string, value: duration) -> duration {
+    println(f"evaluate {what}");
+    value
+}
+
+fn members(size: i64) -> i64 {
+    println("evaluate count");
+    size
+}
+
+supervisor Bounds(label: string, limit: duration) {
+    backoff: restart.exponential(initial: traced("policy", limit), maximum: limit + limit);
+    child constant: Flusher { name: f"{label} constant", pause: 1h } stop: short;
+    child called: Flusher { name: f"{label} called", pause: 1h } stop: slack() backoff: restart.exponential(initial: traced("override", slack()));
+    child summed: Flusher { name: f"{label} summed", pause: 10ms } stop: limit + traced("summed", slack());
+    child passed: Flusher { name: f"{label} passed" } stop: traced("passed", limit - 60s);
+}
+
+supervisor Crew(limit: duration, size: i64) {
+    strategy: simple_one_for_one;
+    pool members: Flusher { name: "member", pause: 10ms } count: members(size) stop: traced("member", limit);
+}
+
+fn main() {
+    let bounds = spawn Bounds { label: "bounds".to_upper(), limit: 30s };
+    stop(bounds);
+    stopped(bounds);
+    println("bounds stopped");
+    let crew = spawn Crew { limit: 30s, size: 2 };
+    stop(crew);
+    stopped(crew);
+    println("crew stopped");
+}

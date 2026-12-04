@@ -121,6 +121,16 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/supervisor-role-lifecycle.hew",
     },
     ParityCase {
+        // A `stop:` bound is any duration expression, evaluated once at
+        // construction; one already passed acts as `0s`.
+        test_name: "supervisor_stop_bound_evaluated",
+        source_rel: "tests/core-acceptance/cases/supervisor-stop-bound-evaluated.hew",
+    },
+    ParityCase {
+        test_name: "supervisor_stop_bound_faults_construction",
+        source_rel: "tests/core-acceptance/cases/supervisor-stop-bound-faults-construction.hew",
+    },
+    ParityCase {
         // Deferred work runs as the scope ends, in reverse registration order.
         test_name: "defer_order",
         source_rel: "examples/sandbox-graduation/defer_order.hew",
@@ -2367,6 +2377,26 @@ fn quoted_file_import_aliases_match_native() {
         &ParityCase {
             test_name: "file_import_alias_same_source",
             source_rel: "tests/core-acceptance/fixtures/file-import-alias/same_source.hew",
+        },
+        "",
+        inputs,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn imported_supervisor_stop_bounds_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let mut inputs = hew_compile::SourceSet::in_memory();
+    inputs.insert(
+        "lib.hew",
+        include_str!("../../tests/core-acceptance/fixtures/imported-supervisor-stop-bound/lib.hew"),
+    );
+    assert_case_with_inputs(
+        &ParityCase {
+            test_name: "imported_supervisor_stop_bound",
+            source_rel: "tests/core-acceptance/fixtures/imported-supervisor-stop-bound/main.hew",
         },
         "",
         inputs,

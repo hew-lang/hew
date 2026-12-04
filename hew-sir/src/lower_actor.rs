@@ -1351,8 +1351,9 @@ impl Builder<'_, '_> {
         }
         // The supervisor's policy first, then each child's override, each
         // evaluated once. Every child with an effective policy then receives
-        // its `(initial, maximum)` pair in declaration order.
-        let (backoff, child_backoffs) = match &operation {
+        // its `(initial, maximum)` pair in declaration order, and every child
+        // with an evaluated stop bound its bound.
+        let (backoff, child_backoffs, stop_bounds) = match &operation {
             crate::ActorOperation::SupervisorSpawn(id) => {
                 let supervisor = &self.service.supervisors[id.0 as usize];
                 (
@@ -1361,9 +1362,13 @@ impl Builder<'_, '_> {
                         .backoff_children()
                         .map(|child| supervisor.children[child].backoff)
                         .collect::<Vec<_>>(),
+                    supervisor
+                        .stop_bound_children()
+                        .map(|(_, bound)| bound)
+                        .collect::<Vec<_>>(),
                 )
             }
-            _ => (None, Vec::new()),
+            _ => (None, Vec::new(), Vec::new()),
         };
         let pool_count = match &operation {
             crate::ActorOperation::SupervisorSpawn(id) => self.service.supervisors[id.0 as usize]
@@ -1372,7 +1377,10 @@ impl Builder<'_, '_> {
                 .find_map(|child| child.pool_count),
             _ => None,
         };
-        if argument_order.len() + 2 * child_backoffs.len() + usize::from(pool_count.is_some())
+        if argument_order.len()
+            + 2 * child_backoffs.len()
+            + stop_bounds.len()
+            + usize::from(pool_count.is_some())
             != signature.params.len()
         {
             return Err("actor argument count differs from its protocol".into());
@@ -1448,6 +1456,13 @@ impl Builder<'_, '_> {
                     },
                 )?);
             }
+        }
+        for bound in stop_bounds {
+            args.push(self.lower_supervisor_configuration(
+                expression,
+                bound,
+                &args[..config_count],
+            )?);
         }
         if let Some(count) = pool_count {
             let count =

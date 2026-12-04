@@ -2033,6 +2033,20 @@ fn verify_callable_table<'a>(
                     }));
                 }
             }
+            CallableInstance::SupervisorStopBound { supervisor, child } => {
+                if module
+                    .supervisor(*supervisor)
+                    .and_then(|supervisor| supervisor.children.get(*child as usize))
+                    .is_none_or(|declared| {
+                        declared.stop_deadline != crate::SemStopDeadline::Evaluated(callable.id)
+                    })
+                {
+                    diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
+                        callable: callable.id,
+                        reason: "stop bound body is not its declaration's checked bound".into(),
+                    }));
+                }
+            }
             CallableInstance::EntryAdapter => {
                 if module.entry_callable != Some(callable.id)
                     && !module

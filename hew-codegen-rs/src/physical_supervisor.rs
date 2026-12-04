@@ -163,10 +163,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         .i64_type()
                         .const_int(
                             match child.stop_deadline {
-                                // The runtime reads a negative bound as none.
+                                // The runtime reads -1 as no bound.
                                 hew_mir::physical::SemStopDeadline::Unbounded => u64::MAX,
                                 hew_mir::physical::SemStopDeadline::Literal(ns) => ns as u64,
-                                hew_mir::physical::SemStopDeadline::Config(_) => 0,
+                                // Construction stores the evaluated bound.
+                                hew_mir::physical::SemStopDeadline::Evaluated(_) => 0,
                             },
                             true,
                         )
@@ -515,8 +516,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .iter()
             .any(|child| child.pool_count.is_some());
         let backoff_children: Vec<usize> = supervisor.backoff_children().collect();
+        let stop_children: Vec<usize> = supervisor
+            .stop_bound_children()
+            .map(|(child, _)| child)
+            .collect();
         if sources.len()
-            != supervisor.config.len() + 2 * backoff_children.len() + usize::from(is_pool)
+            != supervisor.config.len()
+                + 2 * backoff_children.len()
+                + stop_children.len()
+                + usize::from(is_pool)
         {
             return Err(CodegenError::FailClosed(
                 "supervisor spawn does not transfer its exact config".into(),
@@ -529,6 +537,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.ctx.i64_type().const_zero()
         };
         let backoffs = &sources[supervisor.config.len()..][..2 * backoff_children.len()];
+        let stop_bounds =
+            &sources[supervisor.config.len() + backoffs.len()..][..stop_children.len()];
         let sources = &sources[..supervisor.config.len()];
         let child_count = u32::try_from(supervisor.children.len())
             .map_err(|_| CodegenError::FailClosed("supervisor child count exceeds u32".into()))?;
@@ -568,13 +578,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 CodegenError::FailClosed("supervisor lacks its declared child table".into())
             })?
             .as_pointer_value();
-        let children = if !backoff_children.is_empty()
-            || supervisor.children.iter().any(|child| {
-                matches!(
-                    child.stop_deadline,
-                    hew_mir::physical::SemStopDeadline::Config(_)
-                )
-            }) {
+        let children = if !backoff_children.is_empty() || !stop_children.is_empty() {
             let entry_ty = native_child_spec_type(self.ctx);
             let array_ty = entry_ty.array_type(child_count);
             let local = self
@@ -620,21 +624,29 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         .llvm_ctx("set the child restart delay")?;
                 }
             }
-            for (slot, child) in supervisor.children.iter().enumerate() {
-                if let hew_mir::physical::SemStopDeadline::Config(index) = child.stop_deadline {
-                    let source = sources.get(index).ok_or_else(|| {
-                        CodegenError::FailClosed("stop deadline lost its config parameter".into())
-                    })?;
-                    let deadline = self.load(*source, "supervisor.stop.deadline")?;
-                    let entry = entry(slot)?;
-                    let field = self
-                        .builder
-                        .build_struct_gep(entry_ty, entry, 4, "supervisor.child.stop_ns")
-                        .llvm_ctx("address the child stop deadline")?;
-                    self.builder
-                        .build_store(field, deadline)
-                        .llvm_ctx("set the child stop deadline")?;
-                }
+            for (slot, source) in stop_children.iter().zip(stop_bounds) {
+                let bound = self
+                    .load(*source, "supervisor.stop.bound")?
+                    .into_int_value();
+                // A bound already passed acts as `0s`; the runtime reserves
+                // -1 for no bound and refuses any other negative one.
+                let zero = bound.get_type().const_zero();
+                let passed = self
+                    .builder
+                    .build_int_compare(IntPredicate::SLT, bound, zero, "supervisor.stop.passed")
+                    .llvm_ctx("compare the child stop bound")?;
+                let bound = self
+                    .builder
+                    .build_select(passed, zero, bound, "supervisor.stop.bound.clamped")
+                    .llvm_ctx("clamp the child stop bound")?;
+                let entry = entry(*slot)?;
+                let field = self
+                    .builder
+                    .build_struct_gep(entry_ty, entry, 4, "supervisor.child.stop_ns")
+                    .llvm_ctx("address the child stop bound")?;
+                self.builder
+                    .build_store(field, bound)
+                    .llvm_ctx("set the child stop bound")?;
             }
             local
         } else {

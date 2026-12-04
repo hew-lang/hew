@@ -6791,6 +6791,11 @@ fn main() {
     limit: its `#[on(stop)]` hook may take as long as it needs. `stop: 0s`
     terminates immediately and `stop: 10s` allows ten seconds. A child still
     running when its bound passes is terminated and its hook does not finish.
+    The bound is any `duration` expression over the supervisor's parameters:
+    a literal, a constant, a call or arithmetic such as `stop: grace + 1s`.
+    It is evaluated once, in declaration order, when the supervisor is
+    constructed; a fault while evaluating it fails the construction, and a
+    negative bound has already passed and acts as `0s`.
     `none` is contextual here: where it names a value in scope, such as a
     supervisor parameter named `none`, that value is the bound.
     The order in which children stop is given by §5.9.4.

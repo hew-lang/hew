@@ -227,6 +227,7 @@ pub(crate) fn verify_value_capability(
         | CallableInstance::SupervisorChild { .. }
         | CallableInstance::SupervisorPoolCount { .. }
         | CallableInstance::SupervisorBackoff { .. }
+        | CallableInstance::SupervisorStopBound { .. }
         | CallableInstance::ActorConstruction { .. } => false,
         CallableInstance::Monomorphic => type_args.is_empty(),
         CallableInstance::Generic(key) => {

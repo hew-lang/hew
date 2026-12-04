@@ -6,12 +6,17 @@
   at once: the slot the clock has reached is skipped, as the sandbox already
   did.
 - `observe.read` returns `None` for a hot-tier counter while `HEW_OBSERVE`
-  leaves that tier off, and the scrape leaves the counter out, instead of
-  reporting a zero that was never counted.
-- An actor that links to a peer which has already stopped cleanly keeps
-  running, as it does when the peer stops after the link.
-- A call to a `transient` role whose child was just terminated reports
-  `Restarting`, matching the restart its supervisor makes.
+  leaves that tier off, and the scrape leaves the counter out, including the
+  labelled mailbox loss and per-handler turn series, instead of reporting a
+  zero that was never counted.
+- A link reports a crash and nothing else, whether it is made before or after
+  the end: a clean stop or terminate no longer reaches an `#[on(link)]` hook as
+  a fault when the link comes later, and a link made after a role's child
+  crashed, or after its supervisor gave up, delivers that crash.
+- A call to a role whose child just ended reports `Restarting` only when its
+  supervisor will bring the child back: a terminated `transient` child does,
+  and a crashed `temporary` child no longer reports `Restarting` on a
+  multi-worker runtime.
 - A wait cycle is reported even when a task that a generator moved to ends the
   generator's wait while its actor waits again; before, that end could hide
   the actor's new wait and leave the cycle hanging.

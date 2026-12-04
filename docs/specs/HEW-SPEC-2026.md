@@ -9063,8 +9063,11 @@ octal, and `0b` or `0B` for binary. After the first digit, which follows any
 prefix, `_` may appear anywhere and any number of times and is ignored:
 `1_000_000`, `0xFF_FF`, `1__0` and `1_` are literals, and `0x_FF` is an
 error. A sign is not part of a literal; `-5` applies unary minus to `5`. A
-digit outside the literal's radix, such as `0xFG` or `0b102`, is an error at
-the literal.
+literal directly under unary minus, parenthesized or not, is range-checked as
+the negated value, so `-9223372036854775808` is the least `i64` although
+`9223372036854775808` alone does not fit; literal types (§12.1) give the type
+a literal takes. A digit outside the literal's radix, such as `0xFG` or
+`0b102`, is an error at the literal.
 
 **Float literals.** A float literal is digits, a `.`, at least one digit, and
 an optional exponent: `e` or `E`, an optional `+` or `-`, and decimal digits.

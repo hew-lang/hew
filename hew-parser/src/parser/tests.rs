@@ -2576,6 +2576,26 @@ fn interpolation_skips_braces_and_quotes_inside_its_literals() {
 }
 
 #[test]
+fn tuple_index_is_plain_decimal() {
+    for (access, refused) in [
+        ("t.00", "00"),
+        ("t.0x1", "0x1"),
+        ("t.1_0", "1_0"),
+        ("t.0.01", "01"),
+        ("t.01.1", "01"),
+    ] {
+        let source = format!("fn main() {{ let value = {access}; }}");
+        let refusals = literal_refusals(&source);
+        assert_eq!(refusals.len(), 1, "{access}: {refusals:?}");
+        assert_eq!(refusals[0].1, refused, "{access}: {refusals:?}");
+    }
+    for access in ["t.0", "t.12", "t.0.1", "t.10.0"] {
+        let source = format!("fn main() {{ let value = {access}; }}");
+        assert!(literal_refusals(&source).is_empty(), "{access}");
+    }
+}
+
+#[test]
 fn nested_tuple_index_splits_the_float_token() {
     let value = let_literal("fn main() { let value = t.0.1; }");
     let Expr::FieldAccess { object, field } = value else {

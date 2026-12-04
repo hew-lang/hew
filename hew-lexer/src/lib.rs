@@ -382,14 +382,27 @@ fn float_literal<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, L
     }
 }
 
+/// Whether a number after a tuple field `.` is a tuple index as written:
+/// `0`, or decimal digits with no leading zero, `_` or radix prefix.
+#[must_use]
+pub fn is_tuple_index(text: &str) -> bool {
+    match text.as_bytes() {
+        [b'0'] => true,
+        [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
 /// Split a float token that follows a tuple field `.` into its two tuple
-/// indexes: `t.0.1` lexes `0.1` as one float, which is the indexes `0` and
-/// `1`. Returns `None` for any other float spelling.
+/// positions: `t.0.1` lexes `0.1` as one float, which is the indexes `0` and
+/// `1`. Returns `None` for a float with an exponent or suffix; the caller
+/// checks each part with [`is_tuple_index`].
 #[must_use]
 pub fn tuple_index_pair(float: &str) -> Option<(&str, &str)> {
     let (first, second) = float.split_once('.')?;
-    let index = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    (index(first) && index(second)).then_some((first, second))
+    let digits =
+        |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit() || b == b'_');
+    (digits(first) && digits(second)).then_some((first, second))
 }
 
 // ---------------------------------------------------------------------------
@@ -1488,11 +1501,22 @@ mod tests {
     }
 
     #[test]
-    fn tuple_index_pair_splits_only_plain_index_floats() {
+    fn tuple_index_pair_splits_digit_parts() {
         assert_eq!(tuple_index_pair("0.1"), Some(("0", "1")));
         assert_eq!(tuple_index_pair("12.3"), Some(("12", "3")));
+        assert_eq!(tuple_index_pair("0.01"), Some(("0", "01")));
+        assert_eq!(tuple_index_pair("1_0.2"), Some(("1_0", "2")));
         assert_eq!(tuple_index_pair("1.0e5"), None);
-        assert_eq!(tuple_index_pair("1_0.2"), None);
+    }
+
+    #[test]
+    fn tuple_index_is_plain_decimal() {
+        for index in ["0", "1", "12", "99999999999999999999"] {
+            assert!(is_tuple_index(index), "{index}");
+        }
+        for spelling in ["00", "01", "1_0", "0x1", "0b1", "1_", ""] {
+            assert!(!is_tuple_index(spelling), "{spelling}");
+        }
     }
 
     #[test]

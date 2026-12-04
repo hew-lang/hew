@@ -440,20 +440,31 @@ impl Checker {
                 }
             }
             Ty::Tuple(elems) => {
-                // Tuple field access by index: t.0, t.1
-                if let Ok(idx) = field.parse::<usize>() {
-                    if idx < elems.len() {
-                        elems[idx].clone()
-                    } else {
+                // Tuple field access by index: t.0, t.1. The parser admits an
+                // index only as plain decimal digits, so a field that is all
+                // digits and does not fit a `usize` is out of range too.
+                match field.parse::<usize>() {
+                    Ok(idx) if idx < elems.len() => elems[idx].clone(),
+                    _ if field.bytes().all(|b| b.is_ascii_digit()) => {
                         self.report_error(
                             TypeErrorKind::UndefinedField,
                             span,
-                            format!("tuple index {idx} out of range (len {})", elems.len()),
+                            format!("tuple index {field} out of range (len {})", elems.len()),
                         );
                         Ty::Error
                     }
-                } else {
-                    Ty::Error
+                    _ => {
+                        self.report_error(
+                            TypeErrorKind::UndefinedField,
+                            span,
+                            format!(
+                                "no field `{field}` on tuple `{}`; a tuple's elements are \
+                                 read by position, such as `.0`",
+                                resolved.user_facing()
+                            ),
+                        );
+                        Ty::Error
+                    }
                 }
             }
             _ => {

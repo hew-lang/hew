@@ -1966,6 +1966,19 @@ impl Parser<'_> {
         Some(body)
     }
 
+    /// Refuse a tuple index spelled other than as plain decimal: `t.00`,
+    /// `t.0x1` and `t.1_0` would otherwise name a position by another number.
+    fn check_tuple_index(&mut self, text: &str, span: &Span) {
+        if !hew_lexer::is_tuple_index(text) {
+            self.error_at_with_kind_and_hint(
+                format!("`{text}` is not a tuple index"),
+                span.clone(),
+                "write the position as plain decimal digits with no leading zero, such as `0` or `12`",
+                ParseDiagnosticKind::InvalidLiteral,
+            );
+        }
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "single dispatch over all postfix-dot syntactic forms; splitting fragments shared start/cursor state"
@@ -1975,8 +1988,10 @@ impl Parser<'_> {
         self.advance(); // consume .
 
         // Handle tuple index: t.0, t.1, etc.
-        if let Some(Token::Integer(n)) = self.peek() {
-            let field = (self.ident_at(n, &self.peek_span()), self.peek_span());
+        if let Some(&Token::Integer(n)) = self.peek() {
+            let span = self.peek_span();
+            self.check_tuple_index(n, &span);
+            let field = (self.ident_at(n, &span), span);
             self.advance();
             let end = self.last_token_end;
             return Some((
@@ -1996,6 +2011,8 @@ impl Parser<'_> {
             let span = self.peek_span();
             let first_span = span.start..span.start + first.len();
             let second_span = span.end - second.len()..span.end;
+            self.check_tuple_index(first, &first_span);
+            self.check_tuple_index(second, &second_span);
             let inner = (
                 Expr::FieldAccess {
                     object: Chain::new(lhs),

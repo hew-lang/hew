@@ -504,6 +504,24 @@ mod program_end {
     fn close_refuses_parked_root_call() {
         assert_native_wasi_cases(&["program-end-close-refuses-parked-root-call"]);
     }
+
+    #[test]
+    fn main_parked_on_a_pipe() {
+        assert_native_wasi_cases(&[
+            "program-end-main-stalls-on-a-pipe",
+            "program-end-main-waits-on-a-late-feed",
+        ]);
+    }
+
+    #[test]
+    fn stuck_stop_while_main_waits() {
+        assert_native_wasi_cases(&["program-end-stuck-stop-while-main-waits"]);
+    }
+
+    #[test]
+    fn cut_names_waits() {
+        assert_native_wasi_cases(&["program-end-cut-names-waits"]);
+    }
 }
 
 // Each fixture keeps native/WASI and O0/O2 coverage under its own test deadline.

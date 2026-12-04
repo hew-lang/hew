@@ -610,7 +610,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("wait for task cleanup")?;
         self.builder.position_at_end(pending);
         self.confirm_turn_wait(frame, None, armed)?;
-        frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Task),
+            poll,
+            destroyed,
+        )?;
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(complete);
@@ -779,7 +785,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("wait for all child cleanup")?;
         self.builder.position_at_end(pending);
         self.confirm_turn_wait(frame, Some(wait), armed)?;
-        frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Task),
+            poll,
+            destroyed,
+        )?;
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(complete);

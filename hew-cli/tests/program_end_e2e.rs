@@ -436,7 +436,7 @@ fn main() {
 "#,
         stdout: "producer stopped\nconsumer stopped\n",
         report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-                 hew:   Consumer#2: suspended\n",
+                 hew:   Consumer#2 handler drain: waiting on a stream\n",
         exit: 1,
         ..QUIET
     });
@@ -701,7 +701,7 @@ fn a_supervised_stall_still_runs_its_stop_hook() {
         ),
         stdout: "main done\nconsumer stop\n",
         report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-                 hew:   Consumer#1: suspended\n",
+                 hew:   Consumer#1 handler drain: waiting on a stream\n",
         exit: 1,
         ..QUIET
     });
@@ -780,7 +780,28 @@ fn a_stuck_stop_while_main_waits_is_a_stall() {
         stdout: "consumer stop\n",
         report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
                  hew:   main: suspended\n\
-                 hew:   Consumer#1: suspended\n",
+                 hew:   Consumer#1 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A cut names each cancelled turn's handler and what the turn itself parked
+/// on, on every engine: not the sleep of the callee it waits for, the deadline
+/// timer of its call, or the sleep of the task it joins.
+#[test]
+fn a_cut_names_what_each_turn_waits_on() {
+    check(&Case {
+        intent: "a deadline cut names each turn's handler and wait on every engine",
+        source: include_str!("../../tests/core-acceptance/cases/program-end-cut-names-waits.hew"),
+        stdout: "",
+        report: "hew: shutdown deadline (1s) reached; cancelled 6 actors\n\
+                 hew:   Callee#1 handler slow: sleeping, wakes in 59m\n\
+                 hew:   Caller#2 handler call: waiting for a reply\n\
+                 hew:   Joiner#3 handler join: waiting for a task\n\
+                 hew:   Reader#4 handler read: waiting on a stream\n\
+                 hew:   Callee#6 handler slow: sleeping, wakes in 59m\n\
+                 hew:   Picker#7 handler pick: suspended\n",
         exit: 1,
         ..QUIET
     });

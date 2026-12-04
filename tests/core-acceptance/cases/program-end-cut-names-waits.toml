@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-cut-names-waits"
+intent = "A deadline cut names each cancelled turn's handler and what it waits on: a sleep with its time left, a reply, a task, a stream, or nothing named for a select."
+source = "cases/program-end-cut-names-waits.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = ""
+exit = 1

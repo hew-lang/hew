@@ -1568,6 +1568,8 @@ non-declarable = [
   "hew_semaphore_acquire_free",
   "hew_coro_sleep_status",
   "hew_coro_sleep_until_new",
+  "hew_turn_sleeps",
+  "hew_turn_waits",
   "hew_coro_state_cancel",
   "hew_coro_state_cancel_code",
   "hew_coro_state_cleanup_child",

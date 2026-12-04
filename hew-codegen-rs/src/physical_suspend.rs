@@ -456,7 +456,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("select safepoint outcome")?;
         self.builder.position_at_end(yielding);
-        frame.suspend(self.ctx, &self.builder, resumed, cancelled)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Unchanged,
+            resumed,
+            cancelled,
+        )?;
         self.builder.position_at_end(resumed);
         if let Some(cancel) = cancel {
             let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
@@ -580,7 +586,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("select sleep outcome")?;
         self.builder.position_at_end(waiting);
-        frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Sleep(operation),
+            poll,
+            destroyed,
+        )?;
         self.builder.position_at_end(destroyed);
         self.builder
             .build_unconditional_branch(cancelled)
@@ -730,7 +742,7 @@ pub(super) fn await_child<'ctx>(
         .build_conditional_branch(pending, wait, done)
         .llvm_ctx("select child call completion")?;
     builder.position_at_end(wait);
-    frame.suspend(ctx, builder, resume, destroy)?;
+    frame.suspend(ctx, builder, TurnWait::Unchanged, resume, destroy)?;
     builder.position_at_end(resume);
     frame_operation("llvm.coro.resume")?;
     builder

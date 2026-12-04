@@ -52,6 +52,7 @@ use crate::cancel_token::{
 };
 use crate::internal::types::HewActorState;
 use crate::timer_wheel::HewTimerHandle;
+use crate::turn_wait::Wait;
 use crate::util::{CondvarExt as _, MutexExt as _};
 use crate::wake::blocking::Readiness;
 
@@ -1278,10 +1279,37 @@ impl WatchedTurn {
 // Reports
 // ---------------------------------------------------------------------------
 
-/// The activity of a turn parked at a suspension.
+/// The activity of a turn, or a `main`, parked at a suspension whose wait has
+/// no name of its own.
 const SUSPENDED: &str = "suspended";
 /// The activity of a `main` that runs, or is ready to.
 const RUNNING: &str = "running";
+
+/// What an actor's turn is doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Activity {
+    /// A worker runs it, at a known place.
+    Running(Option<String>),
+    /// It waits for its turn to run.
+    Runnable,
+    /// It waits for something, a stop hook included.
+    Suspended(Option<Wait>),
+    /// The actor's end is under way.
+    Stopping,
+}
+
+impl Activity {
+    fn text(&self) -> String {
+        match self {
+            Self::Running(Some(place)) => format!("running on {place}"),
+            Self::Running(None) => RUNNING.to_owned(),
+            Self::Runnable => "runnable".to_owned(),
+            Self::Suspended(Some(wait)) => wait.text(),
+            Self::Suspended(None) => SUSPENDED.to_owned(),
+            Self::Stopping => "stopping".to_owned(),
+        }
+    }
+}
 
 /// A turn a worker is running now.
 pub(crate) struct RunningTurn {
@@ -1296,9 +1324,9 @@ pub(crate) struct RunningTurn {
 pub(crate) struct ActorWork {
     pub(crate) id: u64,
     pub(crate) type_name: String,
-    /// The handler a worker is running for it, when one is.
+    /// The handler of its turn that runs or is suspended.
     pub(crate) handler: Option<String>,
-    pub(crate) activity: Option<String>,
+    pub(crate) activity: Option<Activity>,
     /// A worker runs its turn now.
     pub(crate) running: bool,
     pub(crate) queued: i64,
@@ -1327,7 +1355,7 @@ impl Census {
 
 impl ActorWork {
     fn is_suspended(&self) -> bool {
-        self.activity.as_deref() == Some(SUSPENDED)
+        matches!(self.activity, Some(Activity::Suspended(_)))
     }
 
     /// A running turn is all it holds, so it may end by itself at any moment.
@@ -1343,7 +1371,7 @@ impl ActorWork {
         }
         let mut parts = Vec::new();
         if let Some(activity) = &self.activity {
-            parts.push(activity.clone());
+            parts.push(activity.text());
         }
         if self.queued > 0 {
             parts.push(format!("{} queued", self.queued));
@@ -1450,17 +1478,17 @@ fn describe(actor: &crate::actor::HewActor, running: &[RunningTurn]) -> Option<A
     let turn = running.iter().find(|turn| turn.actor_id == actor.id);
     let state = actor.actor_state.load(Ordering::Acquire);
     let is_running = state == HewActorState::Running as i32;
+    let suspended = state == HewActorState::Suspended as i32 && suspended_turn_holds_work(actor);
     let activity = if is_running {
-        Some(turn.map_or_else(
-            || RUNNING.to_owned(),
-            |turn| format!("running on {}", turn.place),
-        ))
+        Some(Activity::Running(turn.map(|turn| turn.place.clone())))
     } else if state == HewActorState::Runnable as i32 {
-        Some("runnable".to_owned())
-    } else if state == HewActorState::Suspended as i32 && suspended_turn_holds_work(actor) {
-        Some(SUSPENDED.to_owned())
+        Some(Activity::Runnable)
+    } else if suspended {
+        Some(Activity::Suspended(
+            actor.native.as_ref().and_then(|native| native.turn.wait()),
+        ))
     } else if state == HewActorState::Stopping as i32 {
-        Some("stopping".to_owned())
+        Some(Activity::Stopping)
     } else {
         None
     };
@@ -1472,12 +1500,19 @@ fn describe(actor: &crate::actor::HewActor, running: &[RunningTurn]) -> Option<A
     }
     let dispatch = actor.dispatch.map_or(0, |dispatch| dispatch as usize);
     let type_name = crate::actor_names::type_name(dispatch);
+    let handler = if suspended {
+        actor
+            .native
+            .as_ref()
+            .and_then(|native| crate::actor_names::handler_name(dispatch, native.turn.message()))
+    } else {
+        turn.and_then(|turn| turn.handler.clone())
+    };
     // The registry holds `Type.handler`; the line already names the type.
-    let handler = turn.and_then(|turn| turn.handler.as_ref()).map(|name| {
+    let handler = handler.map(|name| {
         name.strip_prefix(&type_name)
             .and_then(|rest| rest.strip_prefix('.'))
-            .unwrap_or(name)
-            .to_owned()
+            .map_or_else(|| name.clone(), str::to_owned)
     });
     Some(ActorWork {
         id: actor.id,
@@ -1622,11 +1657,25 @@ mod tests {
     fn report_lines_name_the_actor_its_turn_and_its_queue() {
         let mut line = sink(61);
         assert_eq!(line.line(), "Sink#4: 61 queued");
-        line.activity = Some("suspended".to_owned());
+        line.activity = Some(Activity::Suspended(None));
         line.timer_pending = true;
         assert_eq!(line.line(), "Sink#4: suspended, 61 queued, timer pending");
+        line.handler = Some("flush".to_owned());
+        line.activity = Some(Activity::Suspended(Some(Wait::Sleep {
+            left: Duration::from_secs(58 * 60 + 59),
+        })));
+        line.timer_pending = false;
+        assert_eq!(
+            line.line(),
+            "Sink#4 handler flush: sleeping, wakes in 58m, 61 queued"
+        );
+        line.activity = Some(Activity::Suspended(Some(Wait::Reply)));
+        assert_eq!(
+            line.line(),
+            "Sink#4 handler flush: waiting for a reply, 61 queued"
+        );
         line.handler = Some("write".to_owned());
-        line.activity = Some("running on worker 1".to_owned());
+        line.activity = Some(Activity::Running(Some("worker 1".to_owned())));
         line.queued = 0;
         line.timer_pending = false;
         assert_eq!(line.line(), "Sink#4 handler write: running on worker 1");

@@ -1900,7 +1900,9 @@ fn active_operation_root_uses_the_split_coroutine_owner_slot() {
             .bind_operation(&ctx, &builder, descriptor.as_pointer_value(), owner)
             .unwrap();
         let done = ctx.append_basic_block(function, "done");
-        frame.suspend(&ctx, &builder, done, done).unwrap();
+        frame
+            .suspend(&ctx, &builder, coro::TurnWait::Unchanged, done, done)
+            .unwrap();
         builder.position_at_end(done);
         frame.clear_operation(&ctx, &builder).unwrap();
         builder.build_unconditional_branch(frame.finish).unwrap();

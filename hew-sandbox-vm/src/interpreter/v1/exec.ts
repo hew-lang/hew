@@ -254,6 +254,11 @@ interface DeliveredReply {
   handler: ActorShape["handlers"][number];
 }
 
+/// What a parked turn waits on, when its suspension names it.
+type TurnWait =
+  | { kind: "sleep"; wakesAtMs: number }
+  | { kind: "reply" | "stream" | "io" | "task" };
+
 interface ActorInstance {
   budget?: ManagedBudget;
   stateLease?: ManagedLease;
@@ -287,6 +292,9 @@ interface ActorInstance {
   active: FrameContext | null;
   /// The handler whose turn `active` runs, for the end-of-program reports.
   turn: ActorShape["handlers"][number] | null;
+  /// What its turn last parked on, for the end-of-program reports. Each park
+  /// of its own turn or hook overwrites it, as the native suspension does.
+  wait: TurnWait | null;
   terminalHook: FrameContext | null;
   closed: Array<() => void>;
   supervisor?: { owner: SupervisorInstance; child: number };
@@ -4537,6 +4545,7 @@ class ExecutorV1 {
     this.running = false;
     act.context.parked = true;
     act.context.turn!.state = "outside";
+    this.recordWait(act, null);
     const latch = act.context.cancel;
     let waiting = true;
     const claim = () => {
@@ -4640,6 +4649,58 @@ class ExecutorV1 {
     });
   }
 
+  /// What a suspension waits on, as the native suspension names it:
+  /// `undefined` for a yield, which leaves the last wait standing.
+  private turnWait(
+    act: Activation,
+    term: Extract<TermV1, { op: "suspend" }>,
+  ): TurnWait | null | undefined {
+    switch (term.kind) {
+      case "Sleep":
+      case "SleepUntil": {
+        const operand = term.inputs[0];
+        const value = operand ? this.read(act, operand.value) : UNIT;
+        const nanos = value.kind === "i64" ? value.value : 0n;
+        const at =
+          term.kind === "Sleep"
+            ? this.trace.virtualTimeMs + Number(nanos) / 1_000_000
+            : Number(nanos) / 1_000_000;
+        return { kind: "sleep", wakesAtMs: at };
+      }
+      case "Ask":
+      case "ServiceAcquire":
+        return { kind: "reply" };
+      case "StreamNext":
+      case "StreamSend":
+        return { kind: "stream" };
+      case "NativeIo":
+      case "Offload":
+      case "Read":
+      case "Accept":
+        return { kind: "io" };
+      case "Await":
+      case "Join":
+        return { kind: "task" };
+      case "Yield":
+      case "Safepoint":
+        return undefined;
+      default:
+        return null;
+    }
+  }
+
+  /// Only an actor's own turn or hook records; its tasks and generators park
+  /// on their own contexts, and the turn records what it awaits of them.
+  private recordWait(act: Activation, wait: TurnWait | null | undefined): void {
+    const actor = act.context.actor;
+    if (
+      wait !== undefined &&
+      actor &&
+      (act.context === actor.active || act.context === actor.terminalHook)
+    )
+      actor.wait = wait;
+  }
+
   private park(
     act: Activation,
     term: Extract<TermV1, { op: "suspend" }>,
@@ -4650,6 +4711,7 @@ class ExecutorV1 {
     this.running = false;
     act.context.parked = true;
     act.context.turn!.state = "outside";
+    this.recordWait(act, this.turnWait(act, term));
     let pending: { value: VmValue; fault: Fault | null; edge: number } | null =
       null;
     let pendingLease: ManagedLease | undefined;
@@ -5886,6 +5948,7 @@ class ExecutorV1 {
           crashing: null,
           active: null,
           turn: null,
+          wait: null,
           terminalHook: null,
           closed: [],
         };
@@ -8570,18 +8633,21 @@ class ExecutorV1 {
     return path;
   }
 
-  /// `Type#id[ handler name]: activity[, N queued][, timer pending]`. Only a
-  /// running turn names its handler; phase 2 adds the handler and what it
-  /// waits on for a suspended turn. The VM runs every turn on one thread,
-  /// where the native runtime names the process thread.
+  /// `Type#id[ handler name]: activity[, N queued][, timer pending]`. A
+  /// running or parked turn names its handler, and a parked one what it
+  /// waits on. The VM runs every turn on one thread, where the native
+  /// runtime names the process thread.
   private workLine(actor: ActorInstance): string {
     const running = this.running && this.current.context.actor === actor;
+    const parked = Boolean(actor.active?.parked || actor.terminalHook?.parked);
     const activity = running
       ? "running on the main thread"
       : this.scheduler.isReady(actor.id)
         ? "runnable"
         : actor.busy || !actor.alive || actor.closing
-          ? "suspended"
+          ? parked && actor.wait
+            ? waitText(actor.wait, this.trace.virtualTimeMs)
+            : "suspended"
           : null;
     const parts = [
       ...(activity ? [activity] : []),
@@ -8590,7 +8656,8 @@ class ExecutorV1 {
         ? ["timer pending"]
         : []),
     ];
-    const handler = running && actor.turn ? ` handler ${actor.turn.name}` : "";
+    const handler =
+      (running || parked) && actor.turn ? ` handler ${actor.turn.name}` : "";
     return `${actor.layout.name}#${actor.identity}${handler}: ${parts.join(", ")}`;
   }
 
@@ -8919,6 +8986,22 @@ function elapsedDuration(millis: number): string {
     1_000_000_000n,
   ];
   return `${nanos / size}${unit}`;
+}
+
+/// A parked turn's wait as its report line names it.
+function waitText(wait: TurnWait, nowMs: number): string {
+  switch (wait.kind) {
+    case "sleep":
+      return `sleeping, wakes in ${elapsedDuration(Math.max(0, wait.wakesAtMs - nowMs))}`;
+    case "reply":
+      return "waiting for a reply";
+    case "stream":
+      return "waiting on a stream";
+    case "io":
+      return "waiting on I/O";
+    case "task":
+      return "waiting for a task";
+  }
 }
 
 function actorCount(count: number, singular = "", plural = ""): string {

@@ -150,6 +150,8 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         coro_sleep::hew_coro_sleep_until_new,
         coro_sleep::hew_coro_sleep_status,
         coro_sleep::hew_coro_sleep_free,
+        turn_wait::hew_turn_waits,
+        turn_wait::hew_turn_sleeps,
         print::hew_print_value,
         string::hew_string_hash_fnv1a,
         string::hew_string_equals,

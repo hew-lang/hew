@@ -1143,8 +1143,8 @@ enum ProgramEndReport {
     /// The case's own failure output, compared with the sandbox only.
     Unchecked,
     /// A cut or stall report: its exact first line, a line per listed actor
-    /// (by type prefix and an optional fragment) and the actors it must not
-    /// list. Wait reasons are not pinned here.
+    /// (by type prefix and a fragment, such as its wait) and the actors it
+    /// must not list.
     Report {
         first: &'static str,
         listed: &'static [(&'static str, &'static str)],
@@ -1272,7 +1272,7 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "tests/core-acceptance/cases/program-end-cut-permanent-child.hew",
         ProgramEndReport::Report {
             first: "hew: shutdown deadline (10ms) reached; cancelled 1 actor",
-            listed: &[("hew:   Worker#", "suspended")],
+            listed: &[("hew:   Worker#", "handler work: sleeping, wakes in 59m")],
             unlisted: &[],
         },
     ),
@@ -1355,7 +1355,7 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "tests/core-acceptance/cases/program-end-supervised-stall-runs-hooks.hew",
         ProgramEndReport::Report {
             first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
-            listed: &[("hew:   Consumer#", "suspended")],
+            listed: &[("hew:   Consumer#", "handler drain: waiting on a stream")],
             unlisted: &[],
         },
     ),
@@ -1399,6 +1399,21 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         },
     ),
     (
+        "program-end-cut-names-waits",
+        "tests/core-acceptance/cases/program-end-cut-names-waits.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (1s) reached; cancelled 6 actors",
+            listed: &[
+                ("hew:   Callee#1", " handler slow: sleeping, wakes in 59m"),
+                ("hew:   Caller#2", " handler call: waiting for a reply"),
+                ("hew:   Joiner#3", " handler join: waiting for a task"),
+                ("hew:   Reader#4", " handler read: waiting on a stream"),
+                ("hew:   Picker#7", " handler pick: suspended"),
+            ],
+            unlisted: &["hew:   Keeper#"],
+        },
+    ),
+    (
         "program-end-main-waits-on-a-late-feed",
         "tests/core-acceptance/cases/program-end-main-waits-on-a-late-feed.hew",
         ProgramEndReport::Quiet,
@@ -1410,7 +1425,7 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
             first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
             listed: &[
                 ("hew:   main", "suspended"),
-                ("hew:   Consumer#", "suspended"),
+                ("hew:   Consumer#", "handler drain: waiting on a stream"),
             ],
             unlisted: &[],
         },

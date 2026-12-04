@@ -717,6 +717,8 @@ pub mod supervisor;
 pub mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport_checked;
+/// What a parked actor turn waits on, as generated code names it.
+pub mod turn_wait;
 // Deterministic in-process SimTransport — gated behind `cfg(test)` for unit
 // tests inside the crate and the `sim-transport` feature for integration
 // tests. Never compiled into a release runtime; the module's own attribute

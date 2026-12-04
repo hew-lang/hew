@@ -25,6 +25,8 @@ pub(crate) struct NativeActor {
     /// first turn instead of once per message.
     pub(crate) turn_wake:
         std::sync::OnceLock<std::sync::Arc<crate::lifetime::live_actors::ActorIncarnation>>,
+    /// The turn in flight, which the program-end reports describe.
+    pub(crate) turn: crate::turn_wait::TurnRecord,
     pub(crate) construction: Mutex<Option<crate::coro_state::RetainedCancellation>>,
     pub(crate) construction_budget:
         Mutex<Option<crate::owned_value_budget::actor::ConstructionBudget>>,

@@ -7386,9 +7386,10 @@ runs out of time, and when the sandbox or the deterministic driver spends its
 step budget:
 
 ```text
-hew: main returned 42s ago; held open by 3 actors
+hew: main returned 42s ago; held open by 4 actors
 hew:   Indexer#7 handler rebuild: running on worker 2, 61 queued
-hew:   Refresher#9: suspended, timer pending
+hew:   Refresher#9 handler refresh: sleeping, wakes in 58m, timer pending
+hew:   Uploader#11 handler send: waiting for a reply
 hew:   supervisor#4/cache: restart pending
 ```
 
@@ -7396,12 +7397,25 @@ While `main` has not returned, the first line reads
 `hew: main is running; 2 actors hold work` (`1 actor holds work`).
 
 One line follows for each actor the heading counts, in the order of their ids:
-`Type#id[ handler name]: activity[, N queued][, timer pending]`. The activity is
-`running on worker N` or `running on the main thread` for a turn that runs now,
-whose handler the line names; `runnable` for one that waits for its turn;
-`suspended` for one that waits for something, a stop hook included; and
-`stopping` for an actor whose end is under way. An actor that only has queued
-messages or a pending one-shot timer shows no activity. A crashed child whose
+`Type#id[ handler name]: activity[, N queued][, timer pending]`. The line names
+the handler of a turn that runs or waits, and no handler for a lifecycle hook.
+The activity is `running on worker N` or `running on the main thread` for a
+turn that runs now; `runnable` for one that waits for its turn; and `stopping`
+for an actor whose end is under way. A turn or stop hook that waits for
+something says what it waits on:
+
+| Activity | The turn waits on |
+|---|---|
+| `sleeping, wakes in 58m` | a `sleep`, with the time it has left |
+| `waiting for a reply` | the reply to a call |
+| `waiting on a stream` | a stream read or write |
+| `waiting on I/O` | a file, network or other I/O operation, or an `#[offload]` call |
+| `waiting for a task` | an `await` or a scope's join |
+| `suspended` | anything else: a `select`, a permit, a generator, a full mailbox, another actor's start or stop |
+
+A turn's wait is what the turn itself parked on; a task it started or a
+generator it drives is part of that wait and is not named. An actor that only
+has queued messages or a pending one-shot timer shows no activity. A crashed child whose
 restart waits on its backoff or is under way counts as an actor. Its line comes
 after the others and gives its role path, the outermost supervisor first.
 

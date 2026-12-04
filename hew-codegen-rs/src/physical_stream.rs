@@ -348,7 +348,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, drained, pending)
             .llvm_ctx("wait for stream producer release")?;
         self.builder.position_at_end(pending);
-        frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Stream),
+            poll,
+            destroyed,
+        )?;
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(drained);
@@ -744,7 +750,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("dispatch stream receive outcome")?;
         self.builder.position_at_end(wait);
-        frame.suspend(self.ctx, &self.builder, poll, invalid)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Stream),
+            poll,
+            invalid,
+        )?;
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         // Every exit converges on one release of the operation; its code
@@ -1016,7 +1028,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("dispatch stream send outcome")?;
         self.builder.position_at_end(wait);
-        frame.suspend(self.ctx, &self.builder, poll, invalid)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Stream),
+            poll,
+            invalid,
+        )?;
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         // Every exit converges on one release; peer closure reads the release

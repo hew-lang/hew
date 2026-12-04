@@ -331,7 +331,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             )
             .llvm_ctx("route checked reply readiness")?;
         builder.position_at_end(wait);
-        frame.suspend(self.ctx, builder, poll, invalid)?;
+        frame.suspend(
+            self.ctx,
+            builder,
+            TurnWait::Named(HewTurnWait::Unnamed),
+            poll,
+            invalid,
+        )?;
         builder.position_at_end(invalid);
         builder
             .build_unreachable()
@@ -2570,10 +2576,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("route initial managed adoption")?;
         self.builder.position_at_end(pending);
-        self.frame
-            .as_ref()
-            .unwrap()
-            .suspend(self.ctx, &self.builder, poll, invalid)?;
+        self.frame.as_ref().unwrap().suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Unnamed),
+            poll,
+            invalid,
+        )?;
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(ready);

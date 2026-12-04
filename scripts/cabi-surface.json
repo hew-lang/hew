@@ -23041,6 +23041,36 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_turn_sleeps( *const HewCoroSleep)",
+        "wasm32-wasip1": "fn hew_turn_sleeps( *const HewCoroSleep)"
+      },
+      "symbol": "hew_turn_sleeps"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_turn_waits( i32)",
+        "wasm32-wasip1": "fn hew_turn_waits( i32)"
+      },
+      "symbol": "hew_turn_waits"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",

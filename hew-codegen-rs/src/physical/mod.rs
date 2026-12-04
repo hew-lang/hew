@@ -85,6 +85,7 @@ mod timestamp;
 mod value_emitter;
 
 use c_abi::{get_or_declare_external, get_or_declare_external_widened, CallArgs, Widen};
+use coro::TurnWait;
 use helpers::*;
 pub(crate) use module_emitter::verify_bounded;
 use module_emitter::*;
@@ -119,6 +120,7 @@ use hew_runtime::internal::types::{
     HEW_TRAP_INTEGER_OVERFLOW, HEW_TRAP_SHIFT_OUT_OF_RANGE, HEW_TRAP_SIGNED_MIN_DIV_NEG_ONE,
     HEW_TRAP_STACK_OVERFLOW, HEW_TRAP_USER_PANIC,
 };
+use hew_runtime::turn_wait::HewTurnWait;
 use hew_runtime::vec::HewTypeOwnershipKind;
 use hew_types::runtime_call::{
     collection_type_arguments, FloatMethodOp, IntArithKind, IntBitOp, IntMethodWidth, MathIntrinsic,

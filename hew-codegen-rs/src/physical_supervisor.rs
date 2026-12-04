@@ -463,7 +463,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, complete, pending)
             .llvm_ctx("wait for construction and rollback")?;
         self.builder.position_at_end(pending);
-        frame.suspend(self.ctx, &self.builder, poll, frame.invalid_destroy)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Unnamed),
+            poll,
+            frame.invalid_destroy,
+        )?;
         self.builder.position_at_end(complete);
         let target = self.target_data;
         let word = self.ctx.ptr_sized_int_type(target, None);

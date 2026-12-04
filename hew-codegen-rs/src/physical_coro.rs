@@ -10,6 +10,16 @@ use inkwell::types::AsTypeRef;
 use inkwell::values::{AsValueRef, BasicValue, CallSiteValue};
 use std::cell::Cell;
 
+/// What a turn parked at a suspension waits on, as the reports name it.
+#[derive(Clone, Copy)]
+pub(super) enum TurnWait<'ctx> {
+    /// The suspension yields, or relays a callee that recorded its own wait.
+    Unchanged,
+    /// A sleep, named with the time its operation wakes.
+    Sleep(PointerValue<'ctx>),
+    Named(hew_runtime::turn_wait::HewTurnWait),
+}
+
 pub(super) struct Frame<'ctx> {
     pub state: PointerValue<'ctx>,
     /// An authored close executes in private cleanup ancestry but completes
@@ -22,6 +32,8 @@ pub(super) struct Frame<'ctx> {
     entry: BasicBlock<'ctx>,
     start: BasicBlock<'ctx>,
     suspend: FunctionValue<'ctx>,
+    turn_waits: FunctionValue<'ctx>,
+    turn_sleeps: FunctionValue<'ctx>,
     exit: BasicBlock<'ctx>,
     pub invalid_destroy: BasicBlock<'ctx>,
     child: Cell<Option<(PointerValue<'ctx>, PointerValue<'ctx>)>>,
@@ -585,6 +597,16 @@ pub(super) fn begin<'ctx>(
         entry,
         start,
         suspend,
+        turn_waits: get_or_declare_external(
+            module,
+            "hew_turn_waits",
+            ctx.void_type().fn_type(&[ctx.i32_type().into()], false),
+        )?,
+        turn_sleeps: get_or_declare_external(
+            module,
+            "hew_turn_sleeps",
+            ctx.void_type().fn_type(&[pointer.into()], false),
+        )?,
         exit,
         invalid_destroy,
         child: Cell::new(None),
@@ -1047,10 +1069,13 @@ impl<'ctx> Frame<'ctx> {
         .into_int_value()
     }
 
+    /// Park the invocation until it is resumed or destroyed, recording what
+    /// an actor turn parked here waits on for the program-end reports.
     pub fn suspend(
         &self,
         ctx: &'ctx Context,
         builder: &Builder<'ctx>,
+        wait: TurnWait<'ctx>,
         resumed: BasicBlock<'ctx>,
         destroyed: BasicBlock<'ctx>,
     ) -> CodegenResult<()> {
@@ -1065,6 +1090,20 @@ impl<'ctx> Frame<'ctx> {
             .build_conditional_branch(destroying, self.invalid_destroy, suspend)
             .llvm_ctx("permit suspension only during resume")?;
         builder.position_at_end(suspend);
+        match wait {
+            TurnWait::Unchanged => {}
+            TurnWait::Sleep(sleep) => {
+                builder
+                    .build_call(self.turn_sleeps, &[sleep.into()], "")
+                    .llvm_ctx("record the sleep a turn parks on")?;
+            }
+            TurnWait::Named(wait) => {
+                let wait = ctx.i32_type().const_int(wait as u64, false);
+                builder
+                    .build_call(self.turn_waits, &[wait.into()], "")
+                    .llvm_ctx("record what a turn parks on")?;
+            }
+        }
         let outcome = self.nonfinal_suspend(ctx, builder);
         builder
             .build_switch(

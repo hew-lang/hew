@@ -160,7 +160,7 @@ impl Checker {
                 error
                     .with_note(hole.moved_at, "field consumed here")
                     .with_suggestion(format!(
-                        "re-initialise `{}` before calling `{leaf}`",
+                        "re-initialize `{}` before calling `{leaf}`",
                         hole.place
                     )),
             ));

@@ -99,7 +99,7 @@ fn test_close_in_loop_body() {
 
 // close-in-loop-body with a conditional consume — exercises flag re-init
 // across iterations where some iterations close and others fall through to
-// the per-iteration implicit drop. A stale (non-re-initialised) flag would
+// the per-iteration implicit drop. A stale (non-re-initialized) flag would
 // leak a later not-closed iteration; an un-gated keep would double-free a
 // closed one.
 #[test]

@@ -580,7 +580,7 @@ const PARITY_CASES: &[ParityCase] = &[
     },
     ParityCase {
         // Resources declared outside a loop and consumed inside it: whole and
-        // field re-initialisation each iteration, and a consume that breaks.
+        // field re-initialization each iteration, and a consume that breaks.
         test_name: "loop_consume_reinitialized",
         source_rel: "examples/sandbox-graduation/loop_consume_reinitialized.hew",
     },

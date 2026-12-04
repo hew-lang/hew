@@ -1398,7 +1398,7 @@ impl Checker {
             .clone()
             .or_else(|| binding.shadow_span.clone());
         // The outermost place of an assignment target is written, not read:
-        // `sock = Socket { .. }` after `sock.detach()` is the re-initialisation
+        // `sock = Socket { .. }` after `sock.detach()` is the re-initialization
         // that plugs the hole, not a use of the value that left.
         let is_write_target =
             method_input.is_none() && self.place_write_depth > 0 && self.place_base_depth == 0;

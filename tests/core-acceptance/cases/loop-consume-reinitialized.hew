@@ -1,5 +1,5 @@
 // Values declared outside a loop and consumed inside it: each accepted shape
-// either re-initialises the value before the next iteration uses it or leaves
+// either re-initializes the value before the next iteration uses it or leaves
 // the loop after the consume.
 #[resource]
 type Ticket {
@@ -18,13 +18,13 @@ type Pair {
 }
 
 fn main() {
-    // Re-initialised before the consume; the assignment closes the old ticket.
+    // Re-initialized before the consume; the assignment closes the old ticket.
     var fresh = Ticket { id: 1 };
     for i in 0..2 {
         fresh = Ticket { id: 10 + i };
         fresh.close();
     }
-    // Re-initialised after the consume, then closed once more after the loop.
+    // Re-initialized after the consume, then closed once more after the loop.
     var carried = Ticket { id: 20 };
     for i in 0..2 {
         carried.close();

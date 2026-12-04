@@ -30,7 +30,7 @@ pub struct MovedPlace {
     pub moved_at: Span,
 }
 
-/// A place definitely re-initialised, on the current path, since the head of
+/// A place definitely re-initialized, on the current path, since the head of
 /// each of the outermost `loops` active loops.
 ///
 /// A use of a place that no entry covers may observe the state the previous
@@ -41,7 +41,7 @@ pub struct FreshPlace {
     /// Projection steps from the binding root; empty for the whole binding.
     pub path: PlacePath,
     /// Number of enclosing loops, outermost first, whose head precedes the
-    /// re-initialisation on this path.
+    /// re-initialization on this path.
     pub loops: usize,
 }
 
@@ -222,7 +222,7 @@ pub struct Binding {
     /// projection path so sibling fields stay independent.
     pub moved_places: Vec<MovedPlace>,
     /// The first consuming use of this binding or one of its places on any
-    /// path. Unlike `moved_at`, re-initialisation and ownership restores
+    /// path. Unlike `moved_at`, re-initialization and ownership restores
     /// leave it set: an actor handler that consumes a state field and stores
     /// a replacement still leaves the seat empty between the two.
     pub consumed_at: Option<Span>,
@@ -231,7 +231,7 @@ pub struct Binding {
     /// readable so non-consuming operations can report a closed-handle error;
     /// a second consuming operation is still rejected.
     pub released_at: Option<Span>,
-    /// Places re-initialised since enclosing loop heads on the current path.
+    /// Places re-initialized since enclosing loop heads on the current path.
     pub loop_fresh: Vec<FreshPlace>,
     /// Count of read accesses (incremented by lookup, decremented by `unmark_used`).
     pub read_count: u32,
@@ -383,7 +383,7 @@ pub enum LoopEdge {
 }
 
 /// A use of a binding that may run on a later iteration before anything in
-/// that iteration re-initialises it.
+/// that iteration re-initializes it.
 #[derive(Debug, Clone)]
 struct LoopExposedUse {
     binding: TypeBindingId,
@@ -435,7 +435,7 @@ struct LoopScope {
     exits: Vec<OwnershipSnapshot>,
     /// `continue` edges.
     back_edges: Vec<OwnershipSnapshot>,
-    /// Uses of entry bindings not covered by a re-initialisation since the
+    /// Uses of entry bindings not covered by a re-initialization since the
     /// loop head, first per place.
     exposed_uses: Vec<LoopExposedUse>,
     /// Each visible binding's `observing_reads` when the body opened, so
@@ -674,7 +674,7 @@ impl TypeEnv {
 
     /// Note a use of `name` at `path` for every enclosing loop whose head the
     /// use may observe: the binding existed when that loop began and nothing
-    /// on this path has re-initialised the place since.
+    /// on this path has re-initialized the place since.
     pub fn note_loop_use(
         &mut self,
         name: hew_parser::ast::Ident,
@@ -781,7 +781,7 @@ impl TypeEnv {
             }
         }
         let join = self.merge_ownership(&scope.entry, &scope.exits);
-        // A re-initialisation inside this loop's body is not one since the
+        // A re-initialization inside this loop's body is not one since the
         // head of a loop that is no longer active.
         let depth = self.loop_scope_floors.len();
         for binding in self.scopes.iter_mut().flat_map(IndexMap::values_mut) {
@@ -1250,11 +1250,11 @@ impl TypeEnv {
         })
     }
 
-    /// Plug the hole a consuming use left: re-initialising `name` at `path`
+    /// Plug the hole a consuming use left: re-initializing `name` at `path`
     /// gives that storage a fresh owner, discharging every consumed place at or
     /// under it.
     ///
-    /// The empty `path` is a whole-binding re-initialisation and additionally
+    /// The empty `path` is a whole-binding re-initialization and additionally
     /// clears `is_moved`.
     pub fn reinit_place(&mut self, name: hew_parser::ast::Ident, path: &[String]) {
         let loops = self.loop_scope_floors.len();

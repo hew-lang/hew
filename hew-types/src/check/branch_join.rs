@@ -43,7 +43,7 @@
 //! moved-place fact, so the body's final state alone does not describe those
 //! paths. The source checker walks the body once. The body's end and every
 //! `continue` are back edges: a use the next iteration makes before
-//! re-initialising a value is checked against the state those edges carry
+//! re-initializing a value is checked against the state those edges carry
 //! (`TypeEnv::exit_loop`), so a value consumed on every iteration is refused
 //! here rather than at SIR verification.
 //!

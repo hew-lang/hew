@@ -1666,11 +1666,11 @@ impl Checker {
     ///
     /// An actor's state outlives every handler invocation and messages arrive
     /// in arbitrary order, so a consuming use of a state field that the body
-    /// does not re-initialise leaves a hole the NEXT message consumes again —
+    /// does not re-initialize leaves a hole the NEXT message consumes again —
     /// `receive fn steal() { return sock.detach(); }` detaches one socket once
     /// per message. No ordering discipline can plug that from outside; the
     /// sound rule is that the body must plug it itself, on every path. Because
-    /// place facts join by union, a field re-initialised on only some paths is
+    /// place facts join by union, a field re-initialized on only some paths is
     /// still reported.
     ///
     /// This is deliberately a CHECKER reject and NOT a lowering change: a naive
@@ -1678,13 +1678,13 @@ impl Checker {
     /// (`state-load-retains-unless-borrow-proven`) and an unconditional
     /// projected-leaf drop double-freed once
     /// (`state-drop-unconditional-projected-leaf-is-borrow`). The escape hatch
-    /// is re-initialisation, which the assignment path already discharges.
+    /// is re-initialization, which the assignment path already discharges.
     ///
     /// Call sites run this AFTER popping any parameter scope, so a parameter
     /// that shadows a field name cannot be mistaken for the field.
     ///
     /// `consumer` names the body for D524: every field it consumed on any
-    /// path, even one it re-initialised, is recorded for the crash-hook read
+    /// path, even one it re-initialized, is recorded for the crash-hook read
     /// rule. A field whose type has a copy path leaves its seat as a copy and
     /// is never emptied, so only copy-less fields are recorded.
     pub(super) fn reject_unplugged_actor_state_fields(
@@ -1738,7 +1738,7 @@ impl Checker {
             let place = hole.place;
             let origin = self.current_diagnostic_source_module();
             let message = format!(
-                "actor state `{place}` is consumed here and is not re-initialised on every exit"
+                "actor state `{place}` is consumed here and is not re-initialized on every exit"
             );
             if self.errors.iter().any(|error| {
                 error.kind == TypeErrorKind::UseAfterConsume
@@ -1751,7 +1751,7 @@ impl Checker {
             let mut error = TypeError::new(TypeErrorKind::UseAfterConsume, hole.moved_at, message);
             error.source_module = origin;
             error = error.with_note(hole.declaration, "actor state outlives the handler that consumed it")
-                .with_suggestion(format!("re-initialise `{place}` before leaving the body, or finish any fallible arguments before moving the field"));
+                .with_suggestion(format!("re-initialize `{place}` before leaving the body, or finish any fallible arguments before moving the field"));
             if let Some(exit) = exit {
                 error = error.with_note(exit.clone(), "this exit can leave the actor field empty");
             }

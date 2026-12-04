@@ -1711,7 +1711,7 @@ impl Checker {
                 // `hew_hashmap_insert_layout` runtime call at the index span.
                 // Synthesising the target must not read it as a value: an
                 // assignment overwrites the place, so a moved-out place is
-                // exactly what a re-initialisation is allowed to name.
+                // exactly what a re-initialization is allowed to name.
                 self.place_write_depth += usize::from(op.is_none());
                 let target_ty = match &target.0 {
                     Expr::Index { object, index } => {

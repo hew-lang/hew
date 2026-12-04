@@ -2505,7 +2505,7 @@ refused. A loop body runs again from the state its end and every `continue`
 leave, so a value declared outside the loop that the body consumes is refused
 with `use of moved value` at the use the next iteration makes. The iteration
 that consumes the value must leave the loop (`break` or `return`), or the
-value must be re-initialised (`t = ...`) before that use. The rule is the same
+value must be re-initialized (`t = ...`) before that use. The rule is the same
 for every consuming use: `close`, a `consume` parameter, a `fork` argument,
 `await` and a winning `select` task arm (§4.11.1).
 
@@ -2603,7 +2603,7 @@ execution boundary. Each refuses calls to an enclosing actor method.
 
 A method reads its inputs after evaluation of its arguments. A direct call
 that accesses a field already moved out of the actor is refused until the
-field is re-initialised.
+field is re-initialized.
 
 Inside those bodies the bare name denotes the method even when the module
 declares or imports a function of the same spelling. A method is not a value.
@@ -3704,7 +3704,7 @@ In a `move` closure, a field used only through an actor method still needs a
 snapshot. Naming the field directly in that closure gives it the usual
 explicit move semantics, including when the method reads the same field.
 A `Copy` field keeps its value in the actor. Moving an owned field requires
-the actor to re-initialise it on every exit, including a failure propagated
+the actor to re-initialize it on every exit, including a failure propagated
 by `?`. A later fallible argument can take that exit before the call begins.
 
 A lazy iterator adapter retains its callback until the iterator is driven.

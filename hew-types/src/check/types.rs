@@ -4398,7 +4398,7 @@ pub struct Checker {
     /// A target is written, not read: it neither consumes the old value nor
     /// requires one to still be there. Combined with `place_base_depth == 0`
     /// it identifies the OUTERMOST target place, which is exactly the place a
-    /// plain `=` re-initialises.
+    /// plain `=` re-initializes.
     pub(super) place_write_depth: usize,
     /// The place the pattern about to be bound destructures, when the source
     /// is a place at all (`match booking { … }`, `let Booking { … } = booking`).

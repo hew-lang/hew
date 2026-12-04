@@ -646,7 +646,7 @@ impl Checker {
             PlaceConflict::Exact => (
                 format!("use of moved place `{place}`"),
                 format!(
-                    "`{place}` transferred its value away; re-initialise it \
+                    "`{place}` transferred its value away; re-initialize it \
                      (`{place} = ...`) before using it again"
                 ),
             ),
@@ -654,14 +654,14 @@ impl Checker {
                 format!("use of `{place}`, which lives inside moved place `{moved_place}`"),
                 format!(
                     "`{moved_place}` transferred its value away, taking `{place}` with it; \
-                     read it before the transfer, or re-initialise `{moved_place}`"
+                     read it before the transfer, or re-initialize `{moved_place}`"
                 ),
             ),
             PlaceConflict::WholeOfPartial => (
                 format!("use of `{place}` after its field `{moved_place}` was moved out"),
                 format!(
                     "`{place}` is only partially owned here; use the fields that are still \
-                     owned, or re-initialise `{moved_place}` before using `{place}` whole"
+                     owned, or re-initialize `{moved_place}` before using `{place}` whole"
                 ),
             ),
         };
@@ -715,7 +715,7 @@ impl Checker {
             let consumed = Self::render_place(Ident::new(&name), &carried.moved_path);
             error = error.with_suggestion(format!(
                 "the loop runs again after consuming `{consumed}`; leave the loop after \
-                 the consuming use (`break` or `return`), or re-initialise it \
+                 the consuming use (`break` or `return`), or re-initialize it \
                  (`{consumed} = ...`) before the next iteration"
             ));
             self.errors.push(error);

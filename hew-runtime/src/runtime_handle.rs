@@ -366,6 +366,8 @@ pub extern "C" fn hew_runtime_new() -> *mut HewRuntime {
     // ran fully before this `new` took the lock (so we revive after it) or runs
     // after and re-reads the now-nonzero count and aborts.
     h.shut.store(false, Ordering::Release);
+    // An embedder registers no image, so its runtime reads the observe tier.
+    crate::observe::configure_from_env();
     // Bring the process default runtime up if it is not already (idempotent CAS:
     // a no-op when an owner already installed it). Under the lock this never
     // races a teardown's detach or another `new`'s install.

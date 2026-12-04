@@ -718,7 +718,6 @@ pub extern "C" fn hew_sched_init() -> c_int {
     // Install crash signal handlers for the entire process.
     crate::signal::init_crash_handling();
 
-    crate::observe::configure_from_env();
     crate::observe::register_reset_hooks();
 
     // SIGTERM/SIGINT without a `shutdown_signal()` subscriber now start

@@ -1147,7 +1147,9 @@ mod native {
     /// Configure the hot observe tier from `HEW_OBSERVE`.
     ///
     /// Accepted true values are `1`, `true`, `yes`, `on`, and `hot`. Empty/unset
-    /// leaves the tier disabled. This is called during scheduler initialization.
+    /// leaves the tier disabled. A program reads it as its image registers,
+    /// before any Hew code runs, whether or not it starts a scheduler; an
+    /// embedder reads it as it creates its runtime.
     pub(crate) fn configure_from_env() {
         let enabled = match std::env::var("HEW_OBSERVE") {
             Ok(value) => matches!(value.as_str(), "1" | "true" | "yes" | "on" | "hot"),

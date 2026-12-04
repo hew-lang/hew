@@ -11,7 +11,7 @@ fn main() {
     }
     let after = observe.read("heap.allocated_total");
     let counted = match (before, after) {
-        (.Some(earlier), .Some(later)) => if later > earlier { "counted" } else { "not counted" },
+        (.Some(earlier), .Some(later)) => if later > earlier { "counted" } else { "not counted" }
         _ => "not collected",
     };
     println(f"heap.allocated_total: {counted}");

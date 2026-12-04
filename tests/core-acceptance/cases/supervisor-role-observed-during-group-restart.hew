@@ -83,7 +83,6 @@ fn main() {
     let group = spawn Group { gate: gate };
     let before = spawn Observer;
     before.observe(group.held).expect("the observer runs");
-
     let _ = group.fragile.fail();
     while !gate.winding().expect("the gate runs") {
         sleep(1ms);
@@ -91,7 +90,6 @@ fn main() {
     let during = spawn Observer;
     during.observe(group.held).expect("the observer runs");
     println(f"while the sibling winds down: {during.seen().expect("the observer runs")}");
-
     gate.release().expect("the gate runs");
     restarted(group.held);
     for observer in [before, during] {

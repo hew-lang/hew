@@ -19,11 +19,7 @@ actor Worker {
     fn crashed(info: CrashInfo) -> CrashAction {
         // The hook suspends before it answers.
         sleep(200ms);
-        if verdict == 0 {
-            CrashAction.Restart
-        } else {
-            CrashAction.GiveUp
-        }
+        if verdict == 0 { CrashAction.Restart } else { CrashAction.GiveUp }
     }
 }
 

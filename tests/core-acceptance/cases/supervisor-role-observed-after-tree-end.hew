@@ -103,28 +103,24 @@ fn main() {
     println(f"terminate(tree), temporary role observed after: {heard(observe(ended.once))}");
     println(f"crashed temporary role, observed before: {heard(crash_before)}");
     println(f"crashed temporary role, observed after its tree ends: {heard(observe(ended.brittle))}");
-
     let ending = spawn Tree;
     let _ = ending.kept.ping();
     terminate(ending);
     let during = observe(ending.kept);
     println(f"terminate(tree), observed while it ends: {heard(during)}");
     stopped(ending);
-
     let stopping = spawn Tree;
     let early = observe(stopping.kept);
     stop(stopping);
     stopped(stopping);
     println(f"stop(tree), observed before: {heard(early)}");
     println(f"stop(tree), observed after: {heard(observe(stopping.kept))}");
-
     let spares = spawn Spares;
     let pooled = observe(spares.members[1]);
     stop(spares);
     stopped(spares);
     println(f"stop(pool), member observed before: {heard(pooled)}");
     println(f"stop(pool), member observed after: {heard(observe(spares.members[1]))}");
-
     let region = spawn Region;
     terminate(region);
     stopped(region);

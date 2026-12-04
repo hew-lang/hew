@@ -36,7 +36,6 @@ fn main() {
     stop(spares);
     stopped(spares);
     println(f"pool member after stop(pool): {answer(spares.members[1])}");
-
     let region = spawn Region;
     terminate(region);
     stopped(region);

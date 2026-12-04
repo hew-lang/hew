@@ -284,14 +284,14 @@ const INTERPOLATED_ESCAPES: &str =
 /// One escape sequence the decoder refuses.
 struct EscapeError {
     message: String,
-    hint: &'static str,
+    hint: String,
 }
 
 impl EscapeError {
-    fn new(message: impl Into<String>, hint: &'static str) -> Self {
+    fn new(message: impl Into<String>, hint: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            hint,
+            hint: hint.into(),
         }
     }
 }
@@ -348,12 +348,23 @@ fn decode_escape(
                 .collect();
             if let [hi, lo] = digits[..] {
                 let value = u8::try_from(hi * 16 + lo).expect("two hex digits fit in a byte");
-                let decoded = if context == EscapeContext::Bytes {
-                    Decoded::Byte(value)
-                } else {
-                    Decoded::Scalar(char::from(value))
-                };
-                return (4, Ok(decoded));
+                if context == EscapeContext::Bytes {
+                    return (4, Ok(Decoded::Byte(value)));
+                }
+                // Outside `b"..."` a `\xHH` is a character, and only ASCII
+                // reads the same as a byte and as a scalar.
+                if value >= 0x80 {
+                    return (
+                        4,
+                        Err(EscapeError::new(
+                            format!("`\\x{value:02X}` is not ASCII; outside `b\"...\"` `\\x` takes 00 to 7F"),
+                            format!(
+                                "write the character U+{value:04X} as `\\u{{{value:X}}}`, or the byte in a `b\"...\"` literal"
+                            ),
+                        )),
+                    );
+                }
+                return (4, Ok(Decoded::Scalar(char::from(value))));
             }
             return (
                 2 + digits.len(),
@@ -483,7 +494,7 @@ fn escape_error(
         fixes: Vec::new(),
         message: error.message,
         span: start..end,
-        hint: Some(error.hint.to_string()),
+        hint: Some(error.hint),
         severity: Severity::Error,
         kind: ParseDiagnosticKind::InvalidLiteral,
     }

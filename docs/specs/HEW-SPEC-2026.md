@@ -9098,13 +9098,16 @@ share one escape table:
 | `\n`, `\r`, `\t` | newline, carriage return, tab |
 | `\0` | NUL (U+0000), an ordinary character: `"a\0b"` holds three characters |
 | `\\`, `\"`, `\'` | backslash, double quote, single quote |
-| `\xHH` | exactly two hexadecimal digits: the byte `0xHH` in `b"..."`, the scalar U+00HH elsewhere |
+| `\xHH` | exactly two hexadecimal digits: any byte `00` to `FF` in `b"..."`; elsewhere the ASCII character U+00HH, `00` to `7F` only |
 | `\u{H}` … `\u{HHHHHH}` | one to six hexadecimal digits naming a Unicode scalar value |
 | `\{`, `\}` | a literal brace, in `f"..."` only |
 
 Any other backslash sequence is an error at the escape, as is a `\u{...}` that
-names a surrogate (U+D800–U+DFFF) or a value above U+10FFFF. A backslash
-cannot continue a line; join two literals with `+` to split a long one.
+names a surrogate (U+D800–U+DFFF) or a value above U+10FFFF. Outside
+`b"..."`, `\x80` through `\xFF` are errors too: there the byte and the
+character U+0080–U+00FF differ, so `"caf\xE9"` is refused with a hint to
+write `"caf\u{E9}"`. A backslash cannot continue a line; join two literals
+with `+` to split a long one.
 
 **Literal forms.**
 

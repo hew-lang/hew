@@ -65,7 +65,9 @@
 //! `-inf` or `nan`.
 //!
 //! String, character and byte-string literals take the escapes `\n`, `\t`, `\r`, `\0`, `\\`,
-//! `\"`, `\'`, `\xHH` and `\u{...}`; any other escape is an error. `r"..."`
+//! `\"`, `\'`, `\xHH` and `\u{...}`; any other escape is an error. `\xHH` is
+//! any byte in `b"..."` but only ASCII, `\x00` to `\x7F`, elsewhere: write `é`
+//! as `\u{E9}`, not `\xE9`. `r"..."`
 //! is a raw string with no escapes, `b"..."` is a `bytes` value, and
 //! `f"..."` interpolates `{expr}`, with `\{` and `\}` for literal braces.
 //! A tuple's elements are read by position, as in `pair.0` and `pair.1`.

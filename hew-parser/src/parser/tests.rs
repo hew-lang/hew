@@ -2527,6 +2527,32 @@ fn escapes_outside_the_table_are_refused_in_every_literal() {
 }
 
 #[test]
+fn non_ascii_hex_escapes_are_bytes_only() {
+    for literal in [r#""\x80""#, r#"f"\xE9""#, r"'\xff'"] {
+        let source = format!("fn main() {{ let value = {literal}; }}");
+        let result = parse(&source);
+        assert_eq!(result.errors.len(), 1, "{literal}: {:?}", result.errors);
+        let error = &result.errors[0];
+        assert_eq!(&source[error.span.clone()].to_lowercase()[..2], r"\x");
+        let digits = &source[error.span.start + 2..error.span.end];
+        let hint = error.hint.as_deref().unwrap_or_default();
+        let value = u32::from_str_radix(digits, 16).unwrap();
+        assert!(
+            hint.contains(&format!(r"\u{{{value:X}}}")),
+            "{literal}: {hint}"
+        );
+    }
+    assert_eq!(
+        let_literal(r#"fn main() { let value = "\x7F"; }"#),
+        Expr::Literal(Literal::String("\x7f".to_string()))
+    );
+    assert_eq!(
+        let_literal(r#"fn main() { let value = b"\x80"; }"#),
+        Expr::ByteStringLiteral(vec![0x80])
+    );
+}
+
+#[test]
 fn f_strings_escape_their_braces() {
     let result = parse(r#"fn main() { let value = f"\{x\}"; }"#);
     assert!(result.errors.is_empty(), "{:?}", result.errors);

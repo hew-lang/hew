@@ -36,9 +36,14 @@ impl<'src> Parser<'src> {
         let mut line_bounds = (0usize, 0usize);
         for (index, (mut t, s)) in raw_tokens.iter().cloned().enumerate() {
             let span = (s.start + offset)..(s.end + offset);
-            if matches!(t, Token::Error) {
-                push_rejected_character(&mut errors, span);
-                continue;
+            if let Token::Error(reason) = t {
+                push_lex_refusal(&mut errors, reason, &source[s.start..s.end], span.clone());
+                // A refused literal still stands where a literal was written,
+                // so the rest of the statement parses without a cascade.
+                match recovery_literal(reason) {
+                    Some(stand_in) => t = stand_in,
+                    None => continue,
+                }
             }
 
             if matches!(t, Token::DoubleColon)
@@ -757,82 +762,19 @@ impl<'src> Parser<'src> {
         });
     }
 
-    pub(crate) fn parse_char_escape(&mut self, s: &str) -> Option<char> {
-        let mut chars = s.chars();
-        let Some(c) = chars.next() else {
-            self.error_invalid_literal("invalid char literal".to_string());
-            return None;
-        };
-        let result = if c == '\\' {
-            let Some(escaped) = chars.next() else {
-                self.error_invalid_literal("invalid escape sequence".to_string());
-                return None;
-            };
-            match escaped {
-                'n' => '\n',
-                't' => '\t',
-                'r' => '\r',
-                '0' => '\0',
-                '\\' => '\\',
-                '\'' => '\'',
-                'x' => {
-                    // \xHH — exactly two hex digits → a byte (ASCII scalar).
-                    let hi = chars.next();
-                    let lo = chars.next();
-                    let (Some(hi), Some(lo)) = (hi, lo) else {
-                        self.error_invalid_literal("invalid escape sequence".to_string());
-                        return None;
-                    };
-                    let Ok(byte) = u8::from_str_radix(&format!("{hi}{lo}"), 16) else {
-                        self.error_invalid_literal("invalid escape sequence".to_string());
-                        return None;
-                    };
-                    byte as char
-                }
-                'u' => {
-                    // \u{H...} — 1–6 hex digits forming a Unicode scalar value.
-                    if chars.next() != Some('{') {
-                        self.error_invalid_literal("invalid escape sequence".to_string());
-                        return None;
-                    }
-                    let mut hex = String::new();
-                    let mut closed = false;
-                    for ch in chars.by_ref() {
-                        if ch == '}' {
-                            closed = true;
-                            break;
-                        }
-                        hex.push(ch);
-                    }
-                    if !closed || hex.is_empty() || hex.len() > 6 {
-                        self.error_invalid_literal("invalid Unicode escape".to_string());
-                        return None;
-                    }
-                    let Ok(codepoint) = u32::from_str_radix(&hex, 16) else {
-                        self.error_invalid_literal("invalid Unicode escape".to_string());
-                        return None;
-                    };
-                    let Some(decoded) = char::from_u32(codepoint) else {
-                        self.error_invalid_literal(
-                            "invalid Unicode escape: not a valid scalar value".to_string(),
-                        );
-                        return None;
-                    };
-                    decoded
-                }
-                _ => {
-                    self.error_invalid_literal("invalid escape sequence".to_string());
-                    return None;
-                }
+    /// The value of the string token at the cursor, in a position that takes
+    /// a plain string such as an attribute argument or an import path. A
+    /// string literal's escapes are decoded; a raw string is taken as written.
+    /// The cursor does not move.
+    pub(crate) fn peek_string_value(&mut self) -> Option<String> {
+        let start = self.peek_span().start;
+        match self.peek()?.clone() {
+            Token::StringLit(text) => {
+                Some(decode_text(unquote_str(text), start + 1, &mut self.errors))
             }
-        } else {
-            c
-        };
-        if chars.next().is_some() {
-            self.error_invalid_literal("invalid char literal".to_string());
-            return None;
+            Token::RawString(text) => Some(unquote_str(text).to_string()),
+            _ => None,
         }
-        Some(result)
     }
 
     pub(crate) fn warning_at(&mut self, message: String, span: Span) {
@@ -1402,20 +1344,35 @@ impl<'src> Parser<'src> {
     }
 }
 
-/// Record a character the lexer rejects, extending the previous report when
-/// it covers the character just before: a run is one diagnostic.
-fn push_rejected_character(errors: &mut Vec<ParseError>, span: Span) {
+/// The literal that stands in for a refused one after its diagnostic.
+fn recovery_literal(reason: LexError) -> Option<Token<'static>> {
+    match reason {
+        LexError::NumericSuffix | LexError::InvalidRadixDigit => Some(Token::Integer("0")),
+        LexError::ExponentWithoutFraction => Some(Token::Float("0.0")),
+        LexError::UnterminatedString => Some(Token::StringLit("\"\"")),
+        LexError::UnterminatedChar => Some(Token::CharLit("' '")),
+        LexError::UnexpectedCharacter | LexError::UnterminatedBlockComment => None,
+    }
+}
+
+/// Record a span the lexer refuses, with the reason the lexer names. A run of
+/// unexpected characters is one diagnostic.
+fn push_lex_refusal(errors: &mut Vec<ParseError>, reason: LexError, slice: &str, span: Span) {
+    let unexpected = reason == LexError::UnexpectedCharacter;
     if let Some(run) = errors.last_mut().filter(|e| {
-        matches!(e.kind, ParseDiagnosticKind::InvalidLiteral) && e.span.end == span.start
+        unexpected
+            && matches!(e.kind, ParseDiagnosticKind::InvalidLiteral)
+            && e.span.end == span.start
     }) {
         run.span.end = span.end;
         return;
     }
+    let (message, hint) = reason.describe(slice);
     errors.push(ParseError {
         fixes: Vec::new(),
-        message: "unexpected character".to_string(),
+        message,
         span,
-        hint: None,
+        hint: hint.map(str::to_string),
         severity: Severity::Error,
         kind: ParseDiagnosticKind::InvalidLiteral,
     });

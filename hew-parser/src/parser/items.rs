@@ -165,10 +165,7 @@ impl Parser<'_> {
                             let value = if self.peek().is_some_and(|tok| Self::is_ident_token(tok))
                             {
                                 Some(self.expect_word())
-                            } else if let Some(Token::StringLit(s) | Token::RawString(s)) =
-                                self.peek()
-                            {
-                                let val = unquote_str(s).to_string();
+                            } else if let Some(val) = self.peek_string_value() {
                                 self.advance();
                                 Some(val)
                             } else if let Some(Token::Integer(n)) = self.peek() {
@@ -201,8 +198,7 @@ impl Parser<'_> {
                         } else {
                             args.push(AttributeArg::Positional(key));
                         }
-                    } else if let Some(Token::StringLit(s) | Token::RawString(s)) = self.peek() {
-                        let val = unquote_str(s).to_string();
+                    } else if let Some(val) = self.peek_string_value() {
                         self.advance();
                         args.push(AttributeArg::Positional(val));
                     } else if let Some(Token::Duration(s)) = self.peek() {
@@ -1593,8 +1589,7 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_extern_block(&mut self) -> Option<ExternBlock> {
-        let abi = if let Some(Token::StringLit(s) | Token::RawString(s)) = self.peek() {
-            let abi = unquote_str(s).to_string();
+        let abi = if let Some(abi) = self.peek_string_value() {
             self.advance();
             abi
         } else {
@@ -1673,8 +1668,7 @@ impl Parser<'_> {
     pub(crate) fn parse_import(&mut self) -> Option<ImportDecl> {
         // File-path import: import "path/to/file.hew"; optionally aliased
         // (`import "path/to/file.hew" as name;`).
-        if let Some(Token::StringLit(s) | Token::RawString(s)) = self.peek() {
-            let raw = *s;
+        if let Some(file_path) = self.peek_string_value() {
             self.advance();
             let module_alias = if self.eat(&Token::As) {
                 Some(self.expect_ident()?)
@@ -1682,7 +1676,6 @@ impl Parser<'_> {
                 None
             };
             self.expect(&Token::Semicolon)?;
-            let file_path = unquote_str(raw).to_owned();
             return Some(ImportDecl {
                 path: Path {
                     segments: Vec::new(),

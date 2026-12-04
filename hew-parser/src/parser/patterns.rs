@@ -304,34 +304,15 @@ impl Parser<'_> {
                 }
             }
             Some(Token::StringLit(s)) => {
-                let inner = unquote_str(s);
-                let tok_start = self.peek_span().start;
-                let (unescaped, unescape_errs) = unescape_string(inner);
-                for (off, msg) in unescape_errs {
-                    let err_start = tok_start + 1 + off;
-                    self.errors.push(ParseError {
-                        fixes: Vec::new(),
-                        message: msg.to_string(),
-                        span: err_start..err_start + 2,
-                        hint: None,
-                        severity: Severity::Error,
-                        kind: ParseDiagnosticKind::InvalidLiteral,
-                    });
-                }
+                let value =
+                    decode_text(unquote_str(s), self.peek_span().start + 1, &mut self.errors);
                 self.advance();
-                Pattern::Literal(Literal::String(unescaped))
+                Pattern::Literal(Literal::String(value))
             }
             Some(Token::CharLit(s)) => {
-                let inner = s
-                    .strip_prefix('\'')
-                    .and_then(|s| s.strip_suffix('\''))
-                    .unwrap_or(s);
-                if let Some(c) = self.parse_char_escape(inner) {
-                    self.advance();
-                    Pattern::Literal(Literal::Char(c))
-                } else {
-                    return None;
-                }
+                let value = decode_char(s, self.peek_span().start, &mut self.errors);
+                self.advance();
+                Pattern::Literal(Literal::Char(value?))
             }
             Some(Token::RawString(s)) => {
                 let s = unquote_str(s).to_string();

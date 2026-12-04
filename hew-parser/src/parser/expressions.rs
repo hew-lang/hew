@@ -824,34 +824,14 @@ impl Parser<'_> {
                 }
             }
             Token::StringLit(s) => {
-                let inner = unquote_str(s);
-                let tok_start = start;
-                let (unescaped, unescape_errs) = unescape_string(inner);
-                for (off, msg) in unescape_errs {
-                    let err_start = tok_start + 1 + off;
-                    self.errors.push(ParseError {
-                        fixes: Vec::new(),
-                        message: msg.to_string(),
-                        span: err_start..err_start + 2,
-                        hint: None,
-                        severity: Severity::Error,
-                        kind: ParseDiagnosticKind::InvalidLiteral,
-                    });
-                }
+                let value = decode_text(unquote_str(s), start + 1, &mut self.errors);
                 self.advance();
-                Expr::Literal(Literal::String(unescaped))
+                Expr::Literal(Literal::String(value))
             }
             Token::CharLit(s) => {
-                let inner = s
-                    .strip_prefix('\'')
-                    .and_then(|s| s.strip_suffix('\''))
-                    .unwrap_or(s);
-                if let Some(c) = self.parse_char_escape(inner) {
-                    self.advance();
-                    Expr::Literal(Literal::Char(c))
-                } else {
-                    return None;
-                }
+                let value = decode_char(s, start, &mut self.errors);
+                self.advance();
+                Expr::Literal(Literal::Char(value?))
             }
             Token::RawString(s) => {
                 let s = unquote_str(s).to_string();
@@ -859,26 +839,13 @@ impl Parser<'_> {
                 Expr::Literal(Literal::String(s))
             }
             Token::ByteStringLit(s) => {
-                // Strip b"..." wrapper and unescape.
-                let inner = s
+                let body = s
                     .strip_prefix("b\"")
                     .and_then(|s| s.strip_suffix('"'))
                     .unwrap_or(s);
-                let tok_start = start;
-                let (unescaped, unescape_errs) = unescape_bytes(inner);
-                for (off, msg) in unescape_errs {
-                    let err_start = tok_start + 2 + off;
-                    self.errors.push(ParseError {
-                        fixes: Vec::new(),
-                        message: msg.to_string(),
-                        span: err_start..err_start + 2,
-                        hint: None,
-                        severity: Severity::Error,
-                        kind: ParseDiagnosticKind::InvalidLiteral,
-                    });
-                }
+                let value = decode_bytes(body, start + 2, &mut self.errors);
                 self.advance();
-                Expr::ByteStringLiteral(unescaped)
+                Expr::ByteStringLiteral(value)
             }
             Token::InterpolatedString(s) => {
                 let s = s.to_string();
@@ -2018,6 +1985,32 @@ impl Parser<'_> {
                     field,
                 },
                 start..end,
+            ));
+        }
+
+        // `t.0.1` lexes its indexes as the one float `0.1`: two tuple indexes.
+        if let Some((first, second)) = self.peek().and_then(|token| match token {
+            Token::Float(text) => hew_lexer::tuple_index_pair(text),
+            _ => None,
+        }) {
+            let span = self.peek_span();
+            let first_span = span.start..span.start + first.len();
+            let second_span = span.end - second.len()..span.end;
+            let inner = (
+                Expr::FieldAccess {
+                    object: Chain::new(lhs),
+                    field: (self.ident_at(first, &first_span), first_span.clone()),
+                },
+                start..first_span.end,
+            );
+            let field = (self.ident_at(second, &second_span), second_span);
+            self.advance();
+            return Some((
+                Expr::FieldAccess {
+                    object: Chain::new(inner),
+                    field,
+                },
+                start..span.end,
             ));
         }
 

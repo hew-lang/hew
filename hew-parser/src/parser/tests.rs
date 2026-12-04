@@ -1345,7 +1345,7 @@ fn interpolation_rejects_unconsumed_input_at_its_source_span() {
         ("x; y", "; y"),
         ("x )", ")"),
         ("x 7 8", "7 8"),
-        ("1e21", "e21"),
+        ("1 e21", "e21"),
         ("x:04", ":04"),
     ] {
         let source = format!("fn main() {{ let s = f\"é {{{expression}}}\"; }}");
@@ -1359,6 +1359,10 @@ fn interpolation_rejects_unconsumed_input_at_its_source_span() {
     }
     let result = parse(r#"fn main() { let s = f"{1.0e21} {value:?} {call(1 + 2)}"; }"#);
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let source = r#"fn main() { let s = f"é {1e21}"; }"#;
+    let result = parse(source);
+    assert_eq!(result.errors.len(), 1, "errors: {:?}", result.errors);
+    assert_eq!(&source[result.errors[0].span.clone()], "1e21");
 }
 
 #[test]
@@ -2397,16 +2401,151 @@ fn parse_import_bare_colons_rejected() {
     );
 }
 
+/// The value of `let value = <literal>;` in `fn main`.
+fn let_literal(source: &str) -> Expr {
+    let result = parse(source);
+    assert!(result.errors.is_empty(), "{source:?}: {:?}", result.errors);
+    let Item::Function(function) = &result.program.items[0].0 else {
+        panic!("expected function");
+    };
+    let Stmt::Let {
+        value: Some((value, _)),
+        ..
+    } = &function.body.stmts[0].0
+    else {
+        panic!("expected let binding");
+    };
+    value.clone()
+}
+
+/// The (message, span text) of each diagnostic `source` reports.
+fn literal_refusals(source: &str) -> Vec<(String, String)> {
+    parse(source)
+        .errors
+        .iter()
+        .map(|error| {
+            (
+                error.message.clone(),
+                source[error.span.clone()].to_string(),
+            )
+        })
+        .collect()
+}
+
 #[test]
-fn test_hex_escape_in_string() {
-    // \x41 = 'A', \x42 = 'B'
-    assert_eq!(unescape_string(r"\x41\x42").0, "AB");
-    // Mixed with normal text and other escapes
-    assert_eq!(unescape_string(r"hi\x21\n").0, "hi!\n");
-    // Invalid hex digits preserved as-is
-    assert_eq!(unescape_string(r"\xZZ").0, "\\xZZ");
-    // Truncated hex escape (only one char after \x)
-    assert_eq!(unescape_string("\\x4").0, "\\x4");
+fn every_quoted_literal_shares_one_escape_table() {
+    let text = r#"fn main() { let value = "\n\t\r\0\\\"\'\x41\u{e9}"; }"#;
+    assert_eq!(
+        let_literal(text),
+        Expr::Literal(Literal::String("\n\t\r\0\\\"'A\u{e9}".to_string()))
+    );
+    for (literal, expected) in [
+        (r"'\''", '\''),
+        (r#"'\"'"#, '"'),
+        (r"'\x41'", 'A'),
+        (r"'\u{1F600}'", '\u{1F600}'),
+        ("'\u{e9}'", '\u{e9}'),
+    ] {
+        let source = format!("fn main() {{ let value = {literal}; }}");
+        assert_eq!(
+            let_literal(&source),
+            Expr::Literal(Literal::Char(expected)),
+            "{literal}"
+        );
+    }
+    assert_eq!(
+        let_literal(r#"fn main() { let value = b"A\xFF\0\u{e9}"; }"#),
+        Expr::ByteStringLiteral(vec![b'A', 0xFF, 0, 0xC3, 0xA9])
+    );
+}
+
+#[test]
+fn escapes_outside_the_table_are_refused_in_every_literal() {
+    for (literal, refused) in [
+        (r#""a\qb""#, r"\q"),
+        (r#""C:\path""#, r"\p"),
+        (r#""\u0041""#, r"\u"),
+        (r#""\xZZ""#, r"\x"),
+        (r#""\x4""#, r"\x4"),
+        (r#""\{""#, r"\{"),
+        (r#"f"a\qb""#, r"\q"),
+        (r#"b"a\qb""#, r"\q"),
+        (r"'\q'", r"\q"),
+        ("\"a\\\nb\"", "\\\n"),
+    ] {
+        let source = format!("fn main() {{ let value = {literal}; }}");
+        let refusals = literal_refusals(&source);
+        assert_eq!(refusals.len(), 1, "{literal}: {refusals:?}");
+        assert_eq!(refusals[0].1, refused, "{literal}: {refusals:?}");
+    }
+}
+
+#[test]
+fn f_strings_escape_their_braces() {
+    let result = parse(r#"fn main() { let value = f"\{x\}"; }"#);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+}
+
+#[test]
+fn character_literals_hold_exactly_one_character() {
+    for literal in ["''", "'ab'", "'e\u{301}'"] {
+        let source = format!("fn main() {{ let value = {literal}; }}");
+        let refusals = literal_refusals(&source);
+        assert_eq!(refusals.len(), 1, "{literal}: {refusals:?}");
+        assert_eq!(refusals[0].1, literal, "{literal}");
+    }
+}
+
+#[test]
+fn lexer_refusals_name_their_reason() {
+    for (source, message) in [
+        (
+            "fn main() { let s = \"open; }",
+            "unterminated string literal",
+        ),
+        (
+            "fn main() { let c = 'a;\n}",
+            "unterminated character literal",
+        ),
+        ("fn main() {}\n/* open", "unterminated block comment"),
+        (
+            "fn main() { let n = 1u8; }",
+            "numeric literal `1u8` has a suffix",
+        ),
+        (
+            "fn main() { let n = 2.0f32; }",
+            "numeric literal `2.0f32` has a suffix",
+        ),
+        (
+            "fn main() { let n = 1e10; }",
+            "`1e10` has an exponent but no fractional part",
+        ),
+        (
+            "fn main() { let n = 0b102; }",
+            "invalid digit in integer literal `0b102`",
+        ),
+    ] {
+        // A literal that runs to the end of the file also leaves its
+        // statement unfinished; every other refusal is the only diagnostic.
+        let refusals = literal_refusals(source);
+        assert_eq!(refusals[0].0, message, "{source}: {refusals:?}");
+        if !message.starts_with("unterminated") {
+            assert_eq!(refusals.len(), 1, "{source}: {refusals:?}");
+        }
+    }
+}
+
+#[test]
+fn nested_tuple_index_splits_the_float_token() {
+    let value = let_literal("fn main() { let value = t.0.1; }");
+    let Expr::FieldAccess { object, field } = value else {
+        panic!("expected field access");
+    };
+    assert_eq!(field.0.name.as_str(), "1");
+    let Expr::FieldAccess { field: inner, .. } = &object.0 else {
+        panic!("expected inner field access");
+    };
+    assert_eq!(inner.0.name.as_str(), "0");
 }
 
 #[test]

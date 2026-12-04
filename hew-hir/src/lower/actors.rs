@@ -187,6 +187,7 @@ impl LowerCtx<'_> {
                     stop: child
                         .stop
                         .as_ref()
+                        .and_then(hew_parser::ast::StopBound::duration)
                         .map(|duration| self.lower_expr(duration, IntentKind::Read)),
                     backoff: child
                         .backoff

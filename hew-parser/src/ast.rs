@@ -2209,10 +2209,11 @@ pub struct ChildSpec {
     /// Indicates a dynamic pool (`simple_one_for_one` strategy child).
     #[serde(default)]
     pub is_pool: bool,
-    /// Per-child graceful-stop deadline, written `stop: <duration>`.
-    /// `None` means the supervisor default applies.
+    /// Per-child bound on its stop hook, written `stop: <duration>` or
+    /// `stop: none`. Without the clause the hook may take as long as it needs,
+    /// as with `stop: none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop: Option<Spanned<Expr>>,
+    pub stop: Option<StopBound>,
     /// Per-child restart delay, written `backoff: <std.restart.Backoff>`.
     /// Replaces the supervisor's `backoff:` for this child; `None` inherits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2233,6 +2234,35 @@ pub struct ChildSpec {
     /// still carry a caret at the child declaration rather than a sentinel.
     #[serde(default)]
     pub span: Span,
+}
+
+/// A supervised child's `stop:` bound.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StopBound {
+    /// `stop: <duration>`: a stop still running when the bound passes is
+    /// terminated.
+    Within(Spanned<Expr>),
+    /// `stop: none`: the stop hook may take as long as it needs.
+    Unbounded,
+}
+
+impl StopBound {
+    /// The bound's duration expression, when it has one.
+    #[must_use]
+    pub fn duration(&self) -> Option<&Spanned<Expr>> {
+        match self {
+            Self::Within(duration) => Some(duration),
+            Self::Unbounded => None,
+        }
+    }
+
+    /// The bound's duration expression, mutably, when it has one.
+    pub fn duration_mut(&mut self) -> Option<&mut Spanned<Expr>> {
+        match self {
+            Self::Within(duration) => Some(duration),
+            Self::Unbounded => None,
+        }
+    }
 }
 
 /// One supervisor-child suffix clause, recorded for layout.

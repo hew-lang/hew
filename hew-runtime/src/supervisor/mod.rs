@@ -487,12 +487,13 @@ pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
 pub const RESTART_TEMPORARY: c_int = 2;
 
-/// Read the declared child's stop budget while its incarnation remains owned.
+/// Read the declared child's stop bound while its incarnation remains owned:
+/// nanoseconds, or `-1` when it has none.
 /// # Safety
 /// The actor and its supervising tree remain live through this lookup.
 pub(crate) unsafe fn actor_stop_budget(actor: &HewActor) -> i64 {
     if actor.supervisor.is_null() {
-        return actor::DEFAULT_STOP_BUDGET_NS;
+        return -1;
     }
     // SAFETY: the active incarnation retains its supervising tree; the roster
     // lock protects the matching child and its declaration from replacement.
@@ -502,7 +503,7 @@ pub(crate) unsafe fn actor_stop_budget(actor: &HewActor) -> i64 {
         .iter()
         .position(|child| std::ptr::eq(*child, actor))
         .and_then(|index| roster.child_specs.get(index))
-        .map_or(actor::DEFAULT_STOP_BUDGET_NS, |spec| spec.stop_ns)
+        .map_or(-1, |spec| spec.stop_ns)
 }
 
 // ── CrashAction return tags (M-4) ─────────────────────────────────────────
@@ -1839,7 +1840,8 @@ struct InternalChildSpec {
     dispatch: Option<HewDispatchFn>,
     sys_dispatch: Option<HewSysDispatchFn>,
     restart_policy: c_int,
-    /// Graceful stop deadline in nanoseconds; zero terminates at once.
+    /// Graceful stop deadline in nanoseconds; zero terminates at once and
+    /// `-1` has no bound.
     stop_ns: i64,
     mailbox_capacity: c_int,
     overflow: c_int,
@@ -1993,7 +1995,7 @@ impl Default for InternalChildSpec {
             dispatch: None,
             sys_dispatch: None,
             restart_policy: RESTART_PERMANENT,
-            stop_ns: actor::DEFAULT_STOP_BUDGET_NS,
+            stop_ns: -1,
             mailbox_capacity: -1,
             overflow: OVERFLOW_DROP_NEW,
             coalesce_match_fn: None,

@@ -39,12 +39,14 @@ pub enum SemSupervisedRole {
     Supervisor(SupervisorId),
 }
 
-/// Checked source of a child's graceful-stop deadline.
+/// Checked source of a child's bound on its stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SemStopDeadline {
-    /// The runtime's ordinary actor stop budget.
-    DefaultActor,
+    /// `stop: none`, or no `stop:` clause: the stop takes as long as it needs.
+    Unbounded,
+    /// A duration literal, in nanoseconds.
     Literal(i64),
+    /// A supervisor config parameter, by position.
     Config(usize),
 }
 

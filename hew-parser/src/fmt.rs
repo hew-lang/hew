@@ -14,7 +14,7 @@ use crate::ast::{
     ImportSpec, IntRadix, Item, LambdaParam, Literal, MachineDecl, MachineState, MachineTransition,
     MachineTransitionBodyForm, MachineTrigger, MatchArm, NamingCase, NominalPatternPayload,
     OverflowPolicy, Param, ParameterOwnership, Path, Pattern, PatternField, Program, ReceiveFnDecl,
-    RecordDecl, RecordKind, RestartPolicy, SelectArm, Span, Spanned, Stmt, StringPart,
+    RecordDecl, RecordKind, RestartPolicy, SelectArm, Span, Spanned, Stmt, StopBound, StringPart,
     SupervisorDecl, SupervisorStrategy, TimeoutClause, TraitBound, TraitDecl, TraitItem,
     TraitMethod, TypeAliasDecl, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, TypeParam, UnaryOp,
     VariantDecl, VariantKind, Visibility, WhereClause, WireMetadata, WireReserved,
@@ -3197,8 +3197,8 @@ impl<'a> Formatter<'a> {
                     self.format_expr(backoff);
                 }
             }
-            ChildClause::Stop => {
-                if let Some(stop) = &spec.stop {
+            ChildClause::Stop => match &spec.stop {
+                Some(StopBound::Within(stop)) => {
                     self.write(" stop: ");
                     if matches!(&stop.0, Expr::Literal(Literal::Duration(0))) {
                         self.write("0s");
@@ -3206,7 +3206,9 @@ impl<'a> Formatter<'a> {
                         self.format_expr(stop);
                     }
                 }
-            }
+                Some(StopBound::Unbounded) => self.write(" stop: none"),
+                None => {}
+            },
             ChildClause::WiredTo => {
                 if let Some(wired_to) = spec.wired_to.as_ref().filter(|w| !w.is_empty()) {
                     self.write(" wired_to: { ");
@@ -7760,6 +7762,12 @@ impl<T> Vec<T> {
         assert_eq!(roundtrip(canonical), canonical);
         let reordered = "supervisor Gateway {\n    backoff: restart.exponential(initial: 100ms, maximum: 5s);\n\n    child upstream: Client { url: url } backoff: restart.exponential(initial: 1s, maximum: 1m) restart: permanent;\n    child cache: Cache stop: 5s wired_to: { z: upstream, a: upstream } backoff: restart.immediate() restart: transient;\n}\n";
         assert_eq!(roundtrip(reordered), reordered);
+    }
+
+    #[test]
+    fn stop_none_roundtrips_beside_other_clauses() {
+        let source = "supervisor Store {\n    strategy: one_for_one;\n\n    child journal: Journal restart: permanent stop: none;\n    child cache: Cache stop: 1s;\n    child index: Index;\n}\n";
+        assert_eq!(roundtrip(source), source);
     }
 
     #[test]

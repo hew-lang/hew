@@ -1364,6 +1364,11 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "tests/core-acceptance/cases/program-end-close-refuses-parked-root-call.hew",
         ProgramEndReport::Quiet,
     ),
+    (
+        "program-end-stop-none-child",
+        "tests/core-acceptance/cases/program-end-stop-none-child.hew",
+        ProgramEndReport::Quiet,
+    ),
 ];
 
 // Program end under the deterministic driver: the same stdout, stderr and

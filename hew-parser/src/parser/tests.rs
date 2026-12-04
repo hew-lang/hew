@@ -129,8 +129,25 @@ fn supervisor_stop_clause_carries_a_duration_expression() {
     };
     assert!(matches!(
         supervisor.children[0].stop,
-        Some((Expr::Literal(Literal::Duration(50_000_000)), _))
+        Some(StopBound::Within((
+            Expr::Literal(Literal::Duration(50_000_000)),
+            _
+        )))
     ));
+}
+
+#[test]
+fn supervisor_stop_none_is_an_unbounded_stop() {
+    let result = parse(
+        "actor Worker { receive fn work() {} }\n\
+         supervisor Team { child journal: Worker stop: none; child worker: Worker; }",
+    );
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let Item::Supervisor(supervisor) = &result.program.items[1].0 else {
+        panic!("expected supervisor");
+    };
+    assert_eq!(supervisor.children[0].stop, Some(StopBound::Unbounded));
+    assert_eq!(supervisor.children[1].stop, None);
 }
 
 /// A child's `backoff:` clause is an ordinary expression beside `restart:` and

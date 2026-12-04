@@ -89,9 +89,6 @@ pub(crate) unsafe fn deep_copy_state(src: *mut c_void, size: usize) -> *mut c_vo
 /// A native crash hook borrows retained inputs through its release continuation.
 pub type HewNativeCrashFn = hew_cabi::value::HewValueReleaseStart;
 
-/// Default graceful-stop budget shared by declared children and crash hooks.
-pub const DEFAULT_STOP_BUDGET_NS: i64 = 5_000_000_000;
-
 /// Configuration shared by the public actor spawn functions.
 struct ActorSpawnConfig {
     initial_state: HewActorState,

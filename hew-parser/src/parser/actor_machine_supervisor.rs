@@ -1443,7 +1443,7 @@ impl Parser<'_> {
                     //   count: <expr>            (pool children only)
                     let mut restart: Option<RestartPolicy> = None;
                     let mut count: Option<Spanned<Expr>> = None;
-                    let mut stop: Option<Spanned<Expr>> = None;
+                    let mut stop: Option<StopBound> = None;
                     let mut child_backoff: Option<Spanned<Expr>> = None;
                     let mut wired_to: Option<Vec<(String, String)>> = None;
                     let mut seen_wired_to = false;
@@ -1513,11 +1513,18 @@ impl Parser<'_> {
                                         self.error_with_hint(
                                             "supervisor child `stop:` requires a duration"
                                                 .to_string(),
-                                            "write `stop: 30s` or `stop: 0s` to terminate at once",
+                                            "write `stop: 30s`, `stop: 0s` to terminate at once, \
+                                             or `stop: none` for no limit",
                                         );
                                         None
                                     }
-                                    _ => self.parse_expr(),
+                                    // `none` is contextual here: the stop hook
+                                    // may take as long as it needs.
+                                    Some(Token::Identifier("none")) => {
+                                        self.advance();
+                                        Some(StopBound::Unbounded)
+                                    }
+                                    _ => self.parse_expr().map(StopBound::Within),
                                 };
                                 if stop.is_some() {
                                     self.error_at(

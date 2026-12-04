@@ -22,14 +22,9 @@ use crate::{
 fn stop_deadline(
     child: &hew_hir::HirSupervisorChild,
     source: &hew_hir::HirSupervisorDecl,
-    role: SemSupervisedRole,
 ) -> Result<SemStopDeadline, SirLoweringError> {
     let Some(stop) = &child.stop else {
-        return Ok(if matches!(role, SemSupervisedRole::Actor(_)) {
-            SemStopDeadline::DefaultActor
-        } else {
-            SemStopDeadline::Literal(-1)
-        });
+        return Ok(SemStopDeadline::Unbounded);
     };
     match &stop.kind {
         HirExprKind::Literal(hew_hir::HirLiteral::Duration(ns)) if *ns >= 0 => {
@@ -235,7 +230,7 @@ impl InstanceService<'_> {
                     .collect(),
                 role,
                 restart,
-                stop_deadline: stop_deadline(child, &source, role)?,
+                stop_deadline: stop_deadline(child, &source)?,
                 pool_count: if child.is_pool {
                     let count = child.pool_count.as_ref().ok_or_else(|| {
                         SirLoweringError::from(format!("pool `{}` declares no count", child.name))

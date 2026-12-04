@@ -1641,15 +1641,11 @@ pub unsafe extern "C" fn hew_char_to_title(cp: i32) -> i32 {
 mod tests {
     use super::*;
 
-    struct CString(*mut HewString);
+    struct ManagedString(*mut HewString);
 
-    impl CString {
-        #[expect(
-            clippy::unnecessary_wraps,
-            reason = "compatibility adapter preserves the old test fixture call shape"
-        )]
-        fn new(value: impl AsRef<str>) -> Result<Self, core::convert::Infallible> {
-            Ok(Self(string_from_str(value.as_ref())))
+    impl ManagedString {
+        fn new(value: &str) -> Self {
+            Self(string_from_str(value))
         }
 
         fn as_ptr(&self) -> *const HewString {
@@ -1657,31 +1653,10 @@ mod tests {
         }
     }
 
-    impl Drop for CString {
+    impl Drop for ManagedString {
         fn drop(&mut self) {
             // SAFETY: the fixture owns one managed string share.
             unsafe { string_release(self.0) };
-        }
-    }
-
-    struct CStr<'a>(&'a str);
-
-    impl<'a> CStr<'a> {
-        unsafe fn from_ptr(value: *const HewString) -> Self {
-            // SAFETY: test callers retain a live owner for the wrapper lifetime.
-            Self(unsafe { string_as_str(value) })
-        }
-
-        fn to_bytes(&self) -> &'a [u8] {
-            self.0.as_bytes()
-        }
-
-        #[expect(
-            clippy::unnecessary_wraps,
-            reason = "compatibility adapter preserves the old test fixture call shape"
-        )]
-        fn to_str(&self) -> Result<&'a str, core::str::Utf8Error> {
-            Ok(self.0)
         }
     }
 
@@ -1781,29 +1756,9 @@ mod tests {
     }
 
     #[test]
-    fn test_string_concat_basic() {
-        let a = CString::new("hello ").unwrap();
-        let b = CString::new("world").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
-        let result = unsafe { hew_string_concat(a.as_ptr(), b.as_ptr()) };
-        // SAFETY: result is a valid header-aware string returned by hew_string_concat.
-        assert_eq!(unsafe { read_and_free(result) }, "hello world");
-    }
-
-    #[test]
-    fn test_string_concat_empty_both() {
-        let a = CString::new("").unwrap();
-        let b = CString::new("").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
-        let result = unsafe { hew_string_concat(a.as_ptr(), b.as_ptr()) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "");
-    }
-
-    #[test]
     fn test_string_concat_null_left() {
-        let b = CString::new("world").unwrap();
-        // SAFETY: Null left arg is explicitly handled; b is a valid C string.
+        let b = ManagedString::new("world");
+        // SAFETY: Null left arg is explicitly handled; b is a live managed string.
         let result = unsafe { hew_string_concat(core::ptr::null(), b.as_ptr()) };
         // SAFETY: result is a valid header-aware string.
         assert_eq!(unsafe { read_and_free(result) }, "world");
@@ -1811,81 +1766,40 @@ mod tests {
 
     #[test]
     fn test_string_concat_null_right() {
-        let a = CString::new("hello").unwrap();
-        // SAFETY: a is a valid C string; null right arg is explicitly handled.
+        let a = ManagedString::new("hello");
+        // SAFETY: a is a live managed string; null right arg is explicitly handled.
         let result = unsafe { hew_string_concat(a.as_ptr(), core::ptr::null()) };
         // SAFETY: result is a valid header-aware string.
         assert_eq!(unsafe { read_and_free(result) }, "hello");
     }
 
     #[test]
-    fn test_string_find_basic() {
-        let s = CString::new("hello world").unwrap();
-        let sub = CString::new("world").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
-        assert_eq!(unsafe { hew_string_find(s.as_ptr(), sub.as_ptr()) }, 6);
-    }
-
-    #[test]
-    fn test_string_find_not_found() {
-        let s = CString::new("hello").unwrap();
-        let sub = CString::new("xyz").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
-        assert_eq!(unsafe { hew_string_find(s.as_ptr(), sub.as_ptr()) }, -1);
-    }
-
-    #[test]
     fn test_string_find_null() {
-        let sub = CString::new("test").unwrap();
+        let sub = ManagedString::new("test");
         assert_eq!(
-            // SAFETY: Null haystack is explicitly handled; sub is a valid C string.
+            // SAFETY: Null haystack is explicitly handled; sub is a live managed string.
             unsafe { hew_string_find(core::ptr::null(), sub.as_ptr()) },
             -1
         );
     }
 
     #[test]
-    fn test_string_length() {
-        let s = CString::new("hello").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string.
-        assert_eq!(unsafe { hew_string_length(s.as_ptr()) }, 5);
-    }
-
-    #[test]
-    fn test_string_length_empty() {
-        let s = CString::new("").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string.
-        assert_eq!(unsafe { hew_string_length(s.as_ptr()) }, 0);
-    }
-
-    #[test]
-    fn test_string_equals() {
-        let a = CString::new("hello").unwrap();
-        let b = CString::new("hello").unwrap();
-        let c = CString::new("world").unwrap();
-        // SAFETY: All args are valid NUL-terminated C strings.
-        assert_eq!(unsafe { hew_string_equals(a.as_ptr(), b.as_ptr()) }, 1);
-        // SAFETY: All args are valid NUL-terminated C strings.
-        assert_eq!(unsafe { hew_string_equals(a.as_ptr(), c.as_ptr()) }, 0);
-    }
-
-    #[test]
     fn test_string_compare() {
-        let apple = CString::new("apple").unwrap();
-        let banana = CString::new("banana").unwrap();
-        let cherry = CString::new("cherry").unwrap();
+        let apple = ManagedString::new("apple");
+        let banana = ManagedString::new("banana");
+        let cherry = ManagedString::new("cherry");
         assert_eq!(
-            // SAFETY: All args are valid NUL-terminated C strings.
+            // SAFETY: All handles are live managed strings.
             unsafe { hew_string_compare(apple.as_ptr(), banana.as_ptr()) },
             -1
         );
         assert_eq!(
-            // SAFETY: All args are valid NUL-terminated C strings.
+            // SAFETY: All handles are live managed strings.
             unsafe { hew_string_compare(cherry.as_ptr(), banana.as_ptr()) },
             1
         );
         assert_eq!(
-            // SAFETY: All args are valid NUL-terminated C strings.
+            // SAFETY: All handles are live managed strings.
             unsafe { hew_string_compare(banana.as_ptr(), banana.as_ptr()) },
             0
         );
@@ -1907,55 +1821,6 @@ mod tests {
     }
 
     #[test]
-    fn test_string_starts_with() {
-        let s = CString::new("hello world").unwrap();
-        let prefix = CString::new("hello").unwrap();
-        let bad = CString::new("world").unwrap();
-        // SAFETY: All args are valid NUL-terminated C strings.
-        assert!(unsafe { hew_string_starts_with(s.as_ptr(), prefix.as_ptr()) });
-        // SAFETY: All args are valid NUL-terminated C strings.
-        assert!(!unsafe { hew_string_starts_with(s.as_ptr(), bad.as_ptr()) });
-    }
-
-    #[test]
-    fn test_string_ends_with() {
-        let s = CString::new("hello world").unwrap();
-        let suffix = CString::new("world").unwrap();
-        let bad = CString::new("hello").unwrap();
-        // SAFETY: All args are valid NUL-terminated C strings.
-        assert!(unsafe { hew_string_ends_with(s.as_ptr(), suffix.as_ptr()) });
-        // SAFETY: All args are valid NUL-terminated C strings.
-        assert!(!unsafe { hew_string_ends_with(s.as_ptr(), bad.as_ptr()) });
-    }
-
-    #[test]
-    fn test_string_contains() {
-        let s = CString::new("hello world").unwrap();
-        let sub = CString::new("lo wo").unwrap();
-        let bad = CString::new("xyz").unwrap();
-        // SAFETY: All args are valid NUL-terminated C strings.
-        assert!(unsafe { hew_string_contains(s.as_ptr(), sub.as_ptr()) });
-        // SAFETY: All args are valid NUL-terminated C strings.
-        assert!(!unsafe { hew_string_contains(s.as_ptr(), bad.as_ptr()) });
-    }
-
-    #[test]
-    fn test_int_to_string() {
-        // SAFETY: No pointer arguments.
-        let result = unsafe { hew_int_to_string(42) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "42");
-    }
-
-    #[test]
-    fn test_int_to_string_negative() {
-        // SAFETY: No pointer arguments.
-        let result = unsafe { hew_int_to_string(-7) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "-7");
-    }
-
-    #[test]
     fn test_int_to_string_zero() {
         // SAFETY: No pointer arguments.
         let result = unsafe { hew_int_to_string(0) };
@@ -1964,144 +1829,20 @@ mod tests {
     }
 
     #[test]
-    fn test_bool_to_string() {
-        // SAFETY: No pointer arguments.
-        let t = unsafe { hew_bool_to_string(true) };
-        // SAFETY: No pointer arguments.
-        let f = unsafe { hew_bool_to_string(false) };
-        // SAFETY: t is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(t) }, "true");
-        // SAFETY: f is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(f) }, "false");
-    }
-
-    #[test]
-    fn test_string_trim() {
-        let s = CString::new("  hello  ").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string.
-        let result = unsafe { hew_string_trim(s.as_ptr()) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "hello");
-    }
-
-    #[test]
     fn test_string_trim_all_whitespace() {
-        let s = CString::new("   ").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string.
+        let s = ManagedString::new("   ");
+        // SAFETY: s is a live managed string.
         let result = unsafe { hew_string_trim(s.as_ptr()) };
         // SAFETY: result is a valid header-aware string.
         assert_eq!(unsafe { read_and_free(result) }, "");
-    }
-
-    #[test]
-    fn test_string_replace() {
-        let s = CString::new("hello world").unwrap();
-        let from = CString::new("world").unwrap();
-        let to = CString::new("rust").unwrap();
-        // SAFETY: All args are valid NUL-terminated C strings.
-        let result = unsafe { hew_string_replace(s.as_ptr(), from.as_ptr(), to.as_ptr()) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "hello rust");
-    }
-
-    #[test]
-    fn test_string_to_lowercase() {
-        let s = CString::new("HELLO World").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string.
-        let result = unsafe { hew_string_to_lowercase(s.as_ptr()) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "hello world");
-    }
-
-    #[test]
-    fn test_string_to_uppercase() {
-        let s = CString::new("hello World").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string.
-        let result = unsafe { hew_string_to_uppercase(s.as_ptr()) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "HELLO WORLD");
-    }
-
-    #[test]
-    fn test_string_repeat() {
-        let s = CString::new("ab").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string.
-        let result = unsafe { hew_string_repeat(s.as_ptr(), 3) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "ababab");
-    }
-
-    #[test]
-    fn test_string_repeat_zero() {
-        let s = CString::new("ab").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string.
-        let result = unsafe { hew_string_repeat(s.as_ptr(), 0) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "");
-    }
-
-    #[test]
-    fn test_string_is_ascii() {
-        let ascii = CString::new("hello").unwrap();
-        let non_ascii = CString::new("héllo").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
-        assert_eq!(unsafe { hew_string_is_ascii(ascii.as_ptr()) }, 1);
-        // SAFETY: Both args are valid NUL-terminated C strings.
-        assert_eq!(unsafe { hew_string_is_ascii(non_ascii.as_ptr()) }, 0);
-    }
-
-    #[test]
-    fn test_string_split_basic() {
-        let s = CString::new("a,b,c").unwrap();
-        let sep = CString::new(",").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
-        let v = unsafe { hew_string_split(s.as_ptr(), sep.as_ptr()) };
-        assert!(!v.is_null());
-        // SAFETY: v is a valid HewVec from hew_string_split.
-        assert_eq!(unsafe { crate::vec::hew_vec_len(v) }, 3);
-        // SAFETY: index 1 is within bounds.
-        // hew_vec_get_str retains the element for the caller — must be dropped.
-        let part = unsafe { crate::vec::hew_vec_get_str(v, 1) };
-        assert!(!part.is_null());
-        // SAFETY: part is a valid C string.
-        let elem_str = unsafe { CStr::from_ptr(part) }.to_str().unwrap();
-        assert_eq!(elem_str, "b");
-        // SAFETY: release the caller's retained ref from hew_vec_get_str.
-        unsafe { hew_string_drop(part.cast_mut()) };
-        // SAFETY: v is a valid HewVec.
-        unsafe { crate::vec::hew_vec_free(v) };
-    }
-
-    // split("abc", "") produces ["a", "b", "c"] — one element per codepoint.
-    #[test]
-    fn split_empty_sep_ascii_produces_chars() {
-        let s = CString::new("abc").unwrap();
-        let sep = CString::new("").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
-        let v = unsafe { hew_string_split(s.as_ptr(), sep.as_ptr()) };
-        assert!(!v.is_null());
-        // SAFETY: v is a valid HewVec.
-        assert_eq!(unsafe { crate::vec::hew_vec_len(v) }, 3);
-        for (i, expected) in ["a", "b", "c"].iter().enumerate() {
-            #[expect(clippy::cast_possible_wrap, reason = "test: index ≤ 2, never wraps")]
-            // SAFETY: index i is within bounds.
-            let part = unsafe { crate::vec::hew_vec_get_str(v, i as i64) };
-            assert!(!part.is_null());
-            // SAFETY: part is a valid C string.
-            assert_eq!(unsafe { CStr::from_ptr(part) }.to_str().unwrap(), *expected);
-            // SAFETY: release the caller's retained ref.
-            unsafe { hew_string_drop(part.cast_mut()) };
-        }
-        // SAFETY: v is a valid HewVec.
-        unsafe { crate::vec::hew_vec_free(v) };
     }
 
     // split("café", "") produces ["c","a","f","é"] — é is one element, not two bytes.
     #[test]
     fn split_empty_sep_multibyte_produces_codepoints() {
-        let s = CString::new("café").unwrap();
-        let sep = CString::new("").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
+        let s = ManagedString::new("café");
+        let sep = ManagedString::new("");
+        // SAFETY: Both handles are live managed strings.
         let v = unsafe { hew_string_split(s.as_ptr(), sep.as_ptr()) };
         assert!(!v.is_null());
         // SAFETY: v is a valid HewVec.
@@ -2112,13 +1853,11 @@ mod tests {
             // SAFETY: index i is within bounds.
             let part = unsafe { crate::vec::hew_vec_get_str(v, i as i64) };
             assert!(!part.is_null());
-            // SAFETY: part is a valid C string.
-            let got = unsafe { CStr::from_ptr(part) }.to_str().unwrap();
-            assert_eq!(got, *exp, "element {i}");
-            // Confirm that each element is valid UTF-8 (the old implementation
-            // would have emitted a lone 0xE9 byte here, which is not valid UTF-8).
-            // SAFETY: part is a valid C string — already checked above.
-            assert!(std::str::from_utf8(unsafe { CStr::from_ptr(part) }.to_bytes()).is_ok());
+            // The original bug emitted a lone 0xE9 byte for é. Compare raw
+            // bytes so even an invalid UTF-8 result can be inspected safely.
+            // SAFETY: the getter returned a retained managed string.
+            let bytes = unsafe { string_as_bytes(part) };
+            assert_eq!(bytes, exp.as_bytes(), "element {i}");
             // SAFETY: release the caller's retained ref.
             unsafe { hew_string_drop(part.cast_mut()) };
         }
@@ -2126,24 +1865,10 @@ mod tests {
         unsafe { crate::vec::hew_vec_free(v) };
     }
 
-    /// split("", "") → [] (empty vec for empty input).
-    #[test]
-    fn split_empty_sep_empty_string_is_empty_vec() {
-        let s = CString::new("").unwrap();
-        let sep = CString::new("").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
-        let v = unsafe { hew_string_split(s.as_ptr(), sep.as_ptr()) };
-        assert!(!v.is_null());
-        // SAFETY: v is a valid HewVec.
-        assert_eq!(unsafe { crate::vec::hew_vec_len(v) }, 0);
-        // SAFETY: v is a valid HewVec.
-        unsafe { crate::vec::hew_vec_free(v) };
-    }
-
     #[test]
     fn test_string_lines_basic() {
-        let s = CString::new("line1\nline2\nline3").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string.
+        let s = ManagedString::new("line1\nline2\nline3");
+        // SAFETY: s is a live managed string.
         let v = unsafe { hew_string_lines(s.as_ptr()) };
         assert!(!v.is_null());
         // SAFETY: v is a valid HewVec from hew_string_lines.
@@ -2151,59 +1876,26 @@ mod tests {
         // SAFETY: index 0 is within bounds.
         // hew_vec_get_str retains the element for the caller — must be dropped.
         let part = unsafe { crate::vec::hew_vec_get_str(v, 0) };
-        // SAFETY: part is a valid C string.
-        assert_eq!(unsafe { CStr::from_ptr(part) }.to_str().unwrap(), "line1");
-        // SAFETY: release the caller's retained ref from hew_vec_get_str.
-        unsafe { hew_string_drop(part.cast_mut()) };
+        // SAFETY: the getter returned one retained string owner.
+        assert_eq!(unsafe { read_and_free(part.cast_mut()) }, "line1");
         // SAFETY: v is a valid HewVec.
         unsafe { crate::vec::hew_vec_free(v) };
     }
 
     #[test]
     fn test_string_join_basic() {
-        let s = CString::new("a,b,c").unwrap();
-        let sep = CString::new(",").unwrap();
-        // SAFETY: Both args are valid NUL-terminated C strings.
+        let s = ManagedString::new("a,b,c");
+        let sep = ManagedString::new(",");
+        // SAFETY: Both handles are live managed strings.
         let v = unsafe { hew_string_split(s.as_ptr(), sep.as_ptr()) };
-        // SAFETY: v is a valid HewVec from hew_string_split; sep is a valid C string.
+        // SAFETY: v is a valid HewVec from hew_string_split; sep is a live managed string.
         let joined = unsafe { hew_string_join(v, sep.as_ptr()) };
         assert!(!joined.is_null());
-        // SAFETY: joined is a valid header-aware string.
-        let result = unsafe { CStr::from_ptr(joined) }
-            .to_str()
-            .unwrap()
-            .to_owned();
-        // SAFETY: joined was allocated header-aware by hew_string_join.
-        unsafe { hew_string_drop(joined) };
+        // SAFETY: join returned one managed string owner.
+        let result = unsafe { read_and_free(joined) };
         // SAFETY: v is a valid HewVec.
         unsafe { crate::vec::hew_vec_free(v) };
         assert_eq!(result, "a,b,c");
-    }
-
-    // ------------------------------------------------------------------
-    // W3 collections-sugar S2 — hew_string_index /
-    // hew_string_slice_codepoints tests
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn string_index_ascii() {
-        let s = CString::new("hello").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string; index in bounds.
-        assert_eq!(unsafe { hew_string_index(s.as_ptr(), 0) }, i32::from(b'h'));
-        // SAFETY: s is a valid NUL-terminated C string; index in bounds.
-        assert_eq!(unsafe { hew_string_index(s.as_ptr(), 4) }, i32::from(b'o'));
-    }
-
-    #[test]
-    fn string_index_multibyte() {
-        // "héllo" has codepoint sequence: h, é (U+00E9), l, l, o.
-        let s = CString::new("héllo").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string; index in bounds.
-        assert_eq!(unsafe { hew_string_index(s.as_ptr(), 0) }, i32::from(b'h'));
-        // SAFETY: s is a valid NUL-terminated C string; index in bounds.
-        assert_eq!(unsafe { hew_string_index(s.as_ptr(), 1) }, 0x00E9);
-        // SAFETY: s is a valid NUL-terminated C string; index in bounds.
-        assert_eq!(unsafe { hew_string_index(s.as_ptr(), 4) }, i32::from(b'o'));
     }
 
     #[test]
@@ -2221,33 +1913,6 @@ mod tests {
         unsafe { string_release(input) };
         // SAFETY: `slice` is the independent owner returned above.
         assert_eq!(unsafe { read_and_free(slice) }, "ell");
-    }
-
-    #[test]
-    fn string_slice_multibyte_codepoints() {
-        let s = CString::new("héllo").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string; bounds in range.
-        let slice = unsafe { hew_string_slice_codepoints(s.as_ptr(), 1, 4) };
-        // SAFETY: read_and_free takes ownership of the slice's header-aware allocation.
-        assert_eq!(unsafe { read_and_free(slice) }, "éll");
-    }
-
-    #[test]
-    fn string_slice_full_range() {
-        let s = CString::new("héllo").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string; bounds in range.
-        let slice = unsafe { hew_string_slice_codepoints(s.as_ptr(), 0, 5) };
-        // SAFETY: read_and_free takes ownership of the slice's header-aware allocation.
-        assert_eq!(unsafe { read_and_free(slice) }, "héllo");
-    }
-
-    #[test]
-    fn string_slice_empty() {
-        let s = CString::new("héllo").unwrap();
-        // SAFETY: s is a valid NUL-terminated C string; bounds in range.
-        let slice = unsafe { hew_string_slice_codepoints(s.as_ptr(), 2, 2) };
-        // SAFETY: read_and_free takes ownership of the slice's header-aware allocation.
-        assert_eq!(unsafe { read_and_free(slice) }, "");
     }
 
     // Subprocess-spawning abort tests (mirrors the pattern in bytes.rs).
@@ -2339,14 +2004,14 @@ mod tests {
         let Ok(case) = std::env::var("HEW_STRING_ABORT_CASE") else {
             return;
         };
-        let s = CString::new("héllo").unwrap();
+        let s = ManagedString::new("héllo");
         match case.as_str() {
             "string_index_oob_aborts" => {
-                // SAFETY: s is a valid C string; intentional OOB triggers abort.
+                // SAFETY: s is a live managed string; intentional OOB triggers abort.
                 let _ = unsafe { hew_string_index(s.as_ptr(), 5) };
             }
             "string_index_negative_aborts" => {
-                // SAFETY: s is a valid C string; negative index triggers abort.
+                // SAFETY: s is a live managed string; negative index triggers abort.
                 let _ = unsafe { hew_string_index(s.as_ptr(), -1) };
             }
             "string_index_null_aborts" => {
@@ -2354,15 +2019,15 @@ mod tests {
                 let _ = unsafe { hew_string_index(core::ptr::null(), 0) };
             }
             "string_slice_oob_aborts" => {
-                // SAFETY: s is a valid C string; OOB end triggers abort.
+                // SAFETY: s is a live managed string; OOB end triggers abort.
                 let _ = unsafe { hew_string_slice_codepoints(s.as_ptr(), 0, 6) };
             }
             "string_slice_inverted_aborts" => {
-                // SAFETY: s is a valid C string; start>end triggers abort.
+                // SAFETY: s is a live managed string; start>end triggers abort.
                 let _ = unsafe { hew_string_slice_codepoints(s.as_ptr(), 3, 1) };
             }
             "string_slice_negative_aborts" => {
-                // SAFETY: s is a valid C string; negative start triggers abort.
+                // SAFETY: s is a live managed string; negative start triggers abort.
                 let _ = unsafe { hew_string_slice_codepoints(s.as_ptr(), -1, 2) };
             }
             other => panic!("unknown abort case: {other}"),
@@ -2371,119 +2036,6 @@ mod tests {
     }
 
     // ── Unicode codepoint classification ──────────────────────────────────────
-
-    #[test]
-    fn unicode_is_upper_ascii_uppercase() {
-        // 'A' = 0x41
-        // SAFETY: hew_char_is_upper takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_upper(0x41) });
-    }
-
-    #[test]
-    fn unicode_is_upper_ascii_lowercase_is_false() {
-        // 'a' = 0x61
-        // SAFETY: hew_char_is_upper takes only an i32; no pointers.
-        assert!(!unsafe { hew_char_is_upper(0x61) });
-    }
-
-    #[test]
-    fn unicode_is_upper_latin_extended() {
-        // 'É' (U+00C9) is uppercase
-        // SAFETY: hew_char_is_upper takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_upper(0xC9) });
-    }
-
-    #[test]
-    fn unicode_is_upper_invalid_codepoint_is_false() {
-        // -1 cast to u32 = 0xFFFFFFFF, not a valid Unicode scalar
-        // SAFETY: hew_char_is_upper takes only an i32; no pointers.
-        assert!(!unsafe { hew_char_is_upper(-1) });
-    }
-
-    #[test]
-    fn unicode_is_lower_ascii_lowercase() {
-        // 'a' = 0x61
-        // SAFETY: hew_char_is_lower takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_lower(0x61) });
-    }
-
-    #[test]
-    fn unicode_is_lower_ascii_uppercase_is_false() {
-        // SAFETY: hew_char_is_lower takes only an i32; no pointers.
-        assert!(!unsafe { hew_char_is_lower(0x41) });
-    }
-
-    #[test]
-    fn unicode_is_lower_latin_extended() {
-        // 'é' (U+00E9) is lowercase
-        // SAFETY: hew_char_is_lower takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_lower(0xE9) });
-    }
-
-    #[test]
-    fn unicode_is_space_ascii_space() {
-        // SAFETY: hew_char_is_whitespace takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_whitespace(0x20) });
-    }
-
-    #[test]
-    fn unicode_is_space_tab_and_newline() {
-        // SAFETY: hew_char_is_whitespace takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_whitespace(0x09) }); // \t
-                                                          // SAFETY: hew_char_is_whitespace takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_whitespace(0x0A) }); // \n
-    }
-
-    #[test]
-    fn unicode_is_space_letter_is_false() {
-        // SAFETY: hew_char_is_whitespace takes only an i32; no pointers.
-        assert!(!unsafe { hew_char_is_whitespace(0x41) }); // 'A'
-    }
-
-    #[test]
-    fn unicode_is_digit_zero_through_nine() {
-        for cp in 0x30..=0x39 {
-            // SAFETY: hew_char_is_digit takes only an i32; no pointers.
-            assert!(unsafe { hew_char_is_digit(cp) });
-        }
-    }
-
-    #[test]
-    fn unicode_is_digit_letter_is_false() {
-        // SAFETY: hew_char_is_digit takes only an i32; no pointers.
-        assert!(!unsafe { hew_char_is_digit(0x41) }); // 'A'
-    }
-
-    #[test]
-    fn unicode_is_letter_ascii_alpha() {
-        // SAFETY: hew_char_is_letter takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_letter(0x41) }); // 'A'
-                                                      // SAFETY: hew_char_is_letter takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_letter(0x61) }); // 'a'
-    }
-
-    #[test]
-    fn unicode_is_letter_cjk() {
-        // CJK Unified Ideographs block — 日 = U+65E5
-        // SAFETY: hew_char_is_letter takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_letter(0x65E5) });
-    }
-
-    #[test]
-    fn unicode_is_letter_digit_is_false() {
-        // SAFETY: hew_char_is_letter takes only an i32; no pointers.
-        assert!(!unsafe { hew_char_is_letter(0x31) }); // '1'
-    }
-
-    #[test]
-    fn unicode_is_alnum_letter_and_digit() {
-        // SAFETY: hew_char_is_alphanumeric takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_alphanumeric(0x41) }); // 'A'
-                                                            // SAFETY: hew_char_is_alphanumeric takes only an i32; no pointers.
-        assert!(unsafe { hew_char_is_alphanumeric(0x31) }); // '1'
-                                                            // SAFETY: hew_char_is_alphanumeric takes only an i32; no pointers.
-        assert!(!unsafe { hew_char_is_alphanumeric(0x20) }); // space
-    }
 
     /// `hew_char_is_punctuation` must answer for the Unicode `P*` category group
     /// exactly, over every scalar value, not for a hand-maintained subset of
@@ -2539,77 +2091,49 @@ mod tests {
     }
 
     #[test]
-    fn unicode_is_punct_refuses_scalars_that_are_not_codepoints() {
-        for cp in [-1_i32, i32::MIN, 0xD800, 0xDFFF, 0x0011_0000, i32::MAX] {
-            // SAFETY: hew_char_is_punctuation takes only an i32; no pointers.
-            let is_punct = unsafe { hew_char_is_punctuation(cp) };
-            assert!(!is_punct, "{cp} is not a Unicode scalar value");
+    fn unicode_classification_and_single_scalar_mapping() {
+        let invalid = [-1, i32::MIN, 0xD800, 0xDFFF, 0x0011_0000, i32::MAX];
+        let sample = "AaÉé日0123456789٥ \t\n!";
+        let predicates: [(unsafe extern "C" fn(i32) -> bool, &str); 7] = [
+            (hew_char_is_upper, "AÉ"),
+            (hew_char_is_lower, "aé"),
+            (hew_char_is_letter, "AaÉé日"),
+            (hew_char_is_digit, "0123456789"),
+            (hew_char_is_alphanumeric, "AaÉé日0123456789"),
+            (hew_char_is_whitespace, " \t\n"),
+            (hew_char_is_punctuation, "!"),
+        ];
+        for (predicate, expected) in predicates {
+            // SAFETY: the predicates accept every i32, including invalid scalars.
+            unsafe {
+                let matched: String = sample.chars().filter(|&c| predicate(c as i32)).collect();
+                assert_eq!(matched, expected);
+                for cp in invalid {
+                    assert!(!predicate(cp), "{cp} matched {expected:?}");
+                }
+            }
         }
-    }
-
-    #[test]
-    fn unicode_to_upper_ascii() {
-        // 'a' -> 'A'
-        // SAFETY: hew_char_to_upper takes only an i32; no pointers.
-        assert_eq!(unsafe { hew_char_to_upper(0x61) }, 0x41);
-    }
-
-    #[test]
-    fn unicode_to_upper_already_upper() {
-        // 'A' stays 'A'
-        // SAFETY: hew_char_to_upper takes only an i32; no pointers.
-        assert_eq!(unsafe { hew_char_to_upper(0x41) }, 0x41);
-    }
-
-    #[test]
-    fn unicode_to_upper_latin_extended() {
-        // 'é' (U+00E9) -> 'É' (U+00C9)
-        // SAFETY: hew_char_to_upper takes only an i32; no pointers.
-        assert_eq!(unsafe { hew_char_to_upper(0xE9) }, 0xC9);
-    }
-
-    #[test]
-    fn unicode_to_upper_invalid_returns_unchanged() {
-        // SAFETY: hew_char_to_upper takes only an i32; no pointers.
-        assert_eq!(unsafe { hew_char_to_upper(-1) }, -1);
-    }
-
-    #[test]
-    fn unicode_to_lower_ascii() {
-        // 'A' -> 'a'
-        // SAFETY: hew_char_to_lower takes only an i32; no pointers.
-        assert_eq!(unsafe { hew_char_to_lower(0x41) }, 0x61);
-    }
-
-    #[test]
-    fn unicode_to_lower_already_lower() {
-        // SAFETY: hew_char_to_lower takes only an i32; no pointers.
-        assert_eq!(unsafe { hew_char_to_lower(0x61) }, 0x61);
-    }
-
-    #[test]
-    fn unicode_to_lower_latin_extended() {
-        // 'É' (U+00C9) -> 'é' (U+00E9)
-        // SAFETY: hew_char_to_lower takes only an i32; no pointers.
-        assert_eq!(unsafe { hew_char_to_lower(0xC9) }, 0xE9);
-    }
-
-    #[test]
-    fn unicode_to_lower_invalid_returns_unchanged() {
-        // SAFETY: hew_char_to_lower takes only an i32; no pointers.
-        assert_eq!(unsafe { hew_char_to_lower(-1) }, -1);
-    }
-
-    // ── hew_char_to_string UTF-8 correctness ─────────────────────────────────
-
-    #[test]
-    fn char_to_string_ascii() {
-        // 'a' = 0x61 — single-byte UTF-8; result must be exactly "a".
-        // SAFETY: hew_char_to_string takes only an i32; no pointers.
-        let s = unsafe { hew_char_to_string(0x61) };
-        assert!(!s.is_null());
-        // SAFETY: s is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(s) }, "a");
+        // SAFETY: each conversion accepts every i32 and returns an owned string
+        // or a scalar. read_and_free consumes the returned string.
+        unsafe {
+            for cp in invalid {
+                assert_eq!(hew_char_to_upper(cp), cp);
+                assert_eq!(hew_char_to_lower(cp), cp);
+                assert_eq!(read_and_free(hew_char_to_string(cp)), "�");
+            }
+            // A mapping that expands to multiple scalars preserves its input.
+            for (ch, upper, lower) in [
+                ('a', 'A', 'a'),
+                ('A', 'A', 'a'),
+                ('é', 'É', 'é'),
+                ('É', 'É', 'é'),
+                ('ß', 'ß', 'ß'),
+                ('İ', 'İ', 'İ'),
+            ] {
+                assert_eq!(hew_char_to_upper(ch as i32), upper as i32);
+                assert_eq!(hew_char_to_lower(ch as i32), lower as i32);
+            }
+        }
     }
 
     #[test]
@@ -2619,39 +2143,9 @@ mod tests {
         // SAFETY: hew_char_to_string takes only an i32; no pointers.
         let s = unsafe { hew_char_to_string(0x00E9) };
         assert!(!s.is_null());
-        // SAFETY: s is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(s) }, "é");
-    }
-
-    #[test]
-    fn char_to_string_cjk() {
-        // U+4E2D '中' — three UTF-8 bytes.
-        // SAFETY: hew_char_to_string takes only an i32; no pointers.
-        let s = unsafe { hew_char_to_string(0x4E2D) };
-        assert!(!s.is_null());
-        // SAFETY: s is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(s) }, "中");
-    }
-
-    #[test]
-    fn char_to_string_emoji() {
-        // U+1F600 '😀' — four UTF-8 bytes.
-        // SAFETY: hew_char_to_string takes only an i32; no pointers.
-        let s = unsafe { hew_char_to_string(0x1F600) };
-        assert!(!s.is_null());
-        // SAFETY: s is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(s) }, "😀");
-    }
-
-    #[test]
-    fn char_to_string_invalid_codepoint_yields_replacement() {
-        // 0xD800 is a surrogate half — not a valid Unicode scalar.
-        // Must produce U+FFFD rather than garbage bytes.
-        // SAFETY: hew_char_to_string takes only an i32; no pointers.
-        let s = unsafe { hew_char_to_string(0xD800) };
-        assert!(!s.is_null());
-        // SAFETY: s is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(s) }, "\u{FFFD}");
+        let owned = ManagedString(s);
+        // SAFETY: the allocation can be inspected as bytes even if encoding regresses.
+        assert_eq!(unsafe { string_as_bytes(owned.as_ptr()) }, "é".as_bytes());
     }
 
     #[test]

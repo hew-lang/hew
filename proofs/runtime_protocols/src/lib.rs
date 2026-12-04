@@ -104,7 +104,10 @@ mod wake;
 use environment::actor;
 #[cfg(feature = "read_slot")]
 use environment::bytes;
-#[cfg(any(feature = "semaphore", feature = "vector"))]
+#[cfg(all(
+    any(feature = "semaphore", feature = "vector"),
+    not(feature = "executor")
+))]
 use environment::internal;
 #[cfg(feature = "channel")]
 use environment::pid;
@@ -143,8 +146,10 @@ mod root_driver;
 use root_driver::cont;
 #[cfg(feature = "loom")]
 mod concurrent;
-#[cfg(feature = "loom")]
+#[cfg(any(feature = "loom", feature = "runtime_loom"))]
 mod lifecycle;
+#[cfg(feature = "runtime_loom")]
+pub use lifecycle::semaphore_abandonment;
 #[cfg(all(kani, feature = "root_driver"))]
 #[path = "../../../hew-runtime/src/coro_root/poll.rs"]
 mod root_poll;

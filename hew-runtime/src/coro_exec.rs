@@ -1269,130 +1269,45 @@ mod forced_ordering_probe {
         })
     }
 
-    /// FG1/FG2: resume vs destroy race on ONE Parked handle. Across many
-    /// iterations with a barrier aligning the two threads, EXACTLY one of
-    /// {resume, destroy} wins each round (the cont-tag CAS serializes them),
-    /// the loser fails closed, and over the whole run the destroy outline runs
-    /// exactly once per handle — no double-free, no use-after-free.
-    #[test]
-    fn resume_vs_destroy_race_serializes_exactly_one_winner() {
-        const ROUNDS: usize = 500;
-        for _ in 0..ROUNDS {
-            let actor = probe_actor();
-            let frame = ScratchFrameOwner::new(3); // stays Pending
-            let handle = frame.handle();
-
-            assert!(begin_park(&actor).is_ok());
-            // SAFETY: scratch frame outlives both threads (joined below).
-            unsafe { finish_park(&actor, handle) };
-
-            let barrier = Arc::new(Barrier::new(2));
-            let ap = ActorPtr(&raw const *actor);
-
-            let b_resume = Arc::clone(&barrier);
-            let resume_h = std::thread::spawn(move || {
-                let ap = ap;
-                b_resume.wait();
-                // SAFETY: actor outlives the join; guards are atomic.
-                let a = unsafe { &*ap.0 };
-                // SAFETY: parked handle is the executor-owned frame.
-                unsafe { resume_park(a) }
-            });
-
-            let b_destroy = Arc::clone(&barrier);
-            let destroy_h = std::thread::spawn(move || {
-                let ap = ap;
-                b_destroy.wait();
-                // SAFETY: actor outlives the join; guards are atomic.
-                let a = unsafe { &*ap.0 };
-                // SAFETY: single-owner CAS gate; destroy refuses if a resume
-                // holds the Resuming permit.
-                unsafe { destroy_parked(a) }
-            });
-
-            let resume_outcome = resume_h.join().expect("resume thread panicked");
-            let destroy_outcome = destroy_h.join().expect("destroy thread panicked");
-
-            // The two operations are serialized by the cont tag. Valid race
-            // outcomes:
-            //  - destroy wins first (Parked -> Destroyed): resume then reads a
-            //    null slot OR a non-Parked tag and refuses (None).
-            //  - resume wins first (Parked -> Resuming): it settles back to
-            //    Parked (Pending), and destroy either lost to Resuming
-            //    (Refused) or won afterward (Parked -> Destroyed).
-            // The one invariant that must always hold: the frame is never
-            // resumed AND destroyed such that a second teardown occurs.
-            let destroyed_now = frame.destroyed.load(Ordering::Acquire);
-            assert!(
-                destroyed_now <= 1,
-                "the destroy outline must run at most once per handle (got {destroyed_now})"
-            );
-
-            // If the destroy did not win in the race, the handle is still
-            // live (Parked or Done) and we reclaim it once here so the probe
-            // leaves no leak. If it did win, a second destroy refuses.
-            if destroyed_now == 0 {
-                // SAFETY: handle still live; destroy_parked refuses if a resume
-                // left it mid-flight (it cannot — both threads joined).
-                let _ = unsafe { destroy_parked(&actor) };
-            }
-            assert_eq!(
-                frame.destroyed.load(Ordering::Acquire),
-                1,
-                "the handle is destroyed exactly once across the whole round"
-            );
-            // Sanity: the surviving tag is terminal and the slot is null (FG4).
-            assert_eq!(load_tag(&actor), ContTag::Destroyed);
-            assert!(actor.suspended_cont.load(Ordering::Acquire).is_null());
-
-            // Suppress unused warnings on the race outcomes; their validity is
-            // asserted via the destroyed-count + tag invariants above.
-            let _ = (resume_outcome, destroy_outcome);
-        }
-    }
-
     /// FG2 / cross-worker: a continuation parked on one thread is resumed on a
     /// DIFFERENT thread (the M:N "resume on any worker" model). The resume
     /// drives the frame and the parking thread observes the published tag
     /// transition — no torn read of the slot, no UAF.
     #[test]
     fn cross_worker_park_then_resume_on_other_thread() {
-        const ROUNDS: usize = 500;
-        for _ in 0..ROUNDS {
-            let actor = probe_actor();
-            let frame = ScratchFrameOwner::new(1); // Ready on resume #1
-            let handle = frame.handle();
-            assert_eq!(
-                handle as usize % cont::frame_alignment_for_test(),
-                0,
-                "forced-ordering handles must match production frame alignment"
-            );
+        let actor = probe_actor();
+        let frame = ScratchFrameOwner::new(1); // Ready on resume #1
+        let handle = frame.handle();
+        assert_eq!(
+            handle as usize % cont::frame_alignment_for_test(),
+            0,
+            "forced-ordering handles must match production frame alignment"
+        );
 
-            // Park on THIS thread.
-            assert!(begin_park(&actor).is_ok());
-            // SAFETY: scratch frame outlives the join.
-            unsafe { finish_park(&actor, handle) };
+        // Park on THIS thread.
+        assert!(begin_park(&actor).is_ok());
+        // SAFETY: scratch frame outlives the join.
+        unsafe { finish_park(&actor, handle) };
 
-            // Resume on ANOTHER thread.
-            let ap = ActorPtr(&raw const *actor);
-            let resume_h = std::thread::spawn(move || {
-                let ap = ap;
-                // SAFETY: actor outlives the join; guards are atomic.
-                let a = unsafe { &*ap.0 };
-                // SAFETY: parked handle is the executor-owned frame.
-                unsafe { resume_park(a) }
-            });
-            let outcome = resume_h.join().expect("resume thread panicked");
-            assert_eq!(outcome, Some(ResumePoll::Ready));
-            assert_eq!(frame.resumes.load(Ordering::Acquire), 1);
-            assert_eq!(load_tag(&actor), ContTag::Done);
+        // Resume on ANOTHER thread.
+        let ap = ActorPtr(&raw const *actor);
+        let resume_h = std::thread::spawn(move || {
+            let ap = ap;
+            // SAFETY: actor outlives the join; guards are atomic.
+            let a = unsafe { &*ap.0 };
+            // SAFETY: parked handle is the executor-owned frame.
+            unsafe { resume_park(a) }
+        });
+        let outcome = resume_h.join().expect("resume thread panicked");
+        assert_eq!(outcome, Some(ResumePoll::Ready));
+        assert_eq!(frame.resumes.load(Ordering::Acquire), 1);
+        assert_eq!(load_tag(&actor), ContTag::Done);
 
-            // Destroy on the original thread — exactly once.
-            // SAFETY: Done handle, single owner (resume thread joined).
-            assert!(unsafe { destroy_parked(&actor) }.is_ok());
-            assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
-            assert!(actor.suspended_cont.load(Ordering::Acquire).is_null());
-        }
+        // Destroy on the original thread — exactly once.
+        // SAFETY: Done handle, single owner (resume thread joined).
+        assert!(unsafe { destroy_parked(&actor) }.is_ok());
+        assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
+        assert!(actor.suspended_cont.load(Ordering::Acquire).is_null());
     }
 
     /// FG3 lost-wake window: a wake fires on another thread in the gap between

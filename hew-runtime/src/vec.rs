@@ -41,6 +41,7 @@ pub(crate) mod formal_vectors;
 #[path = "vec/bounds.rs"]
 mod bounds;
 #[cfg(test)]
+#[path = "vec/index_width_tests.rs"]
 mod index_width_tests;
 use bounds::{checked_index, checked_range};
 

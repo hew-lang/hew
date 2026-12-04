@@ -196,6 +196,9 @@ harness = false
 # native-only, so this scoping costs no test coverage on wasm.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 loom = "0.7"
+hew-runtime-protocol-verification = { path = "../proofs/runtime_protocols", features = [
+  "runtime_loom",
+] }
 proptest = "1"
 # Validate emitted CBOR against the published wire schemas in native tests.
 cddl-cat = { version = "0.7.1", default-features = false, features = [

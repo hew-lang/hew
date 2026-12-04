@@ -33,6 +33,7 @@ members = [
   "xtask",
 ]
 exclude = [
+  "proofs/runtime_protocols",
   "hew-parser/fuzz",
   "hew-runtime/fuzz",
   "hew-std/fuzz",

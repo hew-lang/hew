@@ -30,6 +30,8 @@ pub mod actor {
 pub mod internal {
     pub mod types {
         pub use crate::cont_tag::ContTag;
+        #[cfg(feature = "semaphore")]
+        pub use crate::environment::internal::types::HEW_TRAP_USER_PANIC;
     }
 }
 
@@ -479,6 +481,11 @@ pub fn verify(selection: Option<&str>) {
                     frame.destroys.load(Ordering::Relaxed),
                     1,
                     "executor: frame leaked after race"
+                );
+                assert_eq!(
+                    actor.cont_tag.load(Ordering::Relaxed),
+                    ContTag::Destroyed as i32,
+                    "executor: teardown left a nonterminal tag"
                 );
                 assert!(
                     actor.suspended_cont.load(Ordering::Relaxed).is_null(),

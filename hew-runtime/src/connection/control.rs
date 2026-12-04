@@ -306,18 +306,20 @@ pub(super) fn location_matches_local_session(mgr: &HewConnMgr, location: Locatio
             .is_none_or(crate::pid::actor_slot_fits_internal_alias)
 }
 
-/// How the last occupant of an empty role ended, or a clean stop when its
-/// supervisor emptied the slot itself.
+/// How the child that last held an empty role ended, or a clean stop for a
+/// role that never held one.
 fn vacant_role_end(target: crate::node_identity::Target) -> crate::monitor::TerminalMonitorReason {
     let crate::node_identity::Target::Role(token) = target else {
         return crate::monitor::TerminalMonitorReason::stopped();
     };
-    crate::lifetime::local_handles::carried_role(token.get())
-        .and_then(|token| match crate::supervisor::current_actor_role(token) {
-            crate::supervisor::RoleOccupant::Vacant(last) => last,
-            crate::supervisor::RoleOccupant::Occupied(_) => None,
-        })
-        .unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped)
+    match crate::lifetime::local_handles::carried_role(token.get())
+        .map(crate::supervisor::current_actor_role)
+    {
+        Some(crate::supervisor::RoleOccupant::Vacant(last)) => last,
+        Some(crate::supervisor::RoleOccupant::Occupied(_)) | None => {
+            crate::monitor::TerminalMonitorReason::stopped()
+        }
+    }
 }
 
 fn send_empty_role_terminal(

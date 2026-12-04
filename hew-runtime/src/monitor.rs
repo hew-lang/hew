@@ -1590,14 +1590,7 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
                         // This role has no current incarnation. Report the
                         // stable role identity once with how its last occupant
                         // ended; a later replacement is a separate observation.
-                        deliver_down_message(
-                            watcher_id,
-                            HewDownMessage::role(
-                                ref_id,
-                                token,
-                                last.unwrap_or_else(TerminalMonitorReason::stopped),
-                            ),
-                        );
+                        deliver_down_message(watcher_id, HewDownMessage::role(ref_id, token, last));
                         // SAFETY: inherited from this function's writable
                         // output pointer contract.
                         unsafe { *out_monitor_id = ref_id };

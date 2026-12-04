@@ -199,7 +199,7 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
                         // An empty role reports its stable identity with the
                         // crash its last occupant ended in. It does not
                         // subscribe the caller to a future occupant.
-                        if let Some(last) = last.filter(|last| last.link_crash().is_some()) {
+                        if last.link_crash().is_some() {
                             send_exit_notification(
                                 current.id,
                                 crate::monitor::HewNotificationTarget::role(token),

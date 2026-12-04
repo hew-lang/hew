@@ -487,12 +487,41 @@ pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
 pub const RESTART_TEMPORARY: c_int = 2;
 
-/// How a role's last occupant ended, recorded in the roster critical section
+/// The child an actor role last held, which an observation of the vacant role
+/// answers for (spec 5.7.1).
+#[derive(Clone, Debug)]
+pub(crate) enum LastOccupant {
+    /// It ended as its end event reported, with the code it crashed with.
+    Ended(crate::monitor::TerminalMonitorReason),
+    /// The child itself, still in the role or taken out of it by the
+    /// supervisor, so no end event reports it. Its completion records its end
+    /// once it finishes; until then an observation follows the child.
+    Child {
+        actor: crate::lifetime::live_actors::ActorIncarnation,
+        completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
+    },
+}
+
+impl LastOccupant {
+    /// # Safety
+    ///
+    /// The caller's roster guard keeps `child` live.
+    unsafe fn child(child: *mut HewActor) -> Self {
+        // SAFETY: forwarded from this function's contract.
+        let actor = unsafe { &*child };
+        Self::Child {
+            // SAFETY: forwarded from this function's contract.
+            actor: unsafe { crate::lifetime::live_actors::ActorIncarnation::of(child) },
+            completion: actor.native_completion().cloned(),
+        }
+    }
+}
+
+/// How a role's last occupant left it, recorded in the roster critical section
 /// that empties its slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Vacancy {
-    /// The occupant's end and the code it crashed with.
-    pub(crate) end: crate::monitor::TerminalMonitorReason,
+    pub(crate) last: LastOccupant,
     /// Whether the supervisor brings the role back, decided from the same
     /// facts an occupied slot's answer reads, so a call answers the same
     /// before and after the slot empties while the ruling is pending.
@@ -1212,15 +1241,19 @@ impl SupervisorRoster {
         });
     }
 
-    /// The end the last occupant of actor role `index` recorded while the
-    /// role stands vacant.
-    fn vacant_end(&self, index: usize) -> Option<crate::monitor::TerminalMonitorReason> {
-        self.children
-            .get(index)?
-            .is_null()
-            .then(|| self.child_specs.get(index)?.vacated)
-            .flatten()
-            .map(|vacancy| vacancy.end)
+    /// The child actor role `index` holds, or the one that last held it.
+    fn last_occupant(&self, index: usize) -> Option<LastOccupant> {
+        let child = *self.children.get(index)?;
+        if child.is_null() {
+            return self
+                .child_specs
+                .get(index)?
+                .vacated
+                .as_ref()
+                .map(|vacancy| vacancy.last.clone());
+        }
+        // SAFETY: the roster keeps its non-null child live while borrowed.
+        Some(unsafe { LastOccupant::child(child) })
     }
 }
 
@@ -1919,9 +1952,10 @@ struct InternalChildSpec {
     /// nested roles, and makes an empty slot classify Dead instead of
     /// Transient. Set only by `mark_child_spec_spent`.
     spent: bool,
-    /// How the last occupant ended, from the moment its slot empties until a
-    /// replacement is published. `None` while occupied, or when the slot was
-    /// emptied by the supervisor itself (a group restart or teardown).
+    /// How the last occupant left the role, from the moment its slot empties
+    /// until a replacement is published. `None` while occupied, before the
+    /// role first empties, and once teardown takes the child, whose final
+    /// roster already names it.
     vacated: Option<Vacancy>,
     name: *mut c_char,
     /// Immutable, reference-counted template generation. Restart clones this
@@ -2647,6 +2681,15 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> *mut H
         return ptr::null_mut();
     };
     let child = roster.children[index];
+    if !child.is_null() {
+        // The group restarts this role, and no end event reports the child it
+        // stops: observers follow the child itself until it finishes.
+        roster.child_specs[index].vacated = Some(Vacancy {
+            // SAFETY: the roster keeps the child live until it is detached here.
+            last: unsafe { LastOccupant::child(child) },
+            returns: true,
+        });
+    }
     roster.children[index] = ptr::null_mut();
     child
 }
@@ -2681,7 +2724,7 @@ fn take_child_slot_for_event(
     // SAFETY: the dispatcher keeps `sup` live for this roster transaction.
     let returns = unsafe { role::role_returns(sup, roster, spec, end, native_action) };
     let vacancy = Vacancy {
-        end: crate::monitor::TerminalMonitorReason::new(end, crash_code),
+        last: LastOccupant::Ended(crate::monitor::TerminalMonitorReason::new(end, crash_code)),
         returns,
     };
     let spec = &mut roster.child_specs[index];

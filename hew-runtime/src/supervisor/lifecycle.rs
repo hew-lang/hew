@@ -4164,7 +4164,7 @@ mod tests {
             wait_until(|| hew_supervisor_child_get(inner, 0).tag == 2);
             let crashed = answer();
             assert!(
-                matches!(crashed, RoleOccupant::Vacant(Some(end)) if end.code == 1 && end.link_crash().is_some()),
+                matches!(crashed, RoleOccupant::Vacant(end) if end.code == 1 && end.link_crash().is_some()),
                 "the temporary leaf crashed out of its slot: {crashed:?}"
             );
 
@@ -4245,7 +4245,9 @@ mod tests {
             for (slot, returns) in [(0, true), (2, false)] {
                 let mut roster = locked_roster!(sup);
                 roster.child_specs[slot].vacated = Some(Vacancy {
-                    end: crate::monitor::TerminalMonitorReason::new(Crashed, 1),
+                    last: LastOccupant::Ended(crate::monitor::TerminalMonitorReason::new(
+                        Crashed, 1,
+                    )),
                     returns,
                 });
                 let answer = classify_null_child_slot(&roster, slot);

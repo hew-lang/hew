@@ -3066,8 +3066,14 @@ impl TerminalNotification {
         self.end_reason
     }
 
+    /// The end and crash code this notification publishes.
+    pub(crate) fn reason(&self) -> crate::monitor::TerminalMonitorReason {
+        crate::monitor::TerminalMonitorReason::new(self.end_reason, self.error_code)
+    }
+
     /// Publish after cleanup while the actor still retains its supervisor.
     pub(crate) unsafe fn publish_terminal_notification(self, close_fault: Option<&(i32, String)>) {
+        let reason = self.reason();
         let Self {
             actor,
             terminal,
@@ -3099,7 +3105,7 @@ impl TerminalNotification {
             (terminal == HewActorState::Crashed as i32).then_some(error_code),
         );
         run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_AFTER_EXIT_PROPAGATION);
-        notify_monitors_on_death(actor, end_reason, error_code, close_fault);
+        crate::monitor::notify_monitors_on_end(actor, reason, close_fault);
 
         // Wake any actor group condvars waiting on this actor.
         crate::actor_group::notify_actor_death(actor_id);

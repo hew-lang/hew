@@ -185,11 +185,20 @@ pub struct NativeActorCompletion {
     /// The fault a failed result reports when cleanup raised none of its own.
     fault: Mutex<Option<crate::fault::HewFault>>,
     close_fault: Mutex<Option<crate::fault::HewFault>>,
+    /// How an actor incarnation ended, as its monitors heard it: set before
+    /// they hear it, and before the allocation can retire.
+    end: std::sync::OnceLock<crate::monitor::TerminalMonitorReason>,
 }
 
 impl NativeActorCompletion {
     pub(crate) fn is_finished(&self) -> bool {
         self.phase.load(Ordering::Acquire) == 2
+    }
+
+    /// How this actor incarnation ended, once its terminal cleanup publishes
+    /// the end.
+    pub(crate) fn end(&self) -> Option<crate::monitor::TerminalMonitorReason> {
+        self.end.get().copied()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -337,6 +346,22 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     let actor_id = actor.id;
     crate::platform::host_io::retire_current_actor_names(actor_id);
     let notice = native.terminal_notice.lock_or_recover().take();
+    // The end every observer hears, kept for the ones that outlive the
+    // allocation, such as the role this incarnation last held.
+    let ended = notice.as_ref().map_or_else(
+        || {
+            crate::monitor::TerminalMonitorReason::new(
+                crate::internal::types::ActorEndReason::from_terminal(
+                    state,
+                    // SAFETY: terminal publication retains the actor and mailbox.
+                    unsafe { crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()) },
+                ),
+                0,
+            )
+        },
+        crate::actor::TerminalNotification::reason,
+    );
+    let _ = completion.end.set(ended);
     // Cleanup is complete, including the crash hook's decision, but close
     // observers stay pending until all terminal notifications are published.
     completion.phase.store(3, Ordering::Release);
@@ -344,14 +369,9 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
         // SAFETY: terminal ownership retains the supervisor across publication.
         unsafe { notice.publish_terminal_notification(completion.close_fault_payload().as_ref()) };
     } else if state == HewActorState::Stopped as i32 {
-        crate::actor::notify_monitors_on_death(
+        crate::monitor::notify_monitors_on_end(
             live_actors::ActorIncarnation::from_parts(actor_id, actor.local_pid_id),
-            crate::internal::types::ActorEndReason::from_terminal(
-                state,
-                // SAFETY: terminal publication retains the actor and mailbox.
-                unsafe { crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()) },
-            ),
-            0,
+            ended,
             completion.close_fault_payload().as_ref(),
         );
         // Pairs with a concurrent adoption: past the terminal state, an
@@ -367,10 +387,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
                         child_index,
                         actor_id,
                         state,
-                        crate::internal::types::ActorEndReason::from_terminal(
-                            state,
-                            crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()),
-                        ),
+                        ended.end,
                         0,
                         0,
                     );

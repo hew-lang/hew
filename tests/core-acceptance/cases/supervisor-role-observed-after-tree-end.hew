@@ -1,0 +1,106 @@
+// A supervised role with no current child answers for the child that last
+// held it (spec 5.7.1): a monitor or link made after its tree ends hears the
+// same end as one made before, and so does one made while the tree is ending.
+import std.failure.{CrashNotification};
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+
+    receive fn fail() {
+        panic("peer failed");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child kept: Peer;
+    child once: Peer restart: temporary;
+    child brittle: Peer restart: temporary;
+}
+
+actor Observer {
+    var watch: Option<MonitorRef> = .None;
+    var exits: i64 = 0;
+    var seen: string = "nothing";
+
+    receive fn observe(peer: Peer) {
+        link(peer).expect("an actor can link");
+        watch = .Some(monitor(peer).expect("an actor can monitor"));
+    }
+
+    receive fn seen() -> string {
+        seen
+    }
+
+    receive fn link_exits() -> i64 {
+        exits
+    }
+
+    #[on(link)]
+    fn peer_exit(note: CrashNotification) {
+        exits += 1;
+    }
+
+    #[on(down)]
+    fn down(note: DownNotification) {
+        seen = match note.reason {
+            DownReason.Stopped => "Stopped",
+            DownReason.Terminated => "Terminated",
+            DownReason.Crashed(_) => "Crashed",
+            _ => "another end",
+        };
+    }
+}
+
+fn heard(observer: Observer) -> string {
+    var seen = observer.seen().expect("the observer runs");
+    while seen == "nothing" {
+        sleep(1ms);
+        seen = observer.seen().expect("the observer runs");
+    }
+    let link = match observer.link_exits().expect("the observer runs") {
+        0 => "link quiet",
+        _ => "link fired",
+    };
+    f"monitor {seen}, {link}"
+}
+
+fn observe(peer: Peer) -> Observer {
+    let observer = spawn Observer;
+    observer.observe(peer).expect("the observer runs");
+    observer
+}
+
+fn main() {
+    let ended = spawn Tree;
+    let before = observe(ended.kept);
+    let crash_before = observe(ended.brittle);
+    let _ = ended.brittle.fail();
+    restarted(ended.brittle);
+    terminate(ended);
+    stopped(ended);
+    println(f"terminate(tree), observed before: {heard(before)}");
+    println(f"terminate(tree), observed after: {heard(observe(ended.kept))}");
+    println(f"terminate(tree), temporary role observed after: {heard(observe(ended.once))}");
+    println(f"crashed temporary role, observed before: {heard(crash_before)}");
+    println(f"crashed temporary role, observed after its tree ends: {heard(observe(ended.brittle))}");
+
+    let ending = spawn Tree;
+    let _ = ending.kept.ping();
+    terminate(ending);
+    let during = observe(ending.kept);
+    println(f"terminate(tree), observed while it ends: {heard(during)}");
+    stopped(ending);
+
+    let stopping = spawn Tree;
+    let early = observe(stopping.kept);
+    stop(stopping);
+    stopped(stopping);
+    println(f"stop(tree), observed before: {heard(early)}");
+    println(f"stop(tree), observed after: {heard(observe(stopping.kept))}");
+}

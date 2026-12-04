@@ -715,8 +715,8 @@ pub extern "C" fn hew_supervisor_native_role_owner(
 }
 
 /// Freeze exact child completions before closing the owner's direct route,
-/// and record its role ends: the end each vacant actor role's last occupant
-/// recorded, and the last incarnation of each nested role.
+/// and record its role ends: the child each actor role holds or last held,
+/// and the last incarnation of each nested role.
 ///
 /// # Safety
 /// `supervisor` is pinned or exclusively owned until this snapshot returns.
@@ -728,7 +728,7 @@ pub(crate) unsafe fn snapshot_final_roster(
     // SAFETY: the same pin or claim retains the allocation's role ends.
     unsafe { &(*supervisor).role_ends }.set(crate::lifetime::local_handles::FinalEnds {
         actors: (0..roster.children.len())
-            .map(|index| roster.vacant_end(index))
+            .map(|index| roster.last_occupant(index))
             .collect(),
         nested: roster.child_supervisor_last.clone(),
     });

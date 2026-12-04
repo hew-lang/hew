@@ -265,19 +265,19 @@ fn role_resolve_current_child(
 }
 
 /// Read one stable-role slot in one `roster` critical section: its occupant,
-/// or the classified reason it has none with the end its last occupant
-/// recorded. An owner the role path no longer reaches answers with the end
-/// [`last_role_end`] finds.
+/// or the classified reason it has none with the child that last held it. A
+/// supervisor that is shutting down still names the child it holds until its
+/// teardown takes it. An owner the role path no longer reaches answers with
+/// the child [`last_role_occupant`] finds.
 fn role_slot(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
-) -> Result<ActorIncarnation, (u8, Option<Vacancy>)> {
+) -> Result<ActorIncarnation, (u8, Option<LastOccupant>)> {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
-        let vacated = last_role_end(token, key).map(|end| Vacancy {
-            end,
-            returns: false,
-        });
-        return Err((ChildSlotReason::SupervisorShutdown as u8, vacated));
+        return Err((
+            ChildSlotReason::SupervisorShutdown as u8,
+            last_role_occupant(token, key),
+        ));
     };
     let sup = pin.supervisor();
 
@@ -286,7 +286,6 @@ fn role_slot(
     // SAFETY: the guard protects this scoped child/spec roster access.
     let s = &*guard;
     let i = key as usize;
-    let vacated = || s.child_specs.get(i).and_then(|spec| spec.vacated);
 
     // Check shutdown under the lock: the supervisor can be cancelled at any
     // point before it is acquired.
@@ -297,7 +296,10 @@ fn role_slot(
             || ((*sup).running.load(Ordering::Acquire) == 0
                 && !(*sup).constructing.load(Ordering::Acquire))
     } {
-        return Err((ChildSlotReason::SupervisorShutdown as u8, vacated()));
+        return Err((
+            ChildSlotReason::SupervisorShutdown as u8,
+            s.last_occupant(i),
+        ));
     }
 
     if i >= s.child_count {
@@ -311,7 +313,7 @@ fn role_slot(
         // carries the classified slot state (the tag semantics the lookup
         // ABIs expose) so a Dead slot is never conflated with a Transient
         // one at the diagnostic surface.
-        return Err((classify_null_child_slot(s, i).reason, vacated()));
+        return Err((classify_null_child_slot(s, i).reason, s.last_occupant(i)));
     }
 
     #[cfg(test)]
@@ -323,15 +325,15 @@ fn role_slot(
     Ok(unsafe { ActorIncarnation::of(child) })
 }
 
-/// The end the last occupant of actor role `key` under `owner` recorded,
-/// once the role path pins no live owner: a nested role on it stands vacant,
-/// or a route on it has closed. Each supervisor on the path answers from its
-/// live roster while its route is open, then from the ends it recorded as the
-/// route closed, which outlive its allocation.
-fn last_role_end(
+/// The child actor role `key` under `owner` last held, once the role path
+/// pins no live owner: a nested role on it stands vacant, or a route on it has
+/// closed. Each supervisor on the path answers from its live roster while its
+/// route is open, then from the ends it recorded as the route closed, which
+/// outlive its allocation.
+fn last_role_occupant(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
-) -> Option<crate::monitor::TerminalMonitorReason> {
+) -> Option<LastOccupant> {
     let (mut hop, path) = crate::lifetime::local_handles::current_role_path(owner)?;
     for slot in path {
         let index = slot as usize;
@@ -344,8 +346,8 @@ fn last_role_end(
     let index = key as usize;
     read_role_owner(
         &hop,
-        |roster| roster.vacant_end(index),
-        |ends| ends.actors.get(index).copied().flatten(),
+        |roster| roster.last_occupant(index),
+        |ends| ends.actors.get(index).cloned().flatten(),
     )
 }
 
@@ -370,31 +372,55 @@ fn read_role_owner<T>(
     live(&roster)
 }
 
-/// What a stable actor role names now.
+/// What an observation of a stable actor role answers for (spec 5.7.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RoleOccupant {
-    /// The exact incarnation occupying the role. The caller must still pin it
-    /// before acting on it.
+    /// The incarnation to observe: the role's occupant, or the child that
+    /// last held it while that child is still ending. The caller must still
+    /// pin it before acting on it.
     Occupied(ActorIncarnation),
-    /// No occupant, with how the last one ended when its supervisor recorded
-    /// it. `None` means the supervisor emptied the slot itself, a clean end.
-    Vacant(Option<crate::monitor::TerminalMonitorReason>),
+    /// No child to observe: how the one that last held the role ended, or a
+    /// clean stop for a role that never held one.
+    Vacant(crate::monitor::TerminalMonitorReason),
 }
 
-/// Resolve a stable actor role for an observation: its occupant, or the end
-/// of the last one, read together.
+/// Resolve a stable actor role for an observation: the child it holds, or the
+/// one that last held it, read together.
 pub(crate) fn current_actor_role(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> RoleOccupant {
     let Some((owner, slot, crate::lifetime::local_handles::SupervisorRoleKind::Actor)) =
         crate::lifetime::local_handles::current_actor_role_owner_slot(token)
     else {
-        return RoleOccupant::Vacant(None);
+        return RoleOccupant::Vacant(crate::monitor::TerminalMonitorReason::stopped());
     };
     match role_slot(owner, slot) {
         Ok(occupant) => RoleOccupant::Occupied(occupant),
-        Err((_, vacated)) => RoleOccupant::Vacant(vacated.map(|vacancy| vacancy.end)),
+        Err((_, last)) => follow_last_occupant(last),
     }
+}
+
+/// Answer for the child that last held a role: its recorded end, or the child
+/// itself while it is still ending. A child that retires has its end recorded
+/// in its completion first.
+fn follow_last_occupant(last: Option<LastOccupant>) -> RoleOccupant {
+    let (actor, completion) = match last {
+        None => return RoleOccupant::Vacant(crate::monitor::TerminalMonitorReason::stopped()),
+        Some(LastOccupant::Ended(end)) => return RoleOccupant::Vacant(end),
+        Some(LastOccupant::Child { actor, completion }) => (actor, completion),
+    };
+    let recorded = || {
+        completion
+            .as_deref()
+            .and_then(crate::actor_native::NativeActorCompletion::end)
+    };
+    if let Some(end) = recorded() {
+        return RoleOccupant::Vacant(end);
+    }
+    if crate::lifetime::live_actors::pin_incarnation(actor).is_some() {
+        return RoleOccupant::Occupied(actor);
+    }
+    RoleOccupant::Vacant(recorded().unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped))
 }
 
 /// Resolve a stable actor role to its current exact incarnation. The caller
@@ -402,10 +428,11 @@ pub(crate) fn current_actor_role(
 pub(crate) fn current_actor_role_identity(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> Option<ActorIncarnation> {
-    match current_actor_role(token) {
-        RoleOccupant::Occupied(occupant) => Some(occupant),
-        RoleOccupant::Vacant(_) => None,
+    let (owner, slot, kind) = crate::lifetime::local_handles::current_actor_role_owner_slot(token)?;
+    if kind != crate::lifetime::local_handles::SupervisorRoleKind::Actor {
+        return None;
     }
+    role_slot(owner, slot).ok()
 }
 
 /// Check the owning supervisor lifetime without selecting an actor incarnation.

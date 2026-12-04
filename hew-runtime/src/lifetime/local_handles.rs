@@ -307,8 +307,6 @@ impl LocalHandleState {
 
 use super::pin_state::PinState;
 
-use crate::monitor::TerminalMonitorReason;
-
 /// What a supervisor's roster held when its direct route closed: the exact
 /// occupant of each actor and nested role, which `stopped(role)` waits for.
 pub(crate) struct FinalRoster {
@@ -334,10 +332,10 @@ impl RoleEnds {
     }
 }
 
-/// The end each vacant actor role's last occupant recorded, and the last
-/// incarnation to hold each nested role.
+/// The child each actor role held or last held, and the last incarnation to
+/// hold each nested role.
 pub(crate) struct FinalEnds {
-    pub(crate) actors: Vec<Option<TerminalMonitorReason>>,
+    pub(crate) actors: Vec<Option<crate::supervisor::LastOccupant>>,
     pub(crate) nested: Vec<Option<RoleOwner>>,
 }
 
@@ -1416,17 +1414,21 @@ pub(crate) fn with_current_target_actor<R>(
     Some(run(pin.as_ptr()))
 }
 
-/// The incarnation a carried target names for observation: the live actor, or
-/// a direct target's retired identity while handle values still name it, so a
-/// remote observer reads its terminal result after the allocation is freed.
+/// The incarnation a carried target names for observation: a direct target's
+/// identity, retired or not, while handle values still name it, so a remote
+/// observer reads its terminal result after the allocation is freed; or the
+/// live child a role holds or last held while that child is still ending.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn observation_target(target: crate::node_identity::Target) -> Option<ActorIncarnation> {
-    target_incarnation(target).filter(|&incarnation| match target {
-        crate::node_identity::Target::Direct(_) => true,
-        crate::node_identity::Target::Role(_) => {
-            crate::lifetime::live_actors::pin_incarnation(incarnation).is_some()
+    let crate::node_identity::Target::Role(token) = target else {
+        return target_incarnation(target);
+    };
+    match crate::supervisor::current_actor_role(carried_role(token.get())?) {
+        crate::supervisor::RoleOccupant::Occupied(incarnation) => {
+            crate::lifetime::live_actors::pin_incarnation(incarnation).map(|_| incarnation)
         }
-    })
+        crate::supervisor::RoleOccupant::Vacant(_) => None,
+    }
 }
 
 /// Observe the stable control even after close has retired the direct route.
@@ -1559,9 +1561,13 @@ pub(crate) fn resolve_current_observed_target(token: HewLocalPidId) -> Option<Ob
     if kind != SupervisorRoleKind::Actor {
         return None;
     }
-    let incarnation = crate::supervisor::current_actor_role_identity(token);
-    // A role token never falls back to a previous occupant when its slot is
-    // empty.
+    // An empty role names the child that last held it only while that child
+    // is still ending: an observation made then answers as one made before
+    // the slot emptied.
+    let incarnation = match crate::supervisor::current_actor_role(token) {
+        crate::supervisor::RoleOccupant::Occupied(incarnation) => Some(incarnation),
+        crate::supervisor::RoleOccupant::Vacant(_) => None,
+    };
     Some(ObservedActorTarget::Role { token, incarnation })
 }
 

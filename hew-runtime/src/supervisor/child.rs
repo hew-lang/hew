@@ -385,7 +385,11 @@ pub(crate) fn classify_null_child_slot(s: &SupervisorRoster, i: usize) -> ChildL
 
     // The slot emptied for an end the supervisor will not restart; its
     // ruling is still landing. Dead, as the occupied slot answered.
-    if spec.vacated.is_some_and(|vacancy| !vacancy.returns) {
+    if spec
+        .vacated
+        .as_ref()
+        .is_some_and(|vacancy| !vacancy.returns)
+    {
         return ChildLookupResult::dead(ChildSlotReason::BudgetExhausted);
     }
 

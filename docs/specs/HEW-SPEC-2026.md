@@ -1236,7 +1236,8 @@ spelling `[T]` is `Vec<T>` too (§3.3.1).
 Indexing with `v[i]` reads element `i` of a `Vec`, fixed array, `bytes` or
 `string`. An index outside `0` to `len() - 1` faults with `IndexOutOfBounds`
 at run time; a literal index outside a fixed array's length is a compile
-error. `v.get(i)` is the non-faulting read and returns an `Option`.
+error. On a `Vec`, `bytes` or `string`, `v.get(i)` is the non-faulting read
+and returns an `Option`; check `i < a.len()` before indexing a fixed array.
 
 ```hew
 fn sum3(cells: [i64; 3]) -> i64 {

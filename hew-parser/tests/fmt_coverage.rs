@@ -1119,3 +1119,10 @@ fn fmt_drops_a_leading_byte_order_mark() {
         hew_parser::fmt::format_checked(source, &parsed.program).expect("faithful reprint");
     assert_eq!(formatted, "// lead\nfn main() {}\n");
 }
+
+#[test]
+fn fmt_keeps_range_patterns_as_written() {
+    let source = "fn f(n: i64, c: char) -> i64 {\n    match (n, c) {\n        (-10..=-1, 'a'..='z') => 0,\n        (0..10, _) => 1,\n        _ => 2,\n    }\n}\n";
+    assert_eq!(roundtrip(source), source);
+    assert_eq!(roundtrip_no_comments(source), source);
+}

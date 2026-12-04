@@ -96,7 +96,7 @@
 //! `pair.0`; there is no one-element tuple. A fixed array has type `[T; N]`.
 //! A bracket literal is a `Vec` unless the expected type is a fixed array or
 //! `bytes`. `v[i]` past the end stops the program with `IndexOutOfBounds`;
-//! `v.get(i)` returns an `Option` instead.
+//! on a `Vec`, `bytes` or `string`, `v.get(i)` returns an `Option` instead.
 //!
 //! ```hew
 //! fn main() {

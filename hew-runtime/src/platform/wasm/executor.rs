@@ -240,16 +240,30 @@ pub(crate) fn drain_to_quiescence() -> i32 {
     0
 }
 
-/// Stop roots in reverse registration order, then every remaining actor. A
-/// stop hook may start either, so the order repeats until neither is left.
+/// The stop order (HEW-SPEC-2026 §5.9.4): unsupervised actors in reverse
+/// spawn order, awaited together, then top-level supervisors latest first. A
+/// stop hook may start either, so the order repeats until neither is left;
+/// then every stopped actor is freed.
 fn stop_actors() -> bool {
     loop {
-        if !crate::supervisor::roots::stop_registered_supervisors() {
-            return false;
-        }
         // Root teardown can enqueue detached incarnation frees. Drain them
-        // before selecting the remaining process-owned actors.
+        // before selecting what stops next.
         crate::driver::run_to_quiescence();
+        let actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
+            crate::lifetime::live_actors::StopSelection::Unsupervised,
+        );
+        if !actors.is_empty() {
+            if !await_stops(&actors) {
+                return false;
+            }
+            continue;
+        }
+        if !crate::supervisor::roots::with_supervisor_roots(|roots| roots.is_empty()) {
+            if !crate::supervisor::roots::stop_registered_supervisors() {
+                return false;
+            }
+            continue;
+        }
         let actors = crate::lifetime::live_actors::snapshot_live_incarnations();
         if actors.is_empty() {
             return true;
@@ -271,7 +285,6 @@ fn stop_actors() -> bool {
                 return false;
             }
         }
-        crate::driver::run_to_quiescence();
     }
 }
 

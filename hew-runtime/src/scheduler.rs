@@ -999,9 +999,7 @@ pub extern "C" fn hew_sched_shutdown() {
     // Both waits are bounded: an actor that never yields cannot hold exit open.
     quiesce_before_worker_teardown(SHUTDOWN_QUIESCE_TIMEOUT);
 
-    if !sched.shutdown.load(Ordering::Acquire)
-        && !crate::shutdown::drain_native_actor_cleanup(Duration::from_secs(5))
-    {
+    if !sched.shutdown.load(Ordering::Acquire) && !crate::shutdown::stop_remaining_actors() {
         return;
     }
 

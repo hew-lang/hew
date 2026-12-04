@@ -9,9 +9,9 @@
 //!   periodic and one-shot timers are cancelled, listeners stop admitting,
 //!   close observers wake and
 //!   `os.shutdown_signal()` streams end.
-//! - **Stop**, once the program's work has ended: top-level supervisors stop
-//!   in reverse registration order, every remaining actor stops, including
-//!   those a stop hook starts, and the scheduler shuts down.
+//! - **Stop**, once the program's work has ended: unsupervised actors stop in
+//!   reverse spawn order, then top-level supervisors in reverse spawn order,
+//!   including what a stop hook starts, and the scheduler shuts down.
 //!
 //! A termination signal with no `shutdown_signal()` subscriber makes the same
 //! request (see [`crate::shutdown_signal`]).
@@ -21,6 +21,7 @@ use std::sync::atomic::{fence, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::lifetime::live_actors::StopSelection;
 use crate::program_end::Phase;
 use crate::reactor;
 #[cfg(test)]
@@ -373,13 +374,19 @@ fn turns_moved() -> u64 {
 }
 
 fn has_wake_source() -> bool {
-    use crate::internal::types::HewActorState;
-
-    scheduler::has_runnable_work()
-        || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
+    crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || host_can_wake()
         || timer_armed()
+        || (scheduler::actor_progress_available() && has_runnable_actor())
+}
+
+/// Whether an actor is queued or running. It is a wake source only while a
+/// worker can run it.
+fn has_runnable_actor() -> bool {
+    use crate::internal::types::HewActorState;
+
+    scheduler::has_runnable_work()
         || crate::lifetime::live_actors::snapshot_live_incarnations()
             .into_iter()
             .any(|live| {
@@ -424,25 +431,6 @@ pub(crate) fn stop_program() -> bool {
     true
 }
 
-/// Top-level supervisors in reverse registration order, outside the roots
-/// lock their stops re-enter, then every remaining actor. A stop hook may
-/// start either, so the order repeats until neither is left.
-fn stop_actors() -> bool {
-    let mut roots = crate::supervisor::roots::take_supervisor_roots();
-    loop {
-        for root in roots.drain(..).rev() {
-            root.stop();
-        }
-        if !drain_native_actor_cleanup(Duration::MAX) {
-            return false;
-        }
-        roots = crate::supervisor::roots::take_supervisor_roots();
-        if roots.is_empty() {
-            return true;
-        }
-    }
-}
-
 /// Block until the program has ended: its root finished, its work is done (or
 /// cut by a shutdown deadline, or stalled) and every actor stopped. An
 /// embedder calls this where a compiled `main` returns.
@@ -461,110 +449,139 @@ pub extern "C" fn hew_shutdown_wait() -> c_int {
     }
 }
 
-/// Finish native payload and state ownership while cleanup can still suspend
-/// on scheduler, timer and reactor work. Completion observers outlive actor
-/// allocations, so no raw allocation pin is held across the wait.
+/// The stop order (HEW-SPEC-2026 §5.9.4). Unsupervised actors stop first:
+/// stop is requested of all of them in reverse spawn order, then they are
+/// awaited together, so their stop hooks can still call supervised services.
+/// Then each top-level supervisor stops, latest first, and stops its children
+/// in reverse start order. A stop hook may start either, so the order repeats
+/// until neither is left.
 ///
-/// `timeout` bounds the wait on the runtime clock; `Duration::MAX` waits for
-/// as long as the stop hooks need. A stop that nothing can wake is a stall: it
-/// is reported and its hook is cancelled, so the rest of the program still
-/// stops. False when a stop outlasts `timeout` or that cancellation; the
-/// runtime then stays installed.
-pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
+/// A stop has no limit of its own: hooks run as long as they need. One that
+/// nothing can wake is a stall, which is reported, and the stuck work is
+/// cancelled so the rest of the program still stops. False when that
+/// cancellation cannot end it either; the runtime then stays installed.
+pub(crate) fn stop_actors() -> bool {
+    stop_in_order(StopSelection::Unsupervised)
+}
+
+/// Stop every actor still live, latest spawn first and awaited together: a
+/// runtime torn down without the program's end, by an embedder's handle or a
+/// test. Supervisor roots stay registered for runtime cleanup to sweep.
+pub(crate) fn stop_remaining_actors() -> bool {
+    stop_in_order(StopSelection::All)
+}
+
+fn stop_in_order(selection: StopSelection) -> bool {
     let Some(runtime) = rt_default() else {
         return true;
     };
     runtime.shutdown_ingress.close();
     crate::timer_periodic::quiesce_periodic_timers();
     reactor::close_listener_admission();
-    let mut deadline = crate::clock::RuntimeDeadline::after(timeout);
-    let mut requested = std::collections::HashSet::new();
-    let mut terminated = std::collections::HashSet::new();
-    let mut stopping = Vec::new();
-    let mut idle_polls = 0;
-    let mut request_wave = true;
-    let mut drained_wave = false;
+    let mut confirmed = false;
     loop {
-        if request_wave {
-            stopping.clear();
-            // A completed cleanup may leave newly created peers alive. Stop
-            // that next wave only after the previous cleanup and its accepted
-            // descendant calls settle; never cancel a peer they still await.
-            for live in crate::lifetime::live_actors::snapshot_live_incarnations() {
-                if requested.contains(&live) {
-                    continue;
-                }
-                let Some(pin) = crate::lifetime::live_actors::pin_incarnation(live) else {
-                    continue;
-                };
-                let Some(completion) = pin.actor().native_completion().cloned() else {
-                    continue;
-                };
-                requested.insert(live);
-                if !completion.is_finished() {
-                    // SAFETY: the identity pin retains this exact allocation
-                    // for the request. Workers own its cleanup continuation.
-                    unsafe { crate::actor::hew_actor_stop(pin.as_ptr()) };
-                }
-                stopping.push((live, completion));
+        let actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(selection);
+        if !actors.is_empty() {
+            if !stop_together(&actors) {
+                return false;
             }
-            request_wave = false;
+            confirmed = false;
+            continue;
         }
-        let wave_settled = || {
+        let roots = if selection == StopSelection::Unsupervised {
+            crate::supervisor::roots::take_supervisor_roots()
+        } else {
+            Vec::new()
+        };
+        if !roots.is_empty() {
+            for root in roots.into_iter().rev() {
+                root.stop();
+            }
+            confirmed = false;
+            continue;
+        }
+        if confirmed {
+            return true;
+        }
+        // Confirm the selection once the runtime is quiet: a spawn may still
+        // be publishing.
+        if !stop_together(&[]) {
+            return false;
+        }
+        confirmed = true;
+    }
+}
+
+/// An actor whose stop was requested: its completion, and whether it has been
+/// terminated since.
+type Stopping = (
+    crate::lifetime::live_actors::ActorIncarnation,
+    std::sync::Arc<crate::actor_native::NativeActorCompletion>,
+    bool,
+);
+
+/// Request each actor's stop in the given order, then wait until every stop
+/// has finished and the scheduler and reactor are quiet.
+fn stop_together(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> bool {
+    let mut stopping: Vec<Stopping> = actors
+        .iter()
+        .filter_map(|&live| {
+            let pin = crate::lifetime::live_actors::pin_incarnation(live)?;
+            let completion = pin.actor().native_completion().cloned()?;
+            if !completion.is_finished() {
+                // SAFETY: the identity pin retains this exact allocation for
+                // the request. Workers own its cleanup continuation.
+                unsafe { crate::actor::hew_actor_stop(pin.as_ptr()) };
+            }
+            Some((live, completion, false))
+        })
+        .collect();
+    let mut quiet_polls = 0;
+    loop {
+        let settled = |stopping: &[Stopping]| {
             stopping
                 .iter()
-                .all(|(_, completion)| completion.is_finished())
+                .all(|(_, completion, _)| completion.is_finished())
                 && scheduler::drain_is_idle()
                 && reactor::drain_is_idle()
                 && scheduler::drain_is_idle()
         };
-        let settled = wave_settled();
-        if settled {
-            if drained_wave && stopping.is_empty() {
+        if settled(&stopping) {
+            // Quiet on two consecutive samples, so a wake published between
+            // the probes is seen.
+            quiet_polls += 1;
+            if quiet_polls >= 2 {
                 return true;
             }
-            idle_polls += 1;
-            if idle_polls >= 2 {
-                // Confirm the registry after quiescence, including when the
-                // first snapshot was empty but a spawn was still publishing.
-                drained_wave = true;
-                request_wave = true;
-                idle_polls = 0;
+        } else {
+            quiet_polls = 0;
+        }
+        let progressed = crate::driver::drain_poll(DRAIN_POLL_INTERVAL, || !settled(&stopping));
+        if quiet_polls > 0
+            || (progressed && (crate::driver::active() || !crate::program_end::stop_stalled()))
+        {
+            continue;
+        }
+        // Nothing can wake anything now; a stop that finished meanwhile is no
+        // stall.
+        if settled(&stopping) {
+            continue;
+        }
+        crate::program_end::report_stop_stall();
+        let mut cancelled = false;
+        for (live, completion, terminated) in &mut stopping {
+            if completion.is_finished() || *terminated {
                 continue;
             }
-        } else {
-            idle_polls = 0;
-        }
-        let remaining = deadline.remaining();
-        if remaining.is_zero() {
-            eprintln!("hew: actor cleanup timed out after {timeout:?}; retaining live runtime");
-            crate::set_last_error("actor cleanup did not complete before scheduler shutdown");
-            crate::exit_status::record_unfinished_work();
-            return false;
-        }
-        let interval = DRAIN_POLL_INTERVAL.min(remaining);
-        let progressed = crate::driver::drain_poll(interval, || !wave_settled());
-        if settled {
-            continue;
-        }
-        deadline.polled(interval);
-        if progressed && (crate::driver::active() || !crate::program_end::has_stalled()) {
-            continue;
-        }
-        if terminated.is_empty() {
-            crate::program_end::report_stall();
-        }
-        let before = terminated.len();
-        for (live, completion) in &stopping {
-            if !completion.is_finished() && terminated.insert(*live) {
-                if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(*live) {
-                    // SAFETY: the identity pin retains this exact allocation
-                    // for the request.
-                    unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
-                }
+            *terminated = true;
+            cancelled = true;
+            if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(*live) {
+                // SAFETY: the identity pin retains this exact allocation for
+                // the request.
+                unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
             }
         }
-        if terminated.len() == before {
+        if !cancelled {
             return false;
         }
     }

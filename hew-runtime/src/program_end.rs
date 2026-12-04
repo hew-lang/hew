@@ -158,6 +158,12 @@ struct State {
     stage: Stage,
     /// The wheel entry whose firing applies the deadline.
     deadline_timer: Option<HewTimerHandle>,
+    /// Actors whose turn was suspended when the program stalled. Nothing can
+    /// wake those turns, so the stop sequence cancels them and their hooks
+    /// still run.
+    stalled_turns: Vec<u64>,
+    /// A stall during Stop was reported.
+    stop_stall_reported: bool,
     /// Sticky observers that reached a suspension after expiry on a native
     /// worker. The cut publishes cancellation before releasing their readiness.
     #[cfg(not(target_arch = "wasm32"))]
@@ -179,6 +185,8 @@ impl State {
             root_finished_ns: None,
             stage: Stage::Running,
             deadline_timer: None,
+            stalled_turns: Vec::new(),
+            stop_stall_reported: false,
             #[cfg(not(target_arch = "wasm32"))]
             cut_observers: Vec::new(),
         }
@@ -478,6 +486,10 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
         crate::platform::executor::publish_shutdown_phase(Phase::Requested);
         crate::platform::executor::close_admission_for_shutdown();
         close_observers();
+        // A root call parked on a full mailbox is refused at Close: each
+        // capacity wait polls its admission again, and only an accepted
+        // turn's call parks once more.
+        crate::lifetime::live_actors::wake_capacity_waits();
         lock().admission = Admission::Closed;
         PROGRAM.changed.notify_all();
     }
@@ -729,6 +741,13 @@ pub(crate) fn has_stalled() -> bool {
         && census().actors.iter().any(ActorWork::is_suspended)
 }
 
+/// Whether a stop that has not finished can no longer finish on the threaded
+/// runtime: nothing can wake anything. The stop is itself the work, so no
+/// suspended turn need remain.
+pub(crate) fn stop_stalled() -> bool {
+    !crate::platform::executor::program_can_progress()
+}
+
 /// How long the threaded end loop waits between observations. A request, a
 /// cut or new work found at the next sample ends the wait.
 const OBSERVE_INTERVAL: Duration = Duration::from_millis(10);
@@ -756,14 +775,36 @@ pub(crate) fn settle(end: End) {
 
 /// Report a stall: work remains that nothing can wake.
 pub(crate) fn report_stall() {
-    let main = {
+    {
         let mut state = lock();
         if state.stage == Stage::Running {
             state.stage = Stage::Ended;
         }
-        main_activity(&state)
+    }
+    write_stall_report();
+}
+
+/// Report a stall during Stop: a stop that nothing can wake. Once per
+/// program Stop; a supervisor stopped while the program runs reports each.
+pub(crate) fn report_stop_stall() {
+    let first = {
+        let mut state = lock();
+        state.stage != Stage::Stopping || !std::mem::replace(&mut state.stop_stall_reported, true)
     };
+    if first {
+        write_stall_report();
+    }
+}
+
+fn write_stall_report() {
+    let main = main_activity(&lock());
     let work = census();
+    lock().stalled_turns.extend(
+        work.actors
+            .iter()
+            .filter(|line| line.is_suspended())
+            .map(|line| line.id),
+    );
     write_report(
         &format!(
             "program cannot finish: {} on work that cannot arrive",
@@ -773,6 +814,11 @@ pub(crate) fn report_stall() {
         &work,
     );
     crate::exit_status::record_unfinished_work();
+}
+
+/// Whether the actor's turn was suspended when the program stalled.
+pub(crate) fn turn_stalled(actor: u64) -> bool {
+    lock().stalled_turns.contains(&actor)
 }
 
 /// The driver has nothing to run while `main` waits: the program stalled.

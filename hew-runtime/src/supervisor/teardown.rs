@@ -219,19 +219,84 @@ pub(crate) fn wait_for_child_quiescent(child: *mut HewActor, deadline: Instant) 
 }
 
 unsafe extern "C" fn supervisor_stop_deadline_elapsed(data: *mut c_void) {
-    // SAFETY: the driver's single thread owns the stack flag until the timer
-    // fires or is removed before this wait returns.
-    unsafe { &*data.cast::<AtomicBool>() }.store(true, Ordering::Release);
+    // SAFETY: the wait handed this timer one reference; firing releases it.
+    let elapsed = unsafe { Arc::from_raw(data.cast::<AtomicBool>()) };
+    elapsed.store(true, Ordering::Release);
 }
 
-fn wait_for_child_stop_deadline(
+/// How a child's stop wait ended.
+enum ChildStop {
+    Finished,
+    /// Its bound passed, or its parent's stop turned into termination.
+    Overran,
+    /// Nothing can wake what the stop waits for.
+    Stalled,
+}
+
+/// How long a child stop waits between observations when it cannot block on
+/// the driver.
+const CHILD_STOP_POLL: Duration = Duration::from_millis(10);
+
+/// Stop a child gracefully within its bound: its own `stop:` clause and any
+/// bound its parent's stop inherited, neither when it has none. A turn that
+/// was stuck when the program stalled, or that the stop finds stuck, is
+/// cancelled so the hook still runs. A stop that overruns its bound, or whose
+/// hook is stuck too, is terminated and its hook does not finish.
+///
+/// # Safety
+///
+/// The teardown owner keeps `child` live through the stop.
+unsafe fn stop_child(
     child: *mut HewActor,
     stop_ns: i64,
     control: &crate::lifetime::local_handles::SupervisorControl,
-) -> bool {
-    let stop_ns = control.remaining_stop_ms().map_or(stop_ns, |remaining| {
-        stop_ns.min(i64::try_from(remaining.saturating_mul(1_000_000)).unwrap_or(i64::MAX))
-    });
+) {
+    let now = crate::clock::runtime_now_ns();
+    let own = u64::try_from(stop_ns).ok();
+    let inherited = control
+        .remaining_stop_ms()
+        .map(|remaining| remaining.saturating_mul(1_000_000));
+    let bound = match (own, inherited) {
+        (Some(own), Some(inherited)) => Some(own.min(inherited)),
+        (own, inherited) => own.or(inherited),
+    }
+    .map(|bound| now.saturating_add(bound));
+    // SAFETY: the caller keeps `child` live.
+    let mut cancelled = crate::program_end::turn_stalled(unsafe { (*child).id });
+    // SAFETY: as above.
+    unsafe {
+        if cancelled {
+            actor::hew_actor_stop(child);
+        } else {
+            actor::hew_actor_request_stop(child);
+        }
+    }
+    loop {
+        match wait_for_child_stop(child, bound, control) {
+            ChildStop::Finished => return,
+            ChildStop::Overran => break,
+            ChildStop::Stalled => {
+                crate::program_end::report_stop_stall();
+                if cancelled {
+                    break;
+                }
+                cancelled = true;
+                // SAFETY: as above.
+                unsafe { actor::hew_actor_stop(child) };
+            }
+        }
+    }
+    // SAFETY: as above.
+    unsafe { actor::hew_actor_terminate(child) };
+}
+
+/// Wait for a child's stop until `bound`, a runtime-clock instant armed as a
+/// timer, or for as long as its hook needs when there is none.
+fn wait_for_child_stop(
+    child: *mut HewActor,
+    bound: Option<u64>,
+    control: &crate::lifetime::local_handles::SupervisorControl,
+) -> ChildStop {
     // SAFETY: the teardown owner keeps this child live through the wait.
     let completion = unsafe { (*child).native_completion().cloned() };
     let done = || {
@@ -240,48 +305,61 @@ fn wait_for_child_stop_deadline(
             |completion| completion.is_finished(),
         )
     };
-    if !crate::driver::active() {
-        let deadline = Instant::now()
-            .checked_add(Duration::from_nanos(stop_ns.cast_unsigned()))
-            .unwrap_or(Instant::now() + SUPERVISOR_QUIESCENCE_TIMEOUT);
-        while !done() {
-            if control.terminating() || supervisor_quiescence_expired(deadline) {
-                return false;
-            }
-            std::thread::yield_now();
+    let elapsed = Arc::new(AtomicBool::new(false));
+    let wheel = crate::timer_periodic::global_wheel();
+    let timer = bound.and_then(|at_ns| {
+        if wheel.is_null() {
+            elapsed.store(true, Ordering::Release);
+            return None;
         }
-        return true;
-    }
-
-    let elapsed = AtomicBool::new(false);
-    let wheel = crate::driver::global_wheel();
-    let delay_ms = stop_ns.cast_unsigned().div_ceil(1_000_000).max(1);
-    // SAFETY: the driver's timer wheel and this stack flag remain live until
-    // the timer fires or the identity-bearing handle is removed below.
-    let timer = unsafe {
-        crate::timer_wheel::hew_timer_wheel_schedule_handle(
-            wheel,
-            delay_ms,
-            supervisor_stop_deadline_elapsed,
-            std::ptr::from_ref(&elapsed).cast_mut().cast(),
-        )
-    };
-    if timer.entry.is_null() {
-        return false;
-    }
-    let completed = loop {
+        let data = Arc::into_raw(Arc::clone(&elapsed))
+            .cast_mut()
+            .cast::<c_void>();
+        // SAFETY: the process wheel lives for the process; the callback or the
+        // removal below releases the one reference it was handed.
+        let timer = unsafe {
+            crate::timer_wheel::timer_wheel_schedule_precise_handle(
+                wheel,
+                crate::timer_deadline::Deadline::from_nanos(at_ns),
+                supervisor_stop_deadline_elapsed,
+                data,
+            )
+        };
+        if timer.entry.is_null() {
+            // SAFETY: the wheel refused the entry, so the reference is ours.
+            drop(unsafe { Arc::from_raw(data.cast::<AtomicBool>()) });
+            elapsed.store(true, Ordering::Release);
+            return None;
+        }
+        Some(timer)
+    });
+    let outcome = loop {
         if done() {
-            break true;
+            break ChildStop::Finished;
         }
         if control.terminating() || elapsed.load(Ordering::Acquire) {
-            break false;
+            break ChildStop::Overran;
         }
-        crate::driver::step();
+        let progressed = crate::driver::drain_poll(CHILD_STOP_POLL, || !done());
+        if progressed && (crate::driver::active() || !crate::program_end::stop_stalled()) {
+            continue;
+        }
+        if !done() {
+            break ChildStop::Stalled;
+        }
     };
-    // SAFETY: the driver is single threaded and cannot be executing this
-    // timer callback while the wait removes its matching generation.
-    unsafe { crate::timer_wheel::hew_timer_wheel_remove(wheel, timer.entry, timer.generation) };
-    completed
+    if let Some(timer) = timer {
+        // SAFETY: the handle names this wheel's entry; a fired entry is not
+        // found, and its callback released the reference.
+        let data = unsafe {
+            crate::timer_wheel::hew_timer_wheel_remove(wheel, timer.entry, timer.generation)
+        };
+        if !data.is_null() {
+            // SAFETY: removal handed the unfired reference back.
+            drop(unsafe { Arc::from_raw(data.cast::<AtomicBool>()) });
+        }
+    }
+    outcome
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -657,12 +735,7 @@ pub(crate) unsafe fn stop_supervisor_owned(
                     unsafe { actor::hew_actor_terminate(child) };
                 } else {
                     // SAFETY: the child remains live until its completion below.
-                    unsafe { actor::hew_actor_request_stop(child) };
-                    if !wait_for_child_stop_deadline(child, stop_ns, &control) {
-                        // SAFETY: a child that exceeded its own stop deadline
-                        // remains live and must be forcefully released.
-                        unsafe { actor::hew_actor_terminate(child) };
-                    }
+                    unsafe { stop_child(child, stop_ns, &control) };
                 }
                 if !wait_for_child_quiescent(child, Instant::now() + SUPERVISOR_QUIESCENCE_TIMEOUT)
                 {

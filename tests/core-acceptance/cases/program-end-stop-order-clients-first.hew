@@ -1,0 +1,76 @@
+// Stop order: unsupervised actors stop first, in reverse spawn order, so a
+// client's #[on(stop)] hook can still call the supervised services; then
+// each supervisor stops its children in reverse start order.
+//
+// Negative control: stopping supervisors before unsupervised actors refuses
+// the client's call and prints the services' hooks first.
+actor Journal {
+    var entries: i64 = 0;
+
+    receive fn record() {
+        entries += 1;
+    }
+
+    #[on(stop)]
+    fn sync() {
+        println(f"journal stop at {entries} entries");
+    }
+}
+
+actor Store {
+    let journal: Journal;
+
+    init(log: Journal) {
+        self.journal = log;
+    }
+
+    receive fn put() {
+        journal.record().expect("record");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("store stop");
+    }
+}
+
+actor Api {
+    let store: Store;
+
+    init(backend: Store) {
+        self.store = backend;
+    }
+
+    receive fn handle() {
+        store.put().expect("put");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("api stop");
+    }
+}
+
+supervisor Service {
+    child journal: Journal;
+    child store: Store wired_to: { log: journal };
+    child api: Api wired_to: { backend: store };
+}
+
+actor Client {
+    let api: Api;
+
+    #[on(stop)]
+    fn finish() {
+        match api.handle() {
+            .Ok(_) => println("client stop: call succeeded"),
+            .Err(_) => println("client stop: call refused"),
+        }
+    }
+}
+
+fn main() {
+    let service = spawn Service;
+    let _client = spawn Client { api: service.api };
+    service.api.handle().expect("first call");
+}

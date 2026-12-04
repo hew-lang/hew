@@ -1340,6 +1340,30 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "tests/core-acceptance/cases/program-end-exit-skips-queued-work.hew",
         ProgramEndReport::Quiet,
     ),
+    (
+        "program-end-idle-actors-stop-in-reverse-order",
+        "tests/core-acceptance/cases/program-end-idle-actors-stop-in-reverse-order.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stop-order-clients-first",
+        "tests/core-acceptance/cases/program-end-stop-order-clients-first.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-supervised-stall-runs-hooks",
+        "tests/core-acceptance/cases/program-end-supervised-stall-runs-hooks.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Consumer#", "suspended")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-close-refuses-parked-root-call",
+        "tests/core-acceptance/cases/program-end-close-refuses-parked-root-call.hew",
+        ProgramEndReport::Quiet,
+    ),
 ];
 
 // Program end under the deterministic driver: the same stdout, stderr and

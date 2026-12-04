@@ -6838,8 +6838,9 @@ fn main() {
 
 A supervised actor reference names a stable role and resolves its current incarnation for
 each call or submission. While the role is restarting — including during a backoff
-delay or circuit-breaker cooldown — calls and submissions fail fast instead of
-silently parking the caller:
+delay, a circuit-breaker cooldown, or an `#[on(crash)]` hook that has yet to answer
+for a child its policy and restart budget would bring back — calls and submissions
+fail fast instead of silently parking the caller:
 
 - A bare completion call (or `policy(role, on_full: .Wait)`) reports `ActorError.Restarting`.
   Nothing was accepted; the caller may await `restarted(role)` and repeat the call.

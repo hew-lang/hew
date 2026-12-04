@@ -953,7 +953,8 @@ fn u64_to_i64_saturating(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// Read one metric by canonical name. Returns -1 when the metric is unknown.
+/// Read one metric by canonical name. Returns -1 when the metric is unknown or
+/// not collected.
 ///
 /// # Safety
 ///

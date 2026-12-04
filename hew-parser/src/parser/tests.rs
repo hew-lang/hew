@@ -2498,39 +2498,53 @@ fn character_literals_hold_exactly_one_character() {
 
 #[test]
 fn lexer_refusals_name_their_reason() {
-    for (source, message) in [
+    let literal = ParseDiagnosticKind::InvalidLiteral;
+    let token = ParseDiagnosticKind::InvalidToken;
+    for (source, kind, message) in [
         (
             "fn main() { let s = \"open; }",
+            &literal,
             "unterminated string literal",
         ),
         (
             "fn main() { let c = 'a;\n}",
+            &literal,
             "unterminated character literal",
         ),
-        ("fn main() {}\n/* open", "unterminated block comment"),
+        (
+            "fn main() {}\n/* open",
+            &token,
+            "unterminated block comment",
+        ),
+        ("fn main() { let s = ¤; }", &token, "unexpected character"),
         (
             "fn main() { let n = 1u8; }",
+            &literal,
             "numeric literal `1u8` has a suffix",
         ),
         (
             "fn main() { let n = 2.0f32; }",
+            &literal,
             "numeric literal `2.0f32` has a suffix",
         ),
         (
             "fn main() { let n = 1e10; }",
+            &literal,
             "`1e10` has an exponent but no fractional part",
         ),
         (
             "fn main() { let n = 0b102; }",
+            &literal,
             "invalid digit in integer literal `0b102`",
         ),
     ] {
         // A literal that runs to the end of the file also leaves its
         // statement unfinished; every other refusal is the only diagnostic.
-        let refusals = literal_refusals(source);
-        assert_eq!(refusals[0].0, message, "{source}: {refusals:?}");
-        if !message.starts_with("unterminated") {
-            assert_eq!(refusals.len(), 1, "{source}: {refusals:?}");
+        let errors = parse(source).errors;
+        assert_eq!(&errors[0].kind, kind, "{source}: {errors:?}");
+        assert_eq!(errors[0].message, message, "{source}: {errors:?}");
+        if !message.starts_with("unterminated") && kind == &literal {
+            assert_eq!(errors.len(), 1, "{source}: {errors:?}");
         }
     }
 }
@@ -3728,6 +3742,7 @@ fn parse_diagnostic_kind_serialises() {
             "InvalidLiteral",
             vec![],
         ),
+        (ParseDiagnosticKind::InvalidToken, "InvalidToken", vec![]),
         (
             ParseDiagnosticKind::MissingExpression {
                 got: "end of file".to_string(),

@@ -1088,6 +1088,9 @@ pub enum ParseDiagnosticKind {
     UnexpectedEof,
     /// A literal value (integer, float, character, byte, string interpolation) was malformed.
     InvalidLiteral,
+    /// Source text that forms no token: a character outside the language or
+    /// a block comment that never closes.
+    InvalidToken,
     /// An expression was required but the current token cannot start one.
     MissingExpression {
         /// The token (or `"end of file"`) that was encountered.
@@ -1138,6 +1141,7 @@ impl ParseDiagnosticKind {
             Self::UnexpectedToken { .. } => "UnexpectedToken",
             Self::UnexpectedEof => "UnexpectedEof",
             Self::InvalidLiteral => "InvalidLiteral",
+            Self::InvalidToken => "InvalidToken",
             Self::MissingExpression { .. } => "MissingExpression",
             Self::InvalidPattern { .. } => "InvalidPattern",
             Self::LegacyPrivateCapture => "E_CAPTURE_INFERRED",

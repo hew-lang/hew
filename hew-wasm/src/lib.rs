@@ -1816,6 +1816,7 @@ mod tests {
             "UnexpectedToken",
             "UnexpectedEof",
             "InvalidLiteral",
+            "InvalidToken",
             "MissingExpression",
             "InvalidPattern",
             "ClosurePipeSyntax",

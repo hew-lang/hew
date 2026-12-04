@@ -1358,10 +1358,20 @@ fn recovery_literal(reason: LexError) -> Option<Token<'static>> {
 /// Record a span the lexer refuses, with the reason the lexer names. A run of
 /// unexpected characters is one diagnostic.
 fn push_lex_refusal(errors: &mut Vec<ParseError>, reason: LexError, slice: &str, span: Span) {
+    let kind = match reason {
+        LexError::UnexpectedCharacter | LexError::UnterminatedBlockComment => {
+            ParseDiagnosticKind::InvalidToken
+        }
+        LexError::UnterminatedString
+        | LexError::UnterminatedChar
+        | LexError::NumericSuffix
+        | LexError::ExponentWithoutFraction
+        | LexError::InvalidRadixDigit => ParseDiagnosticKind::InvalidLiteral,
+    };
     let unexpected = reason == LexError::UnexpectedCharacter;
     if let Some(run) = errors.last_mut().filter(|e| {
         unexpected
-            && matches!(e.kind, ParseDiagnosticKind::InvalidLiteral)
+            && matches!(e.kind, ParseDiagnosticKind::InvalidToken)
             && e.span.end == span.start
     }) {
         run.span.end = span.end;
@@ -1374,7 +1384,7 @@ fn push_lex_refusal(errors: &mut Vec<ParseError>, reason: LexError, slice: &str,
         span,
         hint: hint.map(str::to_string),
         severity: Severity::Error,
-        kind: ParseDiagnosticKind::InvalidLiteral,
+        kind,
     });
 }
 

@@ -7,6 +7,12 @@ actor Target {
     }
 }
 
+actor Crasher {
+    receive fn fail() {
+        panic("crasher failed");
+    }
+}
+
 actor Watcher {
     var exits: i64 = 0;
     receive fn observe(target: Target) -> i64 {
@@ -22,9 +28,14 @@ actor Watcher {
         1
     }
     receive fn observe_dead(target: Target) -> i64 {
-        // A retired target is not an error: it answers with its exit.
+        // A retired target is not an error. Its clean end sends no notice.
         link(target).expect("link a retired target");
         2
+    }
+    receive fn observe_crashed(target: Crasher) -> i64 {
+        // A crashed target answers with its crash at once.
+        link(target).expect("link a crashed target");
+        3
     }
     receive fn exits() -> i64 {
         exits
@@ -58,10 +69,14 @@ fn main() {
     assert(watcher.observe(target).expect("live observations") == 1);
     stop(target);
     stopped(target);
+    // A notice the link sends arrives inside the call, so each count below
+    // queues behind it.
     assert(watcher.observe_dead(target).expect("retired observations") == 2);
-    while watcher.exits().expect("exit count") == 0 {
-        sleep(1ms);
-    }
+    assert(watcher.exits().expect("exit count") == 0);
+    let crasher = spawn Crasher;
+    assert(crasher.fail().is_err());
+    stopped(crasher);
+    assert(watcher.observe_crashed(crasher).expect("crashed observations") == 3);
     assert(watcher.exits().expect("exit count") == 1);
     stop(watcher);
     stopped(watcher);

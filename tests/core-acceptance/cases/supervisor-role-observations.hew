@@ -1,5 +1,7 @@
 // Observations on a supervised actor role select its current incarnation.
-// When the role is vacant, the notification instead retains the stable role.
+// When the role is vacant, the notification instead retains the stable role
+// and the end that left it vacant: a monitor reports a clean end, and a link
+// does not.
 import std.link_monitor.{DownNotification, DownReason, MonitorRef};
 
 import std.failure.{CrashKind, CrashNotification, DownTarget};
@@ -64,8 +66,12 @@ actor Watcher {
         "vacant role linked"
     }
 
-    receive fn seen() -> i64 {
-        downs + exits
+    receive fn downs() -> i64 {
+        downs
+    }
+
+    receive fn exits() -> i64 {
+        exits
     }
 
     #[on(down)]
@@ -99,14 +105,14 @@ fn main() {
     println(f"monitor: {watcher.monitor_role(cluster.east):?}");
     let _ = cluster.east.fail();
     restarted(cluster.east);
-    while watcher.seen().expect("watcher is running") < 1 {
+    while watcher.downs().expect("watcher is running") < 1 {
         sleep(1ms);
     }
     println("monitored role crashed");
     println(f"link: {watcher.link_role(cluster.west):?}");
     let _ = cluster.west.fail();
     restarted(cluster.west);
-    while watcher.seen().expect("watcher is running") < 2 {
+    while watcher.exits().expect("watcher is running") < 1 {
         sleep(1ms);
     }
     println("linked role exited");
@@ -119,18 +125,16 @@ fn main() {
     restarted(cluster.absent);
     println(f"vacant monitor: {watcher.monitor_vacant_role(cluster.absent):?}");
     println(f"vacant link: {watcher.link_vacant_role(cluster.absent):?}");
-    while watcher.seen().expect("watcher is running") < 4 {
-        sleep(1ms);
-    }
-    println("vacant role down");
-    println("vacant role exit");
+    // A vacant role answers inside each call, so these counts queue behind
+    // the answers: the monitor reports the clean end; the link reports none.
+    println(f"after a clean end: downs={watcher.downs():?} exits={watcher.exits():?}");
 
     // A pool member inside a nested supervisor is a role as well.
     let region = spawn Region;
     println(f"pool monitor: {watcher.monitor_role(region.spares.members[1]):?}");
     let _ = region.spares.members[1].fail();
     restarted(region.spares.members[1]);
-    while watcher.seen().expect("watcher is running") < 5 {
+    while watcher.downs().expect("watcher is running") < 3 {
         sleep(1ms);
     }
     println("monitored role crashed");

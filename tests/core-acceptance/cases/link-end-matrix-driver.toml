@@ -1,0 +1,13 @@
+[[case]]
+id = "link-end-matrix-driver"
+intent = "On the deterministic driver, a link reports a crash and nothing else, before or after the end: a hook-less linker fails with a crash and survives a stop or terminate, a hooked linker hears each crash once, and a monitor reports every end, for actors, vacant roles and roles whose tree stopped or gave up."
+source = "cases/link-end-matrix.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "stop, linked before: plain runs, hooked heard 0, monitor Stopped\nstop, linked after: plain runs, hooked heard 0, monitor Stopped\nterminate, linked before: plain runs, hooked heard 0, monitor Terminated\nterminate, linked after: plain runs, hooked heard 0, monitor Terminated\npanic, linked before: plain failed, hooked heard 1, monitor Crashed\npanic, linked after: plain failed, hooked heard 1, monitor Crashed\nrole stop, linked before: plain runs, hooked heard 0, monitor Stopped\nrole stop, linked after: plain runs, hooked heard 0, monitor Stopped\nrole terminate, linked before: plain runs, hooked heard 0, monitor Terminated\nrole terminate, linked after: plain runs, hooked heard 0, monitor Terminated\nrole panic, linked before: plain failed, hooked heard 1, monitor Crashed\nrole panic, linked after: plain failed, hooked heard 1, monitor Crashed\nrole after its tree stopped: plain runs, hooked heard 0, monitor Stopped\nrole after its tree gave up: plain failed, hooked heard 1, monitor Crashed\n"
+exit = 1

@@ -721,6 +721,15 @@ fn foo(x: E) {
             "unknown while-let labels must still error; got: {errors:?}",
         );
     }
+
+    #[test]
+    fn unknown_label_is_the_only_diagnostic_for_its_exit() {
+        for exit in ["break", "continue"] {
+            let errors = check_iflet_whilelet(&format!("fn foo() {{ loop {{ {exit} @nope; }} }}"));
+            assert_eq!(errors.len(), 1, "{exit}: {errors:?}");
+            assert!(errors[0].message.contains("unknown loop label `@nope`"));
+        }
+    }
 }
 
 // ── for-loop iterable fail-closed regressions ──────────────────────────────

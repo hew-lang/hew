@@ -85,6 +85,56 @@ impl Checker {
         self.recheck_materialized_defers(defers);
     }
 
+    /// Check a `break` or `continue`: it must sit in a loop, and a label must
+    /// name an enclosing one. Only an exit that reaches a loop carries that
+    /// loop's deferred cleanup and move state.
+    fn check_loop_exit(&mut self, label: Option<&Ident>, span: &Span, edge: crate::env::LoopEdge) {
+        let label_name = label.map(|ident| ident.name.as_str());
+        if self.reject_deferred_loop_exit(label_name, span) {
+            return;
+        }
+        let keyword = match edge {
+            crate::env::LoopEdge::Break => "break",
+            crate::env::LoopEdge::Continue => "continue",
+        };
+        if self.loop_depth == 0 {
+            self.errors.push(TypeError::new(
+                TypeErrorKind::InvalidOperation,
+                span.clone(),
+                format!("{keyword} used outside of a loop"),
+            ));
+            return;
+        }
+        if let Some(lbl) = label {
+            if !self
+                .loop_labels
+                .iter()
+                .any(|label| label == lbl.name.as_str())
+            {
+                self.errors.push(TypeError::new(
+                    TypeErrorKind::InvalidOperation,
+                    span.clone(),
+                    format!("unknown loop label `@{lbl}`"),
+                ));
+                return;
+            }
+        }
+        self.recheck_loop_edge_defers(label_name, span);
+        self.env.record_loop_exit(label_name, edge);
+    }
+
+    /// The error for assigning to an immutable binding. A consuming parameter
+    /// keeps its mode in the suggested declaration.
+    fn immutable_assignment(&self, span: &Span, name: Ident) -> TypeError {
+        let ownership = self
+            .env
+            .lookup_ref(name)
+            .map_or(crate::ParameterOwnership::Borrow, |binding| {
+                binding.parameter_ownership
+            });
+        TypeError::mutability_error(span.clone(), name.name.as_str(), ownership)
+    }
+
     /// The declared type of an annotated `let`/`var`, given the annotation and
     /// the type synthesised for the initialiser.
     ///
@@ -1723,8 +1773,7 @@ impl Checker {
                                 error.fixes.extend(field.mutable_fix.clone());
                                 self.errors.push(error);
                             } else {
-                                let mut error =
-                                    TypeError::mutability_error(span.clone(), name.name.as_str());
+                                let mut error = self.immutable_assignment(span, name);
                                 if let Some(fix) = self
                                     .env
                                     .lookup_ref(name)
@@ -1791,8 +1840,7 @@ impl Checker {
                                 .lookup_ref(*name)
                                 .is_some_and(|binding| !binding.is_mutable)
                             {
-                                let mut error =
-                                    TypeError::mutability_error(span.clone(), name.name.as_str());
+                                let mut error = self.immutable_assignment(span, *name);
                                 if let Some(fix) = self
                                     .env
                                     .lookup_ref(*name)
@@ -2208,66 +2256,10 @@ impl Checker {
                 self.pop_scope_with_cleanup();
             }
             Stmt::Break { label } => {
-                if self.reject_deferred_loop_exit(label.map(|ident| ident.name.as_str()), span) {
-                    return;
-                }
-                if self.loop_depth == 0 {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
-                        span.clone(),
-                        "break used outside of a loop",
-                    ));
-                } else if let Some(lbl) = label {
-                    if !self
-                        .loop_labels
-                        .iter()
-                        .any(|label| label == lbl.name.as_str())
-                    {
-                        self.errors.push(TypeError::new(
-                            TypeErrorKind::InvalidOperation,
-                            span.clone(),
-                            format!("unknown loop label `@{lbl}`"),
-                        ));
-                    }
-                }
-                if self.loop_depth > 0 {
-                    self.recheck_loop_edge_defers(label.map(|ident| ident.name.as_str()), span);
-                    self.env.record_loop_exit(
-                        label.map(|ident| ident.name.as_str()),
-                        crate::env::LoopEdge::Break,
-                    );
-                }
+                self.check_loop_exit(label.as_ref(), span, crate::env::LoopEdge::Break);
             }
             Stmt::Continue { label } => {
-                if self.reject_deferred_loop_exit(label.map(|ident| ident.name.as_str()), span) {
-                    return;
-                }
-                if self.loop_depth == 0 {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
-                        span.clone(),
-                        "continue used outside of a loop",
-                    ));
-                } else if let Some(lbl) = label {
-                    if !self
-                        .loop_labels
-                        .iter()
-                        .any(|label| label == lbl.name.as_str())
-                    {
-                        self.errors.push(TypeError::new(
-                            TypeErrorKind::InvalidOperation,
-                            span.clone(),
-                            format!("unknown loop label `@{lbl}`"),
-                        ));
-                    }
-                }
-                if self.loop_depth > 0 {
-                    self.recheck_loop_edge_defers(label.map(|ident| ident.name.as_str()), span);
-                    self.env.record_loop_exit(
-                        label.map(|ident| ident.name.as_str()),
-                        crate::env::LoopEdge::Continue,
-                    );
-                }
+                self.check_loop_exit(label.as_ref(), span, crate::env::LoopEdge::Continue);
             }
             Stmt::Match { scrutinee, arms } => {
                 let scr_ty = self.synthesize(&scrutinee.0, &scrutinee.1);

@@ -2130,6 +2130,10 @@ impl<'a> Formatter<'a> {
                 self.write_indent();
                 self.write("#[confined]\n");
             }
+            if decl.is_background {
+                self.write_indent();
+                self.write("#[background]\n");
+            }
             if let Some(bytes) = decl.max_heap_bytes {
                 self.write_indent();
                 self.write(&format!("#[max_heap({bytes})]\n"));
@@ -7762,6 +7766,12 @@ impl<T> Vec<T> {
         assert_eq!(roundtrip(canonical), canonical);
         let reordered = "supervisor Gateway {\n    backoff: restart.exponential(initial: 100ms, maximum: 5s);\n\n    child upstream: Client { url: url } backoff: restart.exponential(initial: 1s, maximum: 1m) restart: permanent;\n    child cache: Cache stop: 5s wired_to: { z: upstream, a: upstream } backoff: restart.immediate() restart: transient;\n}\n";
         assert_eq!(roundtrip(reordered), reordered);
+    }
+
+    #[test]
+    fn background_actor_roundtrips() {
+        let source = "#[background]\nactor Refresher {\n    receive fn run() {\n        sleep(1h);\n    }\n}\n";
+        assert_eq!(roundtrip(source), source);
     }
 
     #[test]

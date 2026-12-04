@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-background-sleeper"
+intent = "A #[background] actor sleeping in a handler does not hold the program open: the run ends at once, closes the actor's resources without its stop hook and exits 0."
+source = "cases/program-end-background-sleeper.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "report written\nlease closed at once\n"
+exit = 0

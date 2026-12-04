@@ -4,6 +4,10 @@
     "Actor": {
       "description": "One demanded actor: its state seats, its lifecycle callables and the\nhandlers its mailbox dispatches, all as function indexes.",
       "properties": {
+        "background": {
+          "description": "`#[background]`: its turns, waits and timers are not the program's\nwork, and it is terminated when the program is done.",
+          "type": "boolean"
+        },
         "coalesce": {
           "anyOf": [
             {

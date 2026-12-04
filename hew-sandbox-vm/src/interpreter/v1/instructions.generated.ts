@@ -74,6 +74,11 @@ export type ActorShape = {
   overflow: ActorOverflow;
   coalesce?: Coalesce | null;
   max_heap_bytes?: string | null;
+  /**
+   * `#[background]`: its turns, waits and timers are not the program's
+   * work, and it is terminated when the program is done.
+   */
+  background?: boolean;
 };
 export type AggregateBuiltin = "Timestamp";
 export type AggregateShape = {

@@ -246,6 +246,18 @@ pub(crate) fn drain_to_quiescence() -> i32 {
 /// then every stopped actor is freed.
 fn stop_actors() -> bool {
     loop {
+        // `#[background]` actors go first, quietly, and so do any that a stop
+        // hook starts (HEW-SPEC-2026 §5.9.1). One may never be quiet, so
+        // they end before the driver runs to quiescence.
+        let background = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
+            crate::lifetime::live_actors::StopSelection::Background,
+        );
+        if !background.is_empty() {
+            if !await_ends(&background, Request::Terminate) {
+                return false;
+            }
+            continue;
+        }
         // Root teardown can enqueue detached incarnation frees. Drain them
         // before selecting what stops next.
         crate::driver::run_to_quiescence();
@@ -253,7 +265,7 @@ fn stop_actors() -> bool {
             crate::lifetime::live_actors::StopSelection::Unsupervised,
         );
         if !actors.is_empty() {
-            if !await_stops(&actors) {
+            if !await_ends(&actors, Request::Stop) {
                 return false;
             }
             continue;
@@ -268,7 +280,7 @@ fn stop_actors() -> bool {
         if actors.is_empty() {
             return true;
         }
-        if !await_stops(&actors) {
+        if !await_ends(&actors, Request::Stop) {
             return false;
         }
         for target in actors {
@@ -288,24 +300,39 @@ fn stop_actors() -> bool {
     }
 }
 
-/// Stop `actors` and run their hooks to the end. A hook that nothing can wake
+/// How the stop sequence ends an actor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    /// Its `#[on(stop)]` hooks run. One that nothing can wake is a stall.
+    Stop,
+    /// `terminate` semantics for a `#[background]` actor: no hook runs and
+    /// nothing is reported.
+    Terminate,
+}
+
+/// End `actors` and run their hooks to the end. A hook that nothing can wake
 /// is a stall: it is reported and cancelled, so the others still stop. False
 /// when that cancellation cannot end it either.
-fn await_stops(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> bool {
+fn await_ends(actors: &[crate::lifetime::live_actors::ActorIncarnation], request: Request) -> bool {
     let mut stopping: Vec<_> = actors
         .iter()
         .filter_map(|&target| {
             crate::lifetime::live_actors::with_live_incarnation(target, |actor| {
                 // A turn that still runs can never finish: it is cancelled.
-                // SAFETY: the exact incarnation pin protects this stop request.
-                unsafe { crate::actor::hew_actor_stop(actor.as_ptr()) };
+                // SAFETY: the exact incarnation pin protects this request.
+                unsafe {
+                    match request {
+                        Request::Stop => crate::actor::hew_actor_stop(actor.as_ptr()),
+                        Request::Terminate => crate::actor::hew_actor_terminate(actor.as_ptr()),
+                    }
+                }
                 actor.actor().native_completion().cloned()
             })
             .flatten()
             .map(|completion| (target, completion))
         })
         .collect();
-    let mut terminated = false;
+    let mut terminated = request == Request::Terminate;
     loop {
         stopping.retain(|(_, completion)| !completion.is_finished());
         if stopping.is_empty() {
@@ -343,13 +370,18 @@ pub(crate) fn close_admission_for_shutdown() {
 }
 
 /// Ready participants, live tasks, actors in a turn, pending one-shots and
-/// supervisor restarts still to take effect.
+/// supervisor restarts still to take effect. Everything a `#[background]`
+/// actor does is not work.
 pub(crate) fn program_work_remains() -> bool {
-    crate::driver::has_queued_work()
+    let any = crate::driver::has_queued_work()
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || crate::lifetime::live_actors::has_active_guest_actor()
         || crate::timer_periodic::has_pending_one_shots()
-        || crate::supervisor::roots::has_pending_guest_work()
+        || crate::supervisor::roots::has_pending_guest_work();
+    any && (!crate::actor_names::has_background()
+        || crate::driver::has_queued_supervisor_stop()
+        || crate::supervisor::roots::has_pending_guest_transition()
+        || crate::program_end::foreground_work_remains())
 }
 
 /// Only the driver runs on wasm32; it decides progress itself.

@@ -1,0 +1,71 @@
+// #[background] is a property of the actor type: a supervised child and an
+// unsupervised actor alike. Neither holds the program open, whether it sleeps
+// in a handler or keeps sending itself messages, while the foreground worker's
+// queued turn still finishes. When the program is done both are terminated
+// before the stop sequence: their stop hooks do not run, and the foreground
+// actors then stop in order with theirs.
+#[background]
+actor Watcher {
+    receive fn watch() {
+        loop {
+            sleep(1h);
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("watcher stop");
+    }
+}
+
+#[background]
+actor Spinner {
+    var turns: i64;
+
+    receive fn spin() {
+        turns = turns + 1;
+        let _ = mailbox(self).spin();
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("spinner stop");
+    }
+}
+
+actor Store {
+    #[on(stop)]
+    fn finish() {
+        println("store stop");
+    }
+}
+
+supervisor App {
+    strategy: one_for_one;
+    child watcher: Watcher;
+    child store: Store;
+}
+
+actor Worker {
+    receive fn work(n: i64) {
+        var total = 0;
+        for i in 0..n {
+            total = total + i;
+        }
+        println(f"worked {total}");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("worker stop");
+    }
+}
+
+fn main() {
+    let app = spawn App;
+    let _ = mailbox(app.watcher).watch();
+    let spinner = spawn Spinner { turns: 0 };
+    let _ = mailbox(spinner).spin();
+    let worker = spawn Worker;
+    let _ = mailbox(worker).work(1000);
+}

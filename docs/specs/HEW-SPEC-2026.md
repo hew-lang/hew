@@ -7724,7 +7724,7 @@ fn main() {
 should never keep the program open is `#[background]`: the program below ends
 as soon as `main` returns, with status 0.
 
-```hew,ignore
+```hew
 #[background]
 actor Refresher {
     receive fn run() {

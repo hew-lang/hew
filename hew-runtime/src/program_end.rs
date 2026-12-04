@@ -1238,11 +1238,49 @@ pub(crate) fn census() -> Census {
     }
 }
 
+/// Grows whenever an actor that is not `#[background]` is scheduled, in a
+/// program that declares a `#[background]` type. [`foreground_work_remains`]
+/// samples it around its scan.
+static FOREGROUND_MOVES: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
+
+/// The scheduler queued `actor`: count it if it is foreground work.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(crate) fn count_foreground_move(actor: &crate::actor::HewActor) {
+    if crate::actor_names::has_background() && !actor.is_background() {
+        FOREGROUND_MOVES.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Whether work remains outside `#[background]` actors, in a program that
+/// declares one (HEW-SPEC-2026 §5.9.1): an actor that holds work as the
+/// census counts it, or an armed restart of such a child.
+///
+/// Actors are read one at a time while turns move between them. Every wake
+/// of a foreground actor counts a move before it can leave its waker idle, so
+/// a scan that found nothing holds only if no move happened while it looked.
+pub(crate) fn foreground_work_remains() -> bool {
+    let opening = FOREGROUND_MOVES.load(Ordering::Acquire);
+    std::sync::atomic::fence(Ordering::SeqCst);
+    let held = crate::exit_status::has_foreground_armed_restarts()
+        || crate::lifetime::live_actors::snapshot_live_incarnations()
+            .into_iter()
+            .any(|live| {
+                crate::lifetime::live_actors::pin_incarnation(live)
+                    .is_some_and(|pin| describe(pin.actor(), &[]).is_some())
+            });
+    std::sync::atomic::fence(Ordering::SeqCst);
+    held || FOREGROUND_MOVES.load(Ordering::Acquire) != opening
+}
+
 /// Describe one actor if it holds work: a turn queued, running or suspended,
 /// queued messages, or a pending one-shot timer. A suspended turn whose ask
 /// was cancelled no longer holds the program, as the scheduler's drain rule
-/// has it.
+/// has it. Nothing a `#[background]` actor does holds it.
 fn describe(actor: &crate::actor::HewActor, running: &[RunningTurn]) -> Option<ActorWork> {
+    if actor.is_background() {
+        return None;
+    }
     let turn = running.iter().find(|turn| turn.actor_id == actor.id);
     let state = actor.actor_state.load(Ordering::Acquire);
     let is_running = state == HewActorState::Running as i32;

@@ -223,6 +223,7 @@ impl InstanceService<'_> {
             overflow,
             coalesce: None,
             max_heap_bytes: source.max_heap_bytes,
+            is_background: source.is_background,
         });
         self.register_actor_bodies(id, &source, &substitution)?;
         // The key projection names message ids, so it is resolved once the

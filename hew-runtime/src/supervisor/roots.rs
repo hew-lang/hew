@@ -30,15 +30,27 @@ pub(crate) fn with_supervisor_roots<R>(f: impl FnOnce(&mut Vec<SupervisorPtr>) -
 /// without consuming its registration or cancelling its restart policy.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn has_pending_guest_work() -> bool {
+    guest_supervisor_work(true)
+}
+
+/// A restart or retirement under way in the guest's supervisor tree, apart
+/// from restart backoffs, which the armed-restart records classify.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn has_pending_guest_transition() -> bool {
+    guest_supervisor_work(false)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn guest_supervisor_work(backoffs: bool) -> bool {
     use crate::util::MutexExt;
 
-    unsafe fn pending(supervisor: *mut HewSupervisor) -> bool {
+    unsafe fn pending(supervisor: *mut HewSupervisor, backoffs: bool) -> bool {
         // SAFETY: the caller retains either the roots lock or the parent's
         // roster. The guest runs no user code during this tree observation.
         let Some(supervisor) = (unsafe { supervisor.as_ref() }) else {
             return false;
         };
-        if supervisor.restart_timers.state.lock_or_recover().pending != 0 {
+        if backoffs && supervisor.restart_timers.state.lock_or_recover().pending != 0 {
             return true;
         }
         let roster = supervisor.roster.lock_or_recover();
@@ -50,14 +62,14 @@ pub(crate) fn has_pending_guest_work() -> bool {
                 .any(|child| !child.is_finished())
             || roster.child_supervisors.iter().any(|child| {
                 // SAFETY: this roster retains the nested supervisor.
-                unsafe { pending(*child) }
+                unsafe { pending(*child, backoffs) }
             })
     }
 
     with_supervisor_roots(|roots| {
         roots.iter().any(|root| {
             // SAFETY: the roots lock retains the registered supervisor.
-            unsafe { pending(root.0) }
+            unsafe { pending(root.0, backoffs) }
         })
     })
 }

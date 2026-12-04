@@ -1294,6 +1294,8 @@ pub(crate) fn publish_requeue_entry(mut entry: SchedulerQueueEntry) {
     #[cfg(test)]
     run_scheduler_queue_handoff_hook(&SCHED_ENQUEUE_PRE_PUBLISH_HOOK, actor);
     TASKS_SPAWNED.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: the queue entry holds a reference to the actor it schedules.
+    crate::program_end::count_foreground_move(unsafe { &*actor });
     sched.global_queue.push(actor.cast::<()>());
     entry.disarm();
     wake_one_worker(sched);
@@ -1417,6 +1419,8 @@ fn sched_enqueue_owned_inner(sched: &Scheduler, mut entry: SchedulerQueueEntry) 
     #[cfg(test)]
     run_scheduler_queue_handoff_hook(&SCHED_ENQUEUE_PRE_PUBLISH_HOOK, actor);
     TASKS_SPAWNED.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: the queue entry holds a reference to the actor it schedules.
+    crate::program_end::count_foreground_move(unsafe { &*actor });
     let bound = CURRENT_WORKER.with(std::cell::Cell::get);
     if !std::ptr::eq(bound.sched, sched) || bound.local.is_null() {
         sched.global_queue.push(actor.cast::<()>());

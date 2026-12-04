@@ -1370,6 +1370,16 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         ProgramEndReport::Quiet,
     ),
     (
+        "program-end-background-sleeper",
+        "tests/core-acceptance/cases/program-end-background-sleeper.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-background-actors-end-quietly",
+        "tests/core-acceptance/cases/program-end-background-actors-end-quietly.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
         "program-end-stuck-stop-while-main-waits",
         "tests/core-acceptance/cases/program-end-stuck-stop-while-main-waits.hew",
         ProgramEndReport::Report {

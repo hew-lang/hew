@@ -1356,7 +1356,12 @@ pub(crate) enum StopSelection {
     /// with the supervisor.
     Unsupervised,
     /// Every one, for a runtime torn down without the program's end.
+    #[cfg(not(target_arch = "wasm32"))]
     All,
+    /// The `#[background]` ones, supervised or not, which are terminated
+    /// before anything stops (HEW-SPEC-2026 §5.9.1). The other selections
+    /// leave them out.
+    Background,
 }
 
 /// The actors `selection` names whose end has not finished, latest spawn
@@ -1369,7 +1374,13 @@ pub(crate) fn unfinished_in_reverse_spawn_order(selection: StopSelection) -> Vec
         let unfinished = live
             .native_completion()
             .is_some_and(|completion| !completion.is_finished());
-        if unfinished && (selection == StopSelection::All || live.supervisor.is_null()) {
+        let chosen = match selection {
+            StopSelection::Unsupervised => !live.is_background() && live.supervisor.is_null(),
+            #[cfg(not(target_arch = "wasm32"))]
+            StopSelection::All => !live.is_background(),
+            StopSelection::Background => live.is_background(),
+        };
+        if unfinished && chosen {
             // SAFETY: as above.
             selected.push(unsafe { ActorIncarnation::of(actor) });
         }

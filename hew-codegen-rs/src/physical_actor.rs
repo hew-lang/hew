@@ -628,7 +628,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     /// runs: `hew_actor_register_type` keys the dispatch function to the
     /// actor's name and `hew_register_handler_name` keys each message id to
     /// `Actor.handler`, so the dashboard, pprof export and observe scrape
-    /// report source names instead of addresses.
+    /// report source names instead of addresses. A `#[background]` type is
+    /// marked with `hew_actor_register_background`, before any actor of it is
+    /// constructed.
     pub(super) fn emit_actor_observe_registration(
         &self,
         builder: &Builder<'ctx>,
@@ -673,6 +675,16 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder
                 .build_call(register_type, &[dispatch.into(), type_name.into()], "")
                 .llvm_ctx("register the actor type name")?;
+            if actor.is_background {
+                let register_background = get_or_declare_external(
+                    &self.llvm,
+                    "hew_actor_register_background",
+                    self.ctx.void_type().fn_type(&[ptr.into()], false),
+                )?;
+                builder
+                    .build_call(register_background, &[dispatch.into()], "")
+                    .llvm_ctx("register the background actor type")?;
+            }
             for handler in &actor.handlers {
                 let handler_name = c_string_literal(
                     self.ctx,

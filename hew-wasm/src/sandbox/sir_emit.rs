@@ -951,6 +951,7 @@ impl<'m> Walker<'m> {
                             .collect(),
                     }),
                     max_heap_bytes: actor.max_heap_bytes.map(|bytes| bytes.to_string()),
+                    background: actor.is_background,
                 })
             })
             .collect()

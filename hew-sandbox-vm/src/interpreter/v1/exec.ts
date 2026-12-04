@@ -8306,10 +8306,12 @@ class ExecutorV1 {
 
   /// Work holds the program open (HEW-SPEC-2026 §5.9.1): a turn queued,
   /// running or suspended, a stop in progress, or a pending one-shot delivery.
-  /// An idle actor and a periodic handler between ticks are not. A `spawn` in
-  /// progress is the work of the turn that runs it; a restart has no such turn.
+  /// An idle actor, a periodic handler between ticks and everything a
+  /// `#[background]` actor does are not. A `spawn` in progress is the work of
+  /// the turn that runs it; a restart has no such turn.
   private actorHasWork(actor: ActorInstance): boolean {
     return (
+      !actor.layout.background &&
       !actor.completed &&
       (!actor.constructing || actor.restarting) &&
       ((actor.busy &&
@@ -8327,7 +8329,8 @@ class ExecutorV1 {
   }
 
   /// `main` still running, an actor with work, or a supervisor stopping,
-  /// restarting or waiting on an armed restart backoff.
+  /// restarting or waiting on an armed restart backoff. A `#[background]`
+  /// child's backoff is not work.
   private workRemains(): boolean {
     if (!this.rootComplete) return true;
     for (const actor of this.actors.values())
@@ -8337,11 +8340,22 @@ class ExecutorV1 {
         !owner.completed &&
         (!owner.alive ||
           owner.restarting !== null ||
-          owner.restartTimers.size > 0 ||
+          [...owner.restartTimers.keys()].some(
+            (child) => !this.backgroundChild(owner, child),
+          ) ||
           owner.constructor !== null)
       )
         return true;
     return false;
+  }
+
+  /// Whether the actor type a supervisor's child slot declares is
+  /// `#[background]`.
+  private backgroundChild(owner: SupervisorInstance, child: number): boolean {
+    const role = owner.specs[child]?.role;
+    if (!role || !("actor" in role)) return false;
+    return !!this.pkg.actors?.find((actor) => actor.id === role.actor)
+      ?.background;
   }
 
   private actorsWithWork(): ActorInstance[] {
@@ -8428,7 +8442,8 @@ class ExecutorV1 {
   /// nor be cancelled. A stall, work that remains with nothing to wake it, is
   /// reported once and cancelled so the program can still stop in order.
   private async settle(pending: () => boolean): Promise<void> {
-    while ((await this.scheduler.run(pending)) === "stalled") {
+    const stepwise = !!this.pkg.actors?.some((actor) => actor.background);
+    while ((await this.scheduler.run(pending, stepwise)) === "stalled") {
       if (!this.stallReported) this.reportStall();
       if (!this.cancelStalledWork()) return;
     }
@@ -8600,6 +8615,19 @@ class ExecutorV1 {
         )
         .reverse();
     for (;;) {
+      // `#[background]` actors go first, quietly, and so do any that a stop
+      // hook starts (HEW-SPEC-2026 §5.9.1).
+      const background = [...this.actors.values()]
+        .filter((actor) => actor.layout.background && !actor.completed)
+        .reverse();
+      if (background.length > 0) {
+        for (const actor of background) {
+          seen.add(actor);
+          this.requestActorTerminate(actor);
+        }
+        await this.settle(() => background.some((actor) => !actor.completed));
+        continue;
+      }
       const actors = next(this.actors);
       const roots = next(this.supervisors);
       if (actors.length === 0 && roots.length === 0) return;

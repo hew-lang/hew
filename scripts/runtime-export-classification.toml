@@ -1853,6 +1853,7 @@ non-declarable = [
   # it.
   "hew_actor_trap",
   "hew_actor_register_type",
+  "hew_actor_register_background",
   "hew_machine_emit_step_exit",
   "hew_deterministic_get_seed",
   "hew_deterministic_reset",

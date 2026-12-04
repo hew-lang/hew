@@ -240,6 +240,10 @@ pub struct Actor {
     pub coalesce: Option<Coalesce>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_heap_bytes: Option<String>,
+    /// `#[background]`: its turns, waits and timers are not the program's
+    /// work, and it is terminated when the program is done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]

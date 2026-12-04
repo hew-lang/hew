@@ -486,6 +486,14 @@ mod program_end {
     }
 
     #[test]
+    fn background_actors_end_quietly() {
+        assert_native_wasi_cases(&[
+            "program-end-background-sleeper",
+            "program-end-background-actors-end-quietly",
+        ]);
+    }
+
+    #[test]
     fn supervised_stall_runs_hooks() {
         assert_native_wasi_cases(&["program-end-supervised-stall-runs-hooks"]);
     }

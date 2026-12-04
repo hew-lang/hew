@@ -145,9 +145,15 @@ export class FrameScheduler {
   /// when no frame is ready, so it never preempts a runnable turn, and a
   /// finished wait ends without moving the clock to a later timer. The timers
   /// due at an instant fire before a deadline at that instant.
-  async run(pending: () => boolean): Promise<"done" | "stalled"> {
+  async run(
+    pending: () => boolean,
+    stepwise = false,
+  ): Promise<"done" | "stalled"> {
     for (;;) {
       this.fireDeadline();
+      // A `#[background]` actor's turns may never drain the ready queue, so a
+      // program that declares one rechecks between steps.
+      if (stepwise && !pending()) return "done";
       if (this.ready.length === 0) {
         if (!pending()) return "done";
         const instants = this.timers.map((timer) => timer.at);

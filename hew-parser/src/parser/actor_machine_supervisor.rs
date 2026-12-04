@@ -284,6 +284,7 @@ impl Parser<'_> {
             mailbox_span,
             is_isolated: false,
             is_confined: false,
+            is_background: false,
             doc_comment: None,
             max_heap_bytes: None, // set by parse_item from outer #[max_heap] attr
         })

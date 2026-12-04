@@ -5755,6 +5755,21 @@ fn supervisor_label(sup: *mut HewSupervisor) -> String {
     format!("{name}#{}", crate::pid::hew_pid_serial(id))
 }
 
+/// Whether the actor type declared for a child slot is `#[background]`.
+pub(crate) fn child_is_background(sup: *mut HewSupervisor, slot: u32) -> bool {
+    let Ok(index) = usize::try_from(slot) else {
+        return false;
+    };
+    // SAFETY: the caller's pin keeps the supervisor live; the roster is held
+    // only to read the slot's dispatch.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    roster
+        .child_specs
+        .get(index)
+        .and_then(|spec| spec.dispatch)
+        .is_some_and(|dispatch| crate::actor_names::is_background(dispatch as usize))
+}
+
 /// The role path of a supervised child, outermost supervisor first:
 /// `App#1/Workers#3/worker`.
 pub(crate) fn role_path(sup: *mut HewSupervisor, child_index: i32) -> String {

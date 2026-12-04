@@ -519,6 +519,7 @@ impl LowerCtx<'_> {
             methods,
             lifecycle_hooks,
             max_heap_bytes: decl.max_heap_bytes,
+            is_background: decl.is_background,
             is_isolated: decl.is_isolated,
             cycle_capable,
             protocol_descriptor,

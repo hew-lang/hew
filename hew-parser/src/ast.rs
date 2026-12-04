@@ -2051,6 +2051,10 @@ pub struct ActorDecl {
     /// Reject transitive ambient acquisition inside this actor.
     #[serde(default)]
     pub is_confined: bool,
+    /// `#[background]`: the actor's turns, waits and timers are not work, and
+    /// it is terminated when the program is done.
+    #[serde(default)]
+    pub is_background: bool,
     pub doc_comment: Option<String>,
     /// Owned managed-payload budget in bytes from `#[max_heap(N)]`.
     ///

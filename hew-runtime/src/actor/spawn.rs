@@ -790,6 +790,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         }
     }
     let mut native = crate::actor_native::NativeActor::with_crash(native_crash);
+    native.background = crate::actor_names::is_background(dispatch as usize);
     // SAFETY: generated code retains the source descriptor during construction;
     // acquire its independent actor owner before any scheduler publication.
     native.cleanup.code = unsafe { state_layout.as_ref() }.map(|layout| {

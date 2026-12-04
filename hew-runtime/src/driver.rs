@@ -347,6 +347,17 @@ pub(crate) fn has_queued_work() -> bool {
     !READY.lock_or_recover().entries.is_empty()
 }
 
+/// Whether a supervisor teardown waits for its turn.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn has_queued_supervisor_stop() -> bool {
+    active()
+        && READY
+            .lock_or_recover()
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Participant::SupervisorStop(_)))
+}
+
 /// Whether something would go ahead of a participant that yields: another one
 /// is ready, or a shutdown deadline is due.
 pub(crate) fn would_preempt() -> bool {
@@ -513,10 +524,17 @@ pub(crate) enum Advance {
 /// Advance a program whose root has finished by one step.
 ///
 /// Runs ready work and due timers without moving the clock, so the end loop
-/// sees the program done before any later timer fires. Otherwise moves the
+/// sees the program done before any later timer fires. A `#[background]`
+/// actor's turns may never drain the ready list, so a program that declares
+/// one runs a single participant before it rechecks. Otherwise moves the
 /// clock to the next timer, periodic ones and a shutdown deadline included.
 pub(crate) fn advance_program(still_waiting: impl FnOnce() -> bool) -> Advance {
-    if run_to_quiescence() || advance_to_next_timer() {
+    let ran = if crate::actor_names::has_background() {
+        run_next() || fire_due_timers() != 0
+    } else {
+        run_to_quiescence()
+    };
+    if ran || advance_to_next_timer() {
         return Advance::Recheck;
     }
     if await_host() {

@@ -139,12 +139,14 @@ pub(crate) fn runtime_now_ns() -> u64 {
 /// The wait also expires once its polls have waited out the whole window. The
 /// driver advances its clock only when a poll is stuck, so a wait it keeps busy
 /// with fresh work would otherwise never see the clock move.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RuntimeDeadline {
     at: u64,
     unpolled: std::time::Duration,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RuntimeDeadline {
     pub(crate) fn after(timeout: std::time::Duration) -> Self {
         let nanos = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);

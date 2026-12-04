@@ -283,14 +283,19 @@ pub(crate) fn close_admission() {
 
 /// Whether the program still has work: a queued, running or suspended turn, a
 /// live task, a producer between admission and its handoff, a pending one-shot
-/// timer, or an armed restart. Periodic timers and idle actors are not work.
+/// timer, or an armed restart. Periodic timers, idle actors and everything a
+/// `#[background]` actor does are not work.
 pub(crate) fn work_remains() -> bool {
     // Sample scheduler idleness on both sides of the reactor probe. A
     // readiness delivery can remove its registration and enqueue a resume
     // between observations; the second scheduler sample closes that window.
-    !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
-        || crate::timer_periodic::has_pending_one_shots()
-        || crate::exit_status::has_armed_restarts()
+    let any =
+        !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
+            || crate::timer_periodic::has_pending_one_shots()
+            || crate::exit_status::has_armed_restarts();
+    any && (!crate::actor_names::has_background()
+        || !external_work_is_idle()
+        || crate::program_end::foreground_work_remains())
 }
 
 /// Library threads that deliver to the program's actors.
@@ -480,9 +485,21 @@ fn stop_in_order(selection: StopSelection) -> bool {
     reactor::close_listener_admission();
     let mut confirmed = false;
     loop {
+        // `#[background]` actors go first, quietly, and so do any that a stop
+        // hook starts (HEW-SPEC-2026 §5.9.1).
+        let background = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
+            StopSelection::Background,
+        );
+        if !background.is_empty() {
+            if !end_together(&background, Request::Terminate) {
+                return false;
+            }
+            confirmed = false;
+            continue;
+        }
         let actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(selection);
         if !actors.is_empty() {
-            if !stop_together(&actors) {
+            if !end_together(&actors, Request::Stop) {
                 return false;
             }
             confirmed = false;
@@ -505,14 +522,14 @@ fn stop_in_order(selection: StopSelection) -> bool {
         }
         // Confirm the selection once the runtime is quiet: a spawn may still
         // be publishing.
-        if !stop_together(&[]) {
+        if !end_together(&[], Request::Stop) {
             return false;
         }
         confirmed = true;
     }
 }
 
-/// An actor whose stop was requested: its completion, and whether it has been
+/// An actor whose end was requested: its completion, and whether it has been
 /// terminated since.
 type Stopping = (
     crate::lifetime::live_actors::ActorIncarnation,
@@ -520,9 +537,22 @@ type Stopping = (
     bool,
 );
 
-/// Request each actor's stop in the given order, then wait until every stop
-/// has finished and the scheduler and reactor are quiet.
-fn stop_together(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> bool {
+/// How the stop sequence ends an actor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    /// Its `#[on(stop)]` hooks run. One that nothing can wake is a stall.
+    Stop,
+    /// `terminate` semantics for a `#[background]` actor: no hook runs and
+    /// nothing is reported.
+    Terminate,
+}
+
+/// Request each actor's end in the given order, then wait until every one has
+/// finished and the runtime is quiet.
+fn end_together(
+    actors: &[crate::lifetime::live_actors::ActorIncarnation],
+    request: Request,
+) -> bool {
     let mut stopping: Vec<Stopping> = actors
         .iter()
         .filter_map(|&live| {
@@ -531,7 +561,12 @@ fn stop_together(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> b
             if !completion.is_finished() {
                 // SAFETY: the identity pin retains this exact allocation for
                 // the request. Workers own its cleanup continuation.
-                unsafe { crate::actor::hew_actor_stop(pin.as_ptr()) };
+                unsafe {
+                    match request {
+                        Request::Stop => crate::actor::hew_actor_stop(pin.as_ptr()),
+                        Request::Terminate => crate::actor::hew_actor_terminate(pin.as_ptr()),
+                    }
+                }
             }
             Some((live, completion, false))
         })
@@ -542,9 +577,7 @@ fn stop_together(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> b
             stopping
                 .iter()
                 .all(|(_, completion, _)| completion.is_finished())
-                && scheduler::drain_is_idle()
-                && reactor::drain_is_idle()
-                && scheduler::drain_is_idle()
+                && runtime_is_quiet()
         };
         if settled(&stopping) {
             // Quiet on two consecutive samples, so a wake published between
@@ -567,6 +600,9 @@ fn stop_together(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> b
         if settled(&stopping) {
             continue;
         }
+        if request == Request::Terminate {
+            return false;
+        }
         crate::program_end::report_stop_stall();
         let mut cancelled = false;
         for (live, completion, terminated) in &mut stopping {
@@ -585,6 +621,16 @@ fn stop_together(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> b
             return false;
         }
     }
+}
+
+/// Whether the scheduler and reactor are quiet. A `#[background]` actor that a
+/// stop hook started is left for the stop sequence to terminate, so in a
+/// program that declares one only foreground work counts.
+fn runtime_is_quiet() -> bool {
+    if crate::actor_names::has_background() {
+        return !crate::program_end::foreground_work_remains();
+    }
+    scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle()
 }
 
 #[cfg(test)]

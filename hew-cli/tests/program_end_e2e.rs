@@ -627,6 +627,32 @@ fn main() {
 }
 
 #[test]
+fn a_background_sleeper_ends_at_once() {
+    check(&Case {
+        intent: "a #[background] actor sleeping in a handler is terminated when main returns: \
+                 its resource closes and its stop hook does not run",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-background-sleeper.hew"
+        ),
+        stdout: "report written\nlease closed at once\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn background_actors_end_quietly_before_the_stop_order() {
+    check(&Case {
+        intent: "supervised and busy #[background] actors never hold the program and end \
+                 without their hooks before the foreground actors stop",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-background-actors-end-quietly.hew"
+        ),
+        stdout: "worked 499500\nworker stop\nstore stop\n",
+        ..QUIET
+    });
+}
+
+#[test]
 fn stop_runs_clients_before_the_services_they_call() {
     check(&Case {
         intent: "unsupervised clients stop first and their hooks call supervised services",

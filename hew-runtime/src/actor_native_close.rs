@@ -18,6 +18,9 @@ pub(crate) struct NativeActor {
     pub(crate) cleanup: super::cleanup::Cleanup,
     pub(crate) crash: Option<crate::actor::HewNativeCrashFn>,
     pub(crate) crash_action: AtomicI32,
+    /// `#[background]`: its turns, waits and timers are not work, and it is
+    /// terminated when the program is done.
+    pub(crate) background: bool,
     /// Wake target shared by every turn of this incarnation, created on the
     /// first turn instead of once per message.
     pub(crate) turn_wake:

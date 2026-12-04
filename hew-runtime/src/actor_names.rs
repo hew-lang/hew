@@ -1,13 +1,16 @@
-//! Source names of actor types and their handlers, keyed by dispatch function.
+//! Source names of actor types and their handlers, and which types are
+//! `#[background]`, keyed by dispatch function.
 //!
 //! `HewActor` is `#[repr(C)]` and its layout is fixed by the codegen ABI, so a
 //! type name cannot live in it. Generated code instead calls
-//! `hew_actor_register_type` once per actor type and
+//! `hew_actor_register_type` once per actor type,
+//! `hew_actor_register_background` once per `#[background]` type and
 //! `hew_register_handler_name` once per handler before `main` runs. Program-end
 //! reports, crash records, observe series, traces and profiles read these
 //! tables on every target, with or without the profiler.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::internal::types::HewDispatchFn;
 use crate::lifetime::PoisonSafe;
@@ -22,6 +25,14 @@ static TYPE_NAMES: PoisonSafe<Option<HashMap<usize, String>>> = PoisonSafe::new(
 /// `(dispatch function address, message id)` to `Type.handler`. Keyed by both,
 /// since actor types share message ids.
 static HANDLER_NAMES: PoisonSafe<Option<HashMap<(usize, i32), String>>> = PoisonSafe::new(None);
+
+/// Dispatch function addresses of `#[background]` actor types (HEW-SPEC-2026
+/// §5.9.1).
+static BACKGROUND_TYPES: PoisonSafe<Option<HashSet<usize>>> = PoisonSafe::new(None);
+
+/// A `#[background]` type was registered: the program's work excludes what
+/// such actors do.
+static HAS_BACKGROUND: AtomicBool = AtomicBool::new(false);
 
 /// Register the type name of a dispatch function. The first registration wins.
 pub fn register_dispatch_type(dispatch_fn: Option<HewDispatchFn>, type_name: String) {
@@ -85,6 +96,33 @@ fn copy_type(dispatch: usize, copy: impl FnOnce(&str) -> String) -> Option<Strin
     })
 }
 
+/// Mark the actor type of a dispatch function address `#[background]`.
+pub(crate) fn register_background_addr(key: usize) {
+    if key == 0 {
+        return;
+    }
+    BACKGROUND_TYPES.access(|guard| {
+        guard.get_or_insert_with(HashSet::new).insert(key);
+    });
+    HAS_BACKGROUND.store(true, Ordering::Release);
+}
+
+/// Whether the actor type of a dispatch function address is `#[background]`.
+#[must_use]
+pub(crate) fn is_background(dispatch: usize) -> bool {
+    dispatch != 0
+        && has_background()
+        && BACKGROUND_TYPES
+            .access(|guard| guard.as_ref().is_some_and(|set| set.contains(&dispatch)))
+}
+
+/// Whether the program declares a `#[background]` actor type. Types register
+/// before `main` runs, so no actor exists before this holds.
+#[must_use]
+pub(crate) fn has_background() -> bool {
+    HAS_BACKGROUND.load(Ordering::Acquire)
+}
+
 /// The type name of a dispatch function address, or [`UNNAMED`].
 #[must_use]
 pub fn type_name(dispatch: usize) -> String {
@@ -126,6 +164,12 @@ pub(crate) fn clear() {
             map.clear();
         }
     });
+    BACKGROUND_TYPES.access(|guard| {
+        if let Some(set) = guard.as_mut() {
+            set.clear();
+        }
+    });
+    HAS_BACKGROUND.store(false, Ordering::Release);
 }
 
 /// Register the session reset that forgets names. Once-guarded.
@@ -158,6 +202,17 @@ pub unsafe extern "C" fn hew_actor_register_type(
         return;
     };
     register_type_addr(dispatch as usize, name.to_owned());
+}
+
+/// Mark the actor type of a dispatch function `#[background]`: its turns,
+/// waits and timers are not the program's work, and it is terminated when the
+/// program is done (HEW-SPEC-2026 §5.9.1).
+///
+/// Generated code calls this once per `#[background]` type before `main`
+/// runs, before any actor of the type is constructed.
+#[no_mangle]
+pub extern "C" fn hew_actor_register_background(dispatch: *const std::ffi::c_void) {
+    register_background_addr(dispatch as usize);
 }
 
 /// Register a `"Type.handler"` name for a message id of a dispatch function.

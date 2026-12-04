@@ -332,19 +332,33 @@ impl TypeError {
     }
 
     /// Create a mutability error. A consuming parameter keeps its mode, so
-    /// its suggestion is `consume var`.
+    /// its suggestion is `consume var`; a `consume self` receiver has no
+    /// `var` form, so its value moves into a `var` local instead.
     #[must_use]
-    pub fn mutability_error(span: Span, name: &str, ownership: crate::ParameterOwnership) -> Self {
-        let declaration = match ownership {
-            crate::ParameterOwnership::Borrow => format!("var {name}"),
-            crate::ParameterOwnership::Consume => format!("consume var {name}"),
+    pub fn mutability_error(
+        span: Span,
+        name: &str,
+        ownership: crate::ParameterOwnership,
+        receiver: bool,
+    ) -> Self {
+        let suggestion = match (ownership, receiver) {
+            (crate::ParameterOwnership::Borrow, _) => {
+                format!("consider changing this to `var {name}`")
+            }
+            (crate::ParameterOwnership::Consume, false) => {
+                format!("consider changing this to `consume var {name}`")
+            }
+            (crate::ParameterOwnership::Consume, true) => format!(
+                "move the consumed receiver into a local and assign through it: \
+                 `var owned = {name};`"
+            ),
         };
         Self::new(
             TypeErrorKind::MutabilityError,
             span,
             format!("cannot assign to immutable variable `{name}`"),
         )
-        .with_suggestion(format!("consider changing this to `{declaration}`"))
+        .with_suggestion(suggestion)
     }
 
     /// Create a mutability error for an assignment to an immutable actor
@@ -1902,7 +1916,8 @@ mod tests {
 
     #[test]
     fn test_mutability_error_display() {
-        let err = TypeError::mutability_error(0..10, "count", crate::ParameterOwnership::Borrow);
+        let err =
+            TypeError::mutability_error(0..10, "count", crate::ParameterOwnership::Borrow, false);
         assert_eq!(
             err.to_string(),
             "cannot assign to immutable variable `count`\n  help: consider changing this to `var count`"

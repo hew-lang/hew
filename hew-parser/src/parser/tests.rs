@@ -2596,6 +2596,14 @@ fn tuple_index_is_plain_decimal() {
 }
 
 #[test]
+fn consuming_receiver_has_no_var_form() {
+    let source = "type C { n: i64; }\nimpl C { fn f(consume var self) -> i64 { 0 } }\n";
+    let errors = parse(source).errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(&source[errors[0].span.clone()], "var");
+}
+
+#[test]
 fn nested_tuple_index_splits_the_float_token() {
     let value = let_literal("fn main() { let value = t.0.1; }");
     let Expr::FieldAccess { object, field } = value else {

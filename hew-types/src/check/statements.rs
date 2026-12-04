@@ -126,13 +126,13 @@ impl Checker {
     /// The error for assigning to an immutable binding. A consuming parameter
     /// keeps its mode in the suggested declaration.
     fn immutable_assignment(&self, span: &Span, name: Ident) -> TypeError {
-        let ownership = self
+        let (ownership, receiver) = self
             .env
             .lookup_ref(name)
-            .map_or(crate::ParameterOwnership::Borrow, |binding| {
-                binding.parameter_ownership
+            .map_or((crate::ParameterOwnership::Borrow, false), |binding| {
+                (binding.parameter_ownership, binding.is_receiver())
             });
-        TypeError::mutability_error(span.clone(), name.name.as_str(), ownership)
+        TypeError::mutability_error(span.clone(), name.name.as_str(), ownership, receiver)
     }
 
     /// The declared type of an annotated `let`/`var`, given the annotation and

@@ -33,6 +33,8 @@ fn main() {
         i32_value(k);
         k
     })]);
+    match values { _ => {} }
+    match values { numbers => println(numbers[0]) }
     let n = 127;
     println(n.saturating_add(1));
     println(i8_value(n));

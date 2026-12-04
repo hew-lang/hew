@@ -122,9 +122,6 @@ unsafe fn supervisor_child_slot_is_restarting(sup: *mut HewSupervisor, slot: u32
     // is in flight to `supervisor_sys_dispatch`. Report restarting only when
     // the child is eligible for a restart (or escalation to a live parent).
     let spec = &s.child_specs[i];
-    if spec.spent {
-        return false;
-    }
     // SAFETY: `roster` keeps the non-null child allocation live.
     let actor = unsafe { &*child };
     let state = actor.actor_state.load(Ordering::Acquire);
@@ -140,14 +137,33 @@ unsafe fn supervisor_child_slot_is_restarting(sup: *mut HewSupervisor, slot: u32
     } else {
         crate::internal::types::ActorEndReason::Stopped
     };
-    if !restart_policy_restarts(spec.restart_policy, end) {
-        return false;
-    }
     let native_action = actor
         .native
         .as_ref()
         .and_then(crate::actor_native::NativeActor::crash_action);
-    // SAFETY: `parent` is immutable after child registration and `sup` is pinned.
+    // SAFETY: the caller's pin retains `sup`.
+    unsafe { role_returns(sup, s, spec, end, native_action) }
+}
+
+/// Whether the supervisor brings a role back after its occupant ends with
+/// `end` and the native crash hook ruled `native_action`. An occupied slot
+/// answers with it while the end is in flight, and the event that empties the
+/// slot records it, so the answer holds until the supervisor rules.
+///
+/// # Safety
+///
+/// `sup` is live and `roster` is its locked roster.
+pub(super) unsafe fn role_returns(
+    sup: *mut HewSupervisor,
+    roster: &SupervisorRoster,
+    spec: &InternalChildSpec,
+    end: crate::internal::types::ActorEndReason,
+    native_action: Option<i32>,
+) -> bool {
+    if spec.spent || !restart_policy_restarts(spec.restart_policy, end) {
+        return false;
+    }
+    // SAFETY: `parent` is immutable after child registration and `sup` is live.
     let has_parent = unsafe { !(*sup).parent.is_null() };
     match native_action {
         Some(CRASH_ACTION_KILL) => return false,
@@ -158,14 +174,10 @@ unsafe fn supervisor_child_slot_is_restarting(sup: *mut HewSupervisor, slot: u32
     // already exhausted will stop permanently rather than restart.
     // SAFETY: `max_restarts` and `window_secs` are immutable while `sup` is live.
     let (max_restarts, window_secs) = unsafe { ((*sup).max_restarts, (*sup).window_secs) };
-    if !spec.backoff.selected()
-        && !has_parent
-        && (max_restarts <= 0
-            || restart_within_window(window_secs, &s.restart_times) >= max_restarts)
-    {
-        return false;
-    }
-    true
+    spec.backoff.selected()
+        || has_parent
+        || (max_restarts > 0
+            && restart_within_window(window_secs, &roster.restart_times) < max_restarts)
 }
 
 /// Whether `token` names a supervised actor role that is currently restarting
@@ -258,57 +270,43 @@ fn role_resolve_current_child(
     key: u32,
     record_ask_error: bool,
 ) -> Result<ActorIncarnation, i32> {
+    role_slot(token, key).map_err(|(reason, _)| role_refuse(reason, key, record_ask_error))
+}
+
+/// Read one stable-role slot in one `roster` critical section: its occupant,
+/// or the classified reason it has none with the end its last occupant
+/// recorded. A shut-down supervisor still answers with that end while its
+/// roster can be read.
+fn role_slot(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    key: u32,
+) -> Result<ActorIncarnation, (u8, Option<Vacancy>)> {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
-        return Err(role_refuse(
-            ChildSlotReason::SupervisorShutdown as u8,
-            key,
-            record_ask_error,
-        ));
+        return Err((ChildSlotReason::SupervisorShutdown as u8, None));
     };
     let sup = pin.supervisor();
-
-    // Fast-path shutdown check (atomics, no lock).
-    // SAFETY: the stable-identity pin keeps `sup` live for these atomic reads.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
-        return Err(role_refuse(
-            ChildSlotReason::SupervisorShutdown as u8,
-            key,
-            record_ask_error,
-        ));
-    }
 
     // SAFETY: the stable-identity pin keeps `sup` live through this lookup.
     let guard = unsafe { &(*sup).roster }.lock_or_recover();
     // SAFETY: the guard protects this scoped child/spec roster access.
     let s = &*guard;
+    let i = key as usize;
+    let vacated = || s.child_specs.get(i).and_then(|spec| spec.vacated);
 
-    // Re-check shutdown under the lock (the supervisor can be cancelled
-    // between the atomic check above and acquiring the lock).
+    // Check shutdown under the lock: the supervisor can be cancelled at any
+    // point before it is acquired.
     // SAFETY: the stable-identity pin keeps the allocation live through this
-    // atomic re-check.
+    // atomic check.
     if unsafe {
         (*sup).cancelled.load(Ordering::Acquire)
             || ((*sup).running.load(Ordering::Acquire) == 0
                 && !(*sup).constructing.load(Ordering::Acquire))
     } {
-        return Err(role_refuse(
-            ChildSlotReason::SupervisorShutdown as u8,
-            key,
-            record_ask_error,
-        ));
+        return Err((ChildSlotReason::SupervisorShutdown as u8, vacated()));
     }
 
-    let i = key as usize;
     if i >= s.child_count {
-        return Err(role_refuse(
-            ChildSlotReason::UnknownSlot as u8,
-            key,
-            record_ask_error,
-        ));
+        return Err((ChildSlotReason::UnknownSlot as u8, None));
     }
 
     let child = s.children.get(i).copied().unwrap_or(ptr::null_mut());
@@ -318,11 +316,7 @@ fn role_resolve_current_child(
         // carries the classified slot state (the tag semantics the lookup
         // ABIs expose) so a Dead slot is never conflated with a Transient
         // one at the diagnostic surface.
-        return Err(role_refuse(
-            classify_null_child_slot(s, i).reason,
-            key,
-            record_ask_error,
-        ));
+        return Err((classify_null_child_slot(s, i).reason, vacated()));
     }
 
     #[cfg(test)]
@@ -334,16 +328,42 @@ fn role_resolve_current_child(
     Ok(unsafe { ActorIncarnation::of(child) })
 }
 
+/// What a stable actor role names now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoleOccupant {
+    /// The exact incarnation occupying the role. The caller must still pin it
+    /// before acting on it.
+    Occupied(ActorIncarnation),
+    /// No occupant, with how the last one ended when its supervisor recorded
+    /// it. `None` means the supervisor emptied the slot itself, a clean end.
+    Vacant(Option<crate::monitor::TerminalMonitorReason>),
+}
+
+/// Resolve a stable actor role for an observation: its occupant, or the end
+/// of the last one, read together.
+pub(crate) fn current_actor_role(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+) -> RoleOccupant {
+    let Some((owner, slot, crate::lifetime::local_handles::SupervisorRoleKind::Actor)) =
+        crate::lifetime::local_handles::current_actor_role_owner_slot(token)
+    else {
+        return RoleOccupant::Vacant(None);
+    };
+    match role_slot(owner, slot) {
+        Ok(occupant) => RoleOccupant::Occupied(occupant),
+        Err((_, vacated)) => RoleOccupant::Vacant(vacated.map(|vacancy| vacancy.end)),
+    }
+}
+
 /// Resolve a stable actor role to its current exact incarnation. The caller
 /// must still pin that incarnation before acting on it.
 pub(crate) fn current_actor_role_identity(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> Option<ActorIncarnation> {
-    let (owner, slot, kind) = crate::lifetime::local_handles::current_actor_role_owner_slot(token)?;
-    if kind != crate::lifetime::local_handles::SupervisorRoleKind::Actor {
-        return None;
+    match current_actor_role(token) {
+        RoleOccupant::Occupied(occupant) => Some(occupant),
+        RoleOccupant::Vacant(_) => None,
     }
-    role_resolve_current_child(owner, slot, false).ok()
 }
 
 /// Check the owning supervisor lifetime without selecting an actor incarnation.

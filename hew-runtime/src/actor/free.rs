@@ -2804,15 +2804,19 @@ pub unsafe extern "C" fn hew_local_pid_ask_with_channel(
 
 // ── Trap / Error ────────────────────────────────────────────────────────
 
-/// Publish a DOWN notification after terminal cleanup.
+/// Publish a DOWN notification after terminal cleanup. `code` is the crash
+/// code of a crashed end and is ignored for a clean one.
 pub(crate) fn notify_monitors_on_death(
     actor: live_actors::ActorIncarnation,
-    state: i32,
-    reason: u32,
     end: crate::internal::types::ActorEndReason,
+    code: i32,
     close_fault: Option<&(i32, String)>,
 ) {
-    crate::monitor::notify_monitors_on_end(actor, state, reason, end, close_fault);
+    crate::monitor::notify_monitors_on_end(
+        actor,
+        crate::monitor::TerminalMonitorReason::new(end, code),
+        close_fault,
+    );
 }
 
 /// Trap (panic) an actor: store an error code, close the mailbox, and
@@ -3057,14 +3061,12 @@ impl TerminalNotification {
         // Propagate exit to linked actors and notify monitors.
         // Do this BEFORE notifying supervisor to ensure proper ordering.
         run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_BEFORE_EXIT_PROPAGATION);
-        crate::link::propagate_exit_to_links(actor_id, error_code);
+        crate::link::propagate_exit_to_links(
+            actor_id,
+            (terminal == HewActorState::Crashed as i32).then_some(error_code),
+        );
         run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_AFTER_EXIT_PROPAGATION);
-        let crash_kind = if terminal == HewActorState::Crashed as i32 {
-            crate::internal::types::CrashKind::tag_from_error_code(error_code).cast_unsigned()
-        } else {
-            0
-        };
-        notify_monitors_on_death(actor, terminal, crash_kind, end_reason, close_fault);
+        notify_monitors_on_death(actor, end_reason, error_code, close_fault);
 
         // Wake any actor group condvars waiting on this actor.
         crate::actor_group::notify_actor_death(actor_id);

@@ -513,6 +513,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_spec(
         identity: 0,
         revision: 1,
         spent: false,
+        vacated: None,
         name: name_copy,
         state_template: Arc::new(ChildStateTemplate {
             borrows_typed_fields: false,

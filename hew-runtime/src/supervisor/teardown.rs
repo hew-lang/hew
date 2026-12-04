@@ -864,6 +864,7 @@ pub(super) fn publish_restart_snapshot(
     circuit_breaker_record_success(spec, sup_actor_id);
     if !child.is_null() {
         spec.backoff.published();
+        spec.vacated = None;
     }
     // SAFETY: the same roster guard protects child-slot mutation.
     if let Some(slot) = roster.children.get_mut(index) {

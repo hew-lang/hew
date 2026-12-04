@@ -337,13 +337,12 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     } else if state == HewActorState::Stopped as i32 {
         crate::actor::notify_monitors_on_death(
             live_actors::ActorIncarnation::from_parts(actor_id, actor.local_pid_id),
-            state,
-            0,
             crate::internal::types::ActorEndReason::from_terminal(
                 state,
                 // SAFETY: terminal publication retains the actor and mailbox.
                 unsafe { crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()) },
             ),
+            0,
             completion.close_fault_payload().as_ref(),
         );
         // Pairs with a concurrent adoption: past the terminal state, an

@@ -487,6 +487,18 @@ pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
 pub const RESTART_TEMPORARY: c_int = 2;
 
+/// How a role's last occupant ended, recorded in the roster critical section
+/// that empties its slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Vacancy {
+    /// The occupant's end and the code it crashed with.
+    pub(crate) end: crate::monitor::TerminalMonitorReason,
+    /// Whether the supervisor brings the role back, decided from the same
+    /// facts an occupied slot's answer reads, so a call answers the same
+    /// before and after the slot empties while the ruling is pending.
+    returns: bool,
+}
+
 /// Whether a child declared with `policy` comes back after it ends with `end`
 /// (spec 5.2): a permanent child always, a transient one unless it stopped,
 /// and a temporary one never.
@@ -1843,6 +1855,10 @@ struct InternalChildSpec {
     /// nested roles, and makes an empty slot classify Dead instead of
     /// Transient. Set only by `mark_child_spec_spent`.
     spent: bool,
+    /// How the last occupant ended, from the moment its slot empties until a
+    /// replacement is published. `None` while occupied, or when the slot was
+    /// emptied by the supervisor itself (a group restart or teardown).
+    vacated: Option<Vacancy>,
     name: *mut c_char,
     /// Immutable, reference-counted template generation. Restart clones this
     /// Arc under `roster`, then may call the user/codegen clone callback
@@ -1993,6 +2009,7 @@ impl Default for InternalChildSpec {
             identity: 0,
             revision: 1,
             spent: false,
+            vacated: None,
             name: ptr::null_mut(),
             state_template: Arc::new(ChildStateTemplate {
                 borrows_typed_fields: false,
@@ -2570,25 +2587,44 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> *mut H
     child
 }
 
+/// Detach the incarnation an end event names, with the native hook's ruling,
+/// and record the role's vacancy in the same roster transaction.
 fn take_child_slot_for_event(
     sup: *mut HewSupervisor,
     index: usize,
     actor_id: u64,
-) -> Option<(*mut HewActor, u64)> {
+    end: crate::internal::types::ActorEndReason,
+    crash_code: c_int,
+) -> Option<(*mut HewActor, u64, Option<i32>)> {
     // SAFETY: dispatcher keeps `sup` live; the guard makes event validation,
     // stable-spec capture, and slot detachment one roster transaction.
-    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+    let mut guard = unsafe { &(*sup).roster }.lock_or_recover();
+    let roster = &mut *guard;
     let child = roster.children.get(index).copied()?;
     if child.is_null() {
         return None;
     }
     // SAFETY: the non-null roster slot owns the actor for this critical section.
-    if unsafe { (*child).id } != actor_id {
+    let child_ref = unsafe { &*child };
+    if child_ref.id != actor_id {
         return None;
     }
-    let identity = roster.child_specs.get(index)?.identity;
+    let native_action = child_ref
+        .native
+        .as_ref()
+        .and_then(crate::actor_native::NativeActor::crash_action);
+    let spec = roster.child_specs.get(index)?;
+    // SAFETY: the dispatcher keeps `sup` live for this roster transaction.
+    let returns = unsafe { role::role_returns(sup, roster, spec, end, native_action) };
+    let vacancy = Vacancy {
+        end: crate::monitor::TerminalMonitorReason::new(end, crash_code),
+        returns,
+    };
+    let spec = &mut roster.child_specs[index];
+    spec.vacated = Some(vacancy);
+    let identity = spec.identity;
     roster.children[index] = ptr::null_mut();
-    Some((child, identity))
+    Some((child, identity, native_action))
 }
 
 /// Stop this supervisor, notify waiters, and escalate `record` to the parent if

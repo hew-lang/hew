@@ -3331,7 +3331,7 @@ mod tests {
             );
             assert_ne!(monitor_id, 0);
 
-            crate::link::propagate_exit_to_links(b_id, 42);
+            crate::link::propagate_exit_to_links(b_id, Some(42));
             crate::monitor::notify_monitors_on_death(
                 b_id,
                 crate::internal::types::HewActorState::Crashed as i32,
@@ -3394,7 +3394,7 @@ mod tests {
 
             {
                 let _failure = crate::mailbox::fail_mailbox_alloc_on_nth(0);
-                crate::link::propagate_exit_to_links(target_id, 42);
+                crate::link::propagate_exit_to_links(target_id, Some(42));
                 assert!(!crate::mailbox::mailbox_alloc_failure_still_armed());
             }
             {

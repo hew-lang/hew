@@ -1518,7 +1518,11 @@ mod tests {
         assert_eq!(target.node_hi, 0);
         assert_eq!(target.node_lo, 0);
 
-        let down = crate::monitor::HewDownMessage::role_stopped(17, token);
+        let down = crate::monitor::HewDownMessage::role(
+            17,
+            token,
+            crate::monitor::TerminalMonitorReason::stopped(),
+        );
         assert_eq!(down.monitor_id, 17);
         assert_eq!(down.target, target);
         assert_eq!(down.reason_kind, 0);

@@ -847,7 +847,9 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
     crate::tracing::ensure_supervisor_trace_root();
 
     let idx = event.child_index as usize;
-    let Some((child, spec_identity)) = take_child_slot_for_event(sup, idx, event.child_id) else {
+    let Some((child, spec_identity, native_action)) =
+        take_child_slot_for_event(sup, idx, event.child_id, event.end_reason, event.crash_code)
+    else {
         // The slot no longer names this child (retired, or already
         // replaced): no ruling can be made, so the record it carried
         // reaches no authority.
@@ -858,17 +860,6 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
             );
         }
         return;
-    };
-
-    // Retain the native hook decision before freeing its incarnation.
-    let native_action = if child.is_null() {
-        None
-    } else {
-        // SAFETY: the retired slot still pins this quiescent actor.
-        unsafe { &*child }
-            .native
-            .as_ref()
-            .and_then(crate::actor_native::NativeActor::crash_action)
     };
 
     // Free the old child.

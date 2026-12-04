@@ -306,6 +306,20 @@ pub(super) fn location_matches_local_session(mgr: &HewConnMgr, location: Locatio
             .is_none_or(crate::pid::actor_slot_fits_internal_alias)
 }
 
+/// How the last occupant of an empty role ended, or a clean stop when its
+/// supervisor emptied the slot itself.
+fn vacant_role_end(target: crate::node_identity::Target) -> crate::monitor::TerminalMonitorReason {
+    let crate::node_identity::Target::Role(token) = target else {
+        return crate::monitor::TerminalMonitorReason::stopped();
+    };
+    crate::lifetime::local_handles::carried_role(token.get())
+        .and_then(|token| match crate::supervisor::current_actor_role(token) {
+            crate::supervisor::RoleOccupant::Vacant(last) => last,
+            crate::supervisor::RoleOccupant::Occupied(_) => None,
+        })
+        .unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped)
+}
+
 fn send_empty_role_terminal(
     mgr: *mut HewConnMgr,
     connection: c_int,
@@ -321,11 +335,7 @@ fn send_empty_role_terminal(
         reference,
         destination,
         crate::monitor::RemoteTerminal {
-            reason: crate::monitor::TerminalMonitorReason {
-                state: crate::internal::types::HewActorState::Stopped as i32,
-                crash_kind: 0,
-                end: crate::internal::types::ActorEndReason::Stopped,
-            },
+            reason: vacant_role_end(destination.target()),
             close_fault: None,
         },
         link,

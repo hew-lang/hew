@@ -1,8 +1,7 @@
 // A clean stop is not a failure, whenever the link is made: an actor linked
 // to a peer that then stops cleanly keeps running, and so does an actor that
-// links to a peer which has already stopped cleanly. A link to an ended peer
-// delivers that peer's end at once, exactly as if it had ended after the
-// call (spec 5.7.1).
+// links to a peer which has already stopped cleanly. A link reports a crash
+// and nothing else, in either order (spec 5.7.1).
 actor Peer {
     receive fn ping() -> i64 {
         1
@@ -36,8 +35,7 @@ fn main() {
     println(f"linked, then the peer stopped: survives={survives(before)}");
     let after = spawn Linked;
     after.arm(peer).expect("arm after the stop");
-    // The link delivers the ended peer's clean end at once, inside `arm`,
-    // so this call queues behind it.
+    // A crash would arrive inside `arm`, so this call would queue behind it.
     println(f"linked after the peer stopped: survives={survives(after)}");
     stop(before);
     stopped(before);

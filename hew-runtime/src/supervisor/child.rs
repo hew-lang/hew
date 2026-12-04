@@ -386,6 +386,12 @@ pub(crate) fn classify_null_child_slot(s: &SupervisorRoster, i: usize) -> ChildL
         return ChildLookupResult::dead(ChildSlotReason::BudgetExhausted);
     }
 
+    // The slot emptied for an end the supervisor will not restart; its
+    // ruling is still landing. Dead, as the occupied slot answered.
+    if spec.vacated.is_some_and(|vacancy| !vacancy.returns) {
+        return ChildLookupResult::dead(ChildSlotReason::BudgetExhausted);
+    }
+
     // CB OPEN = circuit breaker is suppressing restarts during cooldown.
     // Value 1 = HEW_CIRCUIT_BREAKER_OPEN (from hew_supervisor_set_circuit_breaker).
     if spec.circuit_breaker.state == 1 {
@@ -521,6 +527,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
         identity: 0,
         revision: 1,
         spent: false,
+        vacated: None,
         name: name_copy,
         state_template: Arc::new(ChildStateTemplate {
             borrows_typed_fields: false,

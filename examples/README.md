@@ -98,7 +98,11 @@ runner:
 - compiles the program with `hew tool compile` at `-O0` and again at `-O2`,
   from the repository root, allowing 120 seconds per compilation;
 - runs each binary from the repository root with empty standard input and
-  `HEW_WORKERS=4`, allowing 30 seconds per run;
+  the environment and time limit its case file sets: `HEW_WORKERS=4` and 30
+  seconds for nearly every pair. `example-lazy-values`,
+  `example-concurrent-pipeline`, `example-process-capture` and
+  `example-native-c` leave `HEW_WORKERS` at the runtime default, and
+  `example-native-c` allows 60 seconds;
 - compares standard output with the `.expected` file byte for byte, final
   newline included, and requires exit status 0;
 - leaves standard error out of the comparison.

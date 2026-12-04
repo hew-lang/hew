@@ -56,6 +56,9 @@
   `stop:` bound, and `stop: 0s` terminates at once; before, the running turn
   was cancelled and the queued calls dropped. The sandbox applies the bound the
   same way.
+- The sandbox joins a crash that arrives while a group restart still stops its
+  siblings into that restart, as native does; before, it restarted the group a
+  second time.
 
 ## [0.11.3] - 2026-12-02
 

@@ -6708,7 +6708,9 @@ replacement starts. Each stop is graceful, as there: the sibling's running turn
 and the requests queued behind it finish first, within its `stop:` bound. Under
 `stop: 0s` the sibling is terminated at once, and one still running when its
 bound passes is terminated then; a request that termination leaves unrun
-reports `Restarting` (§5.6).
+reports `Restarting` (§5.6). A crash that arrives while a group restart is
+still stopping its siblings joins it: the roles that crash restarts are
+stopped with the rest, and each role restarts once.
 
 ### 5.4 Restart Budget and Escalation
 

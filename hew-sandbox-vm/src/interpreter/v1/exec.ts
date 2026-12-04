@@ -319,6 +319,9 @@ interface SupervisorInstance {
   groupSettling: Set<number>;
   /// The faults a restart under way would recover. The first start is one too.
   restarting: number[] | null;
+  /// While a group restart is still stopping its siblings, adds another
+  /// crash's roles and faults to it, as natively.
+  joinRestart: ((child: number, debts: number[]) => void) | null;
   constructor: FrameContext | null;
   /// Crashes queued behind a busy restart, with the incarnation that crashed.
   pendingRestarts: Array<{
@@ -6577,6 +6580,7 @@ class ExecutorV1 {
           restarting: [],
           constructor: null,
           pendingRestarts: [],
+          joinRestart: null,
           spent: new Set(),
           crashedIncarnations: new Map(),
           completed: false,
@@ -7871,7 +7875,16 @@ class ExecutorV1 {
       this.wakeRoles();
       return;
     }
+    const backoff = owner.backoffs[child];
+    const delayed =
+      !!backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed;
     if (owner.restarting) {
+      // A crash while a group restart still stops its siblings joins it; a
+      // later one waits for it.
+      if (owner.joinRestart && !delayed && this.chargeRestart(owner)) {
+        owner.joinRestart(child, debts);
+        return;
+      }
       owner.pendingRestarts.push({
         child,
         debts,
@@ -7880,8 +7893,7 @@ class ExecutorV1 {
       return;
     }
     const now = this.trace.virtualTimeMs;
-    const backoff = owner.backoffs[child];
-    if (backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed) {
+    if (delayed) {
       const previous = owner.restartDelays.get(child);
       const healthy =
         previous?.publishedAt != null &&
@@ -7910,34 +7922,51 @@ class ExecutorV1 {
       owner.restartTimers.set(child, { cancel, debts });
       return;
     }
-    owner.restartTimes = owner.restartTimes.filter(
-      (at) => now - at < owner.layout.window_secs * 1000,
-    );
-    if (owner.restartTimes.length >= owner.layout.max_restarts) {
+    if (!this.chargeRestart(owner)) {
       this.reportGiveup(owner, child);
       this.escalateSupervisor(owner, debts);
       return;
     }
-    owner.restartTimes.push(now);
-    owner.restarting = debts;
-    const affected = this.restartGroup(owner, child);
-    for (const index of affected) {
-      owner.recovering.add(index);
-      owner.groupSettling.add(index);
-    }
+    owner.restarting = [...debts];
+    const failures = [{ child, debts }];
+    const affected: number[] = [];
+    const include = (failed: number) => {
+      for (const index of this.restartGroup(owner, failed)) {
+        if (affected.includes(index)) continue;
+        affected.push(index);
+        owner.recovering.add(index);
+        owner.groupSettling.add(index);
+      }
+    };
+    include(child);
+    owner.joinRestart = (joined, joinedDebts) => {
+      include(joined);
+      failures.push({ child: joined, debts: joinedDebts });
+      owner.restarting?.push(...joinedDebts);
+    };
     this.trace.snapshot("supervisor.restart", {
       supervisor_id: owner.id,
       child,
     });
     // Each sibling stops as the supervisor's own stop takes it: gracefully,
-    // within its `stop:` bound, and at once under `stop: 0s`.
-    const stopping = [...affected].reverse();
+    // within its `stop:` bound, and at once under `stop: 0s`. The last
+    // declared goes first, including a role a joined crash added.
+    const stopped = new Set<number>();
     const stop = () => {
-      const index = stopping.shift();
+      const index = affected
+        .filter((candidate) => !stopped.has(candidate))
+        .reduce<
+          number | undefined
+        >((last, candidate) => (last === undefined || candidate > last ? candidate : last), undefined);
       if (index === undefined) {
+        owner.joinRestart = null;
+        starting = this.supervisorStartupOrder(owner).filter((candidate) =>
+          affected.includes(candidate),
+        );
         start();
         return;
       }
+      stopped.add(index);
       const child = owner.children[index] ?? null;
       const stopNs = this.childStopBudget(owner, index);
       const cancel =
@@ -7956,9 +7985,7 @@ class ExecutorV1 {
         stopNs === 0,
       );
     };
-    const starting = this.supervisorStartupOrder(owner).filter((index) =>
-      affected.includes(index),
-    );
+    let starting: number[] = [];
     const start = () => {
       if (!owner.alive) {
         owner.restarting = null;
@@ -7983,7 +8010,8 @@ class ExecutorV1 {
       }
       const index = starting.shift();
       if (index === undefined) {
-        for (const debt of debts) this.faultDebts.delete(debt);
+        for (const failure of failures)
+          for (const debt of failure.debts) this.faultDebts.delete(debt);
         // This group replaced a queued crash's incarnation, which recovers it.
         // A replacement that crashed after its own publication still needs
         // its restart.
@@ -8012,8 +8040,9 @@ class ExecutorV1 {
           // The crashed role's replacement is the recovery that settles its
           // fault, as natively; a later sibling's cancelled start does not
           // reopen it.
-          if (index === child)
-            for (const debt of debts) this.faultDebts.delete(debt);
+          for (const failure of failures)
+            if (failure.child === index)
+              for (const debt of failure.debts) this.faultDebts.delete(debt);
           start();
         },
         () => {
@@ -8024,12 +8053,27 @@ class ExecutorV1 {
           }
           owner.restarting = null;
           owner.groupSettling.clear();
-          this.restartChild(owner, index, debts);
+          this.restartChild(
+            owner,
+            index,
+            failures.flatMap((failure) => failure.debts),
+          );
         },
       );
       if (owner.constructor) owner.constructor.restart = true;
     };
     stop();
+  }
+
+  /// Charge one restart to the supervisor's budget, unless it is spent.
+  private chargeRestart(owner: SupervisorInstance): boolean {
+    const now = this.trace.virtualTimeMs;
+    owner.restartTimes = owner.restartTimes.filter(
+      (at) => now - at < owner.layout.window_secs * 1000,
+    );
+    if (owner.restartTimes.length >= owner.layout.max_restarts) return false;
+    owner.restartTimes.push(now);
+    return true;
   }
 
   /// Report that `owner` exhausted its restart intensity on `child`, in the

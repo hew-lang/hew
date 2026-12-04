@@ -1004,6 +1004,15 @@ fn supervisor_group_restart_matches_native() {
             test_name: "supervisor-group-restart-stop-kind",
             source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-kind.hew",
         },
+        ParityCase {
+            test_name: "supervisor-group-restart-joins-second-crash",
+            source_rel:
+                "tests/core-acceptance/cases/supervisor-group-restart-joins-second-crash.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-absorbs-delay",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-absorbs-delay.hew",
+        },
     ] {
         assert_case(&case, "");
     }

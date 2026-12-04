@@ -1,0 +1,10 @@
+[[case]]
+id = "match-whole-collection"
+intent = "A match or let-else on a collection binds it whole or ignores it, releasing it once."
+source = "cases/match-whole-collection.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "ignored\n3\ndone\n"
+exit = 0

@@ -754,6 +754,14 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "let_else_irrefutable_destructure",
         source_rel: "tests/core-acceptance/cases/let-else-irrefutable-destructure.hew",
     },
+    ParityCase {
+        test_name: "negated_literal_least_i64",
+        source_rel: "tests/core-acceptance/cases/negated-literal-least-i64.hew",
+    },
+    ParityCase {
+        test_name: "match_whole_collection",
+        source_rel: "tests/core-acceptance/cases/match-whole-collection.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[

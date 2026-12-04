@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::SirLoweringError;
 
 use super::{
-    is_concrete_variant_type, is_initial_value_type, is_unconstructable_variant,
-    lower_initial_value_transfer, Builder, ControlState, MatchExit, OwnedBindingUse,
+    is_concrete_aggregate_type, is_concrete_variant_type, is_initial_value_type,
+    is_unconstructable_variant, lower_initial_value_transfer, Builder, ControlState, MatchExit,
+    OwnedBindingUse,
 };
 use crate::ownership::{AggregateFieldRecipe, OwnKind};
 use crate::{
@@ -39,9 +40,10 @@ use hew_types::ResolvedTy;
 /// of the type, not of the arms: an arm that does not fit it is malformed HIR
 /// and is refused here, before anything is emitted.
 enum MatchShape {
-    /// An integer, boolean, character or string scrutinee. A candidate
-    /// compares the whole value or tests it against a compiled regex.
-    Scalar,
+    /// A scrutinee a candidate reads whole: an integer, boolean, character or
+    /// string compared with a literal or a compiled regex, or any other value
+    /// that every arm only binds or ignores.
+    Whole,
     /// A record or tuple scrutinee. A candidate projects its fields in place
     /// and the selected arm destructures it exactly once.
     Aggregate {
@@ -512,7 +514,7 @@ impl Builder<'_, '_> {
         failures: &mut Vec<ControlState>,
     ) -> Result<(), SirLoweringError> {
         match &plan.shape {
-            MatchShape::Scalar => match &arm.predicate {
+            MatchShape::Whole => match &arm.predicate {
                 HirMatchArmPredicate::Literal { lit, .. } => {
                     let condition = self.scalar_match_literal_test(plan, lit)?;
                     failures.push(self.branch_candidate_test(condition)?);
@@ -622,7 +624,7 @@ impl Builder<'_, '_> {
         fields: &[Option<BlockArg>],
     ) -> Result<(), SirLoweringError> {
         match &plan.shape {
-            MatchShape::Scalar => Ok(()),
+            MatchShape::Whole => Ok(()),
             MatchShape::Aggregate {
                 shape,
                 recipes,
@@ -774,11 +776,26 @@ impl Builder<'_, '_> {
                     | ResolvedTy::Unit
             )
         {
-            self.check_scalar_arms(scrutinee_ty, arms)?;
-            return Ok(MatchShape::Scalar);
+            self.check_whole_arms(scrutinee_ty, arms)?;
+            return Ok(MatchShape::Whole);
         }
         if is_concrete_variant_type(self.service.module, scrutinee_ty) {
             return self.resolve_variant_shape(scrutinee_ty, arms);
+        }
+        // A value with no record, tuple or variant shape, such as a `Vec`,
+        // has no part an arm can test: each arm binds it whole or ignores it.
+        if !is_concrete_aggregate_type(
+            self.service.module,
+            &self.service.checked_facts,
+            scrutinee_ty,
+        ) && arms.iter().all(|arm| {
+            matches!(
+                arm.predicate,
+                HirMatchArmPredicate::Wildcard | HirMatchArmPredicate::Binding { .. }
+            )
+        }) {
+            self.check_whole_arms(scrutinee_ty, arms)?;
+            return Ok(MatchShape::Whole);
         }
         let shape = self.service.require_aggregate_shape(scrutinee_ty)?;
         let recipes = crate::aggregate_field_recipes(
@@ -837,7 +854,7 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    fn check_scalar_arms(
+    fn check_whole_arms(
         &mut self,
         scrutinee_ty: &ResolvedTy,
         arms: &[HirMatchArm],

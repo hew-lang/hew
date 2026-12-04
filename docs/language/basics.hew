@@ -83,7 +83,8 @@
 //! returned, so passing an `i32` where an `i64` is expected is an error until
 //! it is converted with `as`. An operator's operands meet at the wider type
 //! when both are signed fixed-width integers, both unsigned, or both floats:
-//! an `i32` plus an `i64` is an `i64`. An `i32` with a `u32`, an integer with a
+//! an `i32` plus an `i64` is an `i64`. The values of an `if` or `match` keep
+//! their types as a binding does. An `i32` with a `u32`, an integer with a
 //! float, or `isize` or `usize` with any other type needs `as` on one side.
 //! `as` sign-extends or zero-extends a widening integer conversion, keeps the
 //! low bits of a narrowing one, and truncates a float toward zero, saturating

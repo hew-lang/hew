@@ -9103,9 +9103,10 @@ Directly bound closure literals can infer generic signatures, as in `let identit
 
 **Source text (normative).** A source file is UTF-8. A byte-order mark
 (U+FEFF) as its first character is ignored, and `hew fmt` removes it. Anywhere
-else between tokens U+FEFF is an error. Inside a string, character, byte-string
-or regex literal it is the character itself, and inside a comment it draws a
-warning, as other invisible characters there do. Spaces, tabs, carriage
+else between tokens U+FEFF is an error. Inside a string, raw string, `f"..."`,
+character or regex literal it is the character itself, inside a byte-string
+literal it is its three UTF-8 bytes, and inside a comment it draws a warning,
+as other invisible characters there do. Spaces, tabs, carriage
 returns and newlines separate tokens and are otherwise insignificant; a
 newline never ends a statement or member. A line ends at a newline (LF). A
 carriage return is whitespace, so a CR LF ending reads as a newline, and a
@@ -9385,9 +9386,11 @@ written with `as`, or with a `try_to_*` method when it must be exact.
 An operator's two operands meet at one type. Integers of the same signedness
 and different widths meet at the wider type, and an `f32` meets an `f64` at
 `f64`, so with `a: i32` and `b: i64`, `a + b` and `a << b` are `i64` and
-`a < b` compares as `i64`; the same holds for the two values of an `if` or
-`match` that has no expected type and for the two bounds of a range. The
-narrower operand is converted exactly, so no value is lost. Signed with
+`a < b` compares as `i64`; the two bounds of a range meet the same way. The
+narrower operand is converted exactly, so no value is lost. The values of an
+`if` or `match` are not operands: like a binding they keep their types, so
+two concrete numeric types must be equal there, and only a literal value
+takes the type of the others. Signed with
 unsigned integers, an integer with a float, and `isize` or `usize` with any
 other integer type do not meet: `a + b` with an `i32` and a `u32`, or `x < y`
 with an `i64` and an `f64`, is an error. A literal adapts to its context, as
@@ -9507,7 +9510,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
 12. Logical AND: `&&`
 13. Logical OR: `||`
-14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§3.3.2); a `char`, float or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
+14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§3.3.2); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
 16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` updates `x` with `op` and `v`. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float, `duration` or `instant`; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. Any other target is refused at compile time
 

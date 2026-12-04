@@ -2045,6 +2045,7 @@ name = "hew-cabi"
 version = "0.11.4"
 dependencies = [
  "libc",
+ "proptest",
 ]
 
 [[package]]

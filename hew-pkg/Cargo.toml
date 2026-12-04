@@ -42,5 +42,8 @@ tempfile.workspace = true
 tiny_http = "0.12"
 serde_json.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest = "1"
+
 [lints]
 workspace = true

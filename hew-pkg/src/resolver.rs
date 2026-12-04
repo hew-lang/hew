@@ -1838,102 +1838,19 @@ mod tests {
     // ── VersionReq parsing ──────────────────────────────────────────────
 
     #[test]
-    fn parse_star_matches_anything() {
-        let req = VersionReq::parse("*").unwrap();
-        assert!(req.matches(&semver::Version::new(0, 0, 1)));
-        assert!(req.matches(&semver::Version::new(1, 0, 0)));
-        assert!(req.matches(&semver::Version::new(99, 99, 99)));
-    }
-
-    #[test]
-    fn parse_exact_three_part() {
-        let req = VersionReq::parse("1.2.3").unwrap();
-        assert!(req.matches(&semver::Version::new(1, 2, 3)));
-        assert!(!req.matches(&semver::Version::new(1, 2, 4)));
-        assert!(!req.matches(&semver::Version::new(1, 3, 0)));
-        assert!(!req.matches(&semver::Version::new(2, 0, 0)));
-    }
-
-    #[test]
-    fn parse_exact_two_part_normalizes() {
-        let req = VersionReq::parse("1.0").unwrap();
-        assert!(req.matches(&semver::Version::new(1, 0, 0)));
-        assert!(!req.matches(&semver::Version::new(1, 0, 1)));
-        assert!(!req.matches(&semver::Version::new(1, 1, 0)));
-    }
-
-    #[test]
-    fn parse_exact_one_part_normalizes() {
-        let req = VersionReq::parse("2").unwrap();
-        assert!(req.matches(&semver::Version::new(2, 0, 0)));
-        assert!(!req.matches(&semver::Version::new(2, 0, 1)));
-        assert!(!req.matches(&semver::Version::new(2, 1, 0)));
-    }
-
-    #[test]
-    fn parse_caret_two_part() {
-        let req = VersionReq::parse("^1.2").unwrap();
-        assert!(req.matches(&semver::Version::new(1, 2, 0)));
-        assert!(req.matches(&semver::Version::new(1, 9, 9)));
-        assert!(!req.matches(&semver::Version::new(2, 0, 0)));
-        assert!(!req.matches(&semver::Version::new(0, 9, 0)));
-    }
-
-    #[test]
-    fn parse_caret_three_part() {
-        let req = VersionReq::parse("^1.2.3").unwrap();
-        assert!(req.matches(&semver::Version::new(1, 2, 3)));
-        assert!(req.matches(&semver::Version::new(1, 9, 0)));
-        assert!(!req.matches(&semver::Version::new(1, 2, 2)));
-        assert!(!req.matches(&semver::Version::new(2, 0, 0)));
-    }
-
-    #[test]
-    fn parse_tilde_two_part() {
-        let req = VersionReq::parse("~1.2").unwrap();
-        assert!(req.matches(&semver::Version::new(1, 2, 0)));
-        assert!(req.matches(&semver::Version::new(1, 2, 9)));
-        assert!(!req.matches(&semver::Version::new(1, 3, 0)));
-        assert!(!req.matches(&semver::Version::new(2, 0, 0)));
-    }
-
-    #[test]
-    fn parse_tilde_three_part() {
-        let req = VersionReq::parse("~1.2.3").unwrap();
-        assert!(req.matches(&semver::Version::new(1, 2, 3)));
-        assert!(req.matches(&semver::Version::new(1, 2, 9)));
-        assert!(!req.matches(&semver::Version::new(1, 3, 0)));
-    }
-
-    #[test]
-    fn parse_gte() {
-        let req = VersionReq::parse(">=1.0").unwrap();
-        assert!(req.matches(&semver::Version::new(1, 0, 0)));
-        assert!(req.matches(&semver::Version::new(2, 0, 0)));
-        assert!(req.matches(&semver::Version::new(99, 0, 0)));
-        assert!(!req.matches(&semver::Version::new(0, 9, 9)));
-    }
-
-    #[test]
-    fn parse_gt() {
-        let req = VersionReq::parse(">1.0.0").unwrap();
-        assert!(!req.matches(&semver::Version::new(1, 0, 0)));
-        assert!(req.matches(&semver::Version::new(1, 0, 1)));
-    }
-
-    #[test]
-    fn parse_lte() {
-        let req = VersionReq::parse("<=2.0.0").unwrap();
-        assert!(req.matches(&semver::Version::new(2, 0, 0)));
-        assert!(req.matches(&semver::Version::new(1, 0, 0)));
-        assert!(!req.matches(&semver::Version::new(2, 0, 1)));
-    }
-
-    #[test]
-    fn parse_eq_prefix() {
-        let req = VersionReq::parse("=1.5.0").unwrap();
-        assert!(req.matches(&semver::Version::new(1, 5, 0)));
-        assert!(!req.matches(&semver::Version::new(1, 5, 1)));
+    fn normalizes_hew_version_requirements() {
+        for (input, canonical) in [
+            ("2", "=2.0.0"),
+            ("1.0", "=1.0.0"),
+            ("1.2.3", "=1.2.3"),
+            (" ~1.2 ", "~1.2.0"),
+        ] {
+            assert_eq!(
+                VersionReq::parse(input).unwrap().inner,
+                semver::VersionReq::parse(canonical).unwrap(),
+                "{input}"
+            );
+        }
     }
 
     #[test]
@@ -2944,59 +2861,79 @@ mod tests {
         }
     }
 
-    #[test]
-    fn from_entries_picks_highest_matching() {
-        let entries = vec![
-            sample_entry("pkg", "1.0.0"),
-            sample_entry("pkg", "1.5.0"),
-            sample_entry("pkg", "2.0.0"),
-        ];
-        let resolved = resolve_version_from_entries(&entries, "^1.0")
-            .unwrap()
-            .unwrap();
-        assert_eq!(resolved.version, "1.5.0");
-        assert_eq!(resolved.checksum, "sha256:fake_1.5.0");
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    mod entry_selection {
+        use super::*;
+        use proptest::prelude::*;
 
-    #[test]
-    fn from_entries_skips_yanked() {
-        let mut yanked = sample_entry("pkg", "2.0.0");
-        yanked.yanked = crate::index::YankStatus::Bool(true);
-        let entries = vec![sample_entry("pkg", "1.0.0"), yanked];
-        let resolved = resolve_version_from_entries(&entries, "*")
-            .unwrap()
-            .unwrap();
-        assert_eq!(resolved.version, "1.0.0");
-    }
+        fn requirement() -> impl Strategy<Value = (String, semver::VersionReq)> {
+            let operator = prop::sample::select(&["^", "~", ">=", ">", "<=", "<", "="][..]);
+            prop_oneof![
+                Just(("*".to_owned(), semver::VersionReq::STAR)),
+                (operator, 0u64..3, 0u64..4, prop::option::of(0u64..5)).prop_map(
+                    |(op, major, minor, patch)| {
+                        let short = format!("{op}{major}.{minor}");
+                        let full = format!("{short}.{}", patch.unwrap_or(0));
+                        let model = semver::VersionReq::parse(&full).unwrap();
+                        (if patch.is_some() { full } else { short }, model)
+                    }
+                ),
+            ]
+        }
 
-    #[test]
-    fn from_entries_returns_none_when_no_match() {
-        let entries = vec![sample_entry("pkg", "1.0.0")];
-        let result = resolve_version_from_entries(&entries, ">=2.0").unwrap();
-        assert!(result.is_none());
-    }
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(128))]
 
-    #[test]
-    fn from_entries_empty_input() {
-        let result = resolve_version_from_entries(&[], "*").unwrap();
-        assert!(result.is_none());
-    }
+            #[test]
+            fn from_entries_selects_highest_eligible_version(
+                requirements in prop::collection::vec(requirement(), 1..=2),
+                rows in prop::collection::vec((
+                    0u64..4, 0u64..5, 0u64..16,
+                    any::<bool>(), any::<bool>(),
+                    prop::sample::select(&[
+                        (None, true),
+                        (Some("*"), true),
+                        (Some("<0.0.0"), false),
+                        (Some("invalid"), false),
+                    ][..]),
+                ), 0..20),
+            ) {
+                let mut entries = Vec::new();
+                let mut candidates = Vec::new();
+                let mut compiler_excluded_match = false;
+                for (major, minor, patch, yanked, tombstone, (compiler_range, compatible)) in rows {
+                    let version = semver::Version::new(major, minor, patch);
+                    let mut entry = sample_entry("pkg", &version.to_string());
+                    entry.yanked = if yanked && tombstone {
+                        crate::index::YankStatus::Tombstone("withdrawn".to_owned())
+                    } else {
+                        crate::index::YankStatus::Bool(yanked)
+                    };
+                    entry.hew = compiler_range.map(str::to_owned);
+                    if !yanked && requirements.iter().all(|(_, req)| req.matches(&version)) {
+                        if compatible {
+                            candidates.push((version, entry.cksum.clone()));
+                        } else {
+                            compiler_excluded_match = true;
+                        }
+                    }
+                    entries.push(entry);
+                }
 
-    #[test]
-    fn from_entries_respects_multiple_requirements() {
-        let entries = vec![
-            sample_entry("pkg", "1.0.0"),
-            sample_entry("pkg", "1.3.0"),
-            sample_entry("pkg", "1.8.0"),
-            sample_entry("pkg", "2.0.0"),
-        ];
-        let resolved = resolve_version_from_entries_with_requirements(
-            &entries,
-            &["^1.0".to_string(), "^1.2".to_string()],
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(resolved.version, "1.8.0");
+                let spellings: Vec<_> = requirements.into_iter().map(|(text, _)| text).collect();
+                let actual = match spellings.as_slice() {
+                    [only] => resolve_version_from_entries(&entries, only),
+                    many => resolve_version_from_entries_with_requirements(&entries, many),
+                };
+                let expected = candidates.into_iter().max();
+                if expected.is_none() && compiler_excluded_match {
+                    prop_assert!(matches!(actual, Err(ResolveError::CompilerRange { .. })), "{actual:?}");
+                } else {
+                    let selected = actual?.map(|entry| (entry.version, entry.checksum));
+                    prop_assert_eq!(selected, expected.map(|(v, sum)| (v.to_string(), sum)));
+                }
+            }
+        }
     }
 
     #[test]

@@ -1433,10 +1433,8 @@ unsafe extern "C" fn quic_mesh_recv(
         return -1;
     };
 
-    if let Some(reason) = mesh_conn.close_reason.get() {
-        set_last_error(reason.clone());
-        return -1;
-    }
+    // A closed connection can still have acknowledged bytes awaiting the
+    // application. Quinn drains those bytes before it reports closure.
     if let Err(e) = mesh_conn.ensure_control_stream(&qmt.rt) {
         set_last_error(format!("quic_mesh recv: {e}"));
         return -1;

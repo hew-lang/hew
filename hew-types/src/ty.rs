@@ -6,7 +6,7 @@
 
 use crate::builtin_names::BuiltinNamedType;
 use crate::builtin_type::{lookup_builtin_type, BuiltinType};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -830,26 +830,17 @@ impl Substitution {
     /// Walk a variable to its final resolved type.
     #[must_use]
     pub fn resolve(&self, ty: &Ty) -> Ty {
-        self.resolve_inner(ty, &mut HashSet::new())
+        ty.apply_subst(self)
     }
 
-    fn resolve_inner(&self, ty: &Ty, visited: &mut HashSet<TypeVar>) -> Ty {
-        match ty {
-            Ty::Var(v) | Ty::IntLiteral { var: v, .. } | Ty::FloatLiteral(v) => {
-                match self.lookup(*v) {
-                    Some(resolved) => {
-                        if !visited.insert(*v) {
-                            return Ty::Error;
-                        }
-                        let resolved = self.resolve_inner(resolved, visited);
-                        visited.remove(v);
-                        resolved
-                    }
-                    None => ty.clone(),
-                }
-            }
-            _ => ty.apply_subst_inner(self, visited),
+    /// Follow variable links from `ty` to the unbound variable or the first
+    /// non-variable type that ends its chain. `insert` occurs-checks every
+    /// mapping, so a chain always ends.
+    fn chain_end<'a>(&'a self, mut ty: &'a Ty) -> &'a Ty {
+        while let Some(next) = ty.inference_var().and_then(|var| self.mappings.get(&var)) {
+            ty = next;
         }
+        ty
     }
 }
 
@@ -2061,25 +2052,22 @@ impl Ty {
     /// Apply a full substitution to this type.
     #[must_use]
     pub fn apply_subst(&self, subst: &Substitution) -> Ty {
-        self.apply_subst_inner(subst, &mut HashSet::new())
-    }
-
-    fn apply_subst_inner(&self, subst: &Substitution, visited: &mut HashSet<TypeVar>) -> Ty {
         if subst.mappings().is_empty() {
             return self.clone();
         }
-        if let Ty::Var(var) | Ty::IntLiteral { var, .. } | Ty::FloatLiteral(var) = self {
-            let Some(resolved) = subst.lookup(*var) else {
-                return self.clone();
-            };
-            if !visited.insert(*var) {
-                return Ty::Error;
-            }
-            let result = resolved.apply_subst_inner(subst, visited);
-            visited.remove(var);
-            return result;
+        let end = subst.chain_end(self);
+        if end.inference_var().is_some() {
+            return end.clone();
         }
-        self.map_children(&mut |child| child.apply_subst_inner(subst, visited))
+        end.map_children(&mut |child| child.apply_subst(subst))
+    }
+
+    /// The inference variable a variable or open literal stands for.
+    fn inference_var(&self) -> Option<TypeVar> {
+        match self {
+            Ty::Var(var) | Ty::IntLiteral { var, .. } | Ty::FloatLiteral(var) => Some(*var),
+            _ => None,
+        }
     }
 
     /// Public counterpart to `map_children`: apply `f` to each child type
@@ -2901,29 +2889,31 @@ mod tests {
     }
 
     #[test]
-    fn test_substitution_resolve_returns_error_on_cycle() {
+    fn test_substitution_insert_rejects_indirect_cycle() {
         let mut subst = Substitution::new();
         let v1 = TypeVar::fresh();
         let v2 = TypeVar::fresh();
 
-        Arc::make_mut(&mut subst.mappings).insert(v1, Ty::Var(v2));
-        Arc::make_mut(&mut subst.mappings).insert(v2, Ty::Var(v1));
+        subst.insert(v1, &Ty::Var(v2)).unwrap();
+        let result = subst.insert(v2, &Ty::option(Ty::Var(v1)));
 
-        assert_eq!(subst.resolve(&Ty::Var(v1)), Ty::Error);
+        assert!(matches!(
+            result,
+            Err(crate::unify::UnifyError::OccursCheck { var, .. }) if var == v2
+        ));
     }
 
     #[test]
-    fn test_apply_subst_returns_error_on_cycle() {
+    fn test_substitution_resolves_a_long_chain() {
         let mut subst = Substitution::new();
-        let v1 = TypeVar::fresh();
-        let v2 = TypeVar::fresh();
-
-        Arc::make_mut(&mut subst.mappings).insert(v1, Ty::Var(v2));
-        Arc::make_mut(&mut subst.mappings).insert(v2, Ty::Var(v1));
-
+        let vars: Vec<_> = (0..10_000).map(|_| TypeVar::fresh()).collect();
+        for pair in vars.windows(2) {
+            subst.insert(pair[0], &Ty::Var(pair[1])).unwrap();
+        }
+        subst.insert(vars[vars.len() - 1], &Ty::I32).unwrap();
         assert_eq!(
-            Ty::Tuple(vec![Ty::Var(v1)]).apply_subst(&subst),
-            Ty::Tuple(vec![Ty::Error])
+            subst.resolve(&Ty::option(Ty::Var(vars[0]))),
+            Ty::option(Ty::I32)
         );
     }
 

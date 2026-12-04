@@ -83,7 +83,22 @@ pub fn bind(subst: &mut Substitution, var: TypeVar, ty: &Ty) -> Result<(), Unify
         return Err(UnifyError::OccursCheck { var, ty });
     }
 
+    if let Ty::Var(other) = ty {
+        let (newer, older) = newer_first(var, other);
+        return subst.insert(newer, &Ty::Var(older));
+    }
     subst.insert(var, &ty)
+}
+
+/// Joining two unbound variables binds the newer to the older. A variable
+/// that many fresh ones join, such as an accumulator's open literal, stays
+/// the representative, so no chain grows with the number of its uses.
+fn newer_first(a: TypeVar, b: TypeVar) -> (TypeVar, TypeVar) {
+    if a.0 > b.0 {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 /// Give an open literal the type a use selects for it. `None` when `selected`
@@ -118,6 +133,24 @@ fn select_literal_type(
         }
         (Ty::FloatLiteral(var), concrete) if concrete.is_float() => (*var, selected),
         _ => return None,
+    };
+    // Two literals of one class and flag are interchangeable: keep the older
+    // variable as the representative, as `bind` does for plain variables.
+    let same_class = match (literal, replacement) {
+        (Ty::IntLiteral { widens: a, .. }, Ty::IntLiteral { widens: b, .. }) => a == b,
+        (Ty::FloatLiteral(_), Ty::FloatLiteral(_)) => true,
+        _ => false,
+    };
+    let (var, replacement) = match replacement.literal_var() {
+        Some(other) if same_class && other.0 > var.0 => {
+            let bound = if std::ptr::eq(replacement, selected) {
+                literal
+            } else {
+                selected
+            };
+            (other, bound)
+        }
+        _ => (var, replacement),
     };
     if replacement.is_numeric()
         && !replacement.is_numeric_literal()

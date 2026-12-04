@@ -67,12 +67,12 @@
 //! is not yet free. A destructure inside a variant payload takes only
 //! bindings, wildcards and further destructures: match
 //! `.Some((n, flag)) if n == 1` rather than `.Some((1, flag))`. A constructor
-//! nested in a payload, as in `.Some(.Some(n))`, takes no destructure, and a
-//! struct variant's field takes no constructor. At the top of a pattern, a
-//! tuple or record cannot hold another tuple or record, as in `(a, (b, c))`;
-//! bind the inner value and destructure it with `let`, where nesting is
-//! allowed. Or-patterns and regex literals stand only at the top of a
-//! pattern. The language specification (§12.12) lists each case.
+//! nested in a payload, as in `.Some(.Some(n))`, takes no destructure. At the
+//! top of a pattern, a tuple or record cannot hold another tuple or record, as
+//! in `(a, (b, c))`; bind the inner value and destructure it with `let`, where
+//! nesting is allowed. Or-patterns and regex literals stand only at the top of
+//! a pattern, and record shorthand `{ x, y }` only in a `let`. The language
+//! specification (§12.12) lists each case.
 //!
 //! `if let` and `while let` use the same pattern language when only one case
 //! matters. Conditions may chain boolean expressions and `let` patterns with

@@ -4921,20 +4921,25 @@ F-strings are the sole string interpolation syntax in Hew.
 **Number display.** `print`, `println` and `{}` in an f-string show an
 integer in decimal, with a leading `-` when it is negative. A float, `f32` or
 `f64`, shows at most six significant digits, with trailing zeros and a
-trailing point dropped. It takes exponent form, such as `1e+06` or
-`1.5e-05`, when its magnitude rounded to six digits is below `0.0001` or at
-least `1000000`. `{x:?}` shows a float the same way.
+trailing point dropped. The digits are the float's exact binary value rounded
+to nearest, and a value exactly halfway between two six-digit results takes
+the one whose last digit is even: `100000.5` shows `100000` and `100001.5`
+shows `100002`. It takes exponent form, such as `1e+06` or `1.5e-05`, when its
+magnitude rounded to six digits is below `0.0001` or at least `1000000`.
+`{x:?}` shows a float the same way.
 
 ```hew
 fn main() {
     println(f"{1.0} {2.5} {0.1 + 0.2} {1000.0005} {123456789.125}");
     println(f"{100000.0} {1000000.0} {0.0001} {0.000015} {-0.0}");
+    println(f"{100000.5} {100001.5} {1234565.0}");
     let zero = 0.0;
     println(f"{1.0 / zero} {-1.0 / zero} {zero / zero}");
 }
 // Output:
 // 1 2.5 0.3 1000 1.23457e+08
 // 100000 1e+06 0.0001 1.5e-05 -0
+// 100000 100002 1.23456e+06
 // inf -inf nan
 ```
 
@@ -9028,7 +9033,9 @@ Directly bound closure literals can infer generic signatures, as in `let identit
 **Source text (normative).** A source file is UTF-8 with no byte-order mark;
 a leading U+FEFF is an error at the start of the file. Spaces, tabs, carriage
 returns and newlines separate tokens and are otherwise insignificant; a
-newline never ends a statement or member.
+newline never ends a statement or member. A line ends at a newline (LF). A
+carriage return is whitespace, so a CR LF ending reads as a newline, and a
+lone CR ends neither a `//` comment nor a character literal.
 
 **Comments.** `//` starts a comment that runs to the end of its line. `/*`
 starts a block comment that ends at its matching `*/`; block comments nest, so
@@ -9036,8 +9043,9 @@ starts a block comment that ends at its matching `*/`; block comments nest, so
 comment.
 
 `///`, `////` or any longer run of `/` starts a doc comment for what follows
-it: an item, or a field, variant or member inside a type, enum, trait, `impl`
-or actor body. Machine bodies and `extern` blocks take none. `//!` starts a
+it: an item, or a field, variant or member inside a type, enum, trait, `impl`,
+actor or supervisor body. Machine bodies, `extern` blocks and the fields of a
+struct variant take none. `//!` starts a
 module doc comment, written at the top level of a file, outside any item and
 not between a doc comment and its item. Both run to the end of the line.
 Unlike `//` comments they are tokens: a `///` anywhere else, such as in a
@@ -9091,11 +9099,14 @@ cannot continue a line; join two literals with `+` to split a long one.
 
 - `"..."` is a `string`. Its body may span lines; a newline in the body is
   part of the value.
-- `f"..."` is an interpolated `string`: `{expr}` embeds an expression. A
-  character, string or raw string literal inside the braces keeps its own
-  quoting, so a brace or quote in it belongs to that literal: `f"{'}'}"` is
-  `}`. A literal brace outside an interpolation is written `\{` or `\}`;
-  `{{` is an error.
+- `f"..."` is an interpolated `string`: `{expr}` embeds an expression. The
+  expression is read by the ordinary lexical rules: a quoted literal inside
+  the braces, a nested `f"..."` included, keeps its own quoting, and a `//`
+  comment runs to the end of its line and a `/* */` comment to its close, so
+  a brace or quote in any of them belongs to it: `f"{'}'}"` is `}`. Outside an
+  interpolation `{` always opens one, so a literal `{` is written `\{` and
+  `{{` is an error; a `}` there is literal text, so `f"a } b"` and
+  `f"a \} b"` are the same string.
 - `r"..."` is a raw `string`: its body is taken verbatim with no escapes, so
   it cannot contain `"`.
 - `b"..."` is a `bytes` value: `\xHH` is one byte, and every other character
@@ -10217,8 +10228,9 @@ part; test that part with a guard instead.
 - A tuple variant's payload (`.Some(p)`) holds a binding, `_`, a literal, a
   constructor such as `.Some(.Red)`, or a tuple or record destructure such as
   `.Some((n, flag))` or `.Some(Point { x, y })`.
-- A struct variant's field (`.Moved { to: p }`) holds the same, except a
-  constructor.
+- A struct variant's field (`.Moved { to: p }`) holds the same, whether the
+  variant is written `.Moved` or `Move.Moved`: `.Moved { tint: .Red, .. }`
+  matches.
 - A destructure inside a payload holds only bindings, `_` and further
   destructures: `.Some((n, (a, b)))` matches, while `.Some((1, flag))` and
   `.Some((.Red, n))` are refused. Write `.Some((n, flag)) if n == 1` instead.
@@ -10231,7 +10243,9 @@ part; test that part with a guard instead.
 - An or-pattern or a regex literal stands only at the top of a pattern, never
   inside a payload, tuple or field: `.Some(1 | 2)` and `(n, re"^a")` are
   refused. Write `.Some(n) if n == 1 || n == 2` instead.
-- Record shorthand `{ x, y }` does not nest; name the type, as in
+- Record shorthand `{ x, y }` is a `let` form only: it is refused at the top
+  of a `match` arm, `if let`, `while let` or `let … else` pattern and in any
+  nested position. Name the type, as in `Point { x, y } =>` or
   `.Some(Point { x, y })`.
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"

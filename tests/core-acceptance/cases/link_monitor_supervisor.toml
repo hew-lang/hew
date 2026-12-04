@@ -1,6 +1,6 @@
 [[case]]
 id = "link_monitor_supervisor"
-intent = "A link, unlink or monitor on a supervisor handle, a root tree or a nested supervisor role, is refused at compile time, directly, through a function value or through a closure whose operand settles at its call; an actor child role is not, and a closure operand that settles as no actor is refused."
+intent = "A link, unlink or monitor on a supervisor handle, a root tree or a nested supervisor role, is refused at compile time, directly, through a function value or through a closure call that passes one; an actor child role is not, and a closure call that passes no actor is refused."
 source = "../vertical-slice/reject/link_monitor_supervisor.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -28,10 +28,10 @@ column = 21
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 34
-column = 39
+line = 35
+column = 17
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 38
-column = 33
+line = 39
+column = 17

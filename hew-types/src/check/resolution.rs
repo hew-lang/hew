@@ -1498,31 +1498,6 @@ impl Checker {
             .any(|ty| ty.has_inference_var())
     }
 
-    /// Judge each actor builtin checked while its operand was still an
-    /// inference variable (`let watch = |s| monitor(s); watch(tree);`), now
-    /// that the operand has settled, so an operand that is no actor, or is a
-    /// supervisor, never reaches lowering.
-    fn report_deferred_actor_operands(&mut self) {
-        for check in std::mem::take(&mut self.deferred_actor_operands).into_values() {
-            let operand = self
-                .subst
-                .resolve(&check.operand)
-                .materialize_literal_defaults();
-            let error = if operand.has_inference_var() {
-                Some(TypeError::inference_failed(
-                    check.span.clone(),
-                    &format!("`{}` operand type", check.actor.callee),
-                ))
-            } else {
-                self.actor_operand_error(&operand, check.actor, check.span.clone())
-            };
-            if let Some(mut error) = error {
-                error.source_module = check.source_module;
-                self.errors.push(error);
-            }
-        }
-    }
-
     pub(super) fn report_unresolved_inference_holes(&mut self, program: &Program) {
         if let Some(module_graph) = &program.module_graph {
             for module_id in &module_graph.topo_order {
@@ -1603,8 +1578,6 @@ impl Checker {
             })
             .collect();
         self.errors.extend(deferred_negate_errors);
-
-        self.report_deferred_actor_operands();
 
         // Re-run every `is` whose operands were still inference variables when
         // the expression was checked (a closure body checked before its call

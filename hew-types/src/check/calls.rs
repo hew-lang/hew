@@ -111,14 +111,38 @@ pub(super) fn supervisor_observation_error(ty: &Ty, callee: &str, span: Span) ->
 }
 
 /// The actor operand of a structural actor builtin.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ActorOperand {
     /// The argument that carries the actor.
     pub(super) slot: usize,
     /// The builtin's name, for its diagnostics.
     pub(super) callee: &'static str,
+    /// Whether any value addressing a local actor qualifies, a supervisor
+    /// included: the lifecycle requests and waits.
+    pub(super) allows_view: bool,
     /// Whether the builtin subscribes to the actor's exit: a link or monitor.
     pub(super) observes_exit: bool,
+}
+
+impl ActorOperand {
+    /// The operand of a lifecycle request or wait: `stop`, `terminate`,
+    /// `stopped` or `restarted`.
+    pub(super) fn lifecycle(call: &crate::actor_delivery::ActorDeliveryCall) -> Option<Self> {
+        use crate::actor_delivery::ActorDeliveryCall as Call;
+        let callee = match call {
+            Call::Stop => "stop",
+            Call::Terminate => "terminate",
+            Call::AwaitStopped => "stopped",
+            Call::AwaitRestarted => "restarted",
+            _ => return None,
+        };
+        Some(Self {
+            slot: 0,
+            callee,
+            allows_view: true,
+            observes_exit: false,
+        })
+    }
 }
 
 impl Checker {
@@ -2606,7 +2630,7 @@ impl Checker {
                 }
                 let (expr, sp) = args[0].expr();
                 let actor_ty = self.synthesize(expr, sp);
-                let resolved = self.subst.resolve(&actor_ty);
+                let resolved = self.subst.resolve(&actor_ty).materialize_literal_defaults();
                 if func_name == "stopped"
                     && matches!(expr, Expr::Ident(name) if name.name.as_str() == "self")
                 {
@@ -2618,24 +2642,20 @@ impl Checker {
                     );
                     return Ty::Error;
                 }
-                let valid = resolved.addresses_local_actor();
-                if valid {
-                    let operation =
-                        crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(&func_name)
-                            .expect("lifecycle spelling matched above");
-                    self.actor_delivery_calls
-                        .insert(SpanKey::in_module(span, self.current_module_idx), operation);
-                    if matches!(func_name.as_str(), "stopped" | "restarted") {
-                        self.record_submission_suspension(span, true);
-                    }
-                    return Ty::Unit;
+                let operation =
+                    crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(&func_name)
+                        .expect("lifecycle spelling matched above");
+                let operand = ActorOperand::lifecycle(&operation)
+                    .expect("a lifecycle builtin has an actor operand");
+                if !self.require_actor_operand(&resolved, operand, span) {
+                    return Ty::Error;
                 }
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
-                    span,
-                    format!("`{func_name}` expects an actor value, found `{resolved}`"),
-                );
-                return Ty::Error;
+                if operation.lifecycle_suspends() {
+                    self.record_submission_suspension(span, true);
+                }
+                self.actor_delivery_calls
+                    .insert(SpanKey::in_module(span, self.current_module_idx), operation);
+                return Ty::Unit;
             }
             "bytes::from" => {
                 self.check_arity(args, 1, "`bytes.from`", span);
@@ -3139,24 +3159,45 @@ impl Checker {
         ) {
             self.record_submission_suspension(span, true);
         }
-        // A defer body is checked again at each exit. A later check that
-        // still sees a variable replaces this operand's obligation; one that
-        // sees a settled type leaves it, since replay keeps only move errors.
-        if matches!(resolved, Ty::Var(_)) {
-            self.deferred_actor_operands.insert(
-                key,
-                super::types::DeferredActorOperand {
-                    span: span.clone(),
-                    operand: resolved,
-                    actor: operand,
-                    source_module: self.current_diagnostic_source_module(),
-                },
-            );
-        } else if let Some(mut error) = self.actor_operand_error(&resolved, operand, span.clone()) {
-            error.source_module.clone_from(&self.current_module);
-            self.errors.push(error);
-        }
+        self.require_actor_operand(&resolved, operand, span);
         target
+    }
+
+    /// Judge a structural actor builtin's operand, returning whether it is
+    /// accepted. An operand still an inference variable, such as a closure
+    /// parameter, becomes a generic requirement: a closure that generalizes
+    /// over it stays generic and each instantiation is judged with the actor
+    /// it passes, and one that does not is judged once inference settles.
+    pub(super) fn require_actor_operand(
+        &mut self,
+        ty: &Ty,
+        operand: ActorOperand,
+        span: &Span,
+    ) -> bool {
+        if matches!(ty, Ty::Var(_)) {
+            // A defer body is checked again at each exit, each time with a
+            // fresh variable: one requirement stands for the operand.
+            let module = &self.current_module;
+            for requirements in self.generic_requirements.values_mut() {
+                requirements.retain(|requirement| {
+                    requirement.kind != super::types::GenericRequirementKind::ActorOperand(operand)
+                        || requirement.span != *span
+                        || requirement.source_module != *module
+                });
+            }
+            self.record_generic_requirement(
+                super::types::GenericRequirementKind::ActorOperand(operand),
+                ty,
+                span,
+            );
+            return true;
+        }
+        let Some(mut error) = self.actor_operand_error(ty, operand, span.clone()) else {
+            return true;
+        };
+        error.source_module.clone_from(&self.current_module);
+        self.errors.push(error);
+        false
     }
 
     pub(super) fn actor_call_operand(target: &CallTarget) -> Option<ActorOperand> {
@@ -3176,6 +3217,7 @@ impl Checker {
         Some(ActorOperand {
             slot,
             callee,
+            allows_view: false,
             observes_exit,
         })
     }
@@ -3190,8 +3232,9 @@ impl Checker {
     }
 
     /// Why `ty` cannot be the actor operand of a structural actor builtin, if
-    /// it cannot: it is not a local actor handle, or it is a supervisor's and
-    /// the builtin observes an actor's exit.
+    /// it cannot: it addresses no local actor, it is not an actor's own handle
+    /// where the builtin needs one, or it is a supervisor's and the builtin
+    /// observes an actor's exit.
     ///
     /// An actor is the type of its handle, so these builtins carry a free
     /// variable in their registered signature and prove the operand here
@@ -3204,6 +3247,19 @@ impl Checker {
     ) -> Option<TypeError> {
         if matches!(ty, Ty::Error) {
             return None;
+        }
+        if operand.allows_view {
+            return (!ty.addresses_local_actor()).then(|| {
+                TypeError::new(
+                    TypeErrorKind::InvalidOperation,
+                    span,
+                    format!(
+                        "`{}` expects an actor value, found `{}`",
+                        operand.callee,
+                        ty.user_facing()
+                    ),
+                )
+            });
         }
         if ty.as_local_actor_ref().is_none() {
             return Some(TypeError::new(

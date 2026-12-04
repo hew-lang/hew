@@ -3173,7 +3173,6 @@ impl Checker {
             deferred_call_returns: self.deferred_call_returns.clone(),
             deferred_cast_checks: self.deferred_cast_checks.clone(),
             deferred_negate_checks: self.deferred_negate_checks.clone(),
-            deferred_actor_operands: self.deferred_actor_operands.clone(),
             deferred_is_checks: self.deferred_is_checks.clone(),
             deferred_monomorphic_sites: self.deferred_monomorphic_sites.clone(),
             fn_def_spans: self.fn_def_spans.clone(),

@@ -1,28 +1,37 @@
-// A closure whose parameter reaches `monitor` or `link` takes one actor type,
-// fixed by its call. An uncalled one leaves that type unknown, a second actor
-// type is a mismatch, and a defer body checked again at each exit judges its
-// operand once, including one whose type settles after the `defer`.
+// A closure whose parameter reaches `monitor`, `link`, `unlink` or a lifecycle
+// builtin stays generic, and each call is judged with the value it passes. An
+// uncalled one is never judged; a call that passes no actor is refused once at
+// that call, also inside a generic function and inside a defer body checked
+// again at each exit; a direct operand whose type settles after the `defer` is
+// refused once at the operand.
 actor Peer {
     receive fn ping() -> i64 {
         1
     }
 }
 
-actor Other {
-    receive fn ping() -> i64 {
-        2
+fn each<T>(items: Vec<T>) -> i64 {
+    let watch = |target| monitor(target);
+    var watched = 0;
+    for item in items {
+        if watch(item).is_ok() {
+            watched += 1;
+        }
     }
+    watched
 }
 
 actor Watcher {
     receive fn idle() {
         let _follow = |target| monitor(target);
+        let _halt = |target| stop(target);
     }
 
-    receive fn both(peer: Peer, other: Other) {
-        let watch = |target| monitor(target);
-        let _ = watch(peer);
-        let _ = watch(other);
+    receive fn misuse(peer: Peer) {
+        let halt = |target| stop(target);
+        halt(peer);
+        halt("peer");
+        let _ = each([1, 2]);
     }
 
     receive fn cleanup(early: bool) {
@@ -48,7 +57,7 @@ actor Watcher {
 fn main() {
     let watcher = spawn Watcher;
     let _ = watcher.idle();
-    let _ = watcher.both(spawn Peer, spawn Other);
+    let _ = watcher.misuse(spawn Peer);
     let _ = watcher.cleanup(true);
     let _ = watcher.release();
 }

@@ -1,8 +1,8 @@
 // Reject fixture: `link`, `unlink` and `monitor` observe an actor; a
 // supervisor handle, whether a root tree or a nested supervisor role, is
-// refused at compile time, directly, through a function value, or through a
-// closure whose operand type settles only at its call. Its actor child roles
-// remain valid targets, and an operand that settles as no actor is refused.
+// refused at compile time, directly, through a function value, or at a call
+// of a closure that passes it on. Its actor child roles remain valid targets,
+// and a closure call that passes no actor is refused.
 supervisor Inner {
     strategy: one_for_one;
     intensity: 5 within 60s;

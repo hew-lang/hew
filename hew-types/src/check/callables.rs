@@ -26,29 +26,29 @@ impl Checker {
             let Some((_, parameters, _)) = types.get(key).and_then(Ty::callable_signature) else {
                 continue;
             };
-            let requirement = match target {
-                super::CallTarget::Builtin { endpoint }
-                    if crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(endpoint)
-                        .is_some() =>
-                {
-                    Some((0, endpoint.as_str(), true, false))
+            let operand = match target {
+                super::CallTarget::Builtin { endpoint } => {
+                    crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(endpoint)
+                        .as_ref()
+                        .and_then(super::calls::ActorOperand::lifecycle)
                 }
-                _ => Self::actor_call_operand(target)
-                    .map(|operand| (operand.slot, operand.callee, false, operand.observes_exit)),
-            };
-            let Some((slot, name, allows_view, observes_exit)) = requirement else {
+                _ => None,
+            }
+            .or_else(|| Self::actor_call_operand(target));
+            let Some(operand) = operand else {
                 continue;
             };
-            let operand = parameters.get(slot).map(|parameter| &parameter.ty);
-            let valid = operand.is_some_and(|ty| {
-                if allows_view {
+            let name = operand.callee;
+            let ty = parameters.get(operand.slot).map(|parameter| &parameter.ty);
+            let valid = ty.is_some_and(|ty| {
+                if operand.allows_view {
                     ty.addresses_local_actor()
                 } else {
                     ty.as_local_actor_ref().is_some()
                 }
             });
             let supervisor =
-                operand.filter(|ty| valid && observes_exit && self.is_supervisor_handle(ty));
+                ty.filter(|ty| valid && operand.observes_exit && self.is_supervisor_handle(ty));
             let mut error = match supervisor {
                 Some(ty) => super::calls::supervisor_observation_error(ty, name, key.start..key.end),
                 None if valid => continue,

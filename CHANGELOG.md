@@ -31,9 +31,11 @@
 - `HEW_OBSERVE=hot` takes effect in a program that starts no actor.
 - `link`, `unlink` and `monitor` on a supervisor handle are refused at compile
   time; before, they compiled and faulted when they ran. A closure that passes
-  its parameter to one of them takes one actor type, fixed by its call, so a
-  supervisor or non-actor argument is refused instead of faulting or stopping
-  the compiler.
+  its parameter to one of them, or to `stop`, `terminate`, `stopped` or
+  `restarted`, stays generic and each call is judged with the value it passes:
+  `watch(db); watch(cache);` still runs, while a call passing a supervisor or
+  a non-actor is refused at that call instead of faulting or stopping the
+  compiler.
 
 ## [0.11.3] - 2026-12-02
 

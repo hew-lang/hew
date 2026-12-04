@@ -830,10 +830,10 @@ fn main() -> i64 {
         .any(|op| matches!(op.kind, SemOpKind::StoreInit { place, .. } if place == pool)));
 }
 
-#[test]
-fn a_receiver_is_handed_back_as_its_defers_leave_it() {
+/// A `var self` method whose deferred action writes its receiver.
+fn deferred_receiver_write() -> (SemModule, usize, hew_sir::PlaceId) {
     let module = lower(
-        r#"type Point {
+        r"type Point {
     x: i64;
     y: i64;
 }
@@ -856,15 +856,14 @@ fn main() -> i64 {
     var point = Point { x: 1, y: 2 };
     point.bump() + point.y
 }
-"#,
+",
     );
     let method = module
         .functions
         .iter()
         .position(|f| module.defs.path(f.declaration).ends_with("bump"))
         .unwrap();
-    let function = &module.functions[method];
-    let BindingTarget::Place(receiver) = function
+    let BindingTarget::Place(receiver) = module.functions[method]
         .bindings
         .iter()
         .find(|binding| binding.name == "self")
@@ -873,6 +872,13 @@ fn main() -> i64 {
     else {
         panic!("a mutated receiver has canonical local storage")
     };
+    (module, method, receiver)
+}
+
+#[test]
+fn a_receiver_is_handed_back_as_its_defers_leave_it() {
+    let (module, method, receiver) = deferred_receiver_write();
+    let function = &module.functions[method];
     let takes: Vec<_> = function
         .blocks
         .iter()
@@ -926,11 +932,14 @@ fn main() -> i64 {
             .terminator
             .visit_successors(|edge| pending.push((edge.target, deferred)));
     }
+}
 
-    // Taking the receiver for the return before its defer runs leaves the
-    // defer an ended place.
-    let mut early = module;
-    let function = &mut early.functions[method];
+#[test]
+fn taking_a_receiver_before_its_defer_runs_is_refused() {
+    let (mut module, method, receiver) = deferred_receiver_write();
+    // Move the return's take ahead of the deferred action that writes the
+    // receiver: the action then finds an ended place.
+    let function = &mut module.functions[method];
     let late = function
         .blocks
         .iter()
@@ -952,15 +961,20 @@ fn main() -> i64 {
         })
         .unwrap();
     function.blocks[body].ops.extend(moved);
-    let diagnostics = verify_module(&early);
+    let within_receiver = |place: hew_sir::PlaceId| {
+        place == receiver
+            || module.functions[method].places.iter().any(|decl| {
+                decl.id == place
+                    && matches!(decl.origin, hew_sir::PlaceOrigin::Aggregate {
+                        base: hew_sir::PlaceBase::Place(base), ..
+                    } if base == receiver)
+            })
+    };
+    let diagnostics = verify_module(&module);
     assert!(
         diagnostics.iter().any(|diagnostic| matches!(
             diagnostic.kind,
-            hew_sir::SirDiagnosticKind::PlaceLifetime { place, .. }
-                if place == receiver || early.functions[method].places.iter().any(|decl| decl.id == place
-                    && matches!(decl.origin, hew_sir::PlaceOrigin::Aggregate {
-                        base: hew_sir::PlaceBase::Place(base), ..
-                    } if base == receiver))
+            hew_sir::SirDiagnosticKind::PlaceLifetime { place, .. } if within_receiver(place)
         )),
         "{diagnostics:#?}"
     );

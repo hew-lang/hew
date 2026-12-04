@@ -12,6 +12,9 @@
   running, as it does when the peer stops after the link.
 - A call to a `transient` role whose child was just terminated reports
   `Restarting`, matching the restart its supervisor makes.
+- A wait cycle is reported even when a task that a generator moved to ends the
+  generator's wait while its actor waits again; before, that end could hide
+  the actor's new wait and leave the cycle hanging.
 
 ## [0.11.3] - 2026-12-02
 

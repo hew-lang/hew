@@ -29,6 +29,7 @@ import type {
 import {
   UNIT,
   cloneValue,
+  compareUtf8,
   releaseVector,
   byteVectorValue,
   vectorStorage,
@@ -9362,18 +9363,20 @@ function equals(lhs: VmValue, rhs: VmValue): boolean {
 }
 
 function ordered(op: string, lhs: VmValue, rhs: VmValue): boolean {
-  const left =
-    lhs.kind === "string"
-      ? lhs.value
-      : lhs.kind === "f64"
-        ? lhs.value
-        : asInt(lhs);
-  const right =
-    rhs.kind === "string"
-      ? rhs.value
-      : rhs.kind === "f64"
-        ? rhs.value
-        : asInt(rhs);
+  // A `char` or string orders by Unicode scalar, which is UTF-8 byte order;
+  // JavaScript's own string comparison orders UTF-16 code units instead.
+  if (lhs.kind === "string" && rhs.kind === "string") {
+    const order = compareUtf8(lhs.value, rhs.value);
+    return op === "Less"
+      ? order < 0
+      : op === "LessEqual"
+        ? order <= 0
+        : op === "Greater"
+          ? order > 0
+          : order >= 0;
+  }
+  const left = lhs.kind === "f64" ? lhs.value : asInt(lhs);
+  const right = rhs.kind === "f64" ? rhs.value : asInt(rhs);
   switch (op) {
     case "Less":
       return left < right;

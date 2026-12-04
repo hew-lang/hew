@@ -1137,6 +1137,16 @@ impl Checker {
                         (receiver_ty.clone(), target.clone()),
                     );
                     Ty::option(target)
+                } else if receiver_ty.is_numeric_literal() {
+                    // Name the receiver's settled width in the refusal.
+                    self.defer_numeric_method(
+                        receiver,
+                        &receiver_ty,
+                        method,
+                        args,
+                        MethodForm::dot(method_span, explicit_type_args),
+                        span,
+                    )
                 } else {
                     for arg in args {
                         let (expr, sp) = arg.expr();
@@ -1190,6 +1200,16 @@ impl Checker {
                         (receiver_ty.clone(), target.clone(), WidthCastKind::Wrapping),
                     );
                     target
+                } else if receiver_ty.is_numeric_literal() {
+                    // Name the receiver's settled width in the refusal.
+                    self.defer_numeric_method(
+                        receiver,
+                        &receiver_ty,
+                        method,
+                        args,
+                        MethodForm::dot(method_span, explicit_type_args),
+                        span,
+                    )
                 } else {
                     for arg in args {
                         let (expr, sp) = arg.expr();
@@ -1247,6 +1267,16 @@ impl Checker {
                         ),
                     );
                     target
+                } else if receiver_ty.is_numeric_literal() {
+                    // Name the receiver's settled width in the refusal.
+                    self.defer_numeric_method(
+                        receiver,
+                        &receiver_ty,
+                        method,
+                        args,
+                        MethodForm::dot(method_span, explicit_type_args),
+                        span,
+                    )
                 } else {
                     for arg in args {
                         let (expr, sp) = arg.expr();
@@ -1451,6 +1481,17 @@ impl Checker {
                     (false, true, "mul") => Some(IntArithKind::CheckedMul),
                     _ => None,
                 };
+                // Name the receiver's settled width in the refusal.
+                if kind.is_none() && receiver_ty.is_numeric_literal() {
+                    return self.defer_numeric_method(
+                        receiver,
+                        &receiver_ty,
+                        method,
+                        args,
+                        MethodForm::dot(method_span, explicit_type_args),
+                        span,
+                    );
+                }
                 let (Some(kind), Some(width)) = (kind, int_method_width(resolved)) else {
                     for arg in args {
                         let (expr, sp) = arg.expr();

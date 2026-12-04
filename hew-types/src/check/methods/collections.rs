@@ -71,7 +71,7 @@ impl Checker {
                         TypeErrorKind::InferenceFailed,
                         &check.span,
                         format!(
-                            "cannot infer HashMap key or value type at the checker boundary \
+                            "cannot infer HashMap key or value type \
                             (HashMap<{}, {}>); add an explicit type annotation",
                             key.user_facing(),
                             value.user_facing()
@@ -139,7 +139,7 @@ impl Checker {
                     TypeErrorKind::InferenceFailed,
                     check.span.clone(),
                     format!(
-                        "cannot infer HashSet element type at the checker boundary \
+                        "cannot infer HashSet element type \
                          (HashSet<{}>); add an explicit type annotation, \
                          e.g. `HashSet<String>` or `HashSet<i64>`",
                         resolved.user_facing(),
@@ -200,7 +200,7 @@ impl Checker {
                     TypeErrorKind::InferenceFailed,
                     check.span.clone(),
                     format!(
-                        "cannot infer Vec element type at the checker boundary \
+                        "cannot infer Vec element type \
                          (Vec<{}>); add an explicit type annotation",
                         resolved.user_facing(),
                     ),

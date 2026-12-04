@@ -1175,3 +1175,67 @@ fn binary_operator_keeps_both_binding_widths_across_permutations() {
         }
     }
 }
+
+#[test]
+fn refused_members_of_a_literal_binding_report_once_at_its_settled_width() {
+    let source = r#"fn narrow(v: i8) -> i8 { v }
+fn main() {
+    let k = -7;
+    println(f"{narrow(k)} {k.nope()} {k.missing(2)} {k.wrapping_neg()} {k.wrapping_as_i3()}");
+    for x in k { println(x); }
+    let field = k.absent;
+    let indexed = k[0];
+}"#;
+    let output = check_source(source);
+    let mut refusals: Vec<_> = output
+        .errors
+        .iter()
+        .map(|error| (error.kind.clone(), error.span.start))
+        .collect();
+    refusals.sort_by_key(|(_, start)| *start);
+    let at = |needle: &str| source.find(needle).unwrap();
+    assert_eq!(
+        refusals,
+        [
+            (TypeErrorKind::UndefinedMethod, at("k.nope")),
+            (TypeErrorKind::UndefinedMethod, at("k.missing")),
+            (TypeErrorKind::UndefinedMethod, at("k.wrapping_neg")),
+            (TypeErrorKind::UndefinedMethod, at("k.wrapping_as_i3")),
+            (TypeErrorKind::InvalidOperation, at("k {")),
+            (TypeErrorKind::UndefinedField, at("k.absent")),
+            (TypeErrorKind::InvalidOperation, at("k[0]")),
+        ],
+        "{:#?}",
+        output.errors
+    );
+    for error in output
+        .errors
+        .iter()
+        .filter(|error| error.kind == TypeErrorKind::UndefinedMethod)
+    {
+        assert!(error.message.contains("`i8`"), "{}", error.message);
+    }
+}
+
+#[test]
+fn uninferable_expressions_report_in_source_order() {
+    let source = r#"fn pick<T>() -> T { pick() }
+fn main() {
+    println(f"{pick()} {pick()} {pick()} {pick()} {pick()} {pick()}");
+}"#;
+    let expected: Vec<_> = source
+        .match_indices("pick()")
+        .skip(1)
+        .map(|(start, _)| start)
+        .collect();
+    for _ in 0..10 {
+        let output = check_source(source);
+        let starts: Vec<_> = output
+            .errors
+            .iter()
+            .filter(|error| error.kind == TypeErrorKind::InferenceFailed)
+            .map(|error| error.span.start)
+            .collect();
+        assert_eq!(starts, expected, "{:#?}", output.errors);
+    }
+}

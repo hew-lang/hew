@@ -523,6 +523,7 @@ impl Checker {
                             &span,
                             format!("cannot iterate over `{}`", selected.user_facing()),
                         );
+                        checker.expect_type(&item, &Ty::Error, &span);
                     }
                 }
                 Pending::Runtime(ty, family) => {
@@ -639,8 +640,8 @@ impl Checker {
         self.env = env;
         self.call_result_expectations.pop();
         self.literal_inference.methods.checked.clear();
-        if !matches!(result, Ty::Error) {
-            self.expect_type(&call.result, &result, span);
-        }
+        // A refused call settles its result as an error so the refusal is the
+        // only diagnostic; an unbound result would reach the output boundary.
+        self.expect_type(&call.result, &result, span);
     }
 }

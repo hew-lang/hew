@@ -778,31 +778,31 @@ impl Checker {
             .filter(|e| e.kind == TypeErrorKind::InferenceFailed)
             .map(|e| SpanKey::in_module(&e.span, self.current_module_idx))
             .collect();
-        let mut leaked_expr_type_spans = Vec::new();
-        for (span, ty) in expr_types.iter_mut() {
-            let mut unresolved = HashSet::new();
-            collect_unresolved_inference_vars(ty, &mut unresolved);
-            if unresolved.is_empty() {
-                continue;
-            }
-            leaked_expr_type_spans.push(span.clone());
-            if unresolved.is_subset(covered_inference_vars) {
-                continue;
-            }
-            if seen_inference_spans.insert(span.clone()) {
-                let mut err = TypeError::inference_failed(
-                    Span {
-                        start: span.start,
-                        end: span.end,
-                    },
-                    "expression type at checker output boundary",
-                );
-                err.source_module = self.expr_type_source_modules.get(span).cloned().flatten();
-                self.errors.push(err);
-            }
-        }
-        for span in leaked_expr_type_spans {
+        let mut leaked: Vec<(SpanKey, bool)> = expr_types
+            .iter()
+            .filter_map(|(span, ty)| {
+                let mut unresolved = HashSet::new();
+                collect_unresolved_inference_vars(ty, &mut unresolved);
+                (!unresolved.is_empty())
+                    .then(|| (span.clone(), unresolved.is_subset(covered_inference_vars)))
+            })
+            .collect();
+        // Report in source order, whatever the map's iteration order.
+        leaked.sort_by_key(|(span, _)| (span.module_idx, span.start, span.end));
+        for (span, covered) in leaked {
             expr_types.remove(&span);
+            if covered || !seen_inference_spans.insert(span.clone()) {
+                continue;
+            }
+            let mut err = TypeError::inference_failed(
+                Span {
+                    start: span.start,
+                    end: span.end,
+                },
+                "this expression",
+            );
+            err.source_module = self.expr_type_source_modules.get(&span).cloned().flatten();
+            self.errors.push(err);
         }
     }
 

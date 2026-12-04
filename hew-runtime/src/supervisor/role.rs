@@ -362,8 +362,10 @@ fn last_role_end(
 }
 
 /// Read one supervisor incarnation on a role path: its recorded ends once
-/// set, otherwise its live roster under a pin. The route closes only after
-/// the ends are recorded, so a refused pin finds them set.
+/// set, otherwise its live roster under a pin. Every stop records the ends
+/// before it closes the route, and runtime cleanup closes routes only after
+/// the workers that could read them have joined, so a refused pin finds the
+/// ends set.
 fn read_role_owner<T>(
     owner: &crate::lifetime::local_handles::RoleOwner,
     live: impl FnOnce(&SupervisorRoster) -> Option<T>,

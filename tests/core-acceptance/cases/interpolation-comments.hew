@@ -1,0 +1,11 @@
+// The expression inside an interpolation is read by the ordinary lexical
+// rules: a brace in a comment or in a nested f-string belongs to it. Outside
+// an interpolation a `}` is literal text.
+fn main() {
+    let x = 1;
+    println(f"{x // }
+}");
+    println(f"{x /* } /* } */ */} {x + /* { */ 1}");
+    println(f"{f"{"}"}"} {f"[{x}]"}");
+    println(f"a } b {x} }} \}");
+}

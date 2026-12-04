@@ -159,26 +159,37 @@ fn line_comment<'s>(_lex: &mut logos::Lexer<'s, Token<'s>>) -> logos::Skip {
 
 fn block_comment<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> logos::FilterResult<(), LexError> {
     let bytes = lex.remainder().as_bytes();
+    if let Some(end) = block_comment_end(bytes, 0) {
+        lex.bump(end);
+        logos::FilterResult::Skip
+    } else {
+        // Unterminated — bump rest so we don't loop forever.
+        lex.bump(bytes.len());
+        logos::FilterResult::Error(LexError::UnterminatedBlockComment)
+    }
+}
+
+/// The index just past the `*/` that closes a block comment whose body starts
+/// at `start`, counting nested `/* ... */` pairs, or `None` when the input
+/// ends first.
+fn block_comment_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut depth: u32 = 1;
-    let mut i = 0;
+    let mut i = start;
     while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        if bytes[i..].starts_with(b"/*") {
             depth += 1;
             i += 2;
-        } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+        } else if bytes[i..].starts_with(b"*/") {
             depth -= 1;
             if depth == 0 {
-                lex.bump(i + 2);
-                return logos::FilterResult::Skip;
+                return Some(i + 2);
             }
             i += 2;
         } else {
             i += 1;
         }
     }
-    // Unterminated — bump rest so we don't loop forever.
-    lex.bump(bytes.len());
-    logos::FilterResult::Error(LexError::UnterminatedBlockComment)
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -234,54 +245,77 @@ fn raw_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexE
 /// next unescaped `'` on the same line; the parser checks that it holds
 /// exactly one character or escape.
 fn char_literal<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
-    let bytes = lex.remainder().as_bytes();
-    let mut i = 0;
+    match char_body_end(lex.remainder().as_bytes(), 0) {
+        Ok(end) => {
+            lex.bump(end);
+            Ok(lex.slice())
+        }
+        Err(stop) => {
+            lex.bump(stop);
+            Err(LexError::UnterminatedChar)
+        }
+    }
+}
+
+/// The index just past the `'` that closes a character literal whose body
+/// starts at `start`, or `Err` with where the scan stopped: at the end of the
+/// line, or of the input.
+fn char_body_end(bytes: &[u8], start: usize) -> Result<usize, usize> {
+    let mut i = start;
     while i < bytes.len() {
         match bytes[i] {
-            b'\n' | b'\r' => break,
-            b'\\' if matches!(bytes.get(i + 1), Some(b'\n' | b'\r') | None) => break,
+            b'\n' => break,
+            b'\\' if matches!(bytes.get(i + 1), Some(b'\n') | None) => break,
             b'\\' => i += 2,
-            b'\'' => {
-                lex.bump(i + 1);
-                return Ok(lex.slice());
-            }
+            b'\'' => return Ok(i + 1),
             _ => i += 1,
         }
     }
-    lex.bump(i.min(bytes.len()));
-    Err(LexError::UnterminatedChar)
+    Err(i.min(bytes.len()))
 }
 
 fn interpolated_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
     let bytes = lex.remainder().as_bytes();
-    let mut i = 0;
+    if let Some(end) = interpolated_body_end(bytes, 0) {
+        lex.bump(end);
+        Ok(lex.slice())
+    } else {
+        lex.bump(bytes.len());
+        Err(LexError::UnterminatedString)
+    }
+}
+
+/// The index just past the `"` that closes an `f"..."` body starting at
+/// `start`, or `None` when the input ends first.
+fn interpolated_body_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
     while i < bytes.len() {
         match bytes[i] {
-            b'\\' => i = (i + 2).min(bytes.len()),
-            b'{' => i = (interpolation_end(bytes, i + 1) + 1).min(bytes.len()),
-            b'"' => {
-                lex.bump(i + 1);
-                return Ok(lex.slice());
-            }
+            b'\\' => i += 2,
+            b'{' => i = interpolation_end(bytes, i + 1) + 1,
+            b'"' => return Some(i + 1),
             _ => i += 1,
         }
     }
-    lex.bump(bytes.len());
-    Err(LexError::UnterminatedString)
+    None
 }
 
 /// Where the expression of an `f"..."` interpolation ends: the index of the
 /// `}` that closes the `{` just before `start`, or `bytes.len()` when none
-/// does. Braces nest, and a quoted literal inside the expression is skipped
-/// whole, so a brace or quote in `"..."`, `r"..."` or `'...'` belongs to that
-/// literal. The lexer and the parser both find interpolations with this scan.
+/// does. The expression is read by the lexer's own rules: braces nest, a
+/// quoted literal (`"..."`, `r"..."`, `b"..."`, `re"..."`, `'...'` or a nested
+/// `f"..."`) is skipped whole, and so is a `//` or `/* ... */` comment, so a
+/// brace or quote inside any of them belongs to it. The lexer and the parser
+/// both find interpolations with this scan.
 #[must_use]
 pub fn interpolation_end(bytes: &[u8], start: usize) -> usize {
     let mut depth: usize = 1;
     let mut i = start;
     while i < bytes.len() {
+        // A literal prefix is a prefix only where a token starts.
+        let token_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
         match bytes[i] {
-            b'\\' => i = (i + 2).min(bytes.len()),
+            b'\\' => i += 2,
             b'{' => {
                 depth += 1;
                 i += 1;
@@ -293,10 +327,23 @@ pub fn interpolation_end(bytes: &[u8], start: usize) -> usize {
                 }
                 i += 1;
             }
-            b'r' if matches!(bytes.get(i + 1), Some(b'"')) => {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i = bytes[i..]
+                    .iter()
+                    .position(|&byte| byte == b'\n')
+                    .map_or(bytes.len(), |line_end| i + line_end);
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = block_comment_end(bytes, i + 2).unwrap_or(bytes.len());
+            }
+            b'r' if token_start && bytes.get(i + 1) == Some(&b'"') => {
                 i = skip_quoted(bytes, i + 1, b'"', false);
             }
-            b'"' | b'\'' => i = skip_quoted(bytes, i, bytes[i], true),
+            b'f' if token_start && bytes.get(i + 1) == Some(&b'"') => {
+                i = interpolated_body_end(bytes, i + 2).unwrap_or(bytes.len());
+            }
+            b'\'' => i = char_body_end(bytes, i + 1).unwrap_or_else(|stop| stop),
+            b'"' => i = skip_quoted(bytes, i, b'"', true),
             _ => i += 1,
         }
     }
@@ -1257,6 +1304,54 @@ mod tests {
         assert_eq!(
             tokens(r#"f"x={func("a")}""#),
             vec![Token::InterpolatedString(r#"f"x={func("a")}""#)]
+        );
+    }
+
+    #[test]
+    fn interpolation_reads_comments_and_nested_fstrings_by_lexer_rules() {
+        for source in [
+            "f\"{x // }\n}\"",
+            "f\"{x /* } /* } */ } */}\"",
+            r#"f"{f"{"}"}"}""#,
+            r#"f"{f"{x}" + "}"}""#,
+            r#"f"{b"}" == r"}"}""#,
+        ] {
+            assert_eq!(
+                tokens(source),
+                vec![Token::InterpolatedString(source)],
+                "{source:?}"
+            );
+        }
+        // A brace in a comment does not close the interpolation.
+        assert_eq!(interpolation_end(b"{x // }\n} tail", 1), 8);
+        // `f` and `r` are literal prefixes only where a token starts.
+        assert_eq!(interpolation_end(br#"{elf"{"} tail"#, 1), 7);
+    }
+
+    #[test]
+    fn interpolation_comment_left_open_ends_the_literal_unterminated() {
+        assert_eq!(
+            tokens("f\"{x /* }\""),
+            vec![Token::Error(LexError::UnterminatedString)]
+        );
+    }
+
+    #[test]
+    fn only_a_newline_ends_a_line_comment_or_character_literal() {
+        // A carriage return is whitespace: CR LF endings read as LF, and a
+        // lone CR ends neither form.
+        assert_eq!(
+            tokens("a // note\r\nb"),
+            vec![Token::Identifier("a"), Token::Identifier("b")]
+        );
+        assert_eq!(tokens("a // note\rb"), vec![Token::Identifier("a")]);
+        assert_eq!(tokens("'\r'"), vec![Token::CharLit("'\r'")]);
+        assert_eq!(
+            tokens("'a\n'"),
+            vec![
+                Token::Error(LexError::UnterminatedChar),
+                Token::Error(LexError::UnterminatedChar)
+            ]
         );
     }
 

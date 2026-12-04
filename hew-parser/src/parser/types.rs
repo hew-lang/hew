@@ -910,13 +910,14 @@ impl Parser<'_> {
         params
     }
 
+    /// `_` binds nothing, so it may repeat; every other name binds once.
     fn check_parameter_name(
         &mut self,
         names: &mut std::collections::HashSet<Ident>,
         name: Ident,
         span: &Span,
     ) {
-        if !names.insert(name) {
+        if name.name != sym::UNDERSCORE && !names.insert(name) {
             self.error_at_with_kind_and_hint(
                 format!("duplicate parameter `{name}`"),
                 span.clone(),

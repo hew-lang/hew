@@ -276,3 +276,23 @@ fn repeated_parameter_names_are_refused_at_the_second_name() {
         );
     }
 }
+
+#[test]
+fn repeated_wildcard_parameters_bind_nothing_and_are_accepted() {
+    for source in [
+        "fn f(_: i64, _: i64) -> i64 { 1 }",
+        "trait F { fn f(self, _: i32, _: i64); }",
+        "type R {} impl R { fn f(self, _: i64, _: i64) -> i64 { 7 } }",
+        "extern { fn f(_: i64, _: i64); }",
+    ] {
+        let parsed = parse(source);
+        assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
+    }
+    let parsed = parse("fn f(_: i64, a: i64, _: i64, a: i64) {}");
+    let duplicates: Vec<_> = parsed
+        .errors
+        .iter()
+        .filter(|error| error.kind == hew_parser::ParseDiagnosticKind::DuplicateParameter)
+        .collect();
+    assert_eq!(duplicates.len(), 1, "{:?}", parsed.errors);
+}

@@ -2359,6 +2359,32 @@ fn direct_method_checks_the_fields_left_after_its_arguments_are_evaluated() {
 }
 
 #[test]
+fn an_actor_state_hole_reached_by_two_exits_is_reported_once() {
+    let source = r"
+        #[resource] type Seat { number: i64; }
+        impl Seat { fn close(consume self) {} }
+        fn take(consume s: Seat) -> i64 { s.number }
+        actor Booth {
+            var seat: Seat;
+            receive fn run(c: bool) -> i64 {
+                let n = take(seat);
+                if c { return n; }
+                return n + 1;
+            }
+        }
+    ";
+    let output = check_source(source);
+    let [error] = output.errors.as_slice() else {
+        panic!("{:#?}", output.errors)
+    };
+    assert_eq!(error.kind, TypeErrorKind::UseAfterConsume);
+    let consumed = source.find("seat);").unwrap();
+    assert_eq!(error.span, consumed..consumed + "seat".len());
+    let declared = source.find("Seat;\n").unwrap();
+    assert_eq!(error.notes[0].0, declared..declared + "Seat".len());
+}
+
+#[test]
 fn a_refused_actor_method_call_keeps_its_result_type() {
     // A closure's tail gives the closure its result type, so each use of the
     // closure is checked against the method's own result.

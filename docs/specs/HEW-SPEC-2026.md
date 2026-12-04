@@ -9031,8 +9031,9 @@ Directly bound closure literals can infer generic signatures, as in `let identit
 
 ### Lexical structure
 
-**Source text (normative).** A source file is UTF-8 with no byte-order mark;
-a leading U+FEFF is an error at the start of the file. Spaces, tabs, carriage
+**Source text (normative).** A source file is UTF-8. A byte-order mark
+(U+FEFF) as its first character is ignored, and `hew fmt` removes it; anywhere
+else U+FEFF is an error. Spaces, tabs, carriage
 returns and newlines separate tokens and are otherwise insignificant; a
 newline never ends a statement or member. A line ends at a newline (LF). A
 carriage return is whitespace, so a CR LF ending reads as a newline, and a
@@ -9046,16 +9047,17 @@ starts a block comment that ends at its matching `*/`; block comments nest, so
 `/* a /* b */ c */` is one comment, and an unclosed `/*` is an error at the
 comment.
 
-`///`, `////` or any longer run of `/` starts a doc comment for what follows
-it: an item, or a field, variant or member inside a type, enum, trait, `impl`,
-actor or supervisor body. Machine bodies, `extern` blocks and the fields of a
-struct variant take none. `//!` starts a
-module doc comment, written at the top level of a file, outside any item and
-not between a doc comment and its item. Both run to the end of the line.
-Unlike `//` comments they are tokens: a `///` anywhere else, such as in a
-function body, before a parameter or `match` arm, after the last member of a
-body or with nothing after it at the end of a file, is an error, as is a
-`//!` inside an item. Write `//` there.
+`///` starts a doc comment for what follows it: an item, or a field, variant
+or member inside a type, enum, trait, `impl`, actor or supervisor body.
+Machine bodies, `extern` blocks and the fields of a struct variant take none.
+`//!` starts a module doc comment, written at the top level of a file, outside
+any item and not between a doc comment and its item. Both run to the end of
+the line. Four or more slashes, as in a `////////` rule, make an ordinary
+comment. Inside a block of statements, such as a function body, a `match` arm
+or a closure, a `///` line is an ordinary comment too: statements are not
+documented. Elsewhere a doc comment that documents nothing, such as one before
+a parameter, after the last member of a body or with nothing after it at the
+end of a file, is an error, as is a `//!` inside an item. Write `//` there.
 
 **Identifiers.** An identifier is an ASCII letter or `_` followed by ASCII
 letters, digits and `_`. The keywords below are not identifiers. A loop label
@@ -9076,7 +9078,8 @@ a literal takes. A digit outside the literal's radix, such as `0xFG` or
 **Float literals.** A float literal is digits, a `.`, at least one digit, and
 an optional exponent: `e` or `E`, an optional `+` or `-`, and decimal digits.
 `1.5`, `1_000.000_5`, `2.5E-2` and `6.02e+23` are float literals. Both sides of
-the point need a digit, so `.5` and `5.` are not literals, and an exponent
+the point need a digit, so `.5` and `5.` are not literals; each is an error
+whose hint gives the literal, `0.5` or `5.0`. An exponent
 needs the fractional part: `1e10` is an error at the literal, written
 `1.0e10`. The digits before the point and those after it each take `_` after
 their first digit, as an integer literal's do, so `1_.5`, `1.5_` and

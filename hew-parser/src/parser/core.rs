@@ -85,6 +85,7 @@ impl<'src> Parser<'src> {
         Self {
             tokens,
             pos: 0,
+            plain_doc_until: 0,
             errors,
             contextual_keyword_starts: Vec::new(),
             depth: Rc::new(Cell::new(0)),
@@ -1330,6 +1331,43 @@ impl<'src> Parser<'src> {
             Token::InnerDocComment(s) => Some(s),
             _ => None,
         })
+    }
+
+    /// Treat every `///` line inside the block whose `{` was just consumed as
+    /// a plain comment: statements document nothing, so the lines are dropped
+    /// from the token stream before the block's statements are parsed. Only
+    /// the outermost block scans; the blocks inside it are already clean.
+    pub(crate) fn plain_doc_comments_in_block(&mut self) {
+        if self.pos <= self.plain_doc_until {
+            return;
+        }
+        let mut depth = 1usize;
+        let mut close = self.tokens.len();
+        let mut has_doc = false;
+        for (index, (token, _)) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token {
+                Token::LeftBrace => depth += 1,
+                Token::RightBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = index;
+                        break;
+                    }
+                }
+                Token::DocComment(_) => has_doc = true,
+                _ => {}
+            }
+        }
+        if has_doc {
+            let body: Vec<_> = self
+                .tokens
+                .drain(self.pos..close)
+                .filter(|(token, _)| !matches!(token, Token::DocComment(_)))
+                .collect();
+            close = self.pos + body.len();
+            self.tokens.splice(self.pos..self.pos, body);
+        }
+        self.plain_doc_until = close;
     }
 }
 

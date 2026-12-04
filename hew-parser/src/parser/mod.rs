@@ -929,6 +929,10 @@ pub struct Parser<'src> {
     // promotion — the fields stay crate-internal and behaviour is unchanged.
     pub(crate) tokens: Vec<(Token<'src>, Span)>,
     pub(crate) pos: usize,
+    /// Token index of the closing `}` of the outermost block whose `///`
+    /// lines have already become plain comments. Blocks nested inside it
+    /// need no second pass.
+    pub(crate) plain_doc_until: usize,
     pub(crate) errors: Vec<ParseError>,
     pub(crate) contextual_keyword_starts: Vec<usize>,
     pub(crate) depth: Rc<Cell<usize>>,

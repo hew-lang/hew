@@ -125,6 +125,7 @@ impl Parser<'_> {
             return None;
         }
         self.expect(&Token::LeftBrace)?;
+        self.plain_doc_comments_in_block();
 
         let mut stmts = Vec::new();
         let mut trailing_expr = None;

@@ -278,6 +278,45 @@ fn struct_variant_field_doc_comment_is_refused_once() {
 }
 
 #[test]
+fn triple_slash_inside_a_body_is_a_plain_comment() {
+    let source = "/// Doc.\nfn f(x: i64) -> i64 {\n    /// note\n    let y = x;\n    match y {\n        /// arm\n        1 => { /// inner\n            2 }\n        _ => y,\n    }\n    /// last\n}\nfn g() {}\n";
+    let result = parse(source);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let Item::Function(f) = &result.program.items[0].0 else {
+        panic!("expected function");
+    };
+    assert_eq!(f.doc_comment.as_deref(), Some("Doc."));
+    assert_eq!(result.program.items.len(), 2);
+    // Outside a body the line still documents, or is refused, as before.
+    assert!(!parse("fn f(\n    /// p\n    x: i64,\n) {}\n")
+        .errors
+        .is_empty());
+}
+
+#[test]
+fn float_literals_without_a_digit_on_one_side_get_a_hint() {
+    for (source, written, hint) in [
+        ("fn main() { let a = .5; }", ".5", "write `0.5`"),
+        ("fn main() { let a = f(.25); }", ".25", "write `0.25`"),
+        ("fn main() { let a = 5.; }", "5.", "write `5.0`"),
+        ("fn main() { let a = 12. + 1.0; }", "12.", "write `12.0`"),
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(&source[errors[0].span.clone()], written, "{source}");
+        assert_eq!(errors[0].hint.as_deref(), Some(hint), "{source}");
+    }
+    // A method call, a range and a tuple index on a literal are unaffected.
+    for source in [
+        "fn main() { let a = 5.max(3); }",
+        "fn main() { let a = 1..5; }",
+        "fn main() { let a = t.5; }",
+    ] {
+        assert!(parse(source).errors.is_empty(), "{source}");
+    }
+}
+
+#[test]
 fn body_refusals_name_the_token_found() {
     for (source, found) in [
         (

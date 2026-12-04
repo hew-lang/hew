@@ -72,7 +72,10 @@
 //! `f"..."` interpolates `{expr}`, with `\{` and `\}` for literal braces.
 //! A tuple's elements are read by position, as in `pair.0` and `pair.1`.
 //! `/* ... */` comments nest. `///` documents the item, field or variant that
-//! follows it and is an error anywhere else, so write `//` for other notes.
+//! follows it. Inside a function body, and written with four or more slashes,
+//! it is an ordinary comment; anywhere else a `///` that documents nothing is
+//! an error, so write `//` for other notes. `.5` and `5.` are not numbers:
+//! write `0.5` and `5.0`.
 //!
 //! ## Functions, ownership, and errors
 //!

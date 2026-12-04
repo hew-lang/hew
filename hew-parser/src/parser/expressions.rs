@@ -1713,6 +1713,21 @@ impl Parser<'_> {
                 self.advance();
                 Expr::Ident(ident)
             }
+            // `.5` is not a float literal: the point needs a digit before it.
+            Token::Dot if self.leading_point_float().is_some() => {
+                let (digits, span) = self.leading_point_float()?;
+                self.advance();
+                self.advance();
+                self.push_error(ParseError {
+                    fixes: Vec::new(),
+                    message: format!("`.{digits}` is not a number; a float literal needs a digit before its point"),
+                    span,
+                    hint: Some(format!("write `0.{digits}`")),
+                    severity: Severity::Error,
+                    kind: ParseDiagnosticKind::InvalidLiteral,
+                });
+                Expr::Literal(Literal::Float(0.0))
+            }
             _ => {
                 let found = match self.peek() {
                     Some(tok) => format!("{tok}"),
@@ -1983,9 +1998,47 @@ impl Parser<'_> {
         clippy::too_many_lines,
         reason = "single dispatch over all postfix-dot syntactic forms; splitting fragments shared start/cursor state"
     )]
+    /// The digits and span of `.5` written as a number: a `.` directly
+    /// followed by a decimal integer.
+    fn leading_point_float(&self) -> Option<(String, Span)> {
+        let (Token::Dot, dot) = self.tokens.get(self.pos)? else {
+            return None;
+        };
+        let (Token::Integer(digits), number) = self.tokens.get(self.pos + 1)? else {
+            return None;
+        };
+        (dot.end == number.start && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| ((*digits).to_string(), dot.start..number.end))
+    }
+
     pub(crate) fn parse_dot_postfix(&mut self, lhs: Spanned<Expr>) -> Option<Spanned<Expr>> {
         let start = lhs.1.start;
+        let dot = self.peek_span();
         self.advance(); // consume .
+
+        // `5.` is not a float literal: the point needs a digit after it.
+        if let Expr::Literal(Literal::Integer {
+            radix: IntRadix::Decimal,
+            ..
+        }) = &lhs.0
+        {
+            if lhs.1.end == dot.start && !self.peek().is_some_and(Self::is_ident_token) {
+                let written = self.source_text(lhs.1.clone());
+                if !matches!(self.peek(), Some(Token::Integer(_) | Token::Float(_))) {
+                    self.push_error(ParseError {
+                        fixes: Vec::new(),
+                        message: format!(
+                            "`{written}.` is not a number; a float literal needs a digit after its point"
+                        ),
+                        span: lhs.1.start..dot.end,
+                        hint: Some(format!("write `{written}.0`")),
+                        severity: Severity::Error,
+                        kind: ParseDiagnosticKind::InvalidLiteral,
+                    });
+                    return Some((Expr::Literal(Literal::Float(0.0)), lhs.1.start..dot.end));
+                }
+            }
+        }
 
         // Handle tuple index: t.0, t.1, etc.
         if let Some(&Token::Integer(n)) = self.peek() {

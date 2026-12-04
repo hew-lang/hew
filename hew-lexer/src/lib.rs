@@ -19,12 +19,22 @@ pub struct Span {
     pub end: usize,
 }
 
-/// Lex `source` into a vector of (token, span) pairs, skipping whitespace and
-/// comments. A span the lexer refuses produces [`Token::Error`] with the
-/// reason.
+/// A logos lexer over `source` that skips a leading UTF-8 byte-order mark.
+/// Spans stay offsets into `source` itself.
+fn source_lexer(source: &str) -> logos::Lexer<'_, Token<'_>> {
+    let mut lexer = Token::lexer(source);
+    if source.starts_with('\u{FEFF}') {
+        lexer.bump('\u{FEFF}'.len_utf8());
+    }
+    lexer
+}
+
+/// Lex `source` into a vector of (token, span) pairs, skipping whitespace,
+/// comments and a leading byte-order mark. A span the lexer refuses produces
+/// [`Token::Error`] with the reason.
 #[must_use]
 pub fn lex(source: &str) -> Vec<(Token<'_>, Span)> {
-    let lexer = Token::lexer(source);
+    let lexer = source_lexer(source);
     let mut out = Vec::new();
     for (result, span) in lexer.spanned() {
         let tok = result.unwrap_or_else(Token::Error);
@@ -55,7 +65,7 @@ impl<'src> Lexer<'src> {
     #[must_use]
     pub fn new(source: &'src str) -> Self {
         Self {
-            inner: Token::lexer(source).spanned(),
+            inner: source_lexer(source).spanned(),
         }
     }
 }
@@ -788,8 +798,9 @@ pub enum Token<'src> {
     #[regex(r"//[^\n]*", line_comment, priority = 1, allow_greedy = true)]
     _LineComment,
 
-    /// Outer doc comment (`/// ...`).
-    #[regex(r"///[^\n]*", priority = 5, allow_greedy = true)]
+    /// Outer doc comment (`/// ...`). Four or more slashes make a plain
+    /// line comment: the longer `//` match wins over the three slashes here.
+    #[regex(r"///([^/\n][^\n]*)?", priority = 5, allow_greedy = true)]
     DocComment(&'src str),
 
     /// Inner doc comment (`//! ...`).
@@ -1471,6 +1482,32 @@ mod tests {
             toks,
             vec![Token::DocComment("/// doc line"), Token::Identifier("a")]
         );
+    }
+
+    #[test]
+    fn four_or_more_slashes_are_a_plain_comment() {
+        assert_eq!(tokens("//// banner\na"), vec![Token::Identifier("a")]);
+        assert_eq!(tokens("///////\na"), vec![Token::Identifier("a")]);
+        assert_eq!(
+            tokens("///\na"),
+            vec![Token::DocComment("///"), Token::Identifier("a")]
+        );
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_skipped() {
+        let source = "\u{FEFF}let x";
+        let lexed = lex(source);
+        assert_eq!(lexed[0], (Token::Let, Span { start: 3, end: 6 }));
+        assert_eq!(
+            Lexer::new(source).next(),
+            Some((Token::Let, Span { start: 3, end: 6 }))
+        );
+        // Only the first character of a file may be a byte-order mark.
+        assert!(matches!(
+            lex("let \u{FEFF}x")[1].0,
+            Token::Error(LexError::UnexpectedCharacter)
+        ));
     }
 
     #[test]

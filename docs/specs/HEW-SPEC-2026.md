@@ -2572,16 +2572,22 @@ state field; bare `count` is the same state access.
 `this` is not a keyword and carries no actor meaning; the handle is `self`
 everywhere.
 
-A plain `fn` in an actor body is an **actor method**: a helper over the actor's
-own state with no receiver. Its body is checked against the actor's fields by
-bare name like a handler's, and it is callable by bare name from that actor's
-handlers, lifecycle hooks, `init`, and sibling methods. It takes no mailbox
-slot: from outside the actor it is unreachable, and naming it there is
-`E_ACTOR_METHOD_OUTSIDE` — send a message instead. A closure passed to a call may call the enclosing actor's
-methods when the compiler proves that it runs entirely on the current turn.
-Every method reached by the callback must preserve actor state and complete
-without suspension. A fork, generator, lambda actor, `race` branch or `select`
-source has its own execution boundary and cannot call an enclosing actor method.
+A plain `fn` in an actor body is an **actor method**. It can access the
+actor's fields by bare name and can be called by bare name from that actor's
+handlers, lifecycle hooks, `init` and sibling methods. From outside the actor,
+send a message through a handle. Naming a private method there, for example
+`Counter.next()`, gives `E_ACTOR_METHOD_OUTSIDE`.
+
+A callback passed to a call may invoke an actor method when the compiler can
+prove that the callback completes on the owning actor's turn. This includes
+forwarding the callback to a synchronous consumer. The method and the sibling
+methods it calls must preserve actor state and complete without suspension.
+A fork, generator, lambda actor, `race` branch or `select` source has its own
+execution boundary. Each refuses calls to an enclosing actor method.
+
+A method reads its inputs after evaluation of its arguments. A direct call
+that accesses a field already moved out of the actor is refused until the
+field is re-initialised.
 
 ```hew
 actor Counter {
@@ -3663,18 +3669,27 @@ fn main() {
 }
 ```
 
-Captured values are independent snapshots. Inside an actor a capture of a state
-field, spelled bare or through `self`, is a snapshot of that field.
+An ordinary closure takes independent snapshots of captured values. In an
+actor this includes fields named directly, whether bare or through `self`,
+and fields read through a method such as `price` in `items.map(|x| price(x))`.
+Each captured field needs an independent snapshot operation. A generic field
+can use its `Clone` bound when the concrete instance supports that operation.
 
-A synchronous callback such as `items.map(|x| price(x))` can call a read-only
-actor method. Fields read through a method follow the same capture and
-ownership rules as fields named directly in the closure. A generic field
-can use its `Clone` bound, and every concrete instance must support an
-independent snapshot. A lazy iterator
-adapter retains its callback until the iterator is driven. Such a callback can call the method only when its consumption is
-provably bounded by the turn, without intervening suspension or state changes
-that could invalidate its snapshots. Storing, returning or sending a closure
-that calls an actor method is refused.
+In a `move` closure, a field used only through an actor method still needs a
+snapshot. Naming the field directly in that closure gives it the usual
+explicit move semantics, including when the method reads the same field.
+A `Copy` field keeps its value in the actor. Moving an owned field requires
+the actor to re-initialise it on every exit, including a failure propagated
+by `?`. A later fallible argument can take that exit before the call begins.
+
+A lazy iterator adapter retains its callback until the iterator is driven.
+An inline chain or an iterator held in a local binding can call an actor
+method when the compiler proves consumption on the turn. Actor state must
+remain stable from creation of the callback until the consuming call
+finishes. A later argument that mutates state or suspends can invalidate
+that proof. Assigning the completed call's result to a state field is
+permitted because the store happens after the callback finishes.
+Storing, returning or sending the closure itself is refused.
 
 Assignments and mutating calls in the body infer mutable private capture state:
 
@@ -8545,7 +8560,11 @@ supply several integer widths. Omitting the annotation and writing `: _`
 both leave the type open. Its type is the narrowest required type whose entire range
 fits each required type. For platform-sized integers the conversion must be
 lossless on both 32-bit and 64-bit targets. Each wider use receives that
-conversion.
+conversion. An annotation, parameter, record field or function result can
+require a width. The other operand of arithmetic or a comparison supplies
+a preference. If there are only preferences, the binding takes the widest
+peer width that can represent all the peers losslessly. With required widths,
+preferences affect the common operand width at the operation.
 For example, passing the same binding to parameters of type `i32` and `i64`
 gives it type `i32` in either call order. Requirements such as `i32` and
 `u32`, or an integer and a float, require an explicit cast. A `var` binding
@@ -8559,7 +8578,20 @@ explicit cast for float arithmetic. In integer arithmetic a typed operand
 supplies the operation's width. For example, if `n` has settled at `i32`
 from an immutable literal and `x` is `i64`, `n + x` widens `n` and adds at
 `i64`, while `n + 1` adds at `i32`. Checked arithmetic reports overflow at
-the width of the operation.
+the width of the operation. Unary operations and methods use the binding's
+settled width. A destination of another width requires a cast on their result.
+
+For numeric operands, bitwise operations, shifts, remainder, wrapping
+arithmetic, integer methods, range bounds, indexes and integer literal
+patterns require an integer type. This applies to open literals in a
+floating-point context. For example, `let x: f64 = 1 << 3;` requires an
+explicit conversion, as in `let x: f64 = (1 << 3) as f64;`.
+
+Numeric remainder requires integer operands even when both have an explicit
+type. A `T: Num` bound admits floats and cannot establish this requirement.
+The `duration % duration` overload is defined in §12.3. A literal pattern's
+value must fit its scrutinee's settled type, including a field or variant
+payload.
 
 ```hew
 type Cell<T> {
@@ -8689,7 +8721,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 13. Logical OR: `||`
 14. Range: `..`, `..=`. Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
-16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` updates `x` with `op` and `v`. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float, `duration` or `instant`; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. Any other target is refused at compile time
+16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` updates `x` with `op` and `v`. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=` and `/=` to a float; `+=`, `-=`, `*=`, `/=` and `%=` to a `duration` or `instant`; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. Any other target is refused at compile time
 
 > **Prefix operators and casts:** a prefix operator applies before `as`, so `-x as i64` is `(-x) as i64`, `-1.5 as u32` is `(-1.5) as u32`, and `!flag as i32` is `(!flag) as i32`. Postfix forms still bind first: `-v.len() as i32` is `(-(v.len())) as i32`. A cast applies to the operand next to it, so `a * b as i64` is `a * (b as i64)`. Write `-(x as i64)` to negate after widening: with `x: i8 = -128`, `-x as i64` traps on the `i8` negation while `-(x as i64)` yields `128`.
 
@@ -9087,8 +9119,10 @@ inside `std/`. A program that names one outside the standard library gets
 
 ### 12.7 Calls and named arguments
 
-A call may name its arguments with the callee's parameter names. Positional
-arguments come first, then named ones in any order:
+Parameter names within a declaration must be distinct. The parser reports
+`E_DUPLICATE_PARAMETER` at a repeated name. A call may name its arguments
+with the callee's parameter names. Positional arguments come first, then
+named ones in any order.
 
 ```hew
 fn connect(host: string, port: i64, timeout_ms: i64, retry: bool) -> string {

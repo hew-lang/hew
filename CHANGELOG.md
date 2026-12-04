@@ -23,10 +23,18 @@
   immutable integer literal binding used as both `i32` and `i64` takes type
   `i32` and widens at the `i64` use. A method call on the binding sees the
   same inferred type. Untyped arithmetic in a float context uses float
-  operands, so `let half: f64 = 7 / 2;` gives `3.5`.
-- A closure that runs entirely on the current actor turn can call the actor's
-  read-only, non-suspending methods. Captured fields remain independent
-  snapshots. A closure that escapes the turn cannot call those methods.
+  operands, so `let half: f64 = 7 / 2;` gives `3.5`. Integer-only expressions
+  such as `1 << 3`, `7 % 2` and `~3` now require an explicit cast in a
+  float context. Numeric `%` and `%=` also reject explicitly typed float
+  operands. When only arithmetic or comparisons constrain the width, the
+  binding takes the widest peer width.
+- Synchronous callbacks can call an actor's read-only, non-suspending
+  methods and assign the result to an actor field. A lazy iterator can use
+  the same methods when it finishes on the turn before state changes or
+  execution suspends. The compiler identifies the reason when a callback
+  cannot call a method, including a field it cannot snapshot.
+- Duplicate parameter names are refused at the second name. Reusing an affine
+  item after a failed stream send now reports where the send consumed it.
 - A wait cycle between local actors is judged by everything a turn waits on:
   its handler, the tasks it forked and the actors it constructs. A call back
   into an actor whose forked call or construction was already answered no

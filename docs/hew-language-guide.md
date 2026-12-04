@@ -72,7 +72,7 @@ for the documented resolver precedence.
 - Integer literals default to `i64`, float literals to `f64`. Contextual types select the integer range, including the full `u64` range; there is no bigint source type.
 - Interpolate `Display` values with `f"x={x}"`. Use explicit formatting methods for structural debug output.
 - Convert numbers with `as`: `x as i64`, `pi as i32`. It is the only conversion mechanism.
-- Never mix integer widths in one expression; cast the narrower operand up first: `x as i64 + 1`.
+- Arithmetic on two signed integers or two unsigned integers uses the wider width. To choose a different width, cast an operand before the operation.
 - **`var` for mutable bindings, `let` for immutable.** Hew does not have `let mut` — use `var` whenever you need to reassign a name, assign through a place (`p.x`, `v[0]`, `m["k"]`, `t.0`), or call a method that mutates its receiver. Collections are values, so `var v: Vec<i64> = Vec.new(); v.push(1)` is the mutating form and `let v` refuses it. Handles are the exception by category, not by syntax: `let d = deque.new(); d.push_back(1)` is fine because `d` names a resource rather than holding a value.
 - Dispatch with `match`, not if/else chains — `match` on a closed enum enforces exhaustiveness.
 - Iterate counts with `for i in 0..n` (exclusive) or `0..=n` (inclusive); the binding must be a named identifier.
@@ -306,8 +306,18 @@ fn main() {
 An immutable integer literal binding widens at a use if its entire type
 fits there. Use an explicit cast for conflicting types such as `i32` and
 `u32`, for mixed integer and float uses, or to widen a mutable binding.
-A method call on `k` uses its inferred width even if the call appears
-before either declaration.
+An annotation, parameter, field or return type sets a required width. An
+arithmetic or comparison operand supplies a preference. With only preferences,
+the binding takes the widest peer width. For example, adding an untyped
+integer to an `i64` and comparing it with an `i16` gives the binding type
+`i64`.
+
+A method call or unary operation on `k` uses its inferred width, even when
+the result goes to a wider destination. Cast the result to widen it, or cast
+the receiver to select a different implementation. Bitwise operations,
+shifts, remainder, wrapping integer arithmetic, integer methods, range bounds
+and indexes require integers. To use their result as a float, write a cast
+such as `(1 << 3) as f64`.
 
 ### Explicit-intent arithmetic — `.wrapping_*` / `.checked_*` / `.saturating_*`
 
@@ -1037,10 +1047,10 @@ fn main() {
 }
 ```
 
-A call can name its arguments with the parameter names, after any positional
-ones and in any order. The arguments still run left to right as written. Every
-parameter is still required, and a closure or function value takes positional
-arguments only. An `impl` keeps its trait's parameter names, so renaming a
+Give each parameter a distinct name. A call can use those names after any
+positional arguments, in any order. The arguments run left to right as
+written. Supply each parameter that has no default. Closures and function
+values take positional arguments only. An `impl` keeps its trait's parameter names, so renaming a
 parameter is a change callers can see (HEW-SPEC-2026 §12.7).
 
 A bare name in a call is always positional: `f(b, a)` passes `b` first, even
@@ -2416,13 +2426,23 @@ actor Counter {
 From outside the actor, call a `receive fn` through its handle. A private
 actor method has no mailbox slot. Inside a handler, an eager callback such
 as `items.map(|x| price(x))` can call `price` if it and the methods it calls
-only read state and complete without suspension. A lazy iterator must also be
-consumed before the callback could leave the turn or observe changed state.
+only read state and complete without suspension. An ordinary function can
+also forward the callback to a synchronous consumer.
 
-Actor fields captured directly by a closure are independent snapshots. If you
-need a stored or returned closure, a fork, a generator, a lambda actor, a
-`race` branch or a `select` source to use an actor method's result, call the
-method on the turn and capture the result.
+You can assign the callback's result to an actor field. For example,
+`prices = items.map(|x| price(x));` finishes the mapping before it replaces
+`prices`. A lazy adapter such as `items.into_iter().map(|x: i64| price(x))`
+holds its callback until consumed. The compiler must be able to see that
+consumption finishes on this turn before any suspension or state change.
+
+The callback captures an independent snapshot of each field the method
+reads. Even in a `move` closure a field used only by the method needs a
+snapshot. To use an affine resource, call the method directly on the
+actor's turn and pass its result to the callback. If you explicitly move a
+resource field into a closure, evaluate any fallible arguments first so
+`?` cannot leave the field empty. For a stored or returned closure, a fork,
+a generator, a lambda actor, a `race` branch or a `select` source, compute
+the method's result on the turn and capture that result.
 
 ### Actor-to-actor messaging
 

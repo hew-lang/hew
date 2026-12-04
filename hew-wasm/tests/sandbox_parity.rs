@@ -1393,7 +1393,7 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "program-end-main-stalls-on-a-pipe",
         "tests/core-acceptance/cases/program-end-main-stalls-on-a-pipe.hew",
         ProgramEndReport::Report {
-            first: "hew: program cannot finish: 0 actors wait on work that cannot arrive",
+            first: "hew: program cannot finish: main waits on work that cannot arrive",
             listed: &[("hew:   main", "suspended")],
             unlisted: &[],
         },

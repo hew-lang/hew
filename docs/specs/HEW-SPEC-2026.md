@@ -7428,6 +7428,7 @@ hew: stopping; finishing 2 actors (no deadline). Signal again to end now.
 hew: stopping; finishing 2 actors (within 25s). Signal again to end now.
 hew: program cannot finish: 2 actors wait on work that cannot arrive
 hew: program cannot finish: 1 actor waits on work that cannot arrive
+hew: program cannot finish: main waits on work that cannot arrive
 hew: shutdown deadline (25s) reached; cancelled 2 actors
 hew: Indexer#7 did not yield after cancellation (handler rebuild); exiting without its cleanup
 hew: main did not yield after cancellation; exiting without its cleanup
@@ -7439,7 +7440,8 @@ one in force, the operator's or the program's, whichever is earlier. The
 `stopping`, stall and cut headings are followed by the lines of what they
 count, in the form above. A `main` that has not returned is listed first, as
 `hew:   main: suspended` when it waits for something and `hew:   main: running`
-otherwise, and is not counted. The unresponsive line names the handler only
+otherwise, and is not counted; a stall in which only `main` waits names it in
+its heading. The unresponsive line names the handler only
 when one was running.
 
 #### 5.9.6 Termination signals

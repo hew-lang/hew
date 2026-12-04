@@ -257,9 +257,22 @@ static EDGE: Condvar = Condvar::new();
 
 /// The program moved toward idle: wake whatever waits for its end.
 ///
+/// While `main` waits, whether the program has stalled can turn on any edge.
+/// The last worker to park decides it, so with every worker parked one is
+/// woken to park again; the raiser may hold locks the decision takes.
+pub(crate) fn idle_edge() {
+    raise_edge();
+    #[cfg(not(target_arch = "wasm32"))]
+    if !PROGRAM.main_wait.load(Ordering::SeqCst).is_multiple_of(2) && !crate::driver::active() {
+        crate::scheduler::wake_a_parked_worker();
+    }
+}
+
+/// Wake whatever waits for an edge.
+///
 /// The fence pairs with the one in [`EdgeSample::take`]: a raise that finds no
 /// waiter follows a change that a waiter registering later reads in its look.
-pub(crate) fn idle_edge() {
+fn raise_edge() {
     std::sync::atomic::fence(Ordering::SeqCst);
     if EDGE_WAITERS.load(Ordering::Relaxed) != 0 {
         EDGES.fetch_add(1, Ordering::SeqCst);
@@ -290,7 +303,7 @@ pub(crate) fn idle_edge_if_parked() {
 /// stalled, as the driver finds when it has nothing to run.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn all_idle() {
-    idle_edge();
+    raise_edge();
     stall_main_if_stuck();
 }
 
@@ -474,7 +487,7 @@ impl MainRoot {
         debug_assert!(std::ptr::eq(self.readiness, readiness));
         let parked = PROGRAM.main_wait.fetch_add(1, Ordering::SeqCst) + 1;
         main_yielded();
-        idle_edge();
+        raise_edge();
         stall_main_if_stuck();
         readiness.wait_then(|| PROGRAM.main_wait.store(parked + 1, Ordering::SeqCst));
     }
@@ -612,11 +625,13 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
         // capacity wait polls its admission again, and only an accepted
         // turn's call parks once more.
         crate::lifetime::live_actors::wake_capacity_waits();
-        lock().admission = Admission::Closed;
-        changed();
     }
     if origin == Origin::Signal {
         announce_signal_stop();
+    }
+    // A stall the Close leaves is decided after the announcement.
+    if first {
+        lock().admission = Admission::Closed;
     }
     changed();
 }
@@ -865,10 +880,15 @@ fn stall_main_if_stuck() {
     if crate::driver::active() || PROGRAM.main_wait.load(Ordering::SeqCst).is_multiple_of(2) {
         return;
     }
+    // While a Close is under way it decides nothing: its end raises an edge.
     let waiting = || {
         let state = lock();
         match state.main {
-            MainTask::Live(main) if state.stage == Stage::Running => main.wait(),
+            MainTask::Live(main)
+                if state.stage == Stage::Running && state.admission != Admission::Notifying =>
+            {
+                main.wait()
+            }
             _ => None,
         }
     };
@@ -970,11 +990,14 @@ fn write_stall_report() {
             .filter(|line| line.is_suspended())
             .map(|line| line.id),
     );
+    // When only `main` is stuck, the heading names it rather than no actors.
+    let waiting = if work.is_empty() && main.is_some() {
+        "main waits".to_owned()
+    } else {
+        actors_verb(work.len(), "waits", "wait")
+    };
     write_report(
-        &format!(
-            "program cannot finish: {} on work that cannot arrive",
-            actors_verb(work.len(), "waits", "wait")
-        ),
+        &format!("program cannot finish: {waiting} on work that cannot arrive"),
         main,
         &work,
     );

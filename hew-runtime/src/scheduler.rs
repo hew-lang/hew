@@ -1533,6 +1533,19 @@ pub fn sched_try_wake() {
     }
 }
 
+/// Wake one worker when every worker has parked, so that it parks again as
+/// the last one and looks at the program anew.
+pub(crate) fn wake_a_parked_worker() {
+    if let Some(sched) = get_scheduler() {
+        if sched.worker_count != 0
+            && usize::try_from(sched.parked_workers.load(Ordering::SeqCst))
+                == Ok(sched.worker_count)
+        {
+            let _ = notify_parked_worker_inner(sched, 0);
+        }
+    }
+}
+
 fn wake_one_worker(sched: &Scheduler) {
     std::thread_local! {
         static WAKE_COUNTER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

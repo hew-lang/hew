@@ -2994,7 +2994,7 @@ fn a_main_that_can_never_finish_is_a_stall() {
     ends(
         &trace,
         "main deferred\nlease 1 closed\n",
-        "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+        "hew: program cannot finish: main waits on work that cannot arrive\n\
          hew:   main: suspended\n",
         1,
     );
@@ -3016,7 +3016,7 @@ fn a_main_that_can_never_finish_is_a_stall() {
     ends(
         &trace,
         "begin\nmain deferred\nlease 1 closed\n",
-        "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+        "hew: program cannot finish: main waits on work that cannot arrive\n\
          hew:   main: suspended\n",
         1,
     );

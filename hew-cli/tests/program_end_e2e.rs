@@ -861,7 +861,7 @@ fn main_waiting_on_a_pipe_nothing_feeds_is_a_stall() {
             "../../tests/core-acceptance/cases/program-end-main-stalls-on-a-pipe.hew"
         ),
         stdout: "producer stopped\n",
-        report: "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+        report: "hew: program cannot finish: main waits on work that cannot arrive\n\
                  hew:   main: suspended\n",
         exit: 1,
         ..QUIET

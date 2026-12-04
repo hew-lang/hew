@@ -8516,9 +8516,14 @@ class ExecutorV1 {
     this.stallReported = true;
     this.ended = true;
     this.workLost = true;
+    // When only `main` is stuck, the heading names it rather than no actors.
     this.writeReport(
       (count) =>
-        `program cannot finish: ${actorCount(count, "waits", "wait")} on work that cannot arrive`,
+        `program cannot finish: ${
+          count === 0 && !this.rootComplete
+            ? "main waits"
+            : actorCount(count, "waits", "wait")
+        } on work that cannot arrive`,
       !this.rootComplete,
     );
   }

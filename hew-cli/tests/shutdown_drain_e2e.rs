@@ -520,6 +520,53 @@ fn main() {
     );
 }
 
+/// A Close cancels the only timer that could still wake work, leaving `main`
+/// on a pipe nothing feeds: the stall is reported after the announcement and
+/// `main` is cancelled, rather than the program waiting for good.
+#[test]
+fn a_main_the_close_leaves_waiting_is_a_stall() {
+    require_codegen();
+    let source = r#"import std.stream;
+
+actor Holder {
+    let out: Sink<i64>;
+    receive fn arm() {
+        let _ = mailbox(self, after: 1h).later();
+        println("READY");
+    }
+    receive fn later() { println("LATER"); }
+    #[on(stop)]
+    fn finish() { println("HOLDER_STOP"); }
+}
+
+fn main() {
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let holder = spawn Holder { out: out };
+    let _ = mailbox(holder).arm();
+    match input.recv() {
+        .Some(value) => println(f"GOT:{value}"),
+        .None => println("ENDED"),
+    }
+    println("MAIN_DONE");
+}
+"#;
+    let dir = tempfile::tempdir().expect("create program-end fixture directory");
+    let binary = compile_fixture(source, dir.path(), 0);
+    let fixture = spawn_fixture(&binary);
+    wait_for_line(&fixture.lines, "READY");
+    signal(&fixture, libc::SIGTERM);
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(status.code(), Some(1), "{status} {stderr}");
+    assert_eq!(stdout, ["READY", "HOLDER_STOP"]);
+    assert_eq!(
+        stderr,
+        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.\n\
+         hew:   main: suspended\n\
+         hew: program cannot finish: main waits on work that cannot arrive\n\
+         hew:   main: suspended\n"
+    );
+}
+
 /// A `main` blocked in foreign code cannot be cancelled: the deadline still
 /// ends the program once the acknowledgement grace passes.
 #[test]

@@ -2929,7 +2929,7 @@ impl Builder<'_, '_> {
             return Ok(());
         };
         self.note_release_may_fault(ty);
-        if self.cleanup_may_fail && !self.cleanup_draining {
+        if self.cleanup_may_fail && self.drain == super::Drain::Idle {
             self.dispatch_value_cleanup()?;
         }
         Ok(())

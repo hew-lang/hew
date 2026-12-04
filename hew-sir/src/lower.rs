@@ -1784,10 +1784,19 @@ struct ControlState {
     defers: Vec<deferred::PendingDefer>,
     task_scopes: Vec<tasks::TaskScopeFrame>,
     cleanup_may_fail: bool,
-    cleanup_draining: bool,
+    drain: Drain,
     deferred_initialized: BTreeSet<PlaceId>,
     state_taken: BTreeSet<PlaceId>,
     state_unsettled: BTreeSet<PlaceId>,
+}
+
+/// Whether a scope drain is being emitted, and whether a fault may already be
+/// parked on it: a failure-only defer runs on a normal drain only then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drain {
+    Idle,
+    Clean,
+    FaultPending,
 }
 
 /// The scope loans one `let` binding holds on a borrowed collection.
@@ -2010,7 +2019,7 @@ struct Builder<'hir, 'service> {
     failure_exit: bool,
     task_scopes: Vec<tasks::TaskScopeFrame>,
     cleanup_may_fail: bool,
-    cleanup_draining: bool,
+    drain: Drain,
     /// Deferred actor state seats (D447) this init body has initialized on
     /// the current path. The checker rejects a join whose arms disagree, so
     /// the set is exact at every fault exit and names what init must release.
@@ -2021,9 +2030,6 @@ struct Builder<'hir, 'service> {
     /// some paths into its finish and present on others. Nothing after it
     /// may touch them, since no single operation suits both.
     state_unsettled: BTreeSet<PlaceId>,
-    /// Whether a fault may be parked on the normal scope drain being
-    /// emitted: a failure-only defer runs on that drain only if one is.
-    drain_fault_pending: bool,
     /// Collections an indexed write took from their place, with that place.
     /// A fault before the write publishes puts each one back unchanged.
     fault_restores: Vec<(ValueId, PlaceId)>,

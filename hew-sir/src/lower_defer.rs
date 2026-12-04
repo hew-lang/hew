@@ -248,7 +248,7 @@ impl Builder<'_, '_> {
     pub(super) fn finish_fault_exit(&mut self) -> Result<(), SirLoweringError> {
         let saved = self.control_state();
         self.restore_indexed_containers()?;
-        self.cleanup_draining = true;
+        self.drain = super::Drain::FaultPending;
         let boundary = self
             .defer_bodies
             .last()
@@ -440,7 +440,7 @@ impl Builder<'_, '_> {
         let entry = self.seat_state();
         let park = crate::FaultParkId(action.scope.0);
         let dynamic = action.run_flags.filter(|_| !failure);
-        if dynamic.is_some() && !self.drain_fault_pending {
+        if dynamic.is_some() && self.drain != super::Drain::FaultPending {
             // No step of this drain can have parked a fault yet, so the
             // failure-only body cannot run here.
             let body = self.new_block(Vec::new());
@@ -503,7 +503,7 @@ impl Builder<'_, '_> {
             })?;
             self.current = execute;
         }
-        self.cleanup_draining = false;
+        self.drain = super::Drain::Idle;
         self.cleanup_may_fail = false;
         self.defer_bodies.push(BodyBoundary {
             floor: self.scopes.len(),
@@ -600,7 +600,9 @@ impl Builder<'_, '_> {
             self.state_taken = seats.taken;
             self.state_unsettled = seats.unsettled;
         }
-        self.drain_fault_pending |= body_faults;
+        if body_faults && self.drain == super::Drain::Clean {
+            self.drain = super::Drain::FaultPending;
+        }
         self.current = finish;
         let next = self.new_block(Vec::new());
         self.set_terminator(SemTerminator::FinishDefer {

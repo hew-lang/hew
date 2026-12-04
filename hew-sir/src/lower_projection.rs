@@ -360,7 +360,7 @@ impl Builder<'_, '_> {
         )?;
         self.owned_live.remove(&value);
         self.state_taken.remove(&place);
-        if self.cleanup_may_fail && !self.cleanup_draining {
+        if self.cleanup_may_fail && self.drain == super::Drain::Idle {
             self.dispatch_value_cleanup()?;
         }
         Ok(())

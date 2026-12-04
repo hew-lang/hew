@@ -271,18 +271,21 @@ impl Builder<'_, '_> {
     /// through the enclosing cleanup boundary instead of resuming the exit.
     pub(super) fn end_scopes(&mut self, floor: usize) -> Result<(), SirLoweringError> {
         let plan = self.plan_scope_drain(floor);
-        let previous_draining = self.cleanup_draining;
-        self.cleanup_draining = true;
-        let previous_pending =
-            std::mem::replace(&mut self.drain_fault_pending, self.cleanup_may_fail);
+        let entry = if self.cleanup_may_fail {
+            super::Drain::FaultPending
+        } else {
+            super::Drain::Clean
+        };
+        let previous_drain = std::mem::replace(&mut self.drain, entry);
         for step in &plan.steps {
             self.emit_exit_step(step, false)?;
             if let ExitStep::EndLifetime(place) = step {
                 let ty = self.places[place.0 as usize].ty.clone();
-                self.drain_fault_pending |= self.release_may_fault(&ty);
+                if self.release_may_fault(&ty) {
+                    self.drain = super::Drain::FaultPending;
+                }
             }
         }
-        self.drain_fault_pending = previous_pending;
         let loan_floor = self
             .scope_loan_floors
             .get(floor)
@@ -290,7 +293,7 @@ impl Builder<'_, '_> {
             .unwrap_or(self.scope_loans.len())
             .min(self.scope_loans.len());
         self.scope_loans.truncate(loan_floor);
-        self.cleanup_draining = previous_draining;
+        self.drain = previous_drain;
         self.cleanup_may_fail |= plan.may_fault;
         if plan.ran_defer || self.cleanup_may_fail {
             self.cleanup_may_fail = false;

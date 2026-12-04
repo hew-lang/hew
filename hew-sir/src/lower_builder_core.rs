@@ -5,10 +5,10 @@ use crate::{SirLoweringError, SirOwnershipError};
 use super::{
     lower_initial_value_transfer, projection, require_initial_scalar_read, tasks, BTreeMap,
     BTreeSet, Binding, BindingId, BindingTarget, BlockArg, BlockId, BodySource, Builder,
-    CallableInstance, ControlState, Cow, Edge, HashMap, HirBinding, HirExpr, HirExprKind, HirFn,
-    InstanceService, OpId, Operand, OwnKind, OwnedBindingUse, PendingBlock, PlaceId, PlaceOrigin,
-    Provenance, ResolvedRef, ResolvedTy, SemCallable, SemFunction, SemOp, SemOpKind, SemTerminator,
-    TypeInstanceKey, TypeSubstitution, ValueId,
+    CallableInstance, ControlState, Cow, Drain, Edge, HashMap, HirBinding, HirExpr, HirExprKind,
+    HirFn, InstanceService, OpId, Operand, OwnKind, OwnedBindingUse, PendingBlock, PlaceId,
+    PlaceOrigin, Provenance, ResolvedRef, ResolvedTy, SemCallable, SemFunction, SemOp, SemOpKind,
+    SemTerminator, TypeInstanceKey, TypeSubstitution, ValueId,
 };
 
 impl<'hir, 'service> Builder<'hir, 'service> {
@@ -141,12 +141,11 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             recovery_bodies: Vec::new(),
             task_scopes: Vec::new(),
             cleanup_may_fail: false,
-            cleanup_draining: false,
+            drain: Drain::Idle,
             failure_exit: false,
             deferred_initialized: BTreeSet::new(),
             state_taken: BTreeSet::new(),
             state_unsettled: BTreeSet::new(),
-            drain_fault_pending: false,
             fault_restores: Vec::new(),
             stream_sink,
             dual_return: None,
@@ -1039,7 +1038,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         })?;
         self.ops += 1;
         self.owned_live.remove(&value);
-        if self.cleanup_may_fail && !self.cleanup_draining {
+        if self.cleanup_may_fail && self.drain == Drain::Idle {
             self.dispatch_value_cleanup()?;
         }
         Ok(())
@@ -1072,7 +1071,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             defers: self.defers.clone(),
             task_scopes: self.task_scopes.clone(),
             cleanup_may_fail: self.cleanup_may_fail,
-            cleanup_draining: self.cleanup_draining,
+            drain: self.drain,
             deferred_initialized: self.deferred_initialized.clone(),
             state_taken: self.state_taken.clone(),
             state_unsettled: self.state_unsettled.clone(),
@@ -1095,7 +1094,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.defers.clone_from(&state.defers);
         self.task_scopes.clone_from(&state.task_scopes);
         self.cleanup_may_fail = state.cleanup_may_fail;
-        self.cleanup_draining = state.cleanup_draining;
+        self.drain = state.drain;
         self.deferred_initialized
             .clone_from(&state.deferred_initialized);
         self.state_taken.clone_from(&state.state_taken);
@@ -1149,7 +1148,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.bindings = Self::retain_bindings(&self.bindings, outer_bindings);
         self.binding_declarations
             .retain(|binding, _| outer_bindings.contains(binding));
-        if self.cleanup_may_fail && !self.cleanup_draining {
+        if self.cleanup_may_fail && self.drain == Drain::Idle {
             self.dispatch_value_cleanup()?;
         }
         Ok(())
@@ -1172,18 +1171,13 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.join_control_states(states, Vec::new(), edge_args)
     }
 
-    pub(super) fn join_control_states(
-        &mut self,
-        states: Vec<ControlState>,
-        mut block_args: Vec<BlockArg>,
-        mut edge_args: Vec<Vec<Operand>>,
+    /// Every predecessor of a join must expose the same declarations, live
+    /// temporaries and settled seats.
+    fn check_join_predecessors(
+        states: &[ControlState],
+        unsettled: &BTreeSet<PlaceId>,
     ) -> Result<(), SirLoweringError> {
-        let first = states.first().ok_or_else(|| {
-            SirLoweringError::from("control-flow join has no predecessor".to_string())
-        })?;
-        if edge_args.len() != states.len() {
-            return Err("control-flow join has inconsistent edge metadata".into());
-        }
+        let first = &states[0];
         let keys = first.bindings.keys().copied().collect::<BTreeSet<_>>();
         if states.iter().any(|state| {
             state.bindings.keys().copied().collect::<BTreeSet<_>>() != keys
@@ -1207,15 +1201,11 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     .into(),
             );
         }
-        let unsettled = states
-            .iter()
-            .flat_map(|state| state.state_unsettled.iter().copied())
-            .collect::<BTreeSet<_>>();
         if states.iter().any(|state| {
             state
                 .state_taken
-                .difference(&unsettled)
-                .ne(first.state_taken.difference(&unsettled))
+                .difference(unsettled)
+                .ne(first.state_taken.difference(unsettled))
         }) {
             return Err(
                 "control-flow predecessors disagree on consumed actor state or receiver fields"
@@ -1233,6 +1223,26 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 return Err("lexical place identity changed across a control-flow edge".into());
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn join_control_states(
+        &mut self,
+        states: Vec<ControlState>,
+        mut block_args: Vec<BlockArg>,
+        mut edge_args: Vec<Vec<Operand>>,
+    ) -> Result<(), SirLoweringError> {
+        let first = states.first().ok_or_else(|| {
+            SirLoweringError::from("control-flow join has no predecessor".to_string())
+        })?;
+        if edge_args.len() != states.len() {
+            return Err("control-flow join has inconsistent edge metadata".into());
+        }
+        let unsettled = states
+            .iter()
+            .flat_map(|state| state.state_unsettled.iter().copied())
+            .collect::<BTreeSet<_>>();
+        Self::check_join_predecessors(&states, &unsettled)?;
         let mut joined = first.clone();
         joined.cleanup_may_fail = states.iter().any(|state| state.cleanup_may_fail);
         joined

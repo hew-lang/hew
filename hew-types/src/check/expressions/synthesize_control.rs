@@ -1791,7 +1791,9 @@ impl Checker {
         {
             let rt = self.synthesize(&right.0, &right.1);
             let rt_resolved = self.normalize_for_use(&rt);
-            if self.fixes_literal_operand(&rt_resolved) {
+            if self.fixes_literal_operand(&rt_resolved)
+                && self.constant_fits(&left.0, &left.1, &rt_resolved)
+            {
                 let lt = self.check_against(&left.0, &left.1, &rt_resolved);
                 (lt, rt)
             } else {
@@ -1801,7 +1803,9 @@ impl Checker {
         } else if right_is_coercible && !left_is_coercible {
             let lt = self.synthesize_binary_left(left);
             let lt_resolved = self.normalize_for_use(&lt);
-            if self.fixes_literal_operand(&lt_resolved) {
+            if self.fixes_literal_operand(&lt_resolved)
+                && self.constant_fits(&right.0, &right.1, &lt_resolved)
+            {
                 let rt = self.check_against(&right.0, &right.1, &lt_resolved);
                 (lt, rt)
             } else {
@@ -2140,9 +2144,10 @@ impl Checker {
                         );
                         Ty::Error
                     }
-                } else if self.refuse_non_integer_range_bound(&left_ty, left.span())
-                    || self.refuse_non_integer_range_bound(&right_ty, &right.1)
-                {
+                } else if self.refuse_non_integer_range_bounds(
+                    (&left_ty, left.span(), left.operand().map(|l| &l.0)),
+                    (&right_ty, &right.1, Some(&right.0)),
+                ) {
                     Ty::Error
                 } else {
                     self.expect_type(&left_ty, &right_ty, &right.1);

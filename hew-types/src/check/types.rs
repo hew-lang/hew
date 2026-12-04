@@ -3451,6 +3451,16 @@ pub(super) struct DeferredNegateCheck {
     pub(super) source_module: Option<String>,
 }
 
+/// A range whose bound types were still inference variables when the range
+/// was checked; the first bound to settle on a non-integer is refused after
+/// inference.
+#[derive(Debug, Clone)]
+pub(super) struct DeferredRangeBoundCheck {
+    pub(super) bounds: Vec<(Ty, Span)>,
+    /// Diagnostic routing token captured while the source item was active.
+    pub(super) source_module: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct DeferredCastCheck {
     pub(super) span: Span,
@@ -3848,6 +3858,7 @@ pub struct Checker {
     pub(super) deferred_call_returns: Vec<super::return_inference::CallReturn>,
     pub(super) deferred_cast_checks: Vec<DeferredCastCheck>,
     pub(super) deferred_negate_checks: Vec<DeferredNegateCheck>,
+    pub(super) deferred_range_bound_checks: Vec<DeferredRangeBoundCheck>,
     /// `is` obligations recorded while an operand type was still an
     /// inference variable, keyed by the `is` expression so a body checked more
     /// than once records one obligation.
@@ -4795,6 +4806,7 @@ impl Checker {
             deferred_call_returns: Vec::new(),
             deferred_cast_checks: Vec::new(),
             deferred_negate_checks: Vec::new(),
+            deferred_range_bound_checks: Vec::new(),
             deferred_is_checks: BTreeMap::new(),
             deferred_monomorphic_sites: Vec::new(),
             fn_def_spans: HashMap::new(),

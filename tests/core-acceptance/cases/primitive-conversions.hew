@@ -82,6 +82,36 @@ fn operand_widening() {
     println(f"{range_total} {tiny + double}");
 }
 
+const LIMIT: i64 = 5000000000;
+const STEP: i64 = 2;
+
+fn compound_and_index() {
+    // `x op= v` is `x = x op v`: a narrower operand of the same family widens.
+    let small: i32 = 3;
+    let tiny: i8 = 1;
+    var total: i64 = 10;
+    total += small;
+    total -= tiny;
+    total *= small;
+    total <<= tiny;
+    var mean: f64 = 0.5;
+    let part: f32 = 0.25;
+    mean += part;
+    // An index is an `i64`; a narrower signed integer widens to it.
+    var v = [10, 20, 30, 40];
+    let arr: [i64; 3] = [7, 8, 9];
+    let text = "héllo";
+    v[small] = 44;
+    println(f"{total} {mean} {v[small]} {arr[tiny]} {text[tiny]} {text.get(small) ?? '?'}");
+    println(f"{v[tiny..small].len()} {v[..small].len()} {text[tiny..small]} {v.get(tiny) ?? 0}");
+    // A literal constant takes an operand's type when its value fits there,
+    // and otherwise keeps its own.
+    let narrow: i32 = 1;
+    let over = narrow + LIMIT;
+    let n: i32 = narrow + STEP;
+    println(f"{over} {n}");
+}
+
 fn exact_conversions() {
     let n: i64 = 300;
     let m: i64 = -1;
@@ -108,6 +138,7 @@ fn main() {
     float_casts();
     char_and_bool();
     operand_widening();
+    compound_and_index();
     exact_conversions();
     raw_bytes();
 }

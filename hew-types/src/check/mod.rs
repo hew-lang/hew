@@ -106,9 +106,9 @@ pub use self::types::FnSigFixture;
 use self::types::{
     ActorFieldInfo, ConstValue, DeferredBoundCheck, DeferredCastCheck, DeferredHashMapAdmission,
     DeferredHashSetAdmission, DeferredInferenceHole, DeferredMonomorphicSite, DeferredNegateCheck,
-    DeferredVecAdmission, ImplAliasEntry, ImplAliasScope, IndexContext, IntegerTypeInfo,
-    PendingLoweringFact, SourceExternDeclaration, TraitAssociatedTypeInfo, TraitImplArgs,
-    TraitInfo, TraitProofKind,
+    DeferredRangeBoundCheck, DeferredVecAdmission, ImplAliasEntry, ImplAliasScope, IndexContext,
+    IntegerTypeInfo, PendingLoweringFact, SourceExternDeclaration, TraitAssociatedTypeInfo,
+    TraitImplArgs, TraitInfo, TraitProofKind,
 };
 pub use self::types::{
     ActorMethodKind, ActorStateGuard, AllocationClass, ArmResolution, AssignTargetKind,
@@ -3173,6 +3173,7 @@ impl Checker {
             deferred_call_returns: self.deferred_call_returns.clone(),
             deferred_cast_checks: self.deferred_cast_checks.clone(),
             deferred_negate_checks: self.deferred_negate_checks.clone(),
+            deferred_range_bound_checks: self.deferred_range_bound_checks.clone(),
             deferred_is_checks: self.deferred_is_checks.clone(),
             deferred_monomorphic_sites: self.deferred_monomorphic_sites.clone(),
             fn_def_spans: self.fn_def_spans.clone(),

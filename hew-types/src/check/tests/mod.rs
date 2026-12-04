@@ -39,6 +39,7 @@ mod lints;
 mod machines;
 mod modules;
 mod mut_receiver;
+mod numeric_meeting;
 mod opaque_resources;
 mod option_none;
 mod optional_control_flow;

@@ -1817,8 +1817,16 @@ impl Checker {
                 if let Some(op) = op {
                     self.check_compound_operator(*op, &target_ty, span);
                 }
-                if op.is_some() && self.subst.resolve(&target_ty).is_timestamp() {
+                let resolved_target = self.subst.resolve(&target_ty);
+                if op.is_some() && resolved_target.is_timestamp() {
                     self.check_against(&value.0, &value.1, &Ty::Duration);
+                } else if op.is_some()
+                    && resolved_target.is_numeric()
+                    && !resolved_target.is_numeric_literal()
+                {
+                    // `x op= v` is `x = x op v`: the operands meet as they do
+                    // there, and the result must be the target's type.
+                    self.check_widening_operand(&value.0, &value.1, &resolved_target);
                 } else if self
                     .rebind_inferred_closure_binding(&target.0, value, &target_ty)
                     .is_none()

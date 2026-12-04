@@ -193,6 +193,42 @@ impl Checker {
         Some((name, value))
     }
 
+    /// Check `expr` as an operand whose other side is fixed at `target`: the
+    /// right side of a compound assignment, or an index. A concrete numeric
+    /// value that meets `target` at `target` (a narrower integer of the same
+    /// signedness, or an `f32` beside an `f64`) widens to it exactly; any
+    /// other value must already have the type.
+    pub(super) fn check_widening_operand(&mut self, expr: &Expr, span: &Span, target: &Ty) -> Ty {
+        if self.is_coercible_numeric(expr, span) {
+            return self.check_against(expr, span, target);
+        }
+        let actual = self.synthesize(expr, span);
+        let resolved = self.subst.resolve(&actual);
+        if resolved.is_numeric()
+            && !resolved.is_numeric_literal()
+            && resolved != *target
+            && super::coerce::common_numeric_type(&resolved, target, self.pointer_width()).as_ref()
+                == Some(target)
+        {
+            self.numeric_operand_coercions.insert(
+                SpanKey::in_module(span, self.current_module_idx),
+                target.clone(),
+            );
+            return target.clone();
+        }
+        self.expect_type(target, &actual, span);
+        actual
+    }
+
+    /// Whether `expr`, when it names a default-width numeric constant, holds a
+    /// value that fits `ty`. Beside an operand of a type its value does not
+    /// fit, a constant keeps its declared type and meets that operand by the
+    /// ordinary operand rule. Anything else is not a constant and passes.
+    pub(super) fn constant_fits(&mut self, expr: &Expr, span: &Span, ty: &Ty) -> bool {
+        self.numeric_constant(expr, span)
+            .is_none_or(|(name, value)| self.numeric_misfit(&value, Some(name), ty).is_none())
+    }
+
     /// Check a default-width numeric constant against a concrete numeric type.
     /// The declaration keeps its own type; HIR converts the value at this use.
     pub(super) fn check_numeric_constant(

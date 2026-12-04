@@ -657,11 +657,18 @@ impl Checker {
                         &requirement.ty, concrete, pending,
                     ));
                 }
-                TypeError::new(
+                let error = TypeError::new(
                     TypeErrorKind::InvalidOperation,
                     span.clone(),
                     format!("`{}` has no selected Eq implementation for equality comparison", concrete.user_facing()),
-                )
+                );
+                if matches!(self.subst.resolve(concrete), Ty::Array(..)) {
+                    error.with_suggestion(
+                        "a fixed array has no `==`; compare its elements one by one".to_string(),
+                    )
+                } else {
+                    error
+                }
             }
             GenericRequirementKind::BorrowedTransfer { root }
                 if self.place_read_transfers_ownership(concrete) =>

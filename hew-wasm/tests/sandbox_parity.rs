@@ -78,6 +78,10 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-turn-callback-effects.hew",
     },
     ParityCase {
+        test_name: "actor_callback_bare_names",
+        source_rel: "tests/core-acceptance/cases/actor-callback-bare-names.hew",
+    },
+    ParityCase {
         test_name: "literal_failure_conversions",
         source_rel: "tests/core-acceptance/cases/literal-failure-conversions.hew",
     },
@@ -2568,6 +2572,9 @@ fn assert_exact_stdout(case: &ParityCase, native: &Output) {
         )),
         "actor_turn_callback_effects" => Some(include_str!(
             "../../tests/core-acceptance/cases/actor-turn-callback-effects.toml"
+        )),
+        "actor_callback_bare_names" => Some(include_str!(
+            "../../tests/core-acceptance/cases/actor-callback-bare-names.toml"
         )),
         "literal_binding_overflow" => Some(include_str!(
             "../../tests/core-acceptance/cases/literal-binding-overflow.toml"

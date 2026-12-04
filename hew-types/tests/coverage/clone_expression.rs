@@ -70,28 +70,29 @@ fn existing_method_clone_still_typechecks() {
 
 #[test]
 fn clone_of_an_open_scalar_copies_at_the_settled_width() {
-    let output = typecheck(
-        r"
+    let source = r"
         fn main() {
             let n = 5;
-            let m = clone n;
+            let m = CLONE;
             let bits = m.reverse_bits();
             let result: i16 = bits.wrapping_add(1);
             println(result);
         }
-    ",
-    );
-    assert!(output.errors.is_empty(), "{:?}", output.errors);
-    let warning = output
-        .warnings
-        .iter()
-        .find(|warning| warning.kind == TypeErrorKind::Lint(hew_types::LintId::CloneOnCopy))
-        .expect("copy lint");
-    assert!(warning.message.contains("i16"), "{warning:?}");
-    assert!(output
-        .method_call_rewrites
-        .values()
-        .any(|rewrite| matches!(rewrite, hew_types::MethodCallRewrite::CopyCloneNoop)));
+    ";
+    for clone in ["clone n", "n.clone()"] {
+        let output = typecheck(&source.replace("CLONE", clone));
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        let warning = output
+            .warnings
+            .iter()
+            .find(|warning| warning.kind == TypeErrorKind::Lint(hew_types::LintId::CloneOnCopy))
+            .expect("copy lint");
+        assert!(warning.message.contains("i16"), "{warning:?}");
+        assert!(output
+            .method_call_rewrites
+            .values()
+            .any(|rewrite| matches!(rewrite, hew_types::MethodCallRewrite::CopyCloneNoop)));
+    }
 }
 
 #[test]

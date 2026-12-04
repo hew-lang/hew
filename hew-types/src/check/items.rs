@@ -1166,7 +1166,10 @@ impl Checker {
                     }
                 )
             });
-        if !empty_builtin_self_stub && !matches!(self.subst.resolve(&expected_ret), Ty::Error) {
+        if fd.body.trailing_expr.is_none()
+            && !empty_builtin_self_stub
+            && !matches!(self.subst.resolve(&expected_ret), Ty::Error)
+        {
             self.expect_type(
                 &expected_ret,
                 &actual,
@@ -2835,7 +2838,9 @@ impl Checker {
                 }
             }
         }
-        if !matches!(self.subst.resolve(&expected_ret), Ty::Error) {
+        if rf.body.trailing_expr.is_none()
+            && !matches!(self.subst.resolve(&expected_ret), Ty::Error)
+        {
             self.expect_type(
                 &expected_ret,
                 &actual,

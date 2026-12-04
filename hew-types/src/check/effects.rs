@@ -675,7 +675,7 @@ impl Checker {
                         target: target.clone(),
                         receiver: receiver.clone(),
                     },
-                    source_module: self.current_module.clone(),
+                    source_module: self.current_diagnostic_source_module(),
                 });
             }
         }

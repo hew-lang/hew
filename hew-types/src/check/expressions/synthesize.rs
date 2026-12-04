@@ -25,6 +25,9 @@ use std::collections::VecDeque;
 impl Checker {
     /// Synthesize: infer the type of an expression (bottom-up).
     pub(in crate::check) fn synthesize(&mut self, expr: &Expr, span: &Span) -> Ty {
+        if let Some(ty) = self.checked_numeric_argument(span) {
+            return ty;
+        }
         if self.deferred_body.is_some()
             && matches!(
                 expr,
@@ -869,7 +872,11 @@ impl Checker {
                 } else if ty.has_inference_var() || resolved.is_numeric_literal() {
                     self.record_deferred_negate_check(span, &ty);
                 }
-                ty
+                if ty.is_numeric_literal() {
+                    self.numeric_operation(&[(&ty, &operand.1)], false, span)
+                } else {
+                    ty
+                }
             }
             UnaryOp::BitNot => {
                 let ty = self.synthesize(&operand.0, &operand.1);
@@ -887,7 +894,11 @@ impl Checker {
                         ),
                     );
                 }
-                self.integer_result(&ty)
+                if ty.is_numeric_literal() {
+                    self.numeric_operation(&[(&ty, &operand.1)], true, span)
+                } else {
+                    ty
+                }
             }
             UnaryOp::RawDeref => {
                 // Raw-pointer dereference is fail-closed.
@@ -932,34 +943,12 @@ impl Checker {
         end: Option<&Spanned<Expr>>,
     ) -> Ty {
         match (start, end) {
-            (Some(s), Some(e)) => {
-                let start_ty = self.synthesize(&s.0, &s.1);
-                let end_ty = self.synthesize(&e.0, &e.1);
-                let start_resolved = self.normalize_for_use(&start_ty);
-                let end_resolved = self.normalize_for_use(&end_ty);
-
-                if start_resolved.is_integer() && end_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&start_resolved, &end_resolved, self.pointer_width())
-                    {
-                        Ty::range(common_ty)
-                    } else {
-                        self.report_error(
-                            TypeErrorKind::InvalidOperation,
-                            &s.1,
-                            format!(
-                                "range bounds require compatible integer types; found `{}` and `{}`",
-                                start_resolved.user_facing(),
-                                end_resolved.user_facing()
-                            ),
-                        );
-                        Ty::Error
-                    }
-                } else {
-                    self.expect_type(&start_ty, &end_ty, &e.1);
-                    Ty::range(start_ty)
-                }
-            }
+            (Some(s), Some(e)) => self.check_binary_op(
+                BinaryLeft::Operand(s),
+                BinaryOp::Range,
+                e,
+                &(s.1.start..e.1.end),
+            ),
             (Some(s), None) => Ty::range(self.synthesize(&s.0, &s.1)),
             (None, Some(e)) => Ty::range(self.synthesize(&e.0, &e.1)),
             (None, None) => Ty::range(Ty::I64),
@@ -1776,10 +1765,10 @@ impl Checker {
         } = &index.0
         {
             if let Some(s) = start.as_deref() {
-                self.check_against(&s.0, &s.1, &Ty::I64);
+                self.check_numeric_index(s, false);
             }
             if let Some(e) = end.as_deref() {
-                self.check_against(&e.0, &e.1, &Ty::I64);
+                self.check_numeric_index(e, false);
             }
             return match &obj_ty {
                 Ty::Named {
@@ -1821,16 +1810,7 @@ impl Checker {
 
         let resolved_obj = self.subst.resolve(&obj_ty);
         if let Some((_, child_ty)) = resolved_obj.as_supervisor_pool() {
-            let idx_actual = self.synthesize(&index.0, &index.1);
-            let idx_resolved = self.subst.resolve(&idx_actual);
-            if Self::is_narrower_signed_int(&idx_resolved) {
-                self.numeric_operand_coercions.insert(
-                    SpanKey::in_module(&index.1, self.current_module_idx),
-                    Ty::I64,
-                );
-            } else {
-                self.check_against(&index.0, &index.1, &Ty::I64);
-            }
+            self.check_numeric_index(index, true);
             if ctx == IndexContext::AssignTarget {
                 self.report_error(
                     TypeErrorKind::InvalidOperation,
@@ -1906,16 +1886,7 @@ impl Checker {
                 args,
                 ..
             } if !args.is_empty() => {
-                let idx_actual = self.synthesize(&index.0, &index.1);
-                let idx_resolved = self.subst.resolve(&idx_actual);
-                if Self::is_narrower_signed_int(&idx_resolved) {
-                    self.numeric_operand_coercions.insert(
-                        SpanKey::in_module(&index.1, self.current_module_idx),
-                        Ty::I64,
-                    );
-                } else {
-                    self.check_against(&index.0, &index.1, &Ty::I64);
-                }
+                self.check_numeric_index(index, true);
                 if matches!(ctx, IndexContext::Read) {
                     // D432: an element with no clone is read as a loan of the
                     // slot the vector still owns, never copied out.
@@ -2008,16 +1979,7 @@ impl Checker {
             // at a scalar offset in O(1), fault on OOB. Index is i64. The
             // checker is authoritative; MIR will route to `hew_string_index`.
             Ty::String => {
-                let actual = self.synthesize(&index.0, &index.1);
-                let resolved = self.subst.resolve(&actual);
-                if Self::is_narrower_signed_int(&resolved) {
-                    self.numeric_operand_coercions.insert(
-                        SpanKey::in_module(&index.1, self.current_module_idx),
-                        Ty::I64,
-                    );
-                } else {
-                    self.check_against(&index.0, &index.1, &Ty::I64);
-                }
+                self.check_numeric_index(index, true);
                 Ty::Char
             }
             // W3 collections-sugar S2: `b[i]` over `bytes` returns a `u8`
@@ -2031,10 +1993,26 @@ impl Checker {
                         crate::RuntimeCallFamily::BytesSet,
                     ),
                 );
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(index, false);
                 Ty::U8
             }
             Ty::Named { head, args } => {
+                if self.width_dependent_receiver(&resolved_obj, "at") {
+                    if let Some(trait_id) = self.lang_trait(crate::LangItem::Index) {
+                        if ctx == IndexContext::AssignTarget {
+                            self.report_trait_index_assignment(span);
+                            return Ty::Error;
+                        }
+                        return self.defer_numeric_method(
+                            object,
+                            &resolved_obj,
+                            "at",
+                            &[CallArg::Positional(index.clone())],
+                            crate::check::literals::methods::MethodForm::Index(trait_id),
+                            span,
+                        );
+                    }
+                }
                 if let Some(index_trait) = self
                     .lang_trait(crate::LangItem::Index)
                     .filter(|index_trait| self.type_satisfies_trait(&resolved_obj, *index_trait))
@@ -2050,7 +2028,7 @@ impl Checker {
                     }
                 }
 
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(index, false);
                 // Bracket indexing via a named type's `.get()` method is no longer
                 // supported. Use the explicit method call instead.
                 if self.lookup_named_method_sig(*head, args, "get").is_some() {
@@ -2080,7 +2058,7 @@ impl Checker {
                         crate::RuntimeCallFamily::Array(crate::runtime_call::ArrayValueOp::Set),
                     ),
                 );
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(index, false);
                 if matches!(ctx, IndexContext::Read) {
                     match self.vec_iteration_element_mode(elem, span) {
                         Some(super::types::VecIterationMode::Borrow) => {
@@ -2094,11 +2072,11 @@ impl Checker {
                 (**elem).clone()
             }
             Ty::Slice(elem) => {
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(index, false);
                 (**elem).clone()
             }
             other => {
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(index, false);
                 if *other != Ty::Error {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,

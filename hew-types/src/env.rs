@@ -1730,6 +1730,19 @@ impl TypeEnv {
         None
     }
 
+    /// Retain the lexical places an already typed call may borrow or update
+    /// once its receiver has selected a method.
+    pub(crate) fn call_places(&self, names: impl IntoIterator<Item = Ident>) -> Self {
+        let mut places = Self::new();
+        places.next_binding_id = self.next_binding_id;
+        for name in names {
+            if let Some(binding) = self.lookup_ref(name) {
+                places.scopes[0].insert(name, binding.clone());
+            }
+        }
+        places
+    }
+
     /// Read-only lookup with the defining lexical-scope index.
     ///
     /// Import bindings live in the persistent outer scope (index zero), while

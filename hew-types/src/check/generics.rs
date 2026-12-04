@@ -241,9 +241,9 @@ impl Checker {
             }
         }
 
-        self.defer_inferred_call_return(
+        let freshened_ret = self.inferred_call_result(
             sig,
-            &freshened_ret,
+            freshened_ret,
             &resolved_type_args,
             receiver_type_args,
             span,

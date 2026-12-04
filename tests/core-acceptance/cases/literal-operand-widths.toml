@@ -1,0 +1,10 @@
+[[case]]
+id = "literal-operand-widths"
+intent = "An index and a defer keep the literal in scope. Peer widths and method receivers determine where arithmetic runs."
+source = "cases/literal-operand-widths.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "30\n127\n127\n301\n60000\ntrue\n106 6\n200\n5 3.5\n"
+exit = 0

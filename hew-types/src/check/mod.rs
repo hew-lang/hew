@@ -2888,35 +2888,25 @@ impl Checker {
         } else {
             self.has_checked_program = true;
         }
-        // Width-sensitive lookups can depend on declarations checked later.
-        // Keep the configured input (including session declaration identities)
-        // so a changed choice rechecks arguments, results, effects and lowering
-        // facts through their ordinary authorities.
         let initial = self.fork_input_state();
         let mut previous = Vec::new();
         loop {
             let normalized = self.check_program_bodies(program);
             self.settle_literal_constraints();
-            let widths = self.revised_lookup_widths();
-            let inputs = self.revised_actor_callback_inputs();
-            if widths.is_none() && inputs.is_none() {
+            let Some(inputs) = self.revised_actor_callback_inputs() else {
+                return self.finish_program(program, normalized);
+            };
+            if previous.contains(&inputs) {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
+                    &(0..0),
+                    "cannot resolve the inputs of these mutually dependent actor callbacks".into(),
+                );
                 return self.finish_program(program, normalized);
             }
-            let choices = (
-                widths.unwrap_or_else(|| self.literal_inference.lookup_widths.clone()),
-                inputs.unwrap_or_else(|| self.actor_callbacks.inferred_inputs.clone()),
-            );
-            if previous.contains(&choices) {
-                self.report_error(TypeErrorKind::InvalidOperation, &(0..0),
-                    "literal widths depend cyclically on method selection; add a numeric type annotation".into());
-                return self.finish_program(program, normalized);
-            }
-            previous.push(choices.clone());
+            previous.push(inputs.clone());
             *self = initial.fork_input_state();
-            (
-                self.literal_inference.lookup_widths,
-                self.actor_callbacks.inferred_inputs,
-            ) = choices;
+            self.actor_callbacks.inferred_inputs = inputs;
         }
     }
 
@@ -3255,6 +3245,7 @@ impl Checker {
             trait_object_layouts: self.trait_object_layouts.clone(),
             error_conversions: self.error_conversions.clone(),
             from_impls: self.from_impls.clone(),
+            deferred_literal_conversions: self.deferred_literal_conversions.clone(),
             dyn_trait_method_calls: self.dyn_trait_method_calls.clone(),
             closure_capture_facts: self.closure_capture_facts.clone(),
             generator_capture_facts: self.generator_capture_facts.clone(),
@@ -3342,6 +3333,7 @@ impl Checker {
             wasm_reject_spans: self.wasm_reject_spans.clone(),
             open_rewrites: self.open_rewrites.clone(),
             literal_inference: self.literal_inference.clone(),
+            deferred_literal_patterns: self.deferred_literal_patterns.clone(),
             open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
             call_type_args: self.call_type_args.clone(),
@@ -3697,6 +3689,7 @@ impl Checker {
             .map_or(program, |normalized| &normalized.program);
 
         self.prepare_associated_schema_parameters();
+        self.finish_literal_conversions();
 
         // Apply final substitutions to all recorded types
         let expr_types: HashMap<SpanKey, Ty> = self
@@ -3748,7 +3741,8 @@ impl Checker {
 
         self.emit_dead_code_warnings();
 
-        self.report_literal_misfits(&expr_types);
+        self.report_literal_misfits();
+        self.check_settled_literal_patterns();
         self.settle_open_rewrites();
         // Drain deferred trait-bound checks after inference/defaulting settles,
         // but before unresolved-hole reporting so concrete bound failures stay

@@ -53,8 +53,20 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-method-callback.hew",
     },
     ParityCase {
+        test_name: "literal_failure_conversions",
+        source_rel: "tests/core-acceptance/cases/literal-failure-conversions.hew",
+    },
+    ParityCase {
         test_name: "literal_inference",
         source_rel: "tests/core-acceptance/cases/literal-inference.hew",
+    },
+    ParityCase {
+        test_name: "literal_operand_widths",
+        source_rel: "tests/core-acceptance/cases/literal-operand-widths.hew",
+    },
+    ParityCase {
+        test_name: "literal_num_joins",
+        source_rel: "tests/core-acceptance/cases/literal-num-joins.hew",
     },
     ParityCase {
         test_name: "literal_binding_overflow",
@@ -2204,8 +2216,17 @@ fn assert_exact_stdout(case: &ParityCase, native: &Output) {
         "actor_method_callback" => Some(include_str!(
             "../../tests/core-acceptance/cases/actor-method-callback.toml"
         )),
+        "literal_failure_conversions" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-failure-conversions.toml"
+        )),
         "literal_inference" => Some(include_str!(
             "../../tests/core-acceptance/cases/literal-inference.toml"
+        )),
+        "literal_operand_widths" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-operand-widths.toml"
+        )),
+        "literal_num_joins" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-num-joins.toml"
         )),
         "literal_binding_overflow" => Some(include_str!(
             "../../tests/core-acceptance/cases/literal-binding-overflow.toml"

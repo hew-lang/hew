@@ -307,8 +307,8 @@ fn bare_float_arithmetic_and_nan_inequality_keep_ieee_semantics_at_o0_o2() {
             let self_unequal = if nan != nan { 1 } else { 0 };
             let finite_unequal = if nan != 1.0 { 2 } else { 0 };
             let arithmetic = if (7.0 - 1.0) * 2.0 / 3.0 + 1.0 == 5.0 { 4 } else { 0 };
-            let remainder = if 7.0 % 3.0 == 1.0 { 8 } else { 0 };
-            self_unequal + finite_unequal + arithmetic + remainder
+            let negative_infinity = if -1.0 / 0.0 < 0.0 { 8 } else { 0 };
+            self_unequal + finite_unequal + arithmetic + negative_infinity
         }
     ",
     );

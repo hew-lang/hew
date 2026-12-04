@@ -3,10 +3,14 @@
 //!
 //! A literal written without a contextual type has an open type
 //! ([`Ty::IntLiteral`] or [`Ty::FloatLiteral`]) whose inference identity every
-//! value built from it shares. Unification gives that identity the type its
-//! value requires. A read of an immutable literal binding can widen, so its
-//! contextual type constrains the binding by a lossless conversion. An identity no use
-//! constrains defaults to `i64` or `f64`.
+//! value built from it shares. Exact uses, operand preferences and integer
+//! operations constrain that identity. A read of an immutable literal binding
+//! can widen independently of its storage type. Settlement picks the widths
+//! before publishing conversions. Unconstrained literals default to `i64` or
+//! `f64`.
+
+pub(super) mod methods;
+mod solve;
 
 use super::types::ConstValue;
 use super::util::{
@@ -19,38 +23,25 @@ use super::{
     WidthCastLowering,
 };
 use crate::ty::Substitution;
+use solve::{Graph, Relation};
 
 /// Widening constraints are attached to individual reads of immutable literal
 /// bindings. All other values (including aggregates) retain invariant types.
 #[derive(Clone, Debug, Default)]
 pub(super) struct LiteralInference {
     pub(super) bindings: std::collections::HashSet<crate::env::TypeBindingId>,
-    reads: std::collections::BTreeMap<SpanKey, LiteralRead>,
-    peers: Vec<(Ty, Ty)>,
-    lookups: HashMap<LookupSite, Vec<(Ty, Ty)>>,
-    pub(super) lookup_widths: LookupWidths,
+    reads: std::collections::BTreeMap<SpanKey, Vec<LiteralRead>>,
+    relations: Vec<Relation>,
+    pub(super) methods: methods::DeferredMethods,
+    integer_uses: Vec<(Ty, SpanKey)>,
 }
 
 #[derive(Clone, Debug)]
 struct LiteralRead {
     binding: Ty,
     operand: Ty,
-    peer: Option<Ty>,
     source_module: Option<String>,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum WidthUse {
-    Method(Symbol),
-    Dyn,
-    Failure,
-    ExternSymbol,
-    NumericPeer,
-    OpenArithmetic,
-}
-
-type LookupSite = (SpanKey, WidthUse);
-pub(super) type LookupWidths = HashMap<LookupSite, Vec<Option<Ty>>>;
 
 /// Integer range containment on every supported target. In particular, a u32
 /// read can widen to i64; an i32 read cannot widen to u32.
@@ -76,68 +67,43 @@ fn narrowest(demands: &[Ty]) -> Option<Ty> {
 }
 
 fn widest(operands: &[Ty]) -> Option<Ty> {
+    let fits = |from: &Ty, to: &Ty| widens_to(from, to) || (*from == Ty::F32 && *to == Ty::F64);
     let candidate = operands
         .iter()
-        .reduce(|a, b| if widens_to(a, b) { b } else { a })?;
+        .reduce(|a, b| if fits(a, b) { b } else { a })?;
     operands
         .iter()
-        .all(|ty| widens_to(ty, candidate))
+        .all(|ty| fits(ty, candidate))
         .then(|| candidate.clone())
 }
 
-struct OperandGroup {
-    ty: Ty,
-    site: SpanKey,
-    owners: Vec<TypeVar>,
+#[derive(Clone, Debug)]
+pub(super) struct NumericSite {
+    pub(super) key: SpanKey,
+    pub(super) module: Option<String>,
 }
 
-/// A common operand with no explicit width connects the literal bindings
-/// feeding it. Walk each component of otherwise unconstrained bindings once.
-/// Its neighbouring constrained operands supply the required widths; an
-/// isolated component takes its literal default.
-fn infer_connected_widths(
-    owners: &[(TypeVar, Ty)],
-    neighbours: &HashMap<TypeVar, Vec<TypeVar>>,
-    groups: &HashMap<TypeVar, OperandGroup>,
-    widths: &mut HashMap<TypeVar, Ty>,
-) {
-    let mut visited = std::collections::HashSet::new();
-    let mut visited_groups = std::collections::HashSet::new();
-    for (owner, ty) in owners {
-        if widths.contains_key(owner) || !visited.insert(*owner) {
-            continue;
-        }
-        let mut component = vec![*owner];
-        let mut cursor = 0;
-        let mut required = Vec::new();
-        let mut needs_float = ty.is_float_literal();
-        while cursor < component.len() {
-            let current = component[cursor];
-            cursor += 1;
-            for group in neighbours.get(&current).into_iter().flatten() {
-                if !visited_groups.insert(*group) {
-                    continue;
-                }
-                let group = &groups[group];
-                needs_float |= group.ty.is_float_literal();
-                let mut boundary = Vec::new();
-                for neighbour in &group.owners {
-                    if let Some(width) = widths.get(neighbour) {
-                        boundary.push(width.clone());
-                    } else if visited.insert(*neighbour) {
-                        component.push(*neighbour);
-                    }
-                }
-                if let Some(width) = widest(&boundary) {
-                    required.push(width);
-                }
-            }
-        }
-        let width = narrowest(&required)
-            .or_else(|| required.first().cloned())
-            .unwrap_or(if needs_float { Ty::F64 } else { Ty::I64 });
-        for member in component {
-            widths.insert(member, width.clone());
+impl NumericSite {
+    fn error(&self, checker: &mut Checker, kind: TypeErrorKind, message: String) {
+        let mut error = TypeError::new(kind, self.key.start..self.key.end, message);
+        error.source_module.clone_from(&self.module);
+        checker.errors.push(error);
+    }
+
+    fn mismatch(&self, checker: &mut Checker, from: &Ty, to: &Ty) {
+        let span = self.key.start..self.key.end;
+        let mut error = if (from.is_numeric() || checker.bound_parameter(from).is_some())
+            && (to.is_numeric() || checker.bound_parameter(to).is_some())
+        {
+            super::coerce::numeric_mismatch(from, to, &span)
+        } else {
+            TypeError::mismatch(span, to, from)
+        };
+        error.source_module.clone_from(&self.module);
+        if !checker.errors.iter().any(|e| {
+            e.span == error.span && e.kind == error.kind && e.source_module == error.source_module
+        }) {
+            checker.errors.push(error);
         }
     }
 }
@@ -154,6 +120,7 @@ pub(super) struct OpenRewrite {
 pub(super) struct OpenLiteral {
     file: Option<crate::ModuleId>,
     span: Span,
+    ty: Ty,
     value: ConstValue,
     source_module: Option<String>,
 }
@@ -165,51 +132,26 @@ fn literal_value(expr: &Expr) -> Option<ConstValue> {
 }
 
 impl Checker {
-    /// A numeric binder has no lossless ordering with any concrete width. All
-    /// unconstrained reads can therefore share it immediately, so an inferred
-    /// result mentioning the binder is instantiated in the callee's scope.
-    pub(super) fn constrain_num_literal(
-        &mut self,
-        expected: &Ty,
-        actual: &Ty,
-        span: &Span,
-    ) -> bool {
-        if !matches!(actual, Ty::IntLiteral { widens: true, .. })
-            || !self.is_numeric_parameter(expected)
-        {
-            return false;
-        }
-        let key = SpanKey::in_module(span, self.current_module_idx);
-        let Some(read) = self.literal_inference.reads.get(&key) else {
-            return self.select_literal_width(actual, expected);
+    /// An open integer literal and a numeric type parameter meet at the
+    /// parameter in either order. Its declaration identity carries the bound
+    /// after the checker leaves the generic scope. The width solver sees this
+    /// equality through the same operand as every other exact requirement.
+    pub(super) fn meet_num_literal(&mut self, left: &Ty, right: &Ty) -> Option<Ty> {
+        let ((literal @ Ty::IntLiteral { widens: true, .. }, parameter)
+        | (parameter, literal @ Ty::IntLiteral { widens: true, .. })) = (left, right)
+        else {
+            return None;
         };
-        let owner = read.binding.clone();
-        let mut linked = vec![owner.clone()];
-        linked.extend(
-            self.literal_inference
-                .reads
-                .values()
-                .filter(|other| other.binding == owner)
-                .map(|other| other.operand.clone()),
-        );
-        for ty in linked {
-            let resolved = self.subst.resolve(&ty);
-            if matches!(resolved, Ty::IntLiteral { widens: true, .. }) {
-                self.select_literal_width(&resolved, expected);
-            }
+        if self.bound_parameter(parameter).is_some() && self.relate_in_scope(literal, parameter) {
+            Some(parameter.clone())
+        } else {
+            None
         }
-        true
     }
 
-    /// A numeric parameter here was admitted in the generic declaration's
-    /// scope. Integer-spelled literals must fit every one of its instances.
-    fn select_literal_width(&mut self, literal: &Ty, width: &Ty) -> bool {
-        if let Ty::IntLiteral { var, widens: true } = literal {
-            if self.bound_parameter(width).is_some() {
-                return self.subst.insert(*var, width).is_ok();
-            }
-        }
-        crate::unify::unify(&mut self.subst, literal, width).is_ok()
+    pub(super) fn require_integer_class(&mut self, ty: &Ty, span: &Span) {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        self.literal_inference.integer_uses.push((ty.clone(), key));
     }
 
     pub(super) fn literal_binding_read(
@@ -227,164 +169,234 @@ impl Checker {
         }
         let key = SpanKey::in_module(span, self.current_module_idx);
         let source_module = self.current_diagnostic_source_module();
+        let visits = self.literal_inference.reads.entry(key).or_default();
+        if let Some(read) = visits.iter().find(|read| read.binding == *ty) {
+            return read.operand.clone();
+        }
+        let operand = if ty.is_float_literal() {
+            Ty::float_literal()
+        } else {
+            Ty::int_literal()
+        };
+        visits.push(LiteralRead {
+            binding: ty.clone(),
+            operand: operand.clone(),
+            source_module,
+        });
+        operand
+    }
+
+    pub(super) fn numeric_site(&self, span: &Span) -> NumericSite {
+        NumericSite {
+            key: SpanKey::in_module(span, self.current_module_idx),
+            module: self.current_diagnostic_source_module(),
+        }
+    }
+
+    fn literal_read(&self, ty: &Ty, key: &SpanKey) -> Option<&LiteralRead> {
         self.literal_inference
             .reads
-            .entry(key)
-            .or_insert_with(|| LiteralRead {
-                binding: ty.clone(),
-                operand: if ty.is_float_literal() {
-                    Ty::float_literal()
-                } else {
-                    Ty::int_literal()
-                },
-                peer: None,
-                source_module,
-            })
-            .operand
-            .clone()
+            .get(key)?
+            .iter()
+            .rev()
+            .find(|read| read.operand == *ty || self.subst.resolve(&read.operand) == *ty)
     }
 
-    /// Give each read its operand width and publish any widening from the
-    /// binding's width. Invariant contexts such as generic calls and fields
-    /// constrain the same operand through ordinary unification.
-    pub(super) fn settle_literal_constraints(&mut self) {
-        self.settle_numeric_peers();
-        let reads = std::mem::take(&mut self.literal_inference.reads);
-        let mut demands: HashMap<TypeVar, (Vec<Ty>, Vec<Ty>)> = HashMap::new();
-        let mut groups: HashMap<TypeVar, OperandGroup> = HashMap::new();
-        let mut neighbours: HashMap<TypeVar, Vec<TypeVar>> = HashMap::new();
-        let mut owners = Vec::new();
-        for (key, read) in &reads {
-            let owner = read.binding.literal_var().expect("literal binding");
-            let (required, preferences) = demands.entry(owner).or_insert_with(|| {
-                owners.push((owner, read.binding.clone()));
-                (Vec::new(), Vec::new())
-            });
-            if let Some(peer) = &read.peer {
-                preferences.push(peer.clone());
-            }
-            let operand = self.subst.resolve(&read.operand);
-            if let Some(id) = operand.literal_var() {
-                let group = groups.entry(id).or_insert_with(|| OperandGroup {
-                    ty: operand,
-                    site: key.clone(),
-                    owners: Vec::new(),
-                });
-                group.owners.push(owner);
-                neighbours.entry(owner).or_default().push(id);
-            } else if operand.is_numeric() || self.bound_parameter(&operand).is_some() {
-                required.push(operand);
-            }
-        }
+    pub(super) fn numeric_operand_source(&self, ty: &Ty, span: &Span) -> Ty {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        self.literal_read(ty, &key)
+            .map_or_else(|| ty.clone(), |r| r.binding.clone())
+    }
 
-        let mut widths: HashMap<_, _> = demands
+    /// Indexing requires an integer. The runtime's i64 argument is a
+    /// conversion at the bracket after inference, not a width demanded of
+    /// the index's storage.
+    pub(super) fn check_numeric_index(&mut self, index: &super::Spanned<Expr>, allow_signed: bool) {
+        let (expr, span) = index;
+        let ty = self.synthesize(expr, span);
+        let resolved = self.subst.resolve(&ty);
+        let site = self.numeric_site(span);
+        if resolved.is_numeric_literal() {
+            let binding = self.literal_read(&ty, &site.key).is_some();
+            self.literal_inference.relations.push(Relation::Index {
+                operand: ty,
+                allow_signed,
+                binding,
+                site,
+            });
+        } else if allow_signed && Self::is_narrower_signed_int(&resolved) {
+            self.numeric_operand_coercions.insert(site.key, Ty::I64);
+        } else {
+            self.expect_type(&Ty::I64, &ty, span);
+        }
+    }
+
+    pub(super) fn numeric_operation(
+        &mut self,
+        inputs: &[(&Ty, &Span)],
+        integer: bool,
+        span: &Span,
+    ) -> Ty {
+        let mut floating = false;
+        let operands = inputs
             .iter()
-            .filter_map(|(id, (required, preferences))| {
-                let types = if required.is_empty() {
-                    preferences
-                } else {
-                    required
-                };
-                // An incompatible read gets a diagnostic at its own span.
-                narrowest(types)
-                    .or_else(|| types.first().cloned())
-                    .map(|ty| (*id, ty))
+            .map(|(ty, sp)| {
+                let key = SpanKey::in_module(sp, self.current_module_idx);
+                let input = self.numeric_operand_source(ty, sp);
+                floating |= self.subst.resolve(&input).is_float();
+                (input, key.clone(), self.literal_read(ty, &key).is_some())
             })
             .collect();
-        infer_connected_widths(&owners, &neighbours, &groups, &mut widths);
-        for (owner, ty) in &owners {
-            let width = widths.get_mut(owner).expect("every owner has a width");
-            let actual = self.subst.resolve(ty);
-            if !actual.is_numeric_literal() {
-                *width = actual;
-            } else if !self.select_literal_width(&actual, width) {
-                // A float literal or integer-only operator excludes this
-                // class. Check its incompatible reads at their source spans.
-                *width = actual.materialize_literal_defaults();
-                self.select_literal_width(&actual, width);
-            }
-        }
-        let mut groups: Vec<_> = groups.into_values().collect();
-        groups.sort_by(|left, right| left.site.cmp(&right.site));
-        for group in groups {
-            let operands: Vec<_> = group.owners.iter().map(|id| widths[id].clone()).collect();
-            let common = widest(&operands);
-            if common
-                .as_ref()
-                .is_some_and(|ty| self.select_literal_width(&group.ty, ty))
-            {
-                continue;
-            }
-            let read = &reads[&group.site];
-            let conflict = operands
-                .iter()
-                .map(|ty| ty.user_facing().to_string())
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut error = TypeError::new(TypeErrorKind::BinaryOperandTypes,
-                group.site.start..group.site.end,
-                format!("the operand widths ({conflict}) have no common required type for this expression; use an explicit cast"));
-            error.source_module.clone_from(&read.source_module);
-            self.errors.push(error);
-        }
-        for (key, read) in reads {
-            let source = self
-                .subst
-                .resolve(&read.binding)
-                .materialize_literal_defaults();
-            let target = self.subst.resolve(&read.operand);
-            if target.is_numeric_literal() || source == target {
-                continue;
-            }
-            if widens_to(&source, &target) {
-                self.numeric_operand_coercions.insert(key, target);
-            } else {
-                let mut error =
-                    super::coerce::numeric_mismatch(&source, &target, &(key.start..key.end));
-                error.source_module = read.source_module;
-                self.errors.push(error);
-            }
-        }
-    }
-
-    /// Arithmetic on concrete integers already promotes the narrower operand.
-    /// An open operand can take its peer's type if no exact use fixes it.
-    /// Reading the peer must not commit an exact local or a shared call result.
-    pub(super) fn numeric_peer_operand(&mut self, operand: &Ty, peer: &Ty, span: &Span) -> Ty {
-        let key = SpanKey::in_module(span, self.current_module_idx);
-        if let Some(read) = self.literal_inference.reads.get_mut(&key) {
-            read.peer = Some(peer.clone());
+        let result = if floating && !integer {
+            Ty::float_literal()
         } else {
-            self.literal_inference
-                .peers
-                .push((operand.clone(), peer.clone()));
-        }
-        self.lookup_type_with_fallback(operand, span, WidthUse::NumericPeer, Some(peer))
+            Ty::int_literal()
+        };
+        let site = self.numeric_site(span);
+        self.literal_inference.relations.push(Relation::Operator {
+            operands,
+            result: result.clone(),
+            integer,
+            site,
+        });
+        result
     }
 
-    /// An open expression made with a binding computes at the binding's
-    /// settled width. If the surrounding expression would have widened the
-    /// operation itself, elaborate it at that width before widening its result.
-    pub(super) fn open_arithmetic_operand(&mut self, operand: &Ty, span: &Span) -> Ty {
-        let key = SpanKey::in_module(span, self.current_module_idx);
-        let Some(read) = self.literal_inference.reads.get(&key) else {
-            return operand.clone();
+    /// Project the receiver's open leaves into the registered instance keys.
+    /// Every alternative is a real impl. No Cartesian product of candidate
+    /// widths is needed for a receiver with multiple type arguments.
+    fn dependent_method_position(
+        &mut self,
+        receiver: &Ty,
+        choices: &[(Ty, Ty)],
+        span: &Span,
+    ) -> Ty {
+        fn slots(open: &Ty, candidate: &Ty, out: &mut Vec<(Ty, Ty)>) -> bool {
+            if open.is_numeric_literal() || matches!(open, Ty::Var(_)) {
+                out.push((open.clone(), candidate.clone()));
+                true
+            } else if open.map_children(&mut |_| Ty::Unit)
+                == candidate.map_children(&mut |_| Ty::Unit)
+            {
+                let mut pairs = Vec::new();
+                candidate.for_each_child(&mut |ty| pairs.push(ty));
+                let mut children = pairs.into_iter();
+                let mut ok = true;
+                open.for_each_child(&mut |child| {
+                    ok &= children
+                        .next()
+                        .is_some_and(|other| slots(child, other, out));
+                });
+                ok
+            } else {
+                false
+            }
+        }
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        for (instance, output) in choices {
+            let mut matched = Vec::new();
+            if slots(receiver, instance, &mut matched) && !matched.is_empty() {
+                if inputs.is_empty() {
+                    inputs.extend(matched.iter().map(|(slot, _)| slot.clone()));
+                }
+                outputs.push((
+                    matched.into_iter().map(|(_, key)| key).collect(),
+                    if output == receiver {
+                        instance.clone()
+                    } else {
+                        output.clone()
+                    },
+                ));
+            }
+        }
+        let result = if choices.iter().all(|(_, ty)| ty.is_float()) {
+            Ty::float_literal()
+        } else if choices.iter().all(|(_, ty)| ty.is_numeric()) {
+            Ty::int_literal()
+        } else {
+            Ty::Var(TypeVar::fresh())
         };
-        let site = (key, WidthUse::OpenArithmetic);
-        let selected = self
-            .literal_inference
-            .lookup_widths
-            .get(&site)
-            .and_then(|slots| slots.first())
-            .and_then(Option::as_ref)
-            .unwrap_or(operand)
-            .clone();
-        self.literal_inference
-            .lookups
-            .insert(site, vec![(read.binding.clone(), selected.clone())]);
-        selected
+        let site = self.numeric_site(span);
+        self.literal_inference.relations.push(Relation::Dispatch {
+            receivers: inputs,
+            result: result.clone(),
+            choices: outputs,
+            site,
+        });
+        result
+    }
+
+    pub(super) fn require_literal_width(&mut self, operand: Ty, expected: Ty, span: &Span) {
+        let site = self.numeric_site(span);
+        self.literal_inference.relations.push(Relation::Required {
+            operand,
+            expected,
+            site,
+        });
+    }
+
+    /// Instantiate only literal slots in a generic declaration's inferred
+    /// result. The callee's parameter identity can become known after the
+    /// call has already supplied a concrete result context.
+    pub(super) fn instantiate_result_literals(
+        &mut self,
+        declaration: &Ty,
+        arguments: &HashMap<crate::ParamHead, Ty>,
+        site: &NumericSite,
+    ) -> Ty {
+        if !declaration.contains_open_literal() || arguments.is_empty() {
+            return declaration.clone();
+        }
+        if declaration.is_numeric_literal() {
+            let result = if declaration.is_float_literal() {
+                Ty::float_literal()
+            } else {
+                Ty::int_literal()
+            };
+            self.literal_inference.relations.push(Relation::Instance {
+                declaration: declaration.clone(),
+                result: result.clone(),
+                arguments: arguments
+                    .iter()
+                    .map(|(parameter, argument)| (Ty::param(*parameter), argument.clone()))
+                    .collect(),
+                site: site.clone(),
+            });
+            return result;
+        }
+        declaration
+            .map_children(&mut |child| self.instantiate_result_literals(child, arguments, site))
+    }
+
+    pub(super) fn settle_literal_constraints(&mut self) {
+        let mut graph = Graph::default();
+        for (ty, _) in std::mem::take(&mut self.literal_inference.integer_uses) {
+            graph.integer(self, &ty);
+        }
+        for (key, visits) in std::mem::take(&mut self.literal_inference.reads) {
+            for read in visits {
+                graph.add(
+                    self,
+                    Relation::Read {
+                        binding: read.binding,
+                        operand: read.operand,
+                        site: NumericSite {
+                            key: key.clone(),
+                            module: read.source_module,
+                        },
+                    },
+                );
+            }
+        }
+        for relation in std::mem::take(&mut self.literal_inference.relations) {
+            graph.add(self, relation);
+        }
+        let cycles = graph.settle(self);
+        self.finish_numeric_methods();
+        for cycle in cycles {
+            cycle.report(self);
+        }
     }
 
     pub(super) fn common_integer_operands(
@@ -395,125 +407,27 @@ impl Checker {
         super::coerce::common_integer_type(left.0, right.0, self.pointer_width()).or_else(|| {
             [(left, right), (right, left)]
                 .into_iter()
-                .find_map(|((ty, span), (peer, _))| {
-                    let key = SpanKey::in_module(span, self.current_module_idx);
-                    (self.literal_inference.reads.contains_key(&key) && widens_to(ty, peer))
+                .find_map(|((ty, sp), (peer, _))| {
+                    let key = SpanKey::in_module(sp, self.current_module_idx);
+                    (self.literal_read(ty, &key).is_some() && widens_to(ty, peer))
                         .then(|| peer.clone())
                 })
         })
     }
 
-    fn settle_numeric_peers(&mut self) {
-        let mut groups: HashMap<TypeVar, (Ty, Vec<Ty>)> = HashMap::new();
-        for (operand, peer) in std::mem::take(&mut self.literal_inference.peers) {
-            let operand = self.subst.resolve(&operand);
-            if let Some(var) = operand.literal_var() {
-                groups
-                    .entry(var)
-                    .or_insert_with(|| (operand, Vec::new()))
-                    .1
-                    .push(peer);
-            }
-        }
-        for (operand, peers) in groups.into_values() {
-            if let Some(width) = narrowest(&peers) {
-                // An integer-only operation or a float literal can exclude
-                // the peer's class. Its own type then governs the operator.
-                let _ = crate::unify::unify(&mut self.subst, &operand, &width);
-            }
-        }
-    }
-
-    /// Only width-dependent choices need elaboration after constraints settle.
-    /// The provisional lookup never constrains its input. Record precisely the
-    /// slots it observed so a changed width can reselect the implementation.
-    pub(super) fn literal_lookup_type(&mut self, ty: &Ty, span: &Span, operation: WidthUse) -> Ty {
-        self.lookup_type_with_fallback(ty, span, operation, None)
-    }
-
-    fn lookup_type_with_fallback(
-        &mut self,
-        ty: &Ty,
-        span: &Span,
-        operation: WidthUse,
-        fallback: Option<&Ty>,
-    ) -> Ty {
-        fn collect(ty: &Ty, slots: &mut Vec<Ty>) {
-            if ty.is_numeric_literal() || matches!(ty, Ty::Var(_)) {
-                if !slots.contains(ty) {
-                    slots.push(ty.clone());
-                }
-            } else {
-                ty.for_each_child(&mut |child| collect(child, slots));
-            }
-        }
-        let resolved = self.subst.resolve(ty);
-        let mut slots = Vec::new();
-        collect(&resolved, &mut slots);
-        if slots.is_empty() {
-            return resolved;
-        }
-        let site = (SpanKey::in_module(span, self.current_module_idx), operation);
-        let hints = self.literal_inference.lookup_widths.get(&site);
-        let mut selected = Substitution::new();
-        let mut observed = Vec::with_capacity(slots.len());
-        for (index, slot) in slots.iter().enumerate() {
-            let width = hints
-                .and_then(|hints| hints.get(index))
-                .and_then(Option::as_ref)
-                .or(fallback)
-                .cloned()
-                .unwrap_or_else(|| slot.materialize_literal_defaults());
-            observed.push((slot.clone(), width.clone()));
-            if width != *slot {
-                let var = match slot {
-                    Ty::Var(v) => *v,
-                    other => other.literal_var().expect("literal slot"),
-                };
-                selected.insert(var, &width).expect("numeric width");
-            }
-        }
-        self.literal_inference.lookups.insert(site, observed);
-        selected.resolve(&resolved)
-    }
-
-    /// Widths for another elaboration if a dispatch decision has changed.
-    pub(super) fn revised_lookup_widths(&self) -> Option<LookupWidths> {
-        let mut revised = self.literal_inference.lookup_widths.clone();
-        let mut changed = false;
-        for (site, slots) in &self.literal_inference.lookups {
-            let mut settled = Vec::new();
-            let mut changed_site = false;
-            for (slot, chosen) in slots {
-                let ty = self.subst.resolve(slot).materialize_literal_defaults();
-                let chosen = self.subst.resolve(chosen).materialize_literal_defaults();
-                let numeric = ty.is_numeric() || self.bound_parameter(&ty).is_some();
-                changed_site |= numeric && chosen != ty;
-                settled.push(numeric.then_some(ty));
-            }
-            if changed_site {
-                revised.insert(site.clone(), settled);
-                changed = true;
-            }
-        }
-        changed.then_some(revised)
-    }
-
     /// Remember a literal expression whose type is still open, so its value is
     /// checked against the type its uses settle on.
-    pub(super) fn note_open_literal(&mut self, expr: &Expr, span: &Span) {
+    pub(super) fn note_open_literal(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
         let Some(value) = literal_value(expr) else {
             return;
         };
-        self.open_literals.insert(
-            SpanKey::in_module(span, self.current_module_idx),
-            OpenLiteral {
-                file: self.current_declaration_module(),
-                span: span.clone(),
-                value,
-                source_module: self.current_diagnostic_source_module(),
-            },
-        );
+        self.open_literals.push(OpenLiteral {
+            ty: ty.clone(),
+            file: self.current_declaration_module(),
+            span: span.clone(),
+            value,
+            source_module: self.current_diagnostic_source_module(),
+        });
     }
 
     /// Type a literal expression no context constrains.
@@ -523,7 +437,7 @@ impl Checker {
         } else {
             Ty::float_literal()
         };
-        self.note_open_literal(expr, span);
+        self.note_open_literal(expr, span, &ty);
         self.record_literal_type(expr, span, &ty);
         ty
     }
@@ -542,15 +456,21 @@ impl Checker {
 
     /// Report every literal whose value does not fit the type its uses settled
     /// on.
-    pub(super) fn report_literal_misfits(&mut self, expr_types: &HashMap<SpanKey, Ty>) {
-        let mut literals: Vec<_> = std::mem::take(&mut self.open_literals)
-            .into_iter()
-            .collect();
-        literals.sort_by_key(|(key, _)| (key.module_idx, key.start, key.end));
-        for (key, literal) in literals {
-            let Some(ty) = expr_types.get(&key).map(Ty::materialize_literal_defaults) else {
+    pub(super) fn report_literal_misfits(&mut self) {
+        let mut reported = std::collections::HashSet::new();
+        for literal in std::mem::take(&mut self.open_literals) {
+            let ty = self
+                .subst
+                .resolve(&literal.ty)
+                .materialize_literal_defaults();
+            if matches!(literal.value, ConstValue::Float(_)) && ty.is_integer() {
+                let mut error = super::coerce::numeric_mismatch(&Ty::F64, &ty, &literal.span);
+                if reported.insert((literal.file, literal.span, error.message.clone())) {
+                    error.source_module = literal.source_module;
+                    self.errors.push(error);
+                }
                 continue;
-            };
+            }
             let foreign_parameter = self.bound_parameter(&ty).filter(|parameter| {
                 let source = self
                     .associated_schema_parameters
@@ -569,6 +489,9 @@ impl Checker {
                 )),
             );
             if let Some(message) = misfit {
+                if !reported.insert((literal.file, literal.span.clone(), message.clone())) {
+                    continue;
+                }
                 let mut error =
                     TypeError::new(TypeErrorKind::InvalidOperation, literal.span, message);
                 error.source_module = literal.source_module;
@@ -861,21 +784,24 @@ impl Checker {
             .collect()
     }
 
-    /// Instance-specific methods read their selected widths. A parametric method
-    /// retains its open element types so its arguments can constrain them.
-    pub(super) fn method_receiver_type(&mut self, receiver: &Ty, method: &str, span: &Span) -> Ty {
-        let resolved = self.subst.resolve(receiver);
-        if resolved.is_numeric_literal()
-            || matches!(resolved, Ty::Var(_))
-            || (resolved.contains_open_literal()
-                && self.dispatch_receiver(&resolved).is_some_and(|(head, _)| {
+    /// A generic method retains its open element types so checking its
+    /// arguments can constrain the receiver. Instance selection is deferred.
+    pub(super) fn method_receiver_type(&self, receiver: &Ty, method: &str, _: &Span) -> Ty {
+        let ty = self.subst.resolve(receiver);
+        if self.width_dependent_receiver(&ty, method) {
+            ty.materialize_literal_defaults()
+        } else {
+            ty
+        }
+    }
+
+    pub(super) fn width_dependent_receiver(&self, ty: &Ty, method: &str) -> bool {
+        ty.is_numeric_literal()
+            || matches!(ty, Ty::Var(_))
+            || (ty.contains_open_literal()
+                && self.dispatch_receiver(ty).is_some_and(|(head, _)| {
                     self.dispatch
                         .selects_by_instance(head, Symbol::intern(method))
                 }))
-        {
-            self.literal_lookup_type(&resolved, span, WidthUse::Method(Symbol::intern(method)))
-        } else {
-            resolved
-        }
     }
 }

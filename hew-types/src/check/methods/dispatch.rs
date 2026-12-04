@@ -15,6 +15,7 @@ use super::*;
 use crate::builtin_names::BuiltinNamedType;
 use crate::check::calls::{AppliedCallSignature, SignatureArgApplication};
 use crate::check::dispatch::resolve_method_call;
+use crate::check::literals::methods::MethodForm;
 use crate::check::types::GenericCallee;
 use crate::check::types::{BareActorResolution, DeferredBuiltinCloneAdmission, DeferredWireCodec};
 use crate::method_resolution::{
@@ -663,6 +664,49 @@ impl Checker {
             self.place_base_depth -= 1;
             ty
         });
+        let receiver_ty = self.subst.resolve(&receiver_ty);
+        let receiver_ty = if receiver_ty.is_numeric_literal() {
+            self.numeric_operation(&[(&receiver_ty, &receiver.1)], false, span)
+        } else {
+            receiver_ty
+        };
+        if !receiver_ty.is_numeric_literal() && self.width_dependent_receiver(&receiver_ty, method)
+        {
+            return self.defer_numeric_method(
+                receiver,
+                &receiver_ty,
+                method,
+                args,
+                MethodForm::dot(method_span, explicit_type_args),
+                span,
+            );
+        }
+        self.dispatch_typed_method(
+            receiver,
+            receiver_ty,
+            method,
+            method_span,
+            explicit_type_args,
+            args,
+            span,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "dispatches the resolved receiver and its source arguments"
+    )]
+    pub(in crate::check) fn dispatch_typed_method(
+        &mut self,
+        receiver: &Spanned<Expr>,
+        receiver_ty: Ty,
+        method: &str,
+        method_span: Option<&Span>,
+        explicit_type_args: Option<&[Spanned<TypeExpr>]>,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Ty {
         let dispatch_receiver = self.method_receiver_type(&receiver_ty, method, span);
         // Resolve projections before lookup without erasing an alias's own impl.
         let resolved = self.project_assoc_types(&dispatch_receiver);
@@ -1033,6 +1077,17 @@ impl Checker {
                 self.check_primitive_receiver_method_fallback(&Ty::Char, "char", method, args, span)
             }
             (resolved, "try_to_char") if resolved.is_integer() => {
+                if receiver_ty.is_numeric_literal() {
+                    self.require_integer_class(&receiver_ty, &receiver.1);
+                    return self.defer_numeric_method(
+                        receiver,
+                        &receiver_ty,
+                        method,
+                        args,
+                        MethodForm::dot(method_span, explicit_type_args),
+                        span,
+                    );
+                }
                 let name =
                     Self::dispatch_primitive_pattern_name(resolved).expect("integer receiver");
                 if let Some(result) = self.dispatch_monomorphic_extern_symbol_method(
@@ -1075,7 +1130,7 @@ impl Checker {
                     }
                     self.try_width_casts.insert(
                         SpanKey::in_module(span, self.current_module_idx),
-                        (resolved.clone(), target.clone()),
+                        (receiver_ty.clone(), target.clone()),
                     );
                     Ty::option(target)
                 } else {
@@ -1103,6 +1158,7 @@ impl Checker {
             // Guard: `wrapping_as_` must be checked BEFORE the arithmetic `wrapping_*`
             // arm so the suffix "as_<W>" does not fall through to the op-name matcher.
             (resolved, method) if resolved.is_integer() && method.starts_with("wrapping_as_") => {
+                self.require_integer_class(&receiver_ty, &receiver.1);
                 let suffix = &method["wrapping_as_".len()..];
                 let target_opt: Option<Ty> = match suffix {
                     "i8" => Some(Ty::I8),
@@ -1127,7 +1183,7 @@ impl Checker {
                     }
                     self.width_casts.insert(
                         SpanKey::in_module(span, self.current_module_idx),
-                        (resolved.clone(), target.clone(), WidthCastKind::Wrapping),
+                        (receiver_ty.clone(), target.clone(), WidthCastKind::Wrapping),
                     );
                     target
                 } else {
@@ -1155,6 +1211,7 @@ impl Checker {
             // Guard: `saturating_as_` must be checked BEFORE the arithmetic `saturating_*`
             // arm so the suffix "as_<W>" does not fall through to the op-name matcher.
             (resolved, method) if resolved.is_integer() && method.starts_with("saturating_as_") => {
+                self.require_integer_class(&receiver_ty, &receiver.1);
                 let suffix = &method["saturating_as_".len()..];
                 let target_opt: Option<Ty> = match suffix {
                     "i8" => Some(Ty::I8),
@@ -1179,7 +1236,11 @@ impl Checker {
                     }
                     self.width_casts.insert(
                         SpanKey::in_module(span, self.current_module_idx),
-                        (resolved.clone(), target.clone(), WidthCastKind::Saturating),
+                        (
+                            receiver_ty.clone(),
+                            target.clone(),
+                            WidthCastKind::Saturating,
+                        ),
                     );
                     target
                 } else {
@@ -1215,6 +1276,16 @@ impl Checker {
                             | "abs"
                     ) =>
             {
+                if receiver_ty.is_numeric_literal() {
+                    return self.defer_numeric_method(
+                        receiver,
+                        &receiver_ty,
+                        method,
+                        args,
+                        MethodForm::dot(method_span, explicit_type_args),
+                        span,
+                    );
+                }
                 for arg in args {
                     let (expr, sp) = arg.expr();
                     self.synthesize(expr, sp);
@@ -1277,6 +1348,7 @@ impl Checker {
                             | "rotate_right"
                     ) =>
             {
+                self.require_integer_class(&receiver_ty, &receiver.1);
                 let Some(width) = int_method_width(resolved) else {
                     for arg in args {
                         let (expr, sp) = arg.expr();
@@ -1327,7 +1399,8 @@ impl Checker {
                     | IntBitOp::RotateLeft
                     | IntBitOp::RotateRight => self.integer_result(&receiver_ty),
                 };
-                self.record_runtime_method_family_rewrite(
+                self.record_numeric_runtime_rewrite(
+                    &receiver_ty,
                     span,
                     crate::runtime_call::RuntimeCallFamily::IntMethod(op, width),
                 );
@@ -1352,6 +1425,7 @@ impl Checker {
                         || method.starts_with("checked_")
                         || method.starts_with("saturating_")) =>
             {
+                self.require_integer_class(&receiver_ty, &receiver.1);
                 let is_wrapping = method.starts_with("wrapping_");
                 let is_checked = method.starts_with("checked_");
                 let op_name = if is_wrapping {
@@ -1399,7 +1473,8 @@ impl Checker {
                     let (expr, sp) = arg.expr();
                     self.check_against(expr, sp, &operand_ty);
                 }
-                self.record_runtime_method_family_rewrite(
+                self.record_numeric_runtime_rewrite(
+                    &receiver_ty,
                     span,
                     crate::runtime_call::RuntimeCallFamily::IntArith(kind, width),
                 );
@@ -2606,6 +2681,16 @@ impl Checker {
                 Ty::Error
             }
             _ => {
+                if receiver_ty.is_numeric_literal() {
+                    return self.defer_numeric_method(
+                        receiver,
+                        &receiver_ty,
+                        method,
+                        args,
+                        MethodForm::dot(method_span, explicit_type_args),
+                        span,
+                    );
+                }
                 // Stage A2: before reporting "no method on X", consult the
                 // user-impl side table for primitive / compiler-builtin
                 // generic receivers.  This catches `Ty::I64`, `Ty::Bool`,
@@ -2615,9 +2700,13 @@ impl Checker {
                 // through `check_*_method` (Vec, HashMap, HashSet, String,
                 // Bytes) consult the same table at their own not-found
                 // branches so dispatch is exhaustive.
-                if let Some(ret_ty) =
-                    self.try_dispatch_primitive_trait_method(&receiver_ty, method, args, span)
-                {
+                if let Some(ret_ty) = self.dispatch_primitive_trait_with_types(
+                    &receiver_ty,
+                    method,
+                    explicit_type_args,
+                    args,
+                    span,
+                ) {
                     return ret_ty;
                 }
                 // `clone` on a Copy/BitCopy type: warn (non-fatal) and return
@@ -2702,6 +2791,7 @@ impl Checker {
         message: String,
     ) {
         let mut error = TypeError::new(TypeErrorKind::UndefinedMethod, span.clone(), message);
+        error.source_module = self.current_diagnostic_source_module();
         if let Expr::Ident(binding) = &receiver.0 {
             if self.env.lookup_ref(*binding).is_some()
                 && self.module_import_bindings.contains_key(&(

@@ -2433,7 +2433,8 @@ mod tests {
     #[test]
     fn hover_shows_settled_literal_types_and_widening_at_the_use() {
         let source = "fn wide(value: i64) {} fn narrow(value: i32) {}\n\
-                      fn main() { let count = 5; wide(count); narrow(count); let half: f64 = 7 / 2; let untyped = 9; }";
+                      fn main() { let count = 5; wide(count); narrow(count); let half: f64 = 7 / 2; let untyped = 9; }\n\
+                      fn peers(small: i16, large: i64) { let n = 300; let sum = large + n; let check = small < n; }";
         let parsed = hew_parser::parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let checked = type_check(&parsed);
@@ -2448,6 +2449,9 @@ mod tests {
             ("count); let", "count: i32"),
             ("7 /", "7: f64"),
             ("9;", "9: i64"),
+            ("n = 300", "n: i64"),
+            ("300;", "300: i64"),
+            ("small <", "small: i16\n```\n\nWidened to `i64` here."),
         ] {
             let offset = source.find(needle).unwrap();
             let result = hover(source, &parsed, Some(&checked), offset).unwrap();

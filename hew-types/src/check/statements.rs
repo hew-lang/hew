@@ -127,6 +127,19 @@ impl Checker {
         {
             return resolved_expected;
         }
+        // The local exposes the widths in its annotation, even while the
+        // initializer's literal slots are waiting for other uses. Apply the
+        // annotation to a local copy to retain nested generator producers and
+        // other refinements carried by the value.
+        if actual.has_inference_var() || actual.contains_open_literal() {
+            let resolved = self.subst.resolve(&actual);
+            if resolved.contains_open_literal() {
+                let mut binding = crate::ty::Substitution::new();
+                if crate::unify::coerce(&mut binding, &resolved_expected, &resolved).is_ok() {
+                    return binding.resolve(&resolved);
+                }
+            }
+        }
         actual
     }
 
@@ -418,15 +431,44 @@ impl Checker {
         }
 
         let into_iterator = self.lang_trait(crate::LangItem::IntoIterator)?;
-        let into_iter = if self.type_satisfies_trait(&resolved, into_iterator) {
-            self.defer_inferred_receiver_bound(&resolved, into_iterator, span);
-            Some(self.checked_for_method(&resolved, into_iterator, "into_iter", span)?)
+        if self.width_dependent_receiver(&resolved, "into_iter")
+            || self.width_dependent_receiver(&resolved, "next")
+        {
+            return self.defer_numeric_iteration(&resolved, iterator, into_iterator, span);
+        }
+        self.record_iterator_plan(&resolved, iterator, into_iterator, span)
+    }
+
+    pub(super) fn record_iterator_plan(
+        &mut self,
+        receiver: &Ty,
+        iterator: crate::DefId,
+        into_iterator: crate::DefId,
+        span: &Span,
+    ) -> Option<Ty> {
+        let plan = self.iterator_method_plan(receiver, iterator, into_iterator, span)?;
+        let ty = plan.item_type.clone();
+        self.for_loop_plans
+            .insert(SpanKey::in_module(span, self.current_module_idx), plan);
+        Some(ty)
+    }
+
+    pub(super) fn iterator_method_plan(
+        &mut self,
+        receiver: &Ty,
+        iterator: crate::DefId,
+        into_iterator: crate::DefId,
+        span: &Span,
+    ) -> Option<super::types::CheckedForLoop> {
+        let into_iter = if self.type_satisfies_trait(receiver, into_iterator) {
+            self.defer_inferred_receiver_bound(receiver, into_iterator, span);
+            Some(self.checked_for_method(receiver, into_iterator, "into_iter", span)?)
         } else {
             None
         };
         let cursor_type = into_iter
             .as_ref()
-            .map_or_else(|| resolved.clone(), |call| call.return_type.clone());
+            .map_or_else(|| receiver.clone(), |call| call.return_type.clone());
         if !self.type_satisfies_trait(&cursor_type, iterator) {
             return None;
         }
@@ -445,16 +487,12 @@ impl Checker {
             return None;
         };
         let item_type = item_type.clone();
-        self.for_loop_plans.insert(
-            SpanKey::in_module(span, self.current_module_idx),
-            super::types::CheckedForLoop {
-                into_iter,
-                next,
-                cursor_type,
-                item_type: item_type.clone(),
-            },
-        );
-        Some(item_type)
+        Some(super::types::CheckedForLoop {
+            into_iter,
+            next,
+            cursor_type,
+            item_type,
+        })
     }
 
     /// Reassigning a `var` whose type was inferred from a closure literal
@@ -554,23 +592,20 @@ impl Checker {
     ) {
         use hew_parser::ast::CompoundAssignOp as Op;
         let resolved = self.normalize_for_use(target_ty);
-        let arithmetic = matches!(
-            op,
-            Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::Modulo
-        );
+        let arithmetic = matches!(op, Op::Add | Op::Subtract | Op::Multiply | Op::Divide);
+        if !arithmetic && matches!(resolved, Ty::IntLiteral { .. }) {
+            self.require_integer_class(target_ty, span);
+        }
         let admitted = match &resolved {
             Ty::Var(_) | Ty::Error => true,
             Ty::Bool => matches!(op, Op::BitAnd | Op::BitOr | Op::BitXor),
             Ty::String | Ty::Bytes => op == Op::Add,
             ty if ty.is_integer() => true,
             ty if ty.is_timestamp() => matches!(op, Op::Add | Op::Subtract),
+            ty if ty.is_duration() || ty.is_instant() => arithmetic || op == Op::Modulo,
             ty => {
                 arithmetic
-                    && (ty.is_numeric_literal()
-                        || ty.is_float()
-                        || self.is_numeric_parameter(ty)
-                        || ty.is_duration()
-                        || ty.is_instant())
+                    && (ty.is_numeric_literal() || ty.is_float() || self.is_numeric_parameter(ty))
             }
         };
         if admitted {

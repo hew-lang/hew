@@ -1021,3 +1021,157 @@ mod binary_chain_facts {
         assert_eq!(ty_at(&output, &span_of(source, "a + b + c", 9)), Ty::I32);
     }
 }
+
+/// Enumerate the six permutations independently of the inference algorithm.
+/// The source spans move, so compare each expression by its role in the
+/// generated program, including the operand width of arithmetic.
+#[test]
+fn literal_use_permutations_preserve_verdict_and_settled_types() {
+    let permutations = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for (binding, initializer) in [("let", "11"), ("var", "11"), ("let", "11 + 1")] {
+        for narrow in ["i8", "i16"] {
+            for (uses, accepted, expected_binding) in [
+                (
+                    [
+                        format!("let a: {narrow} = k;"),
+                        "let b: i64 = k;".into(),
+                        "let c = k + 2;".into(),
+                    ],
+                    binding == "let" && initializer == "11",
+                    narrow,
+                ),
+                (
+                    [
+                        "let a = k + peer;".into(),
+                        "let b = wide < k;".into(),
+                        "let c = k * 2;".into(),
+                    ],
+                    true,
+                    "i64",
+                ),
+                (
+                    [
+                        "let a: f64 = k / 2;".into(),
+                        "let b = k & 3;".into(),
+                        "let c = k + 2;".into(),
+                    ],
+                    false,
+                    "",
+                ),
+            ] {
+                let mut first = None;
+                for permutation in permutations {
+                    let statements = permutation.map(|i| uses[i].as_str()).join(" ");
+                    let source = format!(
+                        "fn probe(peer: {narrow}, wide: i64) {{ {binding} k = {initializer}; {statements} }}"
+                    );
+                    let output = check_source(&source);
+                    assert_eq!(
+                        output.errors.is_empty(),
+                        accepted,
+                        "{source}: {:?}",
+                        output.errors
+                    );
+                    let initializer_at = source.find(initializer).unwrap();
+                    let at = |offset, len| {
+                        output.expr_types[&SpanKey::from(&(offset..offset + len))].clone()
+                    };
+                    let mut types = vec![at(initializer_at, initializer.len())];
+                    if accepted {
+                        assert_eq!(types[0].to_string(), expected_binding, "{source}");
+                    } else {
+                        assert!(
+                            output
+                                .errors
+                                .iter()
+                                .any(|error| error.message.contains("cast")),
+                            "{source}: {:?}",
+                            output.errors
+                        );
+                    }
+                    for statement in &uses {
+                        let (prefix, expression) = statement.split_once(" = ").unwrap();
+                        let offset = source.find(statement).unwrap() + prefix.len() + 3;
+                        types.push(at(offset, expression.trim_end_matches(';').len()));
+                    }
+                    assert_eq!(
+                        first.get_or_insert_with(|| types.clone()),
+                        &types,
+                        "{source}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn float_literal_uses_the_widest_peer() {
+    for uses in [
+        "let a = n + small; let b = large + n;",
+        "let b = large + n; let a = n + small;",
+    ] {
+        let source = format!("fn f(small: f32, large: f64) {{ let n = 7.0; {uses} }}");
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        let offset = source.find("7.0").unwrap();
+        assert_eq!(
+            output.expr_types[&SpanKey::from(&(offset..offset + 3))],
+            Ty::F64
+        );
+    }
+}
+
+#[test]
+fn inferred_numeric_results_instantiate_each_payload_in_its_own_call() {
+    let producer = "fn fee<T: Num>() -> _ { let n = 7; let typed: T = n; Option.Some(n) }";
+    for calls in [
+        "let a: Option<i16> = fee<i16>(); let b: Option<f64> = fee<f64>();",
+        "let b: Option<f64> = fee<f64>(); let a: Option<i16> = fee<i16>();",
+    ] {
+        let source = format!("fn run() {{ {calls} }} {producer}");
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        for (call, ty) in [("fee<i16>()", Ty::I16), ("fee<f64>()", Ty::F64)] {
+            let offset = source.find(call).unwrap();
+            assert_eq!(
+                output.expr_types[&SpanKey::from(&(offset..offset + call.len()))],
+                Ty::option(ty)
+            );
+        }
+    }
+}
+
+#[test]
+fn binary_operator_keeps_both_binding_widths_across_permutations() {
+    let operations = ["let total = k + m;", "let a: i64 = k;", "let b: i8 = m;"];
+    for first in 0..operations.len() {
+        for second in (0..operations.len()).filter(|index| *index != first) {
+            let third = 3 - first - second;
+            for binding in ["let", "var"] {
+                let statements = [first, second, third]
+                    .map(|index| operations[index])
+                    .join(" ");
+                let source =
+                    format!("fn f() {{ {binding} k = 13; {binding} m = 15; {statements} }}");
+                let output = check_source(&source);
+                assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+                for (expr, ty) in [("13", Ty::I64), ("15", Ty::I8), ("k + m", Ty::I64)] {
+                    let start = source.find(expr).unwrap();
+                    assert_eq!(
+                        output.expr_types[&SpanKey::from(&(start..start + expr.len()))],
+                        ty,
+                        "{source}"
+                    );
+                }
+            }
+        }
+    }
+}

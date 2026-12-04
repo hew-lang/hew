@@ -1,0 +1,10 @@
+[[case]]
+id = "literal-failure-conversions"
+intent = "Failure edges select dyn erasure, enum wrapping and concrete or bounded From implementations at the literal's settled width."
+source = "cases/literal-failure-conversions.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "32\n32\n32\n5\n32\n32\n5\n32\n32\n32\n32\n"
+exit = 0

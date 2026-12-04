@@ -441,7 +441,7 @@ impl Checker {
     /// The parameter a call label names. An unused parameter `_depth` is
     /// labelled `depth`, which keeps an impl's call sites aligned with its
     /// trait.
-    fn named_parameter_slot(param_names: &[String], name: &str) -> Option<usize> {
+    pub(super) fn named_parameter_slot(param_names: &[String], name: &str) -> Option<usize> {
         param_names
             .iter()
             .position(|param| param == name)

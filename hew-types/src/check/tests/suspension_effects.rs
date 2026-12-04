@@ -1390,6 +1390,34 @@ fn dyn_slot_effect_follows_the_trait_method_declaration() {
 }
 
 #[test]
+fn settled_literal_erasure_checks_the_selected_impl_effect() {
+    let source = r"
+        trait Ticker { fn tick(self) -> i64; }
+        impl Ticker for i64 { fn tick(self) -> i64 { 0 } }
+        impl Ticker for i32 { fn tick(self) -> i64 { sleep(1ms); 0 } }
+        fn main() {
+            let value = 1;
+            let tick: dyn Ticker = value;
+            let _: i32 = value;
+            println(tick.tick());
+        }
+    ";
+    let output = check_source(source);
+    let erased = source.find("= value;").unwrap() + 2;
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    assert_eq!(output.errors[0].span, erased..erased + "value".len());
+    assert_eq!(
+        output
+            .dyn_trait_coercions
+            .values()
+            .next()
+            .unwrap()
+            .concrete_type,
+        crate::Ty::I32
+    );
+}
+
+#[test]
 fn a_suspending_impl_cannot_fill_a_plain_dyn_slot() {
     let suspending_impl = DYN_TICKER.replace(
         "    fn tick(self) -> i64 {\n        self.n",

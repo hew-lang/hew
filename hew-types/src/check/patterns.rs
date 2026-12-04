@@ -60,6 +60,119 @@ fn literal_pattern_matches_type(literal: &Literal, ty: &Ty) -> bool {
     }
 }
 
+/// Retain the scrutinee's inference identity from this elaboration. Nested
+/// variant, field and tuple patterns reach this point with their payload type.
+#[derive(Clone, Debug)]
+pub(super) struct DeferredLiteralPattern {
+    literal: Literal,
+    scrutinee: Ty,
+    span: Span,
+    source_module: Option<String>,
+}
+
+/// Validate a literal pattern once its scrutinee has a concrete type.
+fn literal_pattern_error(
+    literal: &Literal,
+    ty: &Ty,
+    span: &Span,
+    pointer_width: u8,
+) -> Option<TypeError> {
+    if matches!(ty, Ty::Error | Ty::Var(_)) {
+        return None;
+    }
+    let expected = ty.user_facing().to_string();
+    let invalid = |message| TypeError::new(TypeErrorKind::InvalidOperation, span.clone(), message);
+    if let Literal::Integer { value, .. } = literal {
+        if let Some((lo, hi)) = integer_type_range(ty, pointer_width) {
+            if *value < 0 && ty.is_unsigned() {
+                return Some(invalid(format!(
+                    "negative literal `{value}` cannot be used as pattern for unsigned scrutinee type `{expected}`"
+                )));
+            }
+            if !integer_fits_type(*value, ty, pointer_width) {
+                return Some(invalid(format!(
+                    "integer literal `{value}` does not fit in match scrutinee type `{expected}` (range {lo}..={hi})"
+                )));
+            }
+        }
+    }
+    if let Literal::Float(value) = literal {
+        if !ty.is_float() {
+            return Some(invalid(format!(
+                "float literal pattern cannot be used for scrutinee type `{expected}`"
+            )));
+        }
+        if !super::util::float_fits_type(*value, ty) {
+            return Some(invalid(format!(
+                "float literal `{value}` does not fit in match scrutinee type `{expected}`"
+            )));
+        }
+    }
+    if literal_pattern_matches_type(literal, ty) {
+        return None;
+    }
+    let actual = literal_pattern_label(literal);
+    let message = format!("literal pattern `{actual}` cannot match scrutinee type `{expected}`");
+    Some(TypeError::new(
+        TypeErrorKind::Mismatch {
+            expected,
+            actual: actual.to_owned(),
+        },
+        span.clone(),
+        message,
+    ))
+}
+
+impl Checker {
+    fn check_literal_pattern(&mut self, literal: &Literal, scrutinee: &Ty, span: &Span) {
+        let source_module = self.current_diagnostic_source_module();
+        if scrutinee.is_numeric_literal() || matches!(scrutinee, Ty::Var(_)) {
+            match literal {
+                Literal::Integer { .. } => self.require_integer_class(scrutinee, span),
+                Literal::Float(_) => self.expect_type(&Ty::float_literal(), scrutinee, span),
+                _ => {}
+            }
+            self.deferred_literal_patterns.push(DeferredLiteralPattern {
+                literal: literal.clone(),
+                scrutinee: scrutinee.clone(),
+                span: span.clone(),
+                source_module,
+            });
+        } else if let Some(mut error) =
+            literal_pattern_error(literal, scrutinee, span, self.pointer_width())
+        {
+            error.source_module = source_module;
+            self.errors.push(error);
+        }
+    }
+
+    pub(super) fn check_settled_literal_patterns(&mut self) {
+        let mut reported = HashSet::new();
+        for pattern in std::mem::take(&mut self.deferred_literal_patterns) {
+            let scrutinee = self
+                .subst
+                .resolve(&pattern.scrutinee)
+                .materialize_literal_defaults();
+            if let Some(mut error) = literal_pattern_error(
+                &pattern.literal,
+                &scrutinee,
+                &pattern.span,
+                self.pointer_width(),
+            ) {
+                if !reported.insert((
+                    pattern.source_module.clone(),
+                    pattern.span,
+                    error.message.clone(),
+                )) {
+                    continue;
+                }
+                error.source_module = pattern.source_module;
+                self.errors.push(error);
+            }
+        }
+    }
+}
+
 pub(super) fn substitute_pattern_field_ty(
     raw_field_ty: &Ty,
     type_params: &[crate::ParamHead],
@@ -1102,62 +1215,7 @@ impl Checker {
         }
         match pattern {
             Pattern::Wildcard => {}
-            Pattern::Literal(literal) => {
-                if matches!(literal, Literal::Float(_))
-                    && !matches!(ty, Ty::F32 | Ty::F64 | Ty::FloatLiteral(_))
-                {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        span,
-                        format!(
-                            "float literal pattern cannot be used for scrutinee type `{}`",
-                            ty.user_facing()
-                        ),
-                    );
-                } else {
-                    if let Literal::Integer { value, .. } = literal {
-                        let ptr_width = self.pointer_width();
-                        if let Some(info) = integer_type_info(ty, ptr_width) {
-                            if *value < 0 && !info.signed {
-                                self.report_error(
-                                    TypeErrorKind::InvalidOperation,
-                                    span,
-                                    format!(
-                                        "negative literal `{value}` cannot be used as pattern for unsigned scrutinee type `{}`",
-                                        ty.user_facing()
-                                    ),
-                                );
-                            } else if !integer_fits_type(*value, ty, ptr_width) {
-                                let (lo, hi) = integer_type_range(ty, ptr_width).unwrap_or((0, 0));
-                                self.report_error(
-                                    TypeErrorKind::InvalidOperation,
-                                    span,
-                                    format!(
-                                        "integer literal `{value}` does not fit in match scrutinee type `{}` (range {lo}..={hi})",
-                                        ty.user_facing()
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                    if !matches!(ty, Ty::Var(_) | Ty::Error)
-                        && !literal_pattern_matches_type(literal, ty)
-                    {
-                        let expected = ty.user_facing().to_string();
-                        let actual = literal_pattern_label(literal).to_string();
-                        self.report_error(
-                            TypeErrorKind::Mismatch {
-                                expected: expected.clone(),
-                                actual: actual.clone(),
-                            },
-                            span,
-                            format!(
-                                "literal pattern `{actual}` cannot match scrutinee type `{expected}`"
-                            ),
-                        );
-                    }
-                }
-            }
+            Pattern::Literal(literal) => self.check_literal_pattern(literal, ty, span),
             Pattern::Identifier(name) => {
                 if self
                     .canonicalize_source_lifecycle_value_path(name.name.as_str(), span)

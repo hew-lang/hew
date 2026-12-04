@@ -1996,6 +1996,7 @@ fn let_bound_literal_coercion() {
     // Now check: let x: i32 = n
     let ident = (Expr::Ident(Ident::new("n")), 15..16);
     let ty = checker.check_against(&ident.0, &ident.1, &Ty::I32);
+    checker.settle_literal_constraints();
     assert_eq!(checker.subst.resolve(&ty), Ty::I32);
     assert!(
         checker.errors.is_empty(),
@@ -2225,7 +2226,9 @@ fn incompatible_open_operands_require_a_cast() {
             output
                 .errors
                 .iter()
-                .any(|e| e.message.contains("explicit cast")),
+                .any(|error| matches!(error.kind, TypeErrorKind::Mismatch { .. })
+                    && &source[error.span.clone()] == "k + j"
+                    && error.message.contains("cast")),
             "{source}: {:?}",
             output.errors
         );
@@ -2251,6 +2254,7 @@ fn negated_literal_let_binding_coerces_signed() {
 
     let ident = (Expr::Ident(Ident::new("n")), 16..17);
     let ty = checker.check_against(&ident.0, &ident.1, &Ty::I8);
+    checker.settle_literal_constraints();
     assert_eq!(checker.subst.resolve(&ty), Ty::I8);
     assert!(
         checker.errors.is_empty(),
@@ -4956,4 +4960,65 @@ fn contextual_generic_results_check_literal_arguments_at_the_selected_width() {
             output.errors
         );
     }
+}
+
+#[test]
+fn deferred_method_preserves_named_and_explicit_generic_arguments() {
+    let source = r"
+        type Cell<T> { value: T; }
+        trait Select { fn pick<U>(self, chosen: U, fallback: bool) -> U; }
+        impl Select for Cell<i32> {
+            fn pick<U>(self, chosen: U, fallback: bool) -> U { chosen }
+        }
+        impl Select for Cell<i64> {
+            fn pick<U>(self, chosen: U, fallback: bool) -> U { chosen }
+        }
+        fn narrow(value: Cell<i32>) {}
+        fn main() {
+            let cell = Cell { value: 5 };
+            let result: u8 = cell.pick<u8>(fallback: false, chosen: 3);
+            narrow(cell);
+        }
+    ";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let start = source.find("cell.pick").unwrap();
+    let (_, slots) = output
+        .call_argument_slots
+        .iter()
+        .find(|(site, _)| site.start == start)
+        .unwrap();
+    assert_eq!(slots, &[1, 0]);
+}
+
+#[test]
+fn width_selected_associated_result_can_change_shape_and_receive_another_call() {
+    let source = r#"
+        type Point { x: i32; }
+        impl Point { fn label(self) -> string { "point" } fn rank(self) -> i32 { self.x } }
+        trait Pick { type Output; fn pick(self) -> Self.Output; }
+        impl Pick for u8 {
+            type Output = Point;
+            fn pick(self) -> Point { Point {x: 42} }
+        }
+        impl Pick for i64 {
+            type Output = string;
+            fn pick(self) -> string { "wide" }
+        }
+        fn narrow(value: u8) {}
+        fn same<T>(a: T, b: T) -> T { a }
+        fn main() {
+            let x = 5;
+            let label = x.pick().label();
+            let peer = 6;
+            let value = same(peer, x.pick().x);
+            println(value);
+            let second = 7;
+            println(same(second, x.pick().rank()));
+            narrow(x);
+            println(label);
+        }
+    "#;
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
 }

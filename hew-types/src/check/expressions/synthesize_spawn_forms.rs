@@ -265,21 +265,38 @@ impl Checker {
             }
         }
         let resolved = self.normalize_for_use(&obj_ty);
-        if matches!(&resolved, Ty::Named { head, .. }
+        if matches!(resolved, Ty::Var(_)) {
+            return self.defer_numeric_field(&resolved, field, field_span, span);
+        }
+        self.field_of_resolved_value(&resolved, field, field_span, span)
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "supplies tuple, builtin, nominal and supervisor field semantics"
+    )]
+    pub(in crate::check) fn field_of_resolved_value(
+        &mut self,
+        resolved: &Ty,
+        field: &str,
+        field_span: Option<&Span>,
+        span: &Span,
+    ) -> Ty {
+        if matches!(resolved, Ty::Named { head, .. }
             if (field == "request" && *head == crate::KnownDecl::Call.head())
                 || (field == "response" && *head == crate::KnownDecl::Outcome.head()))
         {
-            if let Ok(ty) = crate::ResolvedTy::from_ty(&resolved) {
+            if let Ok(ty) = crate::ResolvedTy::from_ty(resolved) {
                 if let Some(fields) = crate::actor_protocol::interceptor_fields(&self.defs, &ty) {
                     return fields[0].1.to_ty();
                 }
             }
         }
 
-        if self.reject_sealed_delivery_access(&resolved, span) {
+        if self.reject_sealed_delivery_access(resolved, span) {
             return Ty::Error;
         }
-        match &resolved {
+        match resolved {
             // `Range<T>` exposes its bounds as `start`/`end`. It carries no
             // `TypeDef` (it is a compiler builtin, not a user declaration), so
             // the two fields resolve straight from the type's own argument
@@ -457,7 +474,7 @@ impl Checker {
                 }
             }
             _ => {
-                if resolved != Ty::Error {
+                if *resolved != Ty::Error {
                     self.report_error(
                         TypeErrorKind::UndefinedField,
                         span,

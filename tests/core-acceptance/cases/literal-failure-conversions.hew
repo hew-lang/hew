@@ -1,0 +1,99 @@
+trait Width {
+    fn width(self) -> i64;
+}
+impl Width for i32 { fn width(self) -> i64 { 32 } }
+impl Width for i64 { fn width(self) -> i64 { 64 } }
+
+type Converted { width: i64; }
+impl From<i32> for Converted {
+    fn from(value: i32) -> Converted { Converted { width: 32 } }
+}
+impl From<i64> for Converted {
+    fn from(value: i64) -> Converted { Converted { width: 64 } }
+}
+
+enum Payload { Small(i32); Wide(i64); }
+
+fn require_small(value: i32) -> i32 { value }
+
+fn erase(early: bool) -> i64 fails dyn Width {
+    let value = 5;
+    if early { return error value; }
+    let _ = require_small(value);
+    return error value;
+}
+
+fn variant(early: bool) -> i64 fails Payload {
+    let value = 5;
+    if early { return error value; }
+    let _ = require_small(value);
+    return error value;
+}
+
+fn convert(early: bool) -> i64 fails Converted {
+    let value = 5;
+    if early { return error value; }
+    let _ = require_small(value);
+    return error value;
+}
+
+fn convert_generic<F: From<i32>>() -> i64 fails F {
+    let value = 5;
+    let _ = require_small(value);
+    return error value;
+}
+
+fn choose<T>(consume value: T, ok: bool) -> Result<T, T> {
+    if ok { .Ok(value) } else { .Err(value) }
+}
+
+fn both(ok: bool) -> i64 fails Converted {
+    let value = 5;
+    let named: dyn Width = choose(value, ok)?;
+    let _ = require_small(value);
+    named.width()
+}
+
+fn show(result: Result<i64, Converted>) {
+    match result {
+        .Err(error) => println(error.width),
+        .Ok(_) => panic("expected failure"),
+    }
+}
+
+impl From<Vec<i64>> for Converted {
+    fn from(value: Vec<i64>) -> Converted { Converted { width: 64 } }
+}
+
+impl From<Vec<i32>> for Converted {
+    fn from(value: Vec<i32>) -> Converted { Converted { width: 32 } }
+}
+fn container(early: bool) -> i64 fails Converted {
+    var values = Vec.new();
+    if early { return error values; }
+    values.push(1);
+    let _ = require_small(values[0]);
+    return error values;
+}
+
+fn main() {
+    show(container(true));
+    show(container(false));
+    for early in [true, false] {
+        match erase(early) {
+            .Err(error) => println(error.width()),
+            .Ok(_) => panic("expected failure"),
+        }
+        match variant(early) {
+            .Err(.Small(value)) => println(value),
+            _ => panic("wrong variant"),
+        }
+        show(convert(early));
+    }
+    show(convert_generic());
+    match both(true) {
+        .Ok(value) => println(value),
+        .Err(_) => panic("expected success"),
+    }
+    show(both(false));
+}

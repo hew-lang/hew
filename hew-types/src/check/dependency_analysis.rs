@@ -94,9 +94,7 @@ impl DependencyAnalysisCache {
     ) {
         let mut recorder = dependency_checker.fork_input_state();
         recorder.settle_literal_constraints();
-        if recorder.revised_lookup_widths().is_some()
-            || recorder.revised_actor_callback_inputs().is_some()
-        {
+        if recorder.revised_actor_callback_inputs().is_some() {
             return;
         }
         recorder.finalization_memo = FinalizationMemo::Record(Box::default());
@@ -293,8 +291,7 @@ impl DependencyAnalysisCache {
         fork.current_module_idx = 0;
         fork.check_root_bodies(program);
         fork.settle_literal_constraints();
-        if fork.revised_lookup_widths().is_some() || fork.revised_actor_callback_inputs().is_some()
-        {
+        if fork.revised_actor_callback_inputs().is_some() {
             return checker.check_program(source_program);
         }
         let output = fork.finish_program(source_program, normalized_program);

@@ -2489,6 +2489,61 @@ pub(super) struct PendingLoweringFact {
     pub(super) source_module: Option<String>,
 }
 
+/// Declaration, bounds and diagnostic origin of an expression elaborated after
+/// numeric inference. The body owns effects even when it is a nested closure.
+#[derive(Debug, Clone)]
+pub(super) struct ElaborationScope {
+    module: Option<String>,
+    index: u32,
+    source: Option<std::path::PathBuf>,
+    declaration: Option<crate::DefId>,
+    bounds: Vec<ParamBounds>,
+    body: Option<crate::ty::EffectBody>,
+    inferred_edge: bool,
+}
+
+impl ElaborationScope {
+    pub(super) fn capture(checker: &Checker) -> Self {
+        Self {
+            module: checker.current_module.clone(),
+            index: checker.current_module_idx,
+            source: checker.current_item_source.clone(),
+            declaration: checker.checking_declaration,
+            bounds: checker.current_type_param_bounds.clone(),
+            body: checker.effect_graph.current_body.clone(),
+            inferred_edge: checker.failure_edge_inferred,
+        }
+    }
+
+    fn swap(&mut self, checker: &mut Checker) {
+        use std::mem::swap;
+        swap(&mut self.module, &mut checker.current_module);
+        swap(&mut self.index, &mut checker.current_module_idx);
+        swap(&mut self.source, &mut checker.current_item_source);
+        swap(&mut self.declaration, &mut checker.checking_declaration);
+        swap(&mut self.bounds, &mut checker.current_type_param_bounds);
+        swap(&mut self.body, &mut checker.effect_graph.current_body);
+        swap(&mut self.inferred_edge, &mut checker.failure_edge_inferred);
+    }
+
+    pub(super) fn with_checker(mut self, checker: &mut Checker, check: impl FnOnce(&mut Checker)) {
+        self.swap(checker);
+        let errors = checker.errors.len();
+        let warnings = checker.warnings.len();
+        check(checker);
+        let source = checker.current_diagnostic_source_module();
+        for diag in checker.errors[errors..]
+            .iter_mut()
+            .chain(&mut checker.warnings[warnings..])
+        {
+            if diag.source_module.is_none() || diag.source_module == checker.current_module {
+                diag.source_module.clone_from(&source);
+            }
+        }
+        self.swap(checker);
+    }
+}
+
 /// A `HashMap` key/value admission check deferred until after all inference
 /// has settled and every declaration is registered. Recorded by
 /// `validate_hashmap_key_value_types`; drained by
@@ -3998,6 +4053,10 @@ pub struct Checker {
     pub(super) error_conversions: HashMap<SpanKey, ErrorConversion>,
     /// Every declared `impl From<Source> for Target`, in registration order.
     pub(super) from_impls: Vec<FromImpl>,
+    pub(super) deferred_literal_conversions: BTreeMap<
+        (SpanKey, super::coerce::ConversionSite),
+        super::coerce::DeferredLiteralConversion,
+    >,
     /// Side-table populated during method-call type-checking on a `dyn Trait`
     /// receiver. Keyed by the `SpanKey` of the method-call expression. Moved
     /// into `TypeCheckOutput::dyn_trait_method_calls` at the end of
@@ -4413,7 +4472,8 @@ pub struct Checker {
     pub(super) open_rewrites: Vec<super::literals::OpenRewrite>,
     pub(super) literal_inference: super::literals::LiteralInference,
     /// Literals whose types were open when they were checked.
-    pub(super) open_literals: HashMap<SpanKey, super::literals::OpenLiteral>,
+    pub(super) deferred_literal_patterns: Vec<super::patterns::DeferredLiteralPattern>,
+    pub(super) open_literals: Vec<super::literals::OpenLiteral>,
     /// Source constants are owned by their declarations, independently of lexical aliases.
     pub(super) source_constants: HashMap<crate::DefId, SourceConstant>,
     /// Inferred type arguments for generic function calls that omit explicit
@@ -4805,6 +4865,7 @@ impl Checker {
             trait_object_layouts: HashMap::new(),
             error_conversions: HashMap::new(),
             from_impls: Vec::new(),
+            deferred_literal_conversions: BTreeMap::new(),
             dyn_trait_method_calls: HashMap::new(),
             closure_capture_facts: HashMap::new(),
             generator_capture_facts: HashMap::new(),
@@ -4893,7 +4954,8 @@ impl Checker {
             wasm_reject_spans: HashSet::new(),
             open_rewrites: Vec::new(),
             literal_inference: super::literals::LiteralInference::default(),
-            open_literals: HashMap::new(),
+            deferred_literal_patterns: Vec::new(),
+            open_literals: Vec::new(),
             source_constants: HashMap::new(),
             call_type_args: HashMap::new(),
             callable_value_specializations: BTreeMap::new(),

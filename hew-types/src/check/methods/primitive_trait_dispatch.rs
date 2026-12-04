@@ -15,6 +15,7 @@ use super::*;
 use crate::builtin_names::BuiltinNamedType;
 use crate::check::calls::SignatureArgApplication;
 use crate::check::dispatch::resolve_method_call;
+use crate::check::literals::methods::MethodForm;
 use crate::check::types::GenericCallee;
 use crate::check::types::{BareActorResolution, DeferredBuiltinCloneAdmission, DeferredWireCodec};
 use crate::method_resolution::{
@@ -67,7 +68,7 @@ impl Checker {
     /// The selected impl supplies the concrete signature. A trait slot written
     /// with `Self` additionally relates that position to an open receiver, so
     /// a required argument or result width participates in inference.
-    fn relate_literal_self(&self, open: &Ty, selected: &Ty, sig: &mut FnSig) {
+    pub(in crate::check) fn relate_literal_self(&self, open: &Ty, selected: &Ty, sig: &mut FnSig) {
         if !open.is_numeric_literal() {
             return;
         }
@@ -125,6 +126,17 @@ impl Checker {
         args: &[CallArg],
         span: &Span,
     ) -> Option<Ty> {
+        self.dispatch_primitive_trait_with_types(receiver, method, None, args, span)
+    }
+
+    pub(super) fn dispatch_primitive_trait_with_types(
+        &mut self,
+        receiver: &Ty,
+        method: &str,
+        type_args: Option<&[Spanned<TypeExpr>]>,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Option<Ty> {
         let open = self.subst.resolve(receiver);
         let resolved_receiver = &self.method_receiver_type(&open, method, span);
         let canonical = Checker::canonical_primitive_or_builtin_key(resolved_receiver)?;
@@ -165,10 +177,11 @@ impl Checker {
         };
         let applied_sig = self.apply_instantiated_call_signature_with_assoc(
             &sig,
-            None,
+            type_args,
             args,
             span,
-            SignatureArgApplication::PositionalOnly {
+            SignatureArgApplication::FunctionLike {
+                param_names: &sig.param_names,
                 arity_context: format!("method `{method}`"),
             },
             true,
@@ -569,7 +582,24 @@ impl Checker {
         let receiver_ty = self.synthesize(first_expr, first_sp);
         // `Display.fmt(42)` selects the impl of its operand's width, as the
         // method form does.
-        let open_receiver = self.subst.resolve(&receiver_ty);
+        let open_receiver = if receiver_ty.is_numeric_literal() {
+            self.numeric_operation(&[(&receiver_ty, first_sp)], false, span)
+        } else {
+            self.subst.resolve(&receiver_ty)
+        };
+        if self.width_dependent_receiver(&open_receiver, method_name) {
+            return Some(self.defer_numeric_method(
+                first_arg.expr(),
+                &open_receiver,
+                method_name,
+                &args[1..],
+                MethodForm::Qualified {
+                    trait_id,
+                    dotted_symbol: None,
+                },
+                span,
+            ));
+        }
         let resolved_receiver = self.method_receiver_type(&open_receiver, method_name, span);
         let canonical = Checker::canonical_primitive_or_builtin_key(&resolved_receiver)?;
         // Lookup keyed on the canonical receiver kind + trait name +

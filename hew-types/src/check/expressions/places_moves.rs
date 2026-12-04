@@ -305,7 +305,7 @@ impl Checker {
         false
     }
 
-    pub(super) fn project_named_field(&self, parent: &Ty, field: &str) -> Option<Ty> {
+    pub(in crate::check) fn project_named_field(&self, parent: &Ty, field: &str) -> Option<Ty> {
         let Ty::Named { head, args } = parent else {
             return None;
         };

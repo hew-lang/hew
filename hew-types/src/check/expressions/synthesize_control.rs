@@ -623,6 +623,10 @@ impl Checker {
         span: &Span,
         expected: &Ty,
     ) -> Ty {
+        if let Some(ty) = self.checked_numeric_argument(span) {
+            self.expect_type(expected, &ty, span);
+            return ty;
+        }
         let shorthand_mark = self.enter_field_shorthands(expr);
         let call_context = matches!(expr, Expr::Call { .. } | Expr::MethodCall { .. });
         if call_context {
@@ -939,47 +943,6 @@ impl Checker {
 
             (Expr::Binary { first, steps }, _) => self.check_binary_against(first, steps, expected),
 
-            (
-                Expr::Unary {
-                    op: op @ (UnaryOp::BitNot | UnaryOp::Negate),
-                    operand,
-                },
-                ty,
-            ) if (ty.is_integer()
-                && !ty.is_integer_literal()
-                && !(*op == UnaryOp::Negate
-                    && matches!(operand.0, Expr::Literal(Literal::Integer { .. }))))
-                || (*op == UnaryOp::Negate && matches!(ty, Ty::F32 | Ty::F64)) =>
-            {
-                // Complement and negation both use the contextual width for
-                // their operand and result, including nested literal
-                // expressions (`-(1 + 2)` against `i32` narrows the `1 + 2`
-                // arithmetic to `i32` the same way `~(1 + 2)` already did;
-                // otherwise the literal defaults to `i64` and MIR has no
-                // lowering for the resulting mixed-width unary). A bare
-                // `-LITERAL` is excluded: it stays on the `is_integer_literal`
-                // arm below, which negates before the range check so the
-                // most-negative value of each width (`-128i8`, `i32::MIN`,
-                // …) is admitted even though the positive literal alone
-                // would overflow. A float negation likewise checks its
-                // operand at the contextual width, so `-(1.0)` against `f32`
-                // does not default the literal to `f64`.
-                let operand_ty = self.check_against(&operand.0, &operand.1, expected);
-                if matches!(operand_ty, Ty::Never | Ty::Error) {
-                    operand_ty
-                } else if *op == UnaryOp::Negate && ty.is_unsigned() {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        span,
-                        format!("cannot negate type `{}`", ty.user_facing()),
-                    );
-                    Ty::Error
-                } else {
-                    self.record_type(span, expected);
-                    expected.clone()
-                }
-            }
-
             // `Num` includes signed, unsigned and floating-point scalars. A
             // generic literal must fit every admitted instance; its published
             // parameter type is specialized normally by semantic lowering.
@@ -994,7 +957,7 @@ impl Checker {
             // Integer literal can coerce to any integer type (with range check)
             (expr, ty) if is_integer_literal(expr) && ty.is_integer() => {
                 if expected.is_numeric_literal() {
-                    self.note_open_literal(expr, span);
+                    self.note_open_literal(expr, span, expected);
                 } else if !self.require_literal_fit(expr, expected, span) {
                     return Ty::Error;
                 }
@@ -1011,7 +974,7 @@ impl Checker {
             // Float literal can coerce to any float type (with range check)
             (expr, ty) if is_float_literal(expr) && ty.is_float() => {
                 if expected.is_numeric_literal() {
-                    self.note_open_literal(expr, span);
+                    self.note_open_literal(expr, span, expected);
                 } else if !self.require_literal_fit(expr, expected, span) {
                     return Ty::Error;
                 }
@@ -1804,49 +1767,71 @@ impl Checker {
 
         let mut left_resolved = self.normalize_for_use(&left_ty);
         let mut right_resolved = self.normalize_for_use(&right_ty);
-        let mut left_ty = left_ty;
-        let mut right_ty = right_ty;
-        if self.constrain_num_literal(&left_resolved, &right_resolved, &right.1) {
-            right_resolved = left_resolved.clone();
-        } else if self.constrain_num_literal(&right_resolved, &left_resolved, left.span()) {
-            left_resolved = right_resolved.clone();
-        } else if left_resolved.is_numeric_literal()
-            && right_resolved.is_numeric_literal()
-            && matches!(
+        if matches!(
+            op,
+            BinaryOp::Modulo | BinaryOp::Range | BinaryOp::RangeInclusive
+        ) && (left_resolved.is_float()
+            || right_resolved.is_float()
+            || self.is_numeric_parameter(&left_resolved)
+            || self.is_numeric_parameter(&right_resolved))
+        {
+            self.report_error(
+                TypeErrorKind::BinaryOperandTypes,
+                left.span(),
+                format!(
+                    "`{op}` requires integer operands; found `{}` and `{}`; use an explicit cast",
+                    left_resolved.user_facing(),
+                    right_resolved.user_facing()
+                ),
+            );
+            return Ty::Error;
+        }
+        if let Some(parameter) = self.meet_num_literal(&left_resolved, &right_resolved) {
+            left_resolved = parameter.clone();
+            right_resolved = parameter;
+        } else if (left_ty.is_numeric_literal()
+            || right_ty.is_numeric_literal()
+            || left_resolved.is_numeric_literal()
+            || right_resolved.is_numeric_literal())
+            && left_resolved.is_numeric()
+            && right_resolved.is_numeric()
+            && !matches!(op, BinaryOp::And | BinaryOp::Or)
+        {
+            let integer = matches!(
                 op,
-                BinaryOp::Add
-                    | BinaryOp::Subtract
-                    | BinaryOp::Multiply
-                    | BinaryOp::Divide
-                    | BinaryOp::Modulo
-                    | BinaryOp::WrappingAdd
+                BinaryOp::WrappingAdd
                     | BinaryOp::WrappingSub
                     | BinaryOp::WrappingMul
+                    | BinaryOp::Modulo
                     | BinaryOp::BitAnd
                     | BinaryOp::BitOr
                     | BinaryOp::BitXor
                     | BinaryOp::Shl
                     | BinaryOp::Shr
-            )
-        {
-            left_ty = self.open_arithmetic_operand(&left_resolved, left.span());
-            right_ty = self.open_arithmetic_operand(&right_resolved, &right.1);
-            left_resolved = left_ty.clone();
-            right_resolved = right_ty.clone();
-        } else if left_resolved.is_numeric_literal()
-            && !left_is_coercible
-            && right_resolved.is_numeric()
-            && !right_resolved.is_numeric_literal()
-        {
-            left_ty = self.numeric_peer_operand(&left_resolved, &right_resolved, left.span());
-            left_resolved = left_ty.clone();
-        } else if right_resolved.is_numeric_literal()
-            && !right_is_coercible
-            && left_resolved.is_numeric()
-            && !left_resolved.is_numeric_literal()
-        {
-            right_ty = self.numeric_peer_operand(&right_resolved, &left_resolved, &right.1);
-            right_resolved = right_ty.clone();
+                    | BinaryOp::Range
+                    | BinaryOp::RangeInclusive
+            );
+            if integer && (left_resolved.is_float() || right_resolved.is_float()) {
+                self.report_error(TypeErrorKind::BinaryOperandTypes, left.span(), format!(
+                    "operator `{op}` requires integer operands, found `{}` and `{}`; use an explicit cast",
+                    left_resolved.user_facing(), right_resolved.user_facing()));
+                return Ty::Error;
+            }
+            let common = self.numeric_operation(
+                &[(&left_ty, left.span()), (&right_ty, &right.1)],
+                integer,
+                expr_span,
+            );
+            return match op {
+                BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::Greater
+                | BinaryOp::LessEqual
+                | BinaryOp::GreaterEqual => Ty::Bool,
+                BinaryOp::Range | BinaryOp::RangeInclusive => Ty::range(common),
+                _ => common,
+            };
         }
         if matches!(left_resolved, Ty::Error) || matches!(right_resolved, Ty::Error) {
             return Ty::Error;

@@ -371,7 +371,6 @@ fn float_binary(
             BinaryOp::Subtract => left - right,
             BinaryOp::Multiply => left * right,
             BinaryOp::Divide => left / right,
-            BinaryOp::Modulo => left % right,
             _ => return Err(ConstEvalError::NotConstant),
         }));
     }
@@ -380,7 +379,6 @@ fn float_binary(
         BinaryOp::Subtract => left - right,
         BinaryOp::Multiply => left * right,
         BinaryOp::Divide => left / right,
-        BinaryOp::Modulo => left % right,
         _ => return Err(ConstEvalError::NotConstant),
     })
 }

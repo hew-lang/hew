@@ -1,0 +1,7 @@
+import literal_inference_support.dispatch;
+
+fn main() {
+    dispatch.bad();
+    dispatch.bad_erasure();
+    let _ = dispatch.bad_failure(true);
+}

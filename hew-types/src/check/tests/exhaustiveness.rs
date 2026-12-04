@@ -1904,3 +1904,100 @@ fn classify(t: (bool, i64)) -> i64 {
         "non-exhaustive match: missing (true, _), (false, _)"
     );
 }
+
+#[test]
+fn literal_patterns_fit_the_settled_type_inside_aggregate_patterns() {
+    for (value, ty, pattern, message) in [
+        (
+            "5",
+            "u8",
+            "300",
+            "does not fit in match scrutinee type `u8`",
+        ),
+        ("5", "u8", "-1", "unsigned scrutinee type `u8`"),
+        (
+            "1.0",
+            "f32",
+            "340282350000000000000000000000000000000000.0",
+            "does not fit in match scrutinee type `f32`",
+        ),
+    ] {
+        for pattern_first in [true, false] {
+            let arm =
+                format!("match (k, Option.Some(k)) {{ (_, .Some({pattern})) => {{}}, _ => {{}} }}");
+            let requirement = format!("let fixed: {ty} = k;");
+            let uses = if pattern_first {
+                format!("{arm} {requirement}")
+            } else {
+                format!("{requirement} {arm}")
+            };
+            let source = format!("fn f() {{ let k = {value}; {uses} }}");
+            let output = check_source(&source);
+            let start = source.rfind(pattern).unwrap();
+            assert!(
+                output
+                    .errors
+                    .iter()
+                    .any(|err| err.span == (start..start + pattern.len())
+                        && err.message.contains(message)),
+                "{source}: {:?}",
+                output.errors
+            );
+        }
+    }
+}
+
+#[test]
+fn int_pattern_class_points_to_the_float_use_in_both_orders() {
+    for (binding, pattern, required) in [
+        (
+            "let k = 5;",
+            "match k { 5 => {}, _ => {} }",
+            "let result: f64 = k;",
+        ),
+        (
+            "let k = Option.Some(5);",
+            "match k { .Some(5) => {}, _ => {} }",
+            "let result: Option<f64> = k;",
+        ),
+    ] {
+        for uses in [
+            format!("{pattern} {required}"),
+            format!("{required} {pattern}"),
+        ] {
+            let read = if required.contains("Option") {
+                "let _ = result ?? 0.0;"
+            } else {
+                "let _ = result;"
+            };
+            let source = format!("fn f() {{ {binding} {uses} {read} }}");
+            let output = check_source(&source);
+            let use_span = source.find(required).unwrap() + required.rfind("k;").unwrap();
+            assert!(
+                output
+                    .errors
+                    .iter()
+                    .any(|error| error.span == (use_span..use_span + 1)
+                        && error.message.contains("cast")),
+                "{source}: {:?}",
+                output.errors
+            );
+        }
+    }
+}
+
+#[test]
+fn an_integer_pattern_and_a_float_fallback_conflict_at_the_float() {
+    let source =
+        "fn f() { let o = Option.Some(5); match o { .Some(5) => {}, _ => {} } let _ = o ?? 0.0; }";
+    let output = check_source(source);
+    let start = source.find("0.0").unwrap();
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.span == (start..start + 3) && e.message.contains("cast")),
+        "{:?}",
+        output.errors
+    );
+}

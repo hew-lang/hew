@@ -158,6 +158,30 @@ fn emit_text(level: i32, text: &str) {
     );
 }
 
+/// Decode one quoted field and advance the byte cursor past its closing quote.
+fn read_quoted_value(text: &str, pos: &mut usize) -> String {
+    let mut chars = text[*pos + 1..].chars();
+    let mut value = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('"') => value.push('"'),
+                Some('\\') | None => value.push('\\'),
+                Some('n') => value.push('\n'),
+                Some('r') => value.push('\r'),
+                Some(other) => {
+                    value.push('\\');
+                    value.push(other);
+                }
+            },
+            other => value.push(other),
+        }
+    }
+    *pos = text.len() - chars.as_str().len();
+    value
+}
+
 /// Rebuild a human-readable `msg key=val …` string from the wire representation.
 ///
 /// The wire representation uses quoted values (`key="val with spaces"`) to
@@ -211,32 +235,7 @@ fn decode_text_line(text: &str) -> String {
 
         // Read value (quoted or bare) and decode it.
         let value: String = if rp < rest.len() && rest_bytes[rp] == b'"' {
-            rp += 1;
-            let mut val = String::new();
-            while rp < rest.len() {
-                let b = rest_bytes[rp];
-                if b == b'\\' && rp + 1 < rest.len() {
-                    rp += 1;
-                    match rest_bytes[rp] {
-                        b'"' => val.push('"'),
-                        b'\\' => val.push('\\'),
-                        b'n' => val.push('\n'),
-                        b'r' => val.push('\r'),
-                        other => {
-                            val.push('\\');
-                            val.push(other as char);
-                        }
-                    }
-                    rp += 1;
-                } else if b == b'"' {
-                    rp += 1;
-                    break;
-                } else {
-                    val.push(b as char);
-                    rp += 1;
-                }
-            }
-            val
+            read_quoted_value(rest, &mut rp)
         } else {
             let val_start = rp;
             while rp < rest.len() && rest_bytes[rp] != b' ' {
@@ -419,32 +418,7 @@ fn split_msg_fields(text: &str) -> (&str, String) {
 
         // Read value: quoted or bare.
         let value: String = if rp < rest.len() && rest_bytes[rp] == b'"' {
-            rp += 1; // skip opening `"`
-            let mut val = String::new();
-            while rp < rest.len() {
-                let b = rest_bytes[rp];
-                if b == b'\\' && rp + 1 < rest.len() {
-                    rp += 1;
-                    match rest_bytes[rp] {
-                        b'"' => val.push('"'),
-                        b'\\' => val.push('\\'),
-                        b'n' => val.push('\n'),
-                        b'r' => val.push('\r'),
-                        other => {
-                            val.push('\\');
-                            val.push(other as char);
-                        }
-                    }
-                    rp += 1;
-                } else if b == b'"' {
-                    rp += 1; // skip closing `"`
-                    break;
-                } else {
-                    val.push(b as char);
-                    rp += 1;
-                }
-            }
-            val
+            read_quoted_value(rest, &mut rp)
         } else {
             // Bare value — ends at the next space (or end of string).
             let val_start = rp;
@@ -663,21 +637,6 @@ mod tests {
     }
 
     #[test]
-    fn json_escape_basics() {
-        assert_eq!(json_escape("hello"), "hello");
-        assert_eq!(json_escape("he\"llo"), "he\\\"llo");
-        assert_eq!(json_escape("a\\b"), "a\\\\b");
-        assert_eq!(json_escape("line\nnew"), "line\\nnew");
-    }
-
-    #[test]
-    fn json_escape_controls() {
-        assert_eq!(json_escape("\u{08}"), "\\b");
-        assert_eq!(json_escape("\u{0C}"), "\\f");
-        assert_eq!(json_escape("\u{001f}"), "\\u001f");
-    }
-
-    #[test]
     fn emit_json_does_not_crash() {
         emit_json(2, "test message");
         emit_json(0, "error key=val");
@@ -695,71 +654,72 @@ mod tests {
         hew_log_set_level(2);
     }
 
-    #[test]
-    fn split_msg_fields_no_fields() {
-        let (msg, fields) = split_msg_fields("hello world");
-        assert_eq!(msg, "hello world");
-        assert!(fields.is_empty());
+    #[cfg(not(target_arch = "wasm32"))]
+    mod properties {
+        use super::{decode_text_line, encode_field_value, json_escape, split_msg_fields};
+        use proptest::prelude::*;
+        use std::collections::BTreeMap;
+        use std::fmt::Write as _;
+
+        fn log_value() -> impl Strategy<Value = String> {
+            let character = prop_oneof![
+                4 => any::<char>(),
+                4 => prop::sample::select(vec![' ', '=', '"', '\\', '\n', '\r', '\t', '\x08', '\x0c']),
+                1 => (0u8..32).prop_map(char::from),
+            ];
+            prop::collection::vec(character, 0..32).prop_map(|chars| chars.into_iter().collect())
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(96))]
+
+            #[test]
+            fn encoded_field_values_survive_line_splitting(
+                message in prop::sample::select(vec!["", "started", "request handled"]),
+                values in prop::collection::vec(log_value(), 0..5),
+            ) {
+                let mut wire = message.to_owned();
+                let mut display = message.to_owned();
+                let mut expected = BTreeMap::new();
+                for (i, value) in values.into_iter().enumerate() {
+                    let encoded = encode_field_value(&value);
+                    if !value.contains([' ', '"', '\\', '\n', '\r']) {
+                        prop_assert_eq!(&encoded, &value);
+                    } else if value.bytes().all(|b| b >= b' ' || matches!(b, b'\n' | b'\r')) {
+                        // For these characters the wire format uses JSON string syntax.
+                        prop_assert_eq!(&encoded, &serde_json::to_string(&value).unwrap());
+                    }
+                    if !wire.is_empty() {
+                        wire.push(' ');
+                    }
+                    let key = format!("field{i}");
+                    write!(wire, "{key}={encoded}").unwrap();
+                    write!(display, " {key}={value}").unwrap();
+                    expected.insert(key, value);
+                }
+
+                let (msg, fields) = split_msg_fields(&wire);
+                prop_assert_eq!(msg, message);
+                expected.insert("message".to_owned(), message.to_owned());
+                let object = format!("{{\"message\":{}{fields}}}", serde_json::to_string(msg).unwrap());
+                let actual: BTreeMap<String, String> = serde_json::from_str(&object)?;
+                prop_assert_eq!(actual, expected);
+                if !message.is_empty() {
+                    prop_assert_eq!(decode_text_line(&wire), display);
+                }
+            }
+
+            #[test]
+            fn json_escape_round_trips_through_serde_json(value in log_value()) {
+                let quoted = format!("\"{}\"", json_escape(&value));
+                prop_assert_eq!(serde_json::from_str::<String>(&quoted)?, value.as_str());
+                // Both encoders use the same spelling outside the C1 control range and DEL.
+                if !value.chars().any(|ch| ('\u{7f}'..='\u{9f}').contains(&ch)) {
+                    prop_assert_eq!(quoted, serde_json::to_string(&value).unwrap());
+                }
+            }
+        }
     }
-
-    #[test]
-    fn split_msg_fields_with_fields() {
-        let (msg, fields) = split_msg_fields("request handled status=200 path=/api");
-        assert_eq!(msg, "request handled");
-        assert!(fields.contains("\"status\":\"200\""));
-        assert!(fields.contains("\"path\":\"/api\""));
-    }
-
-    #[test]
-    fn split_msg_fields_single_word_msg() {
-        let (msg, fields) = split_msg_fields("started port=8080");
-        assert_eq!(msg, "started");
-        assert!(fields.contains("\"port\":\"8080\""));
-    }
-
-    #[test]
-    fn split_msg_fields_all_fields() {
-        let (msg, fields) = split_msg_fields("k=v");
-        assert_eq!(msg, "");
-        assert!(fields.contains("\"k\":\"v\""));
-    }
-
-    // ── encode_field_value ───────────────────────────────────────────────
-
-    #[test]
-    fn encode_field_value_simple_value_passes_through() {
-        assert_eq!(encode_field_value("prod"), "prod");
-        assert_eq!(encode_field_value("200"), "200");
-        assert_eq!(encode_field_value("/api/v1"), "/api/v1");
-        assert_eq!(encode_field_value(""), "");
-    }
-
-    #[test]
-    fn encode_field_value_space_produces_quoted_form() {
-        assert_eq!(encode_field_value("John Doe"), "\"John Doe\"");
-    }
-
-    #[test]
-    fn encode_field_value_double_quote_is_escaped() {
-        assert_eq!(encode_field_value("say \"hi\""), "\"say \\\"hi\\\"\"");
-    }
-
-    #[test]
-    fn encode_field_value_backslash_is_escaped() {
-        assert_eq!(encode_field_value("C:\\Users"), "\"C:\\\\Users\"");
-    }
-
-    #[test]
-    fn encode_field_value_newline_is_escaped() {
-        assert_eq!(encode_field_value("line1\nline2"), "\"line1\\nline2\"");
-    }
-
-    #[test]
-    fn encode_field_value_cr_is_escaped() {
-        assert_eq!(encode_field_value("a\rb"), "\"a\\rb\"");
-    }
-
-    // ── split_msg_fields roundtrip for special values ────────────────────
 
     /// Regression: before this fix, `user=John Doe` split on the space and
     /// produced `user=John` with a stray `Doe`.  Prove the bug is gone.
@@ -774,95 +734,6 @@ mod tests {
             fields.contains("\"user\":\"John Doe\""),
             "fields={fields:?}"
         );
-    }
-
-    #[test]
-    fn split_msg_fields_value_with_equals_roundtrips() {
-        // `=` in a value is encoded as a bare char (no special escaping needed);
-        // only the key=value delimiter `=` matters structurally.
-        let wire = "req path=/a=b";
-        let (msg, fields) = split_msg_fields(wire);
-        assert_eq!(msg, "req");
-        assert!(fields.contains("\"path\":\"/a=b\""), "fields={fields:?}");
-    }
-
-    #[test]
-    fn split_msg_fields_value_with_embedded_quote_roundtrips() {
-        let encoded = encode_field_value("say \"hi\"");
-        let wire = format!("msg key={encoded}");
-        let (msg, fields) = split_msg_fields(&wire);
-        assert_eq!(msg, "msg");
-        // json_escape will double-escape, so JSON output has \" for the literal "
-        assert!(
-            fields.contains("\"key\":\"say \\\"hi\\\"\""),
-            "fields={fields:?}"
-        );
-    }
-
-    #[test]
-    fn split_msg_fields_value_with_newline_roundtrips() {
-        let encoded = encode_field_value("line1\nline2");
-        let wire = format!("event desc={encoded}");
-        let (msg, fields) = split_msg_fields(&wire);
-        assert_eq!(msg, "event");
-        // The decoded value is "line1\nline2"; json_escape turns \n → \\n in JSON.
-        assert!(
-            fields.contains("\"desc\":\"line1\\nline2\""),
-            "fields={fields:?}"
-        );
-    }
-
-    #[test]
-    fn split_msg_fields_multi_fields_with_spaces_roundtrip() {
-        let u = encode_field_value("John Doe");
-        let p = encode_field_value("/home/john doe");
-        let wire = format!("login user={u} path={p} status=200");
-        let (msg, fields) = split_msg_fields(&wire);
-        assert_eq!(msg, "login");
-        assert!(
-            fields.contains("\"user\":\"John Doe\""),
-            "fields={fields:?}"
-        );
-        assert!(
-            fields.contains("\"path\":\"/home/john doe\""),
-            "fields={fields:?}"
-        );
-        assert!(fields.contains("\"status\":\"200\""), "fields={fields:?}");
-    }
-
-    #[test]
-    fn split_msg_fields_mixed_bare_and_quoted_fields() {
-        // Bare field followed by a quoted field.
-        let encoded = encode_field_value("John Doe");
-        let wire = format!("msg status=200 user={encoded}");
-        let (msg, fields) = split_msg_fields(&wire);
-        assert_eq!(msg, "msg");
-        assert!(fields.contains("\"status\":\"200\""), "fields={fields:?}");
-        assert!(
-            fields.contains("\"user\":\"John Doe\""),
-            "fields={fields:?}"
-        );
-    }
-
-    #[test]
-    fn decode_text_line_quoted_value_renders_without_quotes() {
-        let encoded = encode_field_value("John Doe");
-        let wire = format!("login user={encoded}");
-        let decoded = decode_text_line(&wire);
-        // Human-readable output: no surrounding quotes around the value.
-        assert_eq!(decoded, "login user=John Doe");
-    }
-
-    #[test]
-    fn decode_text_line_bare_value_unchanged() {
-        let decoded = decode_text_line("started port=8080");
-        assert_eq!(decoded, "started port=8080");
-    }
-
-    #[test]
-    fn decode_text_line_no_fields_unchanged() {
-        let decoded = decode_text_line("hello world");
-        assert_eq!(decoded, "hello world");
     }
 
     #[test]

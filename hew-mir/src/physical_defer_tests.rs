@@ -148,6 +148,37 @@ fn physical_defer_rejects_fault_loops_and_ordinary_return_after_fault() {
 }
 
 #[test]
+fn physical_defer_call_failure_drains_without_assignment() {
+    // A failed call's way out of a deferred body releases values and returns
+    // a handed-back receiver to its seat. An assignment there is refused.
+    let detour = |assign: bool| {
+        let mut detoured = module(false);
+        let function = probe(&mut detoured);
+        let ops = block(function, 5)
+            .ops
+            .iter()
+            .filter(|op| assign && matches!(op, PhysicalOp::Assign { .. }))
+            .cloned()
+            .collect();
+        let PhysicalTerminator::Call { unwind, .. } = &mut block(function, 5).terminator else {
+            unreachable!()
+        };
+        let unwind = unwind.as_mut().unwrap();
+        let finish = unwind.clone();
+        unwind.target = BlockId(16);
+        function.blocks.push(PhysicalBlock {
+            id: BlockId(16),
+            arguments: vec![],
+            ops,
+            terminator: PhysicalTerminator::Goto(finish),
+        });
+        detoured
+    };
+    verify_physical_module(&detour(false)).unwrap();
+    refuses(&detour(true), "call failure bypasses bounded cleanup");
+}
+
+#[test]
 fn physical_defer_preserves_failed_result_absence() {
     let mut failed = module(false);
     let function = probe(&mut failed);

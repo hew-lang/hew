@@ -495,15 +495,15 @@ impl Builder<'_, '_> {
             )
         };
         let step = match use_ {
-            UnsettledUse::Use => "and this later step uses it",
-            UnsettledUse::Return => "and the body returns without it",
+            UnsettledUse::Use => "a later step uses it",
+            UnsettledUse::Return => "the body returns",
         };
         SirLoweringError::Ownership {
             kind,
             message: format!(
-                "the {what} {name} is empty on some paths and full on others here: a step \
-                 that can fail ran while it was empty, inside a deferred action or a `scope` \
-                 whose failure is handled, {step}; keep each step between emptying and \
+                "the {what} {name} is empty on some paths and full on others where {step}: \
+                 a step that can fail ran while it was empty, inside a deferred action or a \
+                 `scope` whose failure is handled; keep each step between emptying and \
                  refilling {name} from failing, for instance by preparing the refill value \
                  before the deferred action or `scope` and moving it in, or use {name} \
                  before that action runs"

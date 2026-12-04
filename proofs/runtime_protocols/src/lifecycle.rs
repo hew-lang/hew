@@ -5,15 +5,6 @@ use loom::thread;
 use std::ffi::c_void;
 use std::sync::Arc;
 
-fn model() -> loom::model::Builder {
-    let mut model = loom::model::Builder::new();
-    model.preemption_bound = Some(2);
-    model.max_permutations = None;
-    model.max_duration = None;
-    model.checkpoint_file = None;
-    model.expect_explicit_explore = false;
-    model
-}
 unsafe extern "C" fn retain(p: *mut c_void) {
     Arc::increment_strong_count(p.cast::<AtomicUsize>());
 }
@@ -33,7 +24,7 @@ fn descriptor(trace: &Arc<AtomicUsize>) -> HewWaker {
 }
 
 fn semaphore(abandon: bool, timed: bool, successor: bool) {
-    model().check(move || unsafe {
+    crate::loom_model(Some(2)).check(move || unsafe {
         use crate::semaphore::*;
         use crate::timer_wheel::*;
         crate::clock::NOW.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -128,9 +119,39 @@ pub fn semaphore_abandonment() {
     }
 }
 
+/// A cancelled predecessor consumes no permit, whether still queued or
+/// already granted one. Every release must reach a blocking acquisition.
+pub fn semaphore_blocking_acquire_release_cancel() {
+    const PERMITS: usize = 5;
+    crate::loom_model(Some(2)).check(|| unsafe {
+        use crate::semaphore::*;
+        let sem = hew_semaphore_new(0);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let predecessor = hew_semaphore_acquire_new(sem, -1, &descriptor(&wakes)) as usize;
+        let canceller = thread::spawn(move || hew_semaphore_acquire_free(predecessor as *mut _));
+        let shared = sem as usize;
+        let producer = thread::spawn(move || {
+            for _ in 0..PERMITS {
+                hew_semaphore_release(shared as *mut _);
+            }
+        });
+        for _ in 0..PERMITS {
+            hew_semaphore_acquire(sem);
+        }
+        producer.join().unwrap();
+        canceller.join().unwrap();
+        assert_eq!(
+            hew_semaphore_count(sem),
+            0,
+            "a released permit was left over"
+        );
+        hew_semaphore_free(sem);
+    });
+}
+
 #[cfg(feature = "loom")]
 fn supervisor() {
-    model().check(|| {
+    crate::loom_model(Some(2)).check(|| {
         let pins = Arc::new(crate::pin_state::PinState::new());
         let accesses = Arc::new(AtomicUsize::new(0));
         let destroyed = Arc::new(AtomicUsize::new(0));
@@ -222,7 +243,7 @@ fn supervisor() {
 
 #[cfg(feature = "loom")]
 fn budget_aliases(bytes: u64, limit: u64) {
-    model().check(move || {
+    crate::loom_model(Some(2)).check(move || {
         use crate::managed_budget::{ManagedStorage, ValueOwner};
         let owner = ValueOwner::new(Some(limit));
         let backing = ManagedStorage {
@@ -289,7 +310,7 @@ fn budget_aliases(bytes: u64, limit: u64) {
 
 #[cfg(feature = "loom")]
 fn budget_rollback() {
-    model().check(|| {
+    crate::loom_model(Some(2)).check(|| {
         use crate::managed_budget::{ManagedStorage, ValueOwner};
         let owner = ValueOwner::new(Some(16));
         let backing = ManagedStorage {
@@ -346,7 +367,7 @@ fn budget_rollback() {
 
 #[cfg(feature = "loom")]
 fn read_slot(attached: bool) {
-    model().check(move || unsafe {
+    crate::loom_model(Some(2)).check(move || unsafe {
         use crate::read_slot::*;
         let slot = hew_read_slot_new();
         crate::resume::WAKES.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -429,6 +450,7 @@ pub fn verify(name: &str) {
     match name {
         "semaphore" => {
             semaphore_abandonment();
+            semaphore_blocking_acquire_release_cancel();
             for timed in [false, true] {
                 semaphore(false, timed, true);
             }

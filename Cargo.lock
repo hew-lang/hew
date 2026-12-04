@@ -2394,7 +2394,9 @@ dependencies = [
 name = "hew-runtime-protocol-verification"
 version = "0.1.0"
 dependencies = [
+ "hew-cabi",
  "loom",
+ "smallvec",
 ]
 
 [[package]]

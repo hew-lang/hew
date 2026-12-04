@@ -125,6 +125,41 @@ fn wake() -> Arc<Wake> {
     })
 }
 
+#[cfg(feature = "runtime_loom")]
+pub fn channel_send_close_recv() {
+    use hew_cabi::sink::TrySendResult;
+    use loom::thread;
+
+    crate::loom_model(Some(2)).check(|| {
+        let audit = Audit::new();
+        let core = Arc::new(new_core(1));
+        let message = envelope(&audit, 0);
+        let sender = core.clone();
+        let send = thread::spawn(move || sender.try_send(message));
+        let sink = core.clone();
+        let close = thread::spawn(move || sink.close_sink());
+
+        let received = core.blocking_recv().map(consume);
+        let sent = send.join().unwrap();
+        close.join().unwrap();
+        match sent {
+            TrySendResult::Accepted => {
+                assert_eq!(received, Some(0), "channel: accepted send must precede EOF");
+            }
+            TrySendResult::Closed => {
+                assert_eq!(received, None, "channel: rejected send reached the reader");
+            }
+            other => panic!("channel: unexpected first send result {other:?}"),
+        }
+        assert!(core.blocking_recv().is_none(), "channel: EOF must persist");
+        assert_eq!(
+            audit.released[0].load(Ordering::Relaxed),
+            1,
+            "channel: accepted or rejected message lost its owner"
+        );
+    });
+}
+
 #[cfg(feature = "channel_loom")]
 pub fn verify(selection: Option<&str>) {
     use loom::thread;
@@ -146,13 +181,7 @@ pub fn verify(selection: Option<&str>) {
         if selection.is_some_and(|selected| selected != name) {
             continue;
         }
-        let mut model = loom::model::Builder::new();
-        model.preemption_bound = None;
-        model.max_permutations = None;
-        model.max_duration = None;
-        model.checkpoint_file = None;
-        model.expect_explicit_explore = false;
-        model.check(move || {
+        crate::loom_model(None).check(move || {
             let audit = Arc::new(Audit::new());
             let core = Arc::new(new_core(1));
             let reader = wake();
@@ -314,7 +343,7 @@ pub fn verify(selection: Option<&str>) {
                 "detach_promotion" => unsafe {
                     created = 2;
                     let _ = core.try_send(envelope(&audit, 0));
-                    let mut actor = crate::actor::HewActor { id: 1 };
+                    let mut actor = crate::actor::HewActor::new();
                     let slot = crate::read_slot::hew_read_slot_new();
                     assert_eq!(core.await_send(&mut actor, slot, envelope(&audit, 1)), 0);
                     let c = core.clone();

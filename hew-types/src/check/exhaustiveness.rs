@@ -437,20 +437,24 @@ impl Checker {
                     Vec::new()
                 }
             }
+            // A record column's constructor is the record itself: pattern
+            // checking already tied the written type, bare or qualified, to
+            // the scrutinee's declaration.
+            Pattern::NominalPath {
+                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
+                ..
+            } if info.ctor == Ctor::Product => Self::named_row(fields, info),
             Pattern::NominalPath {
                 path: one_path,
                 payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
             } if one_path.segments.len() == 1 => {
                 let name = one_path.segments[0].0.name.as_str();
-                match &info.ctor {
-                    Ctor::Product => Self::named_row(fields, info),
-                    Ctor::Variant(_)
-                        if variant_name == Some(short_name(name))
-                            && self.variant_surface_owner_matches(name, ty) =>
-                    {
-                        Self::named_row(fields, info)
-                    }
-                    _ => Vec::new(),
+                if variant_name == Some(short_name(name))
+                    && self.variant_surface_owner_matches(name, ty)
+                {
+                    Self::named_row(fields, info)
+                } else {
+                    Vec::new()
                 }
             }
             Pattern::RecordShorthand { fields, .. } if info.ctor == Ctor::Product => {

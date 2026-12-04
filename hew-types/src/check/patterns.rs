@@ -97,12 +97,15 @@ pub(super) fn nominal_path_leaf(path: &hew_parser::ast::Path) -> Option<&str> {
     path.segments.last().map(|(ident, _)| ident.name.as_str())
 }
 
-/// The supported payload subpattern forms, shown with every
-/// `UnsupportedPayloadSubpattern` refusal.
-const PAYLOAD_SUBPATTERN_NOTE: &str =
-    "payload subpatterns support bindings (`x`), wildcards (`_`), \
-     literal predicates, nested constructor patterns and tuple or record destructures \
-     whose parts are bindings or wildcards; test any other part with an arm guard";
+/// The forms a tuple variant's payload holds, shown with every refusal of one.
+const PAYLOAD_SUBPATTERN_NOTE: &str = "a variant payload holds bindings (`x`), wildcards \
+     (`_`), literals, constructor patterns, and tuple or record destructures made of \
+     bindings, wildcards and further destructures; test any other part with an arm guard";
+
+/// The forms a struct variant's fields hold, shown with every refusal of one.
+const STRUCT_VARIANT_FIELD_NOTE: &str = "a struct variant's fields hold bindings (`x`), \
+     wildcards (`_`), literals, and tuple or record destructures made of bindings, wildcards \
+     and further destructures; test a constructor or any other part with an arm guard";
 
 /// The supported forms inside a nested constructor's payload.
 const NESTED_CONSTRUCTOR_PAYLOAD_NOTE: &str = "a nested constructor's payload supports bindings \
@@ -115,7 +118,10 @@ const NESTED_CONSTRUCTOR_PAYLOAD_NOTE: &str = "a nested constructor's payload su
 /// Returns `None` when the subpattern is a supported binding, wildcard, or
 /// literal predicate.
 /// Returns `Some(label)` for unsupported forms that must be rejected.
-fn unsupported_payload_subpattern_label(pattern: &Pattern) -> Option<&'static str> {
+fn unsupported_payload_subpattern_label(
+    checker: &mut Checker,
+    pattern: &Pattern,
+) -> Option<&'static str> {
     match pattern {
         // Qualified identifier — always a constructor path in subpattern position.
         // Bare identifiers (any casing) are resolved against the slot type by the
@@ -134,15 +140,15 @@ fn unsupported_payload_subpattern_label(pattern: &Pattern) -> Option<&'static st
         // Shorthand `{ a, b }` has no such HIR route, so it stays refused.
         Pattern::Tuple(elements) => elements
             .iter()
-            .find_map(|(element, _)| refutable_destructure_leaf_label(element)),
+            .find_map(|(element, _)| refutable_destructure_leaf_label(checker, element)),
         Pattern::NominalPath {
             path,
             payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-        } if path.segments.len() == 1 => fields
+        } if checker.pattern_names_record(path) => fields
             .iter()
             .filter_map(|field| field.pattern.as_ref())
-            .find_map(|(field, _)| refutable_destructure_leaf_label(field)),
-        Pattern::RecordShorthand { .. } => Some("record destructure"),
+            .find_map(|(field, _)| refutable_destructure_leaf_label(checker, field)),
+        Pattern::RecordShorthand { .. } => Some("record shorthand"),
         Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => Some("nested constructor"),
         Pattern::Or(_) => Some("or-pattern"),
         // Regex literals are only legal as top-level match-arm predicates
@@ -158,17 +164,26 @@ fn unsupported_payload_subpattern_label(pattern: &Pattern) -> Option<&'static st
 /// wildcards and further destructures of the same kind are admitted. A
 /// refutable leaf (literal, constructor, or-pattern or regex) would need a
 /// predicate on a projection path, which the match lowering does not carry.
-fn refutable_destructure_leaf_label(pattern: &Pattern) -> Option<&'static str> {
+fn refutable_destructure_leaf_label(
+    checker: &mut Checker,
+    pattern: &Pattern,
+) -> Option<&'static str> {
     match pattern {
         Pattern::Wildcard | Pattern::Identifier(_) => None,
-        Pattern::Tuple(_) | Pattern::NominalPath { .. } => {
-            unsupported_payload_subpattern_label(pattern)
+        Pattern::Tuple(_) => unsupported_payload_subpattern_label(checker, pattern),
+        Pattern::NominalPath {
+            path,
+            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+        } if checker.pattern_names_record(path) => {
+            unsupported_payload_subpattern_label(checker, pattern)
         }
-        Pattern::RecordShorthand { .. } => Some("record destructure"),
+        Pattern::RecordShorthand { .. } => Some("record shorthand"),
         Pattern::Literal(_) => Some("literal inside a destructure"),
-        Pattern::ContextVariant(_) => Some("nested constructor"),
-        Pattern::Or(_) => Some("or-pattern"),
-        Pattern::Regex { .. } => Some("regex pattern"),
+        Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => {
+            Some("constructor inside a destructure")
+        }
+        Pattern::Or(_) => Some("or-pattern inside a destructure"),
+        Pattern::Regex { .. } => Some("regex inside a destructure"),
     }
 }
 
@@ -180,7 +195,10 @@ fn refutable_destructure_leaf_label(pattern: &Pattern) -> Option<&'static str> {
 /// [`Checker::nested_constructor_parts`] before reaching this function. The
 /// constructor arms here catch a path that names no variant of the slot type.
 /// Nested aggregate subpatterns remain fail-closed.
-fn unsupported_project_subpattern_label(pattern: &Pattern) -> Option<&'static str> {
+fn unsupported_project_subpattern_label(
+    checker: &mut Checker,
+    pattern: &Pattern,
+) -> Option<&'static str> {
     match pattern {
         // Qualified identifier — always a constructor path in project position.
         // Bare identifiers are resolved against the slot type by the CALL SITE
@@ -195,9 +213,9 @@ fn unsupported_project_subpattern_label(pattern: &Pattern) -> Option<&'static st
         Pattern::NominalPath {
             path,
             payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-        } if path.segments.len() == 1 => Some("record destructure"),
+        } if checker.pattern_names_record(path) => Some("record destructure"),
         Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => Some("nested constructor"),
-        Pattern::RecordShorthand { .. } => Some("record destructure"),
+        Pattern::RecordShorthand { .. } => Some("record shorthand"),
         Pattern::Tuple(_) => Some("tuple destructure"),
         Pattern::Or(_) => Some("or-pattern"),
         Pattern::Regex { .. } => Some("regex pattern"),
@@ -317,6 +335,18 @@ impl Checker {
             }
         }
         written == head
+    }
+
+    /// Whether a `Name { ... }` pattern names a record type, by the
+    /// declaration its path resolves to. A struct variant is not a type, so
+    /// its path never resolves to one, bare or qualified.
+    fn pattern_names_record(&mut self, path: &hew_parser::ast::Path) -> bool {
+        let Some(head) = self.resolve_type_path_head(path) else {
+            return false;
+        };
+        self.type_def_view().of(head).is_some_and(|definition| {
+            matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
+        })
     }
 
     /// Enumerate `(variant_name, payload_shape)` for an enum-like scrutinee
@@ -1699,7 +1729,7 @@ impl Checker {
                 )?;
                 payload_variant_patterns.push(nested);
             } else if !matches!(sub_pattern, Pattern::Identifier(_)) {
-                if let Some(label) = unsupported_payload_subpattern_label(sub_pattern) {
+                if let Some(label) = unsupported_payload_subpattern_label(self, sub_pattern) {
                     self.report_error_with_note(
                         crate::error::TypeErrorKind::UnsupportedPayloadSubpattern {
                             variant_name: short_name.to_string(),
@@ -2023,7 +2053,7 @@ impl Checker {
                                             pf.name
                                         ),
                                         pattern_span,
-                                        PAYLOAD_SUBPATTERN_NOTE.to_string(),
+                                        STRUCT_VARIANT_FIELD_NOTE.to_string(),
                                     );
                                     return;
                                 }
@@ -2032,7 +2062,8 @@ impl Checker {
                                 // unsupported-label check below.
                                 continue;
                             }
-                            if let Some(label) = unsupported_payload_subpattern_label(sub_pat) {
+                            if let Some(label) = unsupported_payload_subpattern_label(self, sub_pat)
+                            {
                                 self.report_error_with_note(
                                     crate::error::TypeErrorKind::UnsupportedPayloadSubpattern {
                                         variant_name: short_name.to_string(),
@@ -2044,7 +2075,7 @@ impl Checker {
                                         pf.name
                                     ),
                                     pattern_span,
-                                    PAYLOAD_SUBPATTERN_NOTE.to_string(),
+                                    STRUCT_VARIANT_FIELD_NOTE.to_string(),
                                 );
                                 return;
                             }
@@ -2084,7 +2115,7 @@ impl Checker {
                             payload_variant_patterns.push(pvp);
                             continue;
                         }
-                        if let Some(label) = unsupported_project_subpattern_label(sub_pat) {
+                        if let Some(label) = unsupported_project_subpattern_label(self, sub_pat) {
                             self.report_error_with_note(
                                 crate::error::TypeErrorKind::InvalidOperation,
                                 sub_span,
@@ -2188,7 +2219,7 @@ impl Checker {
                         payload_variant_patterns.push(pvp);
                         continue;
                     }
-                    if let Some(label) = unsupported_project_subpattern_label(sub_pat) {
+                    if let Some(label) = unsupported_project_subpattern_label(self, sub_pat) {
                         self.report_error_with_note(
                             crate::error::TypeErrorKind::InvalidOperation,
                             sub_span,
@@ -2330,16 +2361,13 @@ impl Checker {
                                             )
                                             .is_some()
                                         }
-                                        Pattern::NominalPath { path, .. } => {
-                                            path.segments.len() > 1
-                                        }
                                         Pattern::ContextVariant(_) => true,
                                         _ => false,
                                     };
                                     let label = if nested_constructor {
                                         Some("nested constructor")
                                     } else {
-                                        unsupported_payload_subpattern_label(subpattern)
+                                        unsupported_payload_subpattern_label(self, subpattern)
                                     };
                                     if let Some(label) = label {
                                         self.report_error_with_note(
@@ -2353,7 +2381,7 @@ impl Checker {
                                                 source_field.name
                                             ),
                                             pattern_span,
-                                            PAYLOAD_SUBPATTERN_NOTE.to_string(),
+                                            STRUCT_VARIANT_FIELD_NOTE.to_string(),
                                         );
                                         return;
                                     }
@@ -2546,12 +2574,8 @@ impl Checker {
                         Pattern::NominalPath {
                             path,
                             payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                        } if path.segments.len() == 1 => "record destructure",
-                        Pattern::NominalPath {
-                            path,
-                            payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(_)),
-                        } if path.segments.len() == 1 => unreachable!("handled above"),
-                        Pattern::RecordShorthand { .. } => "record destructure",
+                        } if self.pattern_names_record(path) => "record destructure",
+                        Pattern::RecordShorthand { .. } => "record shorthand",
                         Pattern::Tuple(_) => "tuple destructure",
                         Pattern::Or(_) => "or-pattern",
                         Pattern::Regex { .. } => "regex pattern",
@@ -2639,7 +2663,7 @@ impl Checker {
                             pattern_span,
                         )?);
                     } else if payload_slot.is_some()
-                        || unsupported_payload_subpattern_label(pattern).is_some()
+                        || unsupported_payload_subpattern_label(self, pattern).is_some()
                     {
                         self.report_error(
                             TypeErrorKind::UnsupportedPayloadSubpattern {

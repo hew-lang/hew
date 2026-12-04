@@ -1624,7 +1624,7 @@ fn main() -> i64 {
         output.errors.iter().any(|e| matches!(
             &e.kind,
             crate::error::TypeErrorKind::UnsupportedPayloadSubpattern { kind_label, .. }
-                if kind_label == "record destructure"
+                if kind_label == "record shorthand"
         )),
         "shorthand record payload subpattern must stay refused; got errors: {:#?}",
         output.errors

@@ -396,15 +396,23 @@ pub(super) fn constructor_payload_aggregate_subpatterns(pattern: &Pattern) -> bo
     let Some((_, patterns)) = tuple_variant_pattern_parts(pattern) else {
         return false;
     };
-    patterns.iter().any(|(sub_pat, _)| {
-        matches!(
-            sub_pat,
-            Pattern::NominalPath {
-                path,
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-            } if path.segments.len() == 1
-        ) || matches!(sub_pat, Pattern::Tuple(items) if !items.is_empty())
-    })
+    patterns
+        .iter()
+        .any(|(sub_pat, _)| payload_aggregate_subpattern(sub_pat))
+}
+
+/// Whether a payload slot's subpattern destructures an aggregate: a non-empty
+/// tuple or a record. A record-shaped constructor in a slot is a nested
+/// variant only when the checker resolved it as one, so callers skip those
+/// slots by the checker's nested-constructor facts.
+fn payload_aggregate_subpattern(pattern: &Pattern) -> bool {
+    matches!(
+        pattern,
+        Pattern::NominalPath {
+            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+            ..
+        }
+    ) || matches!(pattern, Pattern::Tuple(items) if !items.is_empty())
 }
 
 /// True when an enum struct-variant arm pattern (`Variant { field: (a, b) }`)
@@ -423,17 +431,10 @@ pub(super) fn struct_variant_payload_aggregate_subpatterns(pattern: &Pattern) ->
     let Some((_, fields)) = struct_variant_pattern_parts(pattern) else {
         return false;
     };
-    fields.iter().any(|pf| match &pf.pattern {
-        Some((sub_pat, _)) => {
-            matches!(
-                sub_pat,
-                Pattern::NominalPath {
-                    path,
-                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                } if path.segments.len() == 1
-            ) || matches!(sub_pat, Pattern::Tuple(items) if !items.is_empty())
-        }
-        None => false,
+    fields.iter().any(|pf| {
+        pf.pattern
+            .as_ref()
+            .is_some_and(|(sub_pat, _)| payload_aggregate_subpattern(sub_pat))
     })
 }
 
@@ -857,6 +858,7 @@ impl LowerCtx<'_> {
         &mut self,
         ctor_name: &str,
         sub_patterns: &[Spanned<Pattern>],
+        nested: &[hew_types::PayloadVariantPattern],
         scrutinee_ty: &ResolvedTy,
         bindings: &mut Vec<HirMatchArmBinding>,
         owning_pass: &'static str,
@@ -889,13 +891,8 @@ impl LowerCtx<'_> {
             })
             .unwrap_or_default();
         for (field_idx, (sub_pat, sub_span)) in sub_patterns.iter().enumerate() {
-            if !matches!(
-                sub_pat,
-                Pattern::NominalPath {
-                    path,
-                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                } if path.segments.len() == 1
-            ) && !matches!(sub_pat, Pattern::Tuple(items) if !items.is_empty())
+            if !payload_aggregate_subpattern(sub_pat)
+                || nested.iter().any(|pattern| pattern.field_idx == field_idx)
             {
                 continue;
             }
@@ -997,14 +994,7 @@ impl LowerCtx<'_> {
             let Some((sub_pat, sub_span)) = &pf.pattern else {
                 continue;
             };
-            if !matches!(
-                sub_pat,
-                Pattern::NominalPath {
-                    path,
-                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                } if path.segments.len() == 1
-            ) && !matches!(sub_pat, Pattern::Tuple(items) if !items.is_empty())
-            {
+            if !payload_aggregate_subpattern(sub_pat) {
                 continue;
             }
             let Some((field_idx, field_ty)) = field_decls
@@ -1508,6 +1498,7 @@ impl LowerCtx<'_> {
                 let (prelude, had_error) = self.lower_constructor_payload_aggregates(
                     name,
                     patterns,
+                    &resolution.payload_variant_patterns,
                     &scrutinee_hir.ty,
                     &mut bindings,
                     "match-expression-substrate",

@@ -157,6 +157,11 @@ impl Checker {
             return actual;
         }
         let resolved_expected = self.subst.resolve(expected);
+        // An initializer that always leaves produces no value, so the binding
+        // keeps the type it declares.
+        if matches!(self.subst.resolve(&actual), Ty::Never) {
+            return resolved_expected;
+        }
         if let (Ty::Generator { producers, .. }, Some((yields, returns))) =
             (&actual, resolved_expected.as_generator())
         {

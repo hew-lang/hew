@@ -546,7 +546,16 @@ impl Checker {
             };
             // A Display bound fails because nothing renders the type, so name
             // the impl the program is missing rather than its absent methods.
-            let suggestions = if required_by.is_some() && marker == Some(MarkerTrait::Display) {
+            // `!` is the type of an expression that never produces a value;
+            // no impl can be written for it, and the use never runs.
+            let suggestions = if matches!(resolved_arg, Ty::Never) {
+                vec![
+                    "this value comes from an expression that always leaves, through `return`, \
+                     `break`, `continue` or a panic, so this use never runs; give the binding a \
+                     type or remove the use"
+                        .to_string(),
+                ]
+            } else if required_by.is_some() && marker == Some(MarkerTrait::Display) {
                 let shown = resolved_arg.user_facing();
                 vec![format!(
                     "implement `{bound_display}` for `{shown}`, or `impl Error for {shown}` \

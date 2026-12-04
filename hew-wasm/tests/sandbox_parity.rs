@@ -759,6 +759,10 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/variant-pattern-payload-forms.hew",
     },
     ParityCase {
+        test_name: "let_annotated_diverging_initializer",
+        source_rel: "tests/core-acceptance/cases/let-annotated-diverging-initializer.hew",
+    },
+    ParityCase {
         test_name: "negated_literal_least_i64",
         source_rel: "tests/core-acceptance/cases/negated-literal-least-i64.hew",
     },

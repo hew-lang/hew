@@ -41,6 +41,16 @@ use crate::util::MutexExt;
 // Slots
 // ---------------------------------------------------------------------------
 
+/// Stop `listener` admitting connections and give its address back now.
+///
+/// A child process between fork and exec holds a copy of every descriptor, so
+/// closing the program's own copy can leave the socket listening. On Linux a
+/// read shutdown takes it out of the listening state wherever it is held. Its
+/// result is ignored: other systems may refuse it on a listener.
+pub fn stop_listening<'a>(listener: impl Into<socket2::SockRef<'a>>) {
+    let _ = listener.into().shutdown(std::net::Shutdown::Read);
+}
+
 /// The OS object a slot owns.
 #[derive(Debug)]
 pub(crate) enum IoObject {
@@ -740,6 +750,9 @@ impl Slot {
             let mut state = self.state.lock_or_recover();
             state.closed = true;
             self.closed.store(true, Ordering::Release);
+            if let IoObject::TcpListener(listener) = &self.object {
+                stop_listening(listener);
+            }
             #[cfg(unix)]
             if state.added {
                 if let Ok(poller) = poller() {

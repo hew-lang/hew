@@ -1,0 +1,17 @@
+[[case]]
+id = "let-else-irrefutable-refusals"
+intent = "An irrefutable let-else still needs a diverging else block, and record shorthand is refused in a let-else."
+source = "cases/let-else-irrefutable-refusals.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_LET_ELSE_FALLTHROUGH"
+line = 11
+column = 27
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 13
+column = 9

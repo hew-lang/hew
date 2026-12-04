@@ -1,0 +1,10 @@
+[[case]]
+id = "let-else-irrefutable-destructure"
+intent = "A let-else accepts a tuple or record destructure that cannot fail, binding its fields after the statement."
+source = "cases/let-else-irrefutable-destructure.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "7\n30\ntea:2\n6\n"
+exit = 0

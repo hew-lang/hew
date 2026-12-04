@@ -1346,16 +1346,16 @@ impl Checker {
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
                     match (maybe_refutable_kind, else_block) {
-                        // Refutable pattern WITH an `else` clause: this is a
-                        // let-else. The refutable pattern is admitted because
-                        // the else clause supplies the failure path. The else
-                        // block must diverge — it runs when the pattern fails
-                        // and there is no value to bind, so control must not
-                        // fall through to the binding. Check the else block
-                        // BEFORE binding the pattern so the Ok-path binders are
-                        // not visible inside it (they are bound only on the
-                        // success path).
-                        (Some(_), Some(else_blk)) => {
+                        // A let-else. A refutable pattern is admitted because
+                        // the else clause supplies the failure path; an
+                        // irrefutable one lowers the same way and its else
+                        // block never runs. The else block must diverge — it
+                        // runs when the pattern fails and there is no value to
+                        // bind, so control must not fall through to the
+                        // binding. Check the else block BEFORE binding the
+                        // pattern so the success-path binders are not visible
+                        // inside it.
+                        (_, Some(else_blk)) => {
                             // The else block is the failure arm of a two-way
                             // branch whose success arm is the binding path that
                             // continues below. It must diverge, so whatever it
@@ -1422,12 +1422,6 @@ impl Checker {
                                 );
                             }
                         }
-                        // Irrefutable pattern with an `else` clause: the else can
-                        // never run, so divergence is not required. Type-check it
-                        // for error coverage only.
-                        (None, Some(else_blk)) => {
-                            let _ = self.check_block(else_blk, None);
-                        }
                         (None, None) => {}
                     }
                     // Call bind_pattern for error-recovery so payload binders
@@ -1450,7 +1444,7 @@ impl Checker {
                             collection_borrow.clone(),
                         );
                     }
-                    if maybe_refutable_kind.is_some() && else_block.is_some() {
+                    if else_block.is_some() {
                         // Record the success arm after binding so payload
                         // origins name the same definitions as later captures.
                         // The failure block above cannot see these bindings.

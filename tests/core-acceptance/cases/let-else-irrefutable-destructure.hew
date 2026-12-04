@@ -1,0 +1,51 @@
+// A `let … else` takes every pattern a `match` arm takes, including a
+// destructure that cannot fail; its else block still must diverge.
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+type Named {
+    name: string;
+    count: i64;
+}
+
+fn named(name: string, count: i64) -> Named {
+    Named { name: name, count: count }
+}
+
+fn sum(p: (i64, i64)) -> i64 {
+    let (a, b) = p else {
+        return -1;
+    };
+    a + b
+}
+
+fn area(p: Point) -> i64 {
+    let Point { x, y } = p else {
+        return -1;
+    };
+    x * y
+}
+
+fn label(n: Named) -> string {
+    let Named { name, count } = n else {
+        return "none";
+    };
+    f"{name}:{count}"
+}
+
+fn main() {
+    println(sum((3, 4)));
+    println(area(Point { x: 5, y: 6 }));
+    println(label(named("tea", 2)));
+    var total = 0;
+    for i in 0..3 {
+        let (_, doubled) = (i, i * 2) else {
+            break;
+        };
+        total += doubled;
+    }
+    println(total);
+}

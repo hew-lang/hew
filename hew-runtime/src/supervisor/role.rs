@@ -327,13 +327,39 @@ fn role_slot(
 
 /// The child actor role `key` under `owner` last held, once the role path
 /// pins no live owner: a nested role on it stands vacant, or a route on it has
-/// closed. Each supervisor on the path answers from its live roster while its
-/// route is open, then from the ends it recorded as the route closed, which
-/// outlive its allocation.
+/// closed.
 fn last_role_occupant(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
 ) -> Option<LastOccupant> {
+    let index = key as usize;
+    read_role_owner(
+        &last_role_owner(owner)?,
+        |roster| roster.last_occupant(index),
+        |ends| ends.actors.get(index).cloned().flatten(),
+    )
+}
+
+/// How many actor roles the supervisor `owner` names holds, read from the
+/// incarnation that last held it once none can be pinned: a pool keeps its
+/// extent after its tree ends.
+pub(crate) fn last_role_count(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+) -> Option<usize> {
+    read_role_owner(
+        &last_role_owner(owner)?,
+        |roster| Some(roster.child_count),
+        |ends| Some(ends.actors.len()),
+    )
+}
+
+/// The supervisor incarnation `owner` last named: a root's own, or the one
+/// that last held each nested role on its path. Each supervisor on the path
+/// answers from its live roster while its route is open, then from the ends
+/// it recorded as the route closed, which outlive its allocation.
+fn last_role_owner(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+) -> Option<crate::lifetime::local_handles::RoleOwner> {
     let (mut hop, path) = crate::lifetime::local_handles::current_role_path(owner)?;
     for slot in path {
         let index = slot as usize;
@@ -343,12 +369,7 @@ fn last_role_occupant(
             |ends| ends.nested.get(index).cloned().flatten(),
         )?;
     }
-    let index = key as usize;
-    read_role_owner(
-        &hop,
-        |roster| roster.last_occupant(index),
-        |ends| ends.actors.get(index).cloned().flatten(),
-    )
+    Some(hop)
 }
 
 /// Read one supervisor incarnation on a role path: its recorded ends once

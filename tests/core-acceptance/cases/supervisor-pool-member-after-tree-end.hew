@@ -1,0 +1,44 @@
+// A pool keeps its extent after its tree ends: a call to one of its members
+// answers Dead, as a call to any role of an ended tree does, whether the pool
+// is the tree or a nested supervisor role of it.
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Spares {
+    strategy: simple_one_for_one;
+    intensity: 5 within 60s;
+
+    pool members: Peer count: 2;
+}
+
+supervisor Region {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child spares: Spares;
+}
+
+fn answer(peer: Peer) -> string {
+    match peer.ping() {
+        .Ok(_) => "answers",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let spares = spawn Spares;
+    println(f"pool member while it runs: {answer(spares.members[1])}");
+    stop(spares);
+    stopped(spares);
+    println(f"pool member after stop(pool): {answer(spares.members[1])}");
+
+    let region = spawn Region;
+    terminate(region);
+    stopped(region);
+    println(f"nested pool member after terminate(tree): {answer(region.spares.members[0])}");
+}

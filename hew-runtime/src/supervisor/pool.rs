@@ -633,7 +633,9 @@ pub(super) unsafe fn adopt_native_child(
     true
 }
 
-/// Read the immutable extent of a native pool from its owning roster.
+/// Read the immutable extent of a native pool from its owning roster, or from
+/// the ends its last incarnation recorded once its tree has ended, so its
+/// member roles still answer.
 ///
 /// The view under construction holds `token`, the supervisor value its
 /// projection consumed. A refusal produces no view, so it releases that value.
@@ -655,6 +657,12 @@ pub unsafe extern "C" fn hew_supervisor_native_pool_count(
             )]
             return supervisor.roster.lock_or_recover().child_count as i64;
         }
+    } else if let Some(count) = crate::supervisor::last_role_count(token) {
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "native pool construction bounds the roster count by i32::MAX"
+        )]
+        return count as i64;
     }
     crate::lifetime::local_handles::hew_actor_handle_release(token);
     if !fault.is_null() {

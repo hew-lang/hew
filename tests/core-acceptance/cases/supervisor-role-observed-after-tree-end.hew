@@ -23,6 +23,20 @@ supervisor Tree {
     child brittle: Peer restart: temporary;
 }
 
+supervisor Spares {
+    strategy: simple_one_for_one;
+    intensity: 5 within 60s;
+
+    pool members: Peer count: 2;
+}
+
+supervisor Region {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child spares: Spares;
+}
+
 actor Observer {
     var watch: Option<MonitorRef> = .None;
     var exits: i64 = 0;
@@ -103,4 +117,16 @@ fn main() {
     stopped(stopping);
     println(f"stop(tree), observed before: {heard(early)}");
     println(f"stop(tree), observed after: {heard(observe(stopping.kept))}");
+
+    let spares = spawn Spares;
+    let pooled = observe(spares.members[1]);
+    stop(spares);
+    stopped(spares);
+    println(f"stop(pool), member observed before: {heard(pooled)}");
+    println(f"stop(pool), member observed after: {heard(observe(spares.members[1]))}");
+
+    let region = spawn Region;
+    terminate(region);
+    stopped(region);
+    println(f"terminate(tree), nested pool member observed after: {heard(observe(region.spares.members[0]))}");
 }

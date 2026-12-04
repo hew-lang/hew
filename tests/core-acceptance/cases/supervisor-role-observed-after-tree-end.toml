@@ -1,10 +1,10 @@
 [[case]]
 id = "supervisor-role-observed-after-tree-end"
-intent = "A monitor or link on a supervised role made after or while its tree is terminated or stopped hears the same end as one made before: Terminated or Stopped with no linked exit, or the crash a temporary child left the role with."
+intent = "A monitor or link on a supervised role made after or while its tree is terminated or stopped hears the same end as one made before: Terminated or Stopped with no linked exit, or the crash a temporary child left the role with; a pool member is observed the same way."
 source = "cases/supervisor-role-observed-after-tree-end.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "terminate(tree), observed before: monitor Terminated, link quiet\nterminate(tree), observed after: monitor Terminated, link quiet\nterminate(tree), temporary role observed after: monitor Terminated, link quiet\ncrashed temporary role, observed before: monitor Crashed, link fired\ncrashed temporary role, observed after its tree ends: monitor Crashed, link fired\nterminate(tree), observed while it ends: monitor Terminated, link quiet\nstop(tree), observed before: monitor Stopped, link quiet\nstop(tree), observed after: monitor Stopped, link quiet\n"
+stdout = "terminate(tree), observed before: monitor Terminated, link quiet\nterminate(tree), observed after: monitor Terminated, link quiet\nterminate(tree), temporary role observed after: monitor Terminated, link quiet\ncrashed temporary role, observed before: monitor Crashed, link fired\ncrashed temporary role, observed after its tree ends: monitor Crashed, link fired\nterminate(tree), observed while it ends: monitor Terminated, link quiet\nstop(tree), observed before: monitor Stopped, link quiet\nstop(tree), observed after: monitor Stopped, link quiet\nstop(pool), member observed before: monitor Stopped, link quiet\nstop(pool), member observed after: monitor Stopped, link quiet\nterminate(tree), nested pool member observed after: monitor Terminated, link quiet\n"
 exit = 1

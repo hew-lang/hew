@@ -383,6 +383,14 @@ fn a_role_answers_restarting_while_its_crash_hook_may_still_restart_it() {
 }
 
 #[test]
+fn a_pool_member_answers_dead_after_its_tree_ends() {
+    assert_native_manifest(
+        "supervisor-pool-member-after-tree-end",
+        hew_compile::SourceSet::in_memory(),
+    );
+}
+
+#[test]
 fn supervised_restarting_role_reports_restarting_and_retries_after_recovery() {
     let source = include_str!("../../tests/core-acceptance/cases/supervisor-restarting-error.hew");
     let trace = execute_options(

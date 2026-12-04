@@ -83,6 +83,10 @@
 
 - A child that stops itself gracefully no longer fails the run when its
   supervisor stops before restarting it: a graceful stop carries no fault.
+- `stopped(role)` waits for the incarnation the role's latest `stop` or
+  `terminate` selected, so `stop(role); stopped(role);` on a permanent child
+  returns once that incarnation's cleanup is done instead of waiting on its
+  replacement.
 
 ## [0.11.3] - 2026-12-02
 

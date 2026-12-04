@@ -30,24 +30,35 @@ fn main() {
     let root = spawn Root { seed: "owned child stopped".to_upper() };
     let role = root.persistent;
     let worker = role.worker;
-    for _ in 0..2 {
+    for _ in 0 .. 2 {
         worker.put(42).expect("mutate current incarnation");
-        // A permanent role refills only after its stopped incarnation's
-        // cleanup, so the replacement settles both.
         stop(role);
-        restarted(role);
+        stopped(role);
+        let _ = {
+            let __hew_migrated_role_835 = root.persistent;
+            restarted(__hew_migrated_role_835);
+            __hew_migrated_role_835
+        };
         assert(worker.get().expect("role reaches replacement") == 0);
     }
     let retiring = root.recoverable;
     stop(retiring);
     stopped(retiring);
     stopped(retiring);
-    restarted(root.recoverable);
+    let _ = {
+        let __hew_migrated_role_1034 = root.recoverable;
+        restarted(__hew_migrated_role_1034);
+        __hew_migrated_role_1034
+    };
     assert(retiring.worker.get().is_err());
     stop(root.short_lived);
     stopped(root.short_lived);
     stopped(root.short_lived);
-    restarted(root.short_lived);
+    let _ = {
+        let __hew_migrated_role_1181 = root.short_lived;
+        restarted(__hew_migrated_role_1181);
+        __hew_migrated_role_1181
+    };
     assert(root.short_lived.worker.get().is_err());
     assert(worker.get().expect("permanent child stays live") == 0);
     stop(root);

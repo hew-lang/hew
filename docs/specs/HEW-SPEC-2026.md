@@ -6979,6 +6979,12 @@ fn main() {
 - `stop(sup)` — requests a graceful stop of every child in reverse declaration order.
 - `terminate(sup)` — requests cancellation of every child in that order.
 - `stopped(sup)` — waits for the whole tree's terminal cleanup.
+- `stop(sup.child_name)` / `terminate(sup.child_name)` — request a stop of the
+  incarnation the role holds; the child's restart policy then applies as for
+  any other exit. `stopped(sup.child_name)` waits for the incarnation the
+  role's latest `stop` or `terminate` selected, even once a replacement fills
+  the slot, so `stop(role); stopped(role);` observes one incarnation. With no
+  stop through the role, it waits for the incarnation the role holds.
 
 **Transient restarts and terminal destinations (normative).**
 

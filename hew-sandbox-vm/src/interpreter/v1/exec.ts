@@ -343,6 +343,9 @@ interface RoleSlot {
   ownerId: string;
   child: number;
   latest: VmValue | null;
+  /// The incarnation the latest `stop` or `terminate` through this role
+  /// selected, which `stopped` on the role waits for while its owner runs.
+  stopped: VmValue | null;
   waiting: Array<() => void>;
 }
 
@@ -6717,6 +6720,7 @@ class ExecutorV1 {
               ownerId,
               child,
               latest: owner.children[child] ?? null,
+              stopped: null,
               waiting: [],
             });
           return { kind: "actor" in spec.role ? "actor" : "supervisor", id };
@@ -6759,6 +6763,7 @@ class ExecutorV1 {
       }
       case "stop": {
         const target = args[0]!;
+        this.recordRoleStop(target);
         if (target.kind === "actor")
           this.requestActorStop(this.actorFor(target));
         else if (target.kind === "supervisor")
@@ -6769,6 +6774,7 @@ class ExecutorV1 {
       }
       case "terminate": {
         const target = args[0]!;
+        this.recordRoleStop(target);
         if (target.kind === "actor")
           this.requestActorTerminate(this.actorFor(target));
         else if (target.kind === "supervisor")
@@ -6779,7 +6785,7 @@ class ExecutorV1 {
         return;
       }
       case "await_stopped": {
-        const target = args[0]!;
+        const target = this.stoppedTarget(args[0]!);
         if (target.kind === "actor") {
           const actor = this.actorFor(target);
           const complete = () => {
@@ -7789,6 +7795,22 @@ class ExecutorV1 {
     return value?.kind === "supervisor"
       ? (this.supervisors.get(value.id) ?? null)
       : null;
+  }
+
+  /// A stop through a supervised role selects the incarnation `stopped` on
+  /// that role then waits for, even once a replacement fills the slot.
+  private recordRoleStop(target: VmValue): void {
+    const role = "id" in target ? this.roles.get(target.id) : undefined;
+    if (role) role.stopped = this.roleValue(role) ?? role.latest;
+  }
+
+  /// What `stopped` on `target` waits for: the incarnation the latest stop
+  /// through a role selected while the role's owner runs, else the target.
+  /// Once the owner stops, its own stop is the latest stop of every role it
+  /// owns.
+  private stoppedTarget(target: VmValue): VmValue {
+    const role = "id" in target ? this.roles.get(target.id) : undefined;
+    return role?.stopped && this.roleOwner(role)?.alive ? role.stopped : target;
   }
 
   private roleValue(role: RoleSlot): VmValue | null {

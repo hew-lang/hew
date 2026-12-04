@@ -111,6 +111,16 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-stopped-after-crash.hew",
     },
     ParityCase {
+        // `stopped` on a role waits for the incarnation its latest stop
+        // selected, even once a replacement fills the slot.
+        test_name: "supervisor_role_stop_then_stopped",
+        source_rel: "tests/core-acceptance/cases/supervisor-role-stop-then-stopped.hew",
+    },
+    ParityCase {
+        test_name: "supervisor_role_lifecycle",
+        source_rel: "tests/core-acceptance/cases/supervisor-role-lifecycle.hew",
+    },
+    ParityCase {
         // Deferred work runs as the scope ends, in reverse registration order.
         test_name: "defer_order",
         source_rel: "examples/sandbox-graduation/defer_order.hew",

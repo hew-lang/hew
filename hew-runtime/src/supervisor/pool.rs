@@ -796,6 +796,20 @@ pub extern "C" fn hew_supervisor_native_role_request(
         .control()
         .notify_parent_on_stop(owner_pin.control().direct_id(), slot);
     drop(child_pin);
+    // `stopped` on the role waits for this incarnation, not its replacement.
+    if let Some(completion) = crate::lifetime::local_handles::current_supervisor_completion(target)
+    {
+        crate::lifetime::local_handles::record_current_role_stop(
+            owner,
+            slot,
+            crate::lifetime::local_handles::SupervisorRoleKind::Supervisor,
+            crate::actor_native::NativeWaitTarget {
+                completion,
+                actor: crate::lifetime::live_actors::ActorIncarnation::NONE,
+                supervisor_token: Some(target),
+            },
+        );
+    }
     drop(owner_pin);
     if terminate != 0 {
         hew_supervisor_terminate_native(target);
@@ -804,7 +818,10 @@ pub extern "C" fn hew_supervisor_native_role_request(
     }
 }
 
-/// Observe the incarnation occupying a role at this call's resolution.
+/// Observe the incarnation a role names for `stopped`: the one the latest stop
+/// through the role selected while its owner runs, else the one occupying it
+/// at this call's resolution. Once the owner's route closes, its own stop's
+/// snapshot is the latest stop of every role it owns.
 ///
 /// # Safety
 /// `waker` describes a live wake target for registration.
@@ -836,6 +853,15 @@ pub unsafe extern "C" fn hew_supervisor_native_role_wait_new(
         );
         // SAFETY: registration retains the caller's live descriptor.
         return unsafe { crate::actor_native::wait_from_target(target, waker) };
+    }
+    let kind = if role_kind == ROLE_KIND_SUPERVISOR {
+        crate::lifetime::local_handles::SupervisorRoleKind::Supervisor
+    } else {
+        crate::lifetime::local_handles::SupervisorRoleKind::Actor
+    };
+    if let Some(stopped) = crate::lifetime::local_handles::current_role_stop(owner, slot, kind) {
+        // SAFETY: registration retains the caller's live descriptor.
+        return unsafe { crate::actor_native::wait_from_target(Some(stopped), waker) };
     }
     let target = owner_pin
         .as_ref()

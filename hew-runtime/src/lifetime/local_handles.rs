@@ -151,6 +151,9 @@ struct SupervisorRole {
     slot: u32,
     /// Handle values naming this role, plus the nested roles it owns.
     refs: usize,
+    /// The incarnation the latest `stop` or `terminate` through this role
+    /// selected, which `stopped` on the role waits for while its owner runs.
+    stopped: Option<crate::actor_native::NativeWaitTarget>,
 }
 
 impl LocalHandleState {
@@ -204,6 +207,7 @@ impl LocalHandleState {
                 owner,
                 slot,
                 refs: 1,
+                stopped: None,
             },
         );
         self.supervisor_role_tokens
@@ -997,6 +1001,46 @@ impl LocalHandles {
         })
     }
 
+    /// Record `target` as the incarnation a stop through the role `(owner,
+    /// slot, kind)` selected.
+    fn record_role_stop(
+        &self,
+        runtime_id: RuntimeId,
+        owner: HewLocalPidId,
+        slot: u32,
+        kind: SupervisorRoleKind,
+        target: crate::actor_native::NativeWaitTarget,
+    ) {
+        self.state.access(|state| {
+            let Some(&token) = state.supervisor_role_tokens.get(&(owner, slot, kind)) else {
+                return;
+            };
+            let root = state.supervisor_roles.get(&token).map(|role| role.root);
+            if root.is_some_and(|root| state.supervisor_in(runtime_id, root).is_some()) {
+                if let Some(role) = state.supervisor_roles.get_mut(&token) {
+                    role.stopped = Some(target);
+                }
+            }
+        });
+    }
+
+    /// The incarnation the latest stop through the role `(owner, slot, kind)`
+    /// selected, if one did.
+    fn role_stop(
+        &self,
+        runtime_id: RuntimeId,
+        owner: HewLocalPidId,
+        slot: u32,
+        kind: SupervisorRoleKind,
+    ) -> Option<crate::actor_native::NativeWaitTarget> {
+        self.state.access(|state| {
+            let token = state.supervisor_role_tokens.get(&(owner, slot, kind))?;
+            let role = state.supervisor_roles.get(token)?;
+            state.supervisor_in(runtime_id, role.root)?;
+            role.stopped.clone()
+        })
+    }
+
     pub(crate) fn supervisor_control_for_raw(
         &self,
         token: HewLocalPidId,
@@ -1326,6 +1370,33 @@ pub(crate) fn current_actor_role_owner_slot(
     let handles = current_handles()?;
     let runtime_id = current_runtime_id()?;
     handles.actor_role_owner_slot(runtime_id, token)
+}
+
+/// Record the incarnation a `stop` or `terminate` through the role `(owner,
+/// slot, kind)` selected. A later `stopped` on the role waits for it rather
+/// than for a replacement that has filled the slot since.
+pub(crate) fn record_current_role_stop(
+    owner: HewLocalPidId,
+    slot: u32,
+    kind: SupervisorRoleKind,
+    target: crate::actor_native::NativeWaitTarget,
+) {
+    let (Some(handles), Some(runtime_id)) = (current_handles(), current_runtime_id()) else {
+        return;
+    };
+    handles.record_role_stop(runtime_id, owner, slot, kind, target);
+}
+
+/// The incarnation the latest `stop` or `terminate` through the role `(owner,
+/// slot, kind)` selected, if one did.
+pub(crate) fn current_role_stop(
+    owner: HewLocalPidId,
+    slot: u32,
+    kind: SupervisorRoleKind,
+) -> Option<crate::actor_native::NativeWaitTarget> {
+    let handles = current_handles()?;
+    let runtime_id = current_runtime_id()?;
+    handles.role_stop(runtime_id, owner, slot, kind)
 }
 
 /// Recover only an existing canonical actor-role token from carried metadata.

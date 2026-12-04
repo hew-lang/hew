@@ -388,6 +388,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
 #[no_mangle]
 pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
     local_handles::with_current_actor(token, |actor| {
+        record_role_stop(token, actor);
         // SAFETY: the guard pins the actor while admission closes.
         unsafe { crate::actor::hew_actor_request_stop(actor) };
     });
@@ -397,9 +398,29 @@ pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
 #[no_mangle]
 pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId) {
     local_handles::with_current_actor(token, |actor| {
+        record_role_stop(token, actor);
         // SAFETY: the guard pins the actor while cancellation is latched.
         unsafe { crate::actor::hew_actor_terminate(actor) };
     });
+}
+
+/// A stop through a supervised role selects the incarnation `stopped` on that
+/// role then waits for, even once a replacement fills the slot.
+fn record_role_stop(token: local_handles::HewLocalPidId, actor: *mut crate::actor::HewActor) {
+    let Some((owner, slot, kind)) = local_handles::current_actor_role_owner_slot(token) else {
+        return;
+    };
+    // SAFETY: the caller's pin retains this exact incarnation.
+    let Some(completion) = unsafe { &*actor }.native_completion().cloned() else {
+        return;
+    };
+    let target = NativeWaitTarget {
+        completion,
+        // SAFETY: as above.
+        actor: unsafe { live_actors::ActorIncarnation::of(actor) },
+        supervisor_token: None,
+    };
+    local_handles::record_current_role_stop(owner, slot, kind, target);
 }
 
 #[derive(Debug)]

@@ -569,6 +569,16 @@ mod supervised_actor_lifecycle {
     }
 
     #[test]
+    fn supervisor_role_lifecycle() {
+        assert_native_wasi_cases(&["supervisor-role-lifecycle"]);
+    }
+
+    #[test]
+    fn supervisor_role_stop_then_stopped() {
+        assert_native_wasi_cases(&["supervisor-role-stop-then-stopped"]);
+    }
+
+    #[test]
     fn supervisor_wired_stop_during_reconstruction() {
         assert_native_wasi_cases(&["supervisor-wired-stop-during-reconstruction"]);
     }

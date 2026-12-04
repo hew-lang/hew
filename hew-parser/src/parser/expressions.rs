@@ -2018,33 +2018,44 @@ impl Parser<'_> {
             .then(|| ((*digits).to_string(), dot.start..number.end))
     }
 
+    /// `5.` is not a float literal: the point needs a digit after it. Reports
+    /// the refusal when the consumed `dot` directly follows a decimal integer
+    /// and no field, method or tuple index follows it.
+    fn refuse_trailing_point_float(&mut self, lhs: &Spanned<Expr>, dot: &Span) -> bool {
+        let Expr::Literal(Literal::Integer {
+            radix: IntRadix::Decimal,
+            ..
+        }) = &lhs.0
+        else {
+            return false;
+        };
+        if lhs.1.end != dot.start
+            || self.peek().is_some_and(Self::is_ident_token)
+            || matches!(self.peek(), Some(Token::Integer(_) | Token::Float(_)))
+        {
+            return false;
+        }
+        let written = self.source_text(lhs.1.clone());
+        self.push_error(ParseError {
+            fixes: Vec::new(),
+            message: format!(
+                "`{written}.` is not a number; a float literal needs a digit after its point"
+            ),
+            span: lhs.1.start..dot.end,
+            hint: Some(format!("write `{written}.0`")),
+            severity: Severity::Error,
+            kind: ParseDiagnosticKind::InvalidLiteral,
+        });
+        true
+    }
+
     pub(crate) fn parse_dot_postfix(&mut self, lhs: Spanned<Expr>) -> Option<Spanned<Expr>> {
         let start = lhs.1.start;
         let dot = self.peek_span();
         self.advance(); // consume .
 
-        // `5.` is not a float literal: the point needs a digit after it.
-        if let Expr::Literal(Literal::Integer {
-            radix: IntRadix::Decimal,
-            ..
-        }) = &lhs.0
-        {
-            if lhs.1.end == dot.start && !self.peek().is_some_and(Self::is_ident_token) {
-                let written = self.source_text(lhs.1.clone());
-                if !matches!(self.peek(), Some(Token::Integer(_) | Token::Float(_))) {
-                    self.push_error(ParseError {
-                        fixes: Vec::new(),
-                        message: format!(
-                            "`{written}.` is not a number; a float literal needs a digit after its point"
-                        ),
-                        span: lhs.1.start..dot.end,
-                        hint: Some(format!("write `{written}.0`")),
-                        severity: Severity::Error,
-                        kind: ParseDiagnosticKind::InvalidLiteral,
-                    });
-                    return Some((Expr::Literal(Literal::Float(0.0)), lhs.1.start..dot.end));
-                }
-            }
+        if self.refuse_trailing_point_float(&lhs, &dot) {
+            return Some((Expr::Literal(Literal::Float(0.0)), lhs.1.start..dot.end));
         }
 
         // Handle tuple index: t.0, t.1, etc.

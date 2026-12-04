@@ -6088,7 +6088,7 @@ fn is_trailing_comment(source: &str, comment_start: usize) -> bool {
     // A leading byte-order mark is not code; the formatted file drops it.
     source[i..comment_start]
         .chars()
-        .any(|c| !c.is_whitespace() && !(i == 0 && c == '\u{FEFF}'))
+        .any(|c| !(c.is_whitespace() || (i == 0 && c == '\u{FEFF}')))
 }
 
 /// Source column (0-based) of `pos` within its line. Used by the block-end

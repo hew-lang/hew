@@ -259,6 +259,18 @@ pub(crate) enum ProgramEvent {
 // the entry is queued, and it hands it to exactly one activation.
 unsafe impl Send for Participant {}
 
+impl Participant {
+    /// Whether the entry is the program's own work: anything but a
+    /// `#[background]` actor's turn.
+    fn is_foreground(&self) -> bool {
+        match self {
+            // SAFETY: the entry's queue reference keeps the actor live.
+            Self::Actor(actor) => !unsafe { &**actor }.is_background(),
+            _ => true,
+        }
+    }
+}
+
 /// splitmix64, bit-for-bit the sandbox VM's `SeededPrng`.
 struct SplitMix64(u64);
 
@@ -286,18 +298,34 @@ impl SplitMix64 {
 struct ReadyList {
     entries: VecDeque<Participant>,
     random: Option<SplitMix64>,
+    /// Entries that are the program's own work, kept with `entries`.
+    foreground: usize,
+}
+
+impl ReadyList {
+    fn push(&mut self, participant: Participant) {
+        self.foreground += usize::from(participant.is_foreground());
+        self.entries.push_back(participant);
+    }
+
+    fn remove(&mut self, index: usize) -> Option<Participant> {
+        let participant = self.entries.remove(index)?;
+        self.foreground -= usize::from(participant.is_foreground());
+        Some(participant)
+    }
 }
 
 static READY: Mutex<ReadyList> = Mutex::new(ReadyList {
     entries: VecDeque::new(),
     random: None,
+    foreground: 0,
 });
 
 /// Picks taken so far.
 static STEPS: AtomicU64 = AtomicU64::new(0);
 
 fn publish(participant: Participant) {
-    READY.lock_or_recover().entries.push_back(participant);
+    READY.lock_or_recover().push(participant);
     crate::platform::clock::notify_driver_host_published();
 }
 
@@ -333,10 +361,21 @@ pub(crate) fn publish_program_event(event: ProgramEvent) {
 /// Drop program-end events not yet run; runtime cleanup has begun.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn discard_program_events() {
-    READY
-        .lock_or_recover()
+    let mut ready = READY.lock_or_recover();
+    ready
         .entries
         .retain(|entry| !matches!(entry, Participant::ProgramEnd(_)));
+    ready.foreground = ready
+        .entries
+        .iter()
+        .filter(|entry| entry.is_foreground())
+        .count();
+}
+
+/// Whether the program's own work waits to run: a participant other than a
+/// `#[background]` actor's turn.
+fn has_queued_foreground_work() -> bool {
+    READY.lock_or_recover().foreground != 0
 }
 
 /// Whether any participant is waiting to run.
@@ -435,7 +474,7 @@ fn pick() -> Option<Participant> {
             .get_or_insert_with(|| SplitMix64::new(config.seed))
             .next_index(len),
     };
-    let participant = ready.entries.remove(index);
+    let participant = ready.remove(index);
     drop(ready);
     let steps = STEPS.fetch_add(1, Ordering::Relaxed) + 1;
     if steps > config.step_budget {
@@ -448,7 +487,8 @@ fn pick() -> Option<Participant> {
 }
 
 /// Run the next participant. A shutdown deadline that is due goes ahead of them
-/// all, after the timers due with it. Returns whether anything ran.
+/// all, after the timers due with it, and a parked teardown whose wait ended
+/// goes next. Returns whether anything ran.
 fn run_next() -> bool {
     if crate::program_end::deadline_due() {
         fire_due_timers();
@@ -560,16 +600,10 @@ pub(crate) enum Advance {
 /// Advance a program whose root has finished by one step.
 ///
 /// Runs ready work and due timers without moving the clock, so the end loop
-/// sees the program done before any later timer fires. A `#[background]`
-/// actor's turns may never drain the ready list, so a program that declares
-/// one runs a single participant before it rechecks. Otherwise moves the
+/// sees the program done before any later timer fires. Otherwise moves the
 /// clock to the next timer, periodic ones and a shutdown deadline included.
 pub(crate) fn advance_program(still_waiting: impl FnOnce() -> bool) -> Advance {
-    let ran = if crate::actor_names::has_background() {
-        run_next() || fire_due_timers() != 0
-    } else {
-        run_to_quiescence()
-    };
+    let ran = run_to_quiescence();
     if ran || advance_to_next_timer() {
         return Advance::Recheck;
     }
@@ -653,10 +687,20 @@ fn wait_for_host() {
 ///
 /// A periodic handler re-arms its timer, so the wheel is never permanently
 /// empty while one is live; quiescence is therefore "nothing ready and no timer
-/// due now". Returns whether anything ran.
+/// due now". A `#[background]` actor's turns may never drain the ready list:
+/// once only they remain ready, after at least one participant has run, the
+/// program has nothing more of its own to run now. Returns whether anything
+/// ran.
 pub(crate) fn run_to_quiescence() -> bool {
+    let background = crate::actor_names::has_background();
     let mut progressed = false;
     loop {
+        if background && progressed && !has_queued_foreground_work() {
+            if fire_due_timers() == 0 {
+                return true;
+            }
+            continue;
+        }
         if run_next() {
             progressed = true;
             continue;

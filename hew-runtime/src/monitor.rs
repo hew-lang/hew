@@ -2184,8 +2184,7 @@ mod tests {
             crate::link::hew_native_actor_unlink(token);
 
             let crash = crate::internal::types::HEW_TRAP_DIVIDE_BY_ZERO;
-            let crash_kind =
-                crate::internal::types::CrashKind::tag_from_error_code(crash).cast_unsigned();
+            let crash_kind = crate::internal::types::CrashKind::tag_from_error_code(crash);
             (*target)
                 .actor_state
                 .store(HewActorState::Crashed as i32, Ordering::Release);
@@ -2204,6 +2203,7 @@ mod tests {
             assert_eq!((*exit).msg_type, HewSysMsg::Exit.as_i32());
             let payload = *((*exit).data.cast::<crate::link::ExitMessage>());
             assert_eq!(payload.reason, crash);
+            assert_eq!(payload.crash_kind, crash_kind);
             mailbox::hew_msg_node_free(exit);
             for _ in 0..2 {
                 let previous_id = id;
@@ -2220,7 +2220,7 @@ mod tests {
                 assert_eq!(down.target.kind, DOWN_TARGET_LOCAL);
                 assert_eq!(down.target.slot, crate::pid::hew_pid_serial(target_id));
                 assert_eq!(down.reason_kind, DOWN_REASON_CRASHED);
-                assert_eq!(down.crash_kind, crash_kind);
+                assert_eq!(down.crash_kind, crash_kind.cast_unsigned());
                 mailbox::hew_msg_node_free(node);
                 hew_actor_demonitor(id);
                 assert!(!has_monitor_ref_in_any_index(id));

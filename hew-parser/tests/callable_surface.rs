@@ -256,3 +256,23 @@ fn bare_consume_lambda_parameter_remains_an_identifier() {
         &reparsed.program
     ));
 }
+
+#[test]
+fn repeated_parameter_names_are_refused_at_the_second_name() {
+    for source in [
+        "fn f(a: i64, a: i64) {}",
+        "trait F { fn f(self, a: i32, a: i64); }",
+        "extern { fn f(a: i64, a: i64); }",
+    ] {
+        let parsed = parse(source);
+        let second = source.rfind("a:").unwrap();
+        assert!(
+            parsed.errors.iter().any(|error| {
+                error.kind == hew_parser::ParseDiagnosticKind::DuplicateParameter
+                    && error.span == (second..second + 1)
+            }),
+            "{source}: {:?}",
+            parsed.errors
+        );
+    }
+}

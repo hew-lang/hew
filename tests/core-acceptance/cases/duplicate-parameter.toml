@@ -1,0 +1,12 @@
+[[case]]
+id = "duplicate-parameter"
+intent = "Two parameters in one signature cannot bind the same name."
+source = "../vertical-slice/reject/duplicate_parameter_names.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+code = "E_DUPLICATE_PARAMETER"
+line = 1
+column = 18

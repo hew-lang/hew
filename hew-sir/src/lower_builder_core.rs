@@ -145,7 +145,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             failure_exit: false,
             deferred_initialized: BTreeSet::new(),
             state_taken: BTreeSet::new(),
-            state_unsettled: BTreeSet::new(),
+            local_taken: BTreeSet::new(),
+            state_unsettled: BTreeMap::new(),
             fault_restores: Vec::new(),
             stream_sink,
             dual_return: None,
@@ -1074,6 +1075,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             drain: self.drain,
             deferred_initialized: self.deferred_initialized.clone(),
             state_taken: self.state_taken.clone(),
+            local_taken: self.local_taken.clone(),
             state_unsettled: self.state_unsettled.clone(),
         }
     }
@@ -1098,6 +1100,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.deferred_initialized
             .clone_from(&state.deferred_initialized);
         self.state_taken.clone_from(&state.state_taken);
+        self.local_taken.clone_from(&state.local_taken);
         self.state_unsettled.clone_from(&state.state_unsettled);
     }
 
@@ -1240,15 +1243,42 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         }
         let unsettled = states
             .iter()
-            .flat_map(|state| state.state_unsettled.iter().copied())
+            .flat_map(|state| state.state_unsettled.keys().copied())
             .collect::<BTreeSet<_>>();
         Self::check_join_predecessors(&states, &unsettled)?;
         let mut joined = first.clone();
         joined.cleanup_may_fail = states.iter().any(|state| state.cleanup_may_fail);
+        joined.local_taken = states
+            .iter()
+            .flat_map(|state| state.local_taken.iter().copied())
+            .collect();
         joined
             .state_taken
             .retain(|place| !unsettled.contains(place));
-        joined.state_unsettled = unsettled;
+        // Paths meeting here agree on what the no-fault alternative holds in
+        // a seat only when each of them does.
+        joined.state_unsettled = unsettled
+            .into_iter()
+            .map(|seat| {
+                let mut holdings = states.iter().map(|state| {
+                    super::deferred::holding(
+                        &state.state_taken,
+                        &state.local_taken,
+                        &state.state_unsettled,
+                        seat,
+                    )
+                });
+                let first = holdings
+                    .next()
+                    .unwrap_or(super::deferred::CleanSeat::Unknown);
+                let clean = if holdings.all(|clean| clean == first) {
+                    first
+                } else {
+                    super::deferred::CleanSeat::Unknown
+                };
+                (seat, clean)
+            })
+            .collect();
         self.binding_declarations
             .clone_from(&first.binding_declarations);
         self.bindings.clone_from(&first.bindings);

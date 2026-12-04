@@ -1252,6 +1252,9 @@ impl Builder<'_, '_> {
             if self.callable.kind != SemCallableKind::HewActor(actor) {
                 return Err("actor method is entered only from its own actor's bodies".into());
             }
+            if let PreparedCallee::Direct { target, .. } = &callee {
+                self.refuse_unsettled_method_fields(actor, *target)?;
+            }
             let state = ValueId(0);
             // The callee mutates state exclusively; arguments read from it
             // travel as independent copies.

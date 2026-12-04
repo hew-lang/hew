@@ -35,14 +35,16 @@ pub(super) enum ExitStep {
     ///
     /// A body that assigns a consumed actor-state or receiver place
     /// initializes it, and one that assigns a present place replaces it, so
-    /// the body is lowered per entry state: `taken` and `unsettled` are the
-    /// exit's seat state when it began and `after` the defers it ran before
-    /// this one, whose takes and stores carry into this body.
+    /// the body is lowered per entry state: `taken`, `locals` and `unsettled`
+    /// are the exit's seat and local state when it began and `after` the
+    /// defers it ran before this one, whose takes and stores carry into this
+    /// body.
     Defer {
         id: DeferId,
         view: Vec<(BindingId, BindingTarget)>,
         taken: Vec<PlaceId>,
-        unsettled: Vec<PlaceId>,
+        locals: Vec<PlaceId>,
+        unsettled: Vec<(PlaceId, super::deferred::CleanSeat)>,
         after: Vec<DeferId>,
     },
     /// End a local binding's storage, or a deferred actor-state seat (D447).
@@ -185,7 +187,12 @@ impl Builder<'_, '_> {
                 .filter_map(|binding| self.bindings.get(binding).map(|target| (*binding, *target)))
                 .collect(),
             taken: self.state_taken.iter().copied().collect(),
-            unsettled: self.state_unsettled.iter().copied().collect(),
+            locals: self.local_taken.iter().copied().collect(),
+            unsettled: self
+                .state_unsettled
+                .iter()
+                .map(|(seat, clean)| (*seat, *clean))
+                .collect(),
             after: after.to_vec(),
         }
     }
@@ -311,6 +318,7 @@ impl Builder<'_, '_> {
             self.finish_fault_exit()?;
             self.restore_control_state(&saved);
             self.current = normal;
+            self.settle_clean_seats();
         }
         Ok(())
     }

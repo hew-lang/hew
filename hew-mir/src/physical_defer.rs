@@ -576,9 +576,9 @@ pub(super) fn verify_regions(
     Ok(plan)
 }
 
-/// Releases, and the infallible writeback that returns a failed `var self`
-/// call's handed-back receiver to its seat: the owners rebuilt around it and
-/// the transfer into the place it was taken from.
+/// Releases, and the infallible moves that return a `var self` receiver: a
+/// failed call's handback rebuilt into the owners around its seat and moved
+/// there, and a method's own receiver moved out for its caller.
 fn pure(op: &PhysicalOp) -> bool {
     matches!(
         op,

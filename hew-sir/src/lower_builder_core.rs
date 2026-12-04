@@ -149,7 +149,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             state_unsettled: BTreeMap::new(),
             fault_restores: Vec::new(),
             stream_sink,
-            dual_return: None,
+            receiver_seat: None,
+            returned_receiver: None,
             cleanup_ladder: super::cleanup::CleanupLadder::default(),
         };
         builder.bind_captures(source)?;
@@ -170,6 +171,14 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     let declaration = builder.binding_declarations[&parameter.id];
                     builder.source_bindings[declaration].target = target;
                 }
+            }
+            if builder.callable.signature.hands_back_receiver()
+                && builder.function.var_self_receiver == Some(parameter.id)
+            {
+                let BindingTarget::Place(place) = builder.binding_target(parameter.id)? else {
+                    return Err("a `var self` receiver must live in a place".into());
+                };
+                builder.receiver_seat = Some(place);
             }
             builder.declare_in_scope(parameter.id);
         }
@@ -1053,7 +1062,10 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         for value in values.into_iter().rev() {
             self.emit_destroy(value)?;
         }
-        self.end_scopes(0)
+        self.end_scopes(0)?;
+        // This path is unreachable; it hands no receiver back.
+        self.returned_receiver = None;
+        Ok(())
     }
 
     pub(super) fn control_state(&self) -> ControlState {

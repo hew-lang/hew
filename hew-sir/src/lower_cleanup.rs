@@ -49,6 +49,9 @@ pub(super) enum ExitStep {
     },
     /// End a local binding's storage, or a deferred actor-state seat (D447).
     EndLifetime(PlaceId),
+    /// Take a `var self` method's receiver from its place for the caller,
+    /// after the body's deferred actions have run, then end the place.
+    HandBackReceiver(PlaceId),
 }
 
 /// Where a fault exit ends once its cleanup has run.
@@ -164,7 +167,10 @@ impl Builder<'_, '_> {
                 let declaration = self.binding_declarations[binding];
                 if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
                     let decl = &self.places[place.0 as usize];
-                    if decl.origin == PlaceOrigin::Local {
+                    if self.is_handed_back_receiver(*binding) {
+                        may_fault |= self.release_may_fault(&decl.ty);
+                        steps.push(ExitStep::HandBackReceiver(place));
+                    } else if decl.origin == PlaceOrigin::Local {
                         may_fault |= self.release_may_fault(&decl.ty);
                         steps.push(ExitStep::EndLifetime(place));
                     }
@@ -270,6 +276,7 @@ impl Builder<'_, '_> {
                     Provenance::Synthesized,
                 )
             }
+            ExitStep::HandBackReceiver(place) => self.take_receiver_for_caller(*place),
         }
     }
 
@@ -286,7 +293,7 @@ impl Builder<'_, '_> {
         let previous_drain = std::mem::replace(&mut self.drain, entry);
         for step in &plan.steps {
             self.emit_exit_step(step, false)?;
-            if let ExitStep::EndLifetime(place) = step {
+            if let ExitStep::EndLifetime(place) | ExitStep::HandBackReceiver(place) = step {
                 let ty = self.places[place.0 as usize].ty.clone();
                 if self.release_may_fault(&ty) {
                     self.drain = super::Drain::FaultPending;

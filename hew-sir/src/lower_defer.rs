@@ -180,10 +180,34 @@ fn edge(target: BlockId) -> Edge {
 impl Builder<'_, '_> {
     pub(super) fn finish_return_value(
         &mut self,
-        value: Option<crate::BoundaryOperand>,
+        mut value: Option<crate::BoundaryOperand>,
     ) -> Result<(), SirLoweringError> {
         let saved = self.control_state();
         let recovery = self.recovery_bodies.clone();
+        // A `var self` method returns its result with the receiver. The
+        // receiver goes back to its place while the body's deferred actions
+        // run, so they see and update it, and leaves it as they do.
+        let dual = match &mut value {
+            Some(result) if self.callable.signature.hands_back_receiver() => {
+                let ty = self.callable.signature.return_ty.clone();
+                let shape = self.service.require_aggregate_shape(&ty)?;
+                let fields = self.emit_destructure_value(
+                    result.operand.value,
+                    &ty,
+                    shape,
+                    Provenance::Synthesized,
+                )?;
+                if let (Some(place), crate::SemParamPassing::Consume) = (
+                    self.receiver_seat,
+                    self.callable.signature.params[0].passing,
+                ) {
+                    self.restore_taken_place(place, fields[1].id, Provenance::Synthesized)?;
+                }
+                result.operand.value = fields[0].id;
+                Some((ty, shape))
+            }
+            _ => None,
+        };
         let preserved = value
             .as_ref()
             .and_then(|result| {
@@ -195,10 +219,6 @@ impl Builder<'_, '_> {
             .collect();
         if self.terminal_linear_receiver().is_some() {
             self.emit_place_operation(SemOpKind::FinishLinearReceiver, Provenance::Synthesized)?;
-        }
-        let outer_dual_return = self.dual_return.take();
-        if self.callable.signature.hands_back_receiver() {
-            self.dual_return = value.as_ref().map(|result| result.operand.value);
         }
         self.finish_recovery_scopes(0, &preserved)?;
         self.finish_task_scopes(0)?;
@@ -214,7 +234,19 @@ impl Builder<'_, '_> {
         {
             return Err(self.unsettled_error(seat, UnsettledUse::Return));
         }
-        self.dual_return = outer_dual_return;
+        let returned = self.returned_receiver.take();
+        if let (Some(result), Some((ty, shape))) = (&mut value, dual) {
+            let receiver = self.handed_back_receiver(returned)?;
+            self.owned_live.remove(&result.operand.value);
+            result.operand.value = self.emit_typed(
+                Provenance::Synthesized,
+                &ty,
+                SemOpKind::AggregateMake {
+                    shape,
+                    fields: vec![result.operand.clone(), receiver.operand],
+                },
+            )?;
+        }
         if let Some(result) = &value {
             self.owned_live.remove(&result.operand.value);
         }
@@ -609,19 +641,23 @@ impl Builder<'_, '_> {
         // this path may treat them as its own.
         self.argument_receiver_loans.truncate(loan_floor);
         if self.callable.signature.hands_back_receiver() {
-            // The receiver handed back must cross every step after its take
-            // as an argument; this body keeps a private chain per fault site.
+            // A `var self` method that fails hands its receiver, as last
+            // written, back to the caller instead of releasing it. The drain
+            // takes it after the deferred actions, so they see and update it;
+            // each fault site keeps its own chain to carry it.
+            let outer = self.returned_receiver;
             for step in &steps {
                 self.emit_exit_step(step, true)?;
             }
-            let handback = if boundary.is_none() {
-                self.take_fault_handback()?
-            } else {
-                None
-            };
             for step in self.plan_fault_drain(floor, &preserved, boundary.is_none())? {
                 self.emit_exit_step(&step, true)?;
             }
+            let handback = if boundary.is_none() {
+                Some(self.handed_back_receiver(self.returned_receiver)?)
+            } else {
+                None
+            };
+            self.returned_receiver = outer;
             let seats = self.seat_state();
             self.note_body_fault_seats(boundary.as_ref(), seats);
             self.set_terminator(
@@ -648,32 +684,30 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    /// A `var self` method mutates its caller's place rather than consuming
-    /// it. When it fails, it hands the receiver, as last written, back to the
-    /// caller instead of releasing it, so the caller's place is never empty.
-    fn take_fault_handback(&mut self) -> Result<Option<crate::BoundaryOperand>, SirLoweringError> {
-        let Some(binding) = self.function.var_self_receiver else {
-            return Ok(None);
-        };
-        if !self.callable.signature.hands_back_receiver() {
-            return Ok(None);
+    /// Whether `binding` is a `var self` receiver its method hands back to the
+    /// caller, on return and when it fails.
+    pub(super) fn is_handed_back_receiver(&self, binding: hew_hir::BindingId) -> bool {
+        self.receiver_seat.is_some() && self.function.var_self_receiver == Some(binding)
+    }
+
+    /// Take a `var self` method's receiver out of `place` for the caller and
+    /// end the place. The drain's deferred actions have run, so the caller
+    /// gets the receiver as they left it.
+    pub(super) fn take_receiver_for_caller(
+        &mut self,
+        place: PlaceId,
+    ) -> Result<(), SirLoweringError> {
+        if let Some(&seat) = self
+            .state_unsettled
+            .keys()
+            .find(|&&seat| self.in_var_self_receiver(seat))
+        {
+            return Err(self.unsettled_error(seat, UnsettledUse::Return));
         }
-        let receiver = &self.callable.signature.params[0];
-        let ty = receiver.ty.clone();
-        // An owning receiver was consumed and moves back out; a plain one was
-        // copied in and is copied back out.
-        let owned = receiver.passing == crate::SemParamPassing::Consume;
-        let decision = if owned {
-            crate::BoundaryDecision::Move
-        } else {
-            crate::BoundaryDecision::Copy
-        };
-        if owned
-            && self.dual_return.is_none()
-            && self
-                .state_taken
-                .iter()
-                .any(|place| self.in_var_self_receiver(*place))
+        if self
+            .state_taken
+            .iter()
+            .any(|seat| self.in_var_self_receiver(*seat))
         {
             return Err(
                 "a `var self` method must keep its receiver whole wherever it can fail; \
@@ -682,46 +716,33 @@ impl Builder<'_, '_> {
                     .into(),
             );
         }
-        if let Some(dual) = self
-            .dual_return
-            .filter(|dual| !owned || self.owned_live.contains_key(dual))
-        {
-            let dual_ty = self.callable.signature.return_ty.clone();
-            let fields = self.emit_destructure_value(
-                dual,
-                &dual_ty,
-                crate::AggregateShapeRef::Tuple,
-                Provenance::Synthesized,
-            )?;
-            self.owned_live.remove(&fields[1].id);
-            return Ok(Some(crate::BoundaryOperand {
-                operand: crate::Operand {
-                    value: fields[1].id,
-                },
-                decision,
-            }));
-        }
-        // A copied receiver stays in its place, where the defers this fault
-        // still runs read it.
-        let value = match self.binding_target(binding)? {
-            super::BindingTarget::Place(place) => self.emit_typed(
-                Provenance::Synthesized,
-                &ty,
-                if owned {
-                    SemOpKind::LoadTake { place }
-                } else {
-                    SemOpKind::LoadCopy { place }
-                },
-            )?,
-            super::BindingTarget::Value(value) => value,
-        };
-        if owned && self.owned_live.remove(&value).is_none() {
-            return Err("a `var self` receiver must be whole where its method can fail".into());
-        }
-        Ok(Some(crate::BoundaryOperand {
+        let ty = self.callable.signature.params[0].ty.clone();
+        let value = self.emit_typed(Provenance::Synthesized, &ty, SemOpKind::LoadTake { place })?;
+        self.owned_live.remove(&value);
+        self.emit_place_operation(SemOpKind::EndLifetime { place }, Provenance::Synthesized)?;
+        self.returned_receiver = Some(value);
+        Ok(())
+    }
+
+    /// The receiver a `var self` method hands its caller, which an exit's
+    /// drain took: moved when the method owns it, copied when it is plain.
+    fn handed_back_receiver(
+        &self,
+        returned: Option<ValueId>,
+    ) -> Result<crate::BoundaryOperand, SirLoweringError> {
+        let value = returned.ok_or_else(|| {
+            SirLoweringError::from("a `var self` exit left without taking its receiver")
+        })?;
+        Ok(crate::BoundaryOperand {
             operand: crate::Operand { value },
-            decision,
-        }))
+            decision: if self.callable.signature.params[0].passing
+                == crate::SemParamPassing::Consume
+            {
+                crate::BoundaryDecision::Move
+            } else {
+                crate::BoundaryDecision::Copy
+            },
+        })
     }
 
     pub(super) fn finish_checked_fault(

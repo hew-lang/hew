@@ -5162,9 +5162,9 @@ pub(crate) fn defer_drain_suffix(
     let Some(body) = blocks.get(&block) else {
         return false;
     };
-    // Releases, and the infallible writeback that returns a failed `var self`
-    // call's handed-back receiver to its seat: the owners rebuilt around it
-    // and the store into the place it was taken from.
+    // Releases, and the infallible moves that return a `var self` receiver:
+    // a failed call's handback rebuilt into the owners around its seat and
+    // stored there, and a method's own receiver taken for its caller.
     if body.ops.iter().any(|op| {
         !matches!(
             op.kind,
@@ -5173,6 +5173,7 @@ pub(crate) fn defer_drain_suffix(
                 | SemOpKind::EndLifetime { .. }
                 | SemOpKind::AggregateMake { .. }
                 | SemOpKind::StoreInit { .. }
+                | SemOpKind::LoadTake { .. }
         )
     }) {
         return false;

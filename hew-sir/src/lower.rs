@@ -2044,10 +2044,12 @@ struct Builder<'hir, 'service> {
     /// A stream producer body: the caller's sink it yields into and the
     /// element type each yield transfers.
     stream_sink: Option<(ValueId, ResolvedTy)>,
-    /// A `var self` method's dual return while its exit cleanup runs. The
-    /// receiver has already moved into it, so a failing cleanup hands the
-    /// receiver back out of it.
-    dual_return: Option<ValueId>,
+    /// The place a `var self` method's receiver lives in. The method hands it
+    /// back to the caller on return and when it fails.
+    receiver_seat: Option<PlaceId>,
+    /// The receiver an exit's drain took from `receiver_seat` for the caller,
+    /// once the body's deferred actions had run.
+    returned_receiver: Option<ValueId>,
     /// The fault cleanup rungs this body has emitted. Rungs are blocks, not
     /// lexical state, so control-state snapshots never carry them.
     cleanup_ladder: cleanup::CleanupLadder,

@@ -630,13 +630,7 @@ impl Builder<'_, '_> {
     /// it. Its method hands that seat back when it fails, so the seat must be
     /// whole wherever the method can fail.
     pub(super) fn in_var_self_receiver(&self, place: PlaceId) -> bool {
-        let Some(binding) = self.function.var_self_receiver else {
-            return false;
-        };
-        if !self.callable.signature.hands_back_receiver() {
-            return false;
-        }
-        let Ok(BindingTarget::Place(receiver)) = self.binding_target(binding) else {
+        let Some(receiver) = self.receiver_seat else {
             return false;
         };
         let mut current = place;

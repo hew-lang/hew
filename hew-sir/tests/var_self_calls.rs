@@ -831,7 +831,7 @@ fn main() -> i64 {
 }
 
 #[test]
-fn a_plain_receiver_is_copied_back_before_its_defers_read_it() {
+fn a_receiver_is_handed_back_as_its_defers_leave_it() {
     let module = lower(
         r#"type Point {
     x: i64;
@@ -844,7 +844,9 @@ trait Bump {
 
 impl Bump for Point {
     fn bump(var self) -> i64 {
-        defer println(f"{self.x}");
+        defer {
+            self.y = self.x;
+        }
         self.x = self.x + 1;
         self.x
     }
@@ -852,7 +854,7 @@ impl Bump for Point {
 
 fn main() -> i64 {
     var point = Point { x: 1, y: 2 };
-    point.bump() + point.x
+    point.bump() + point.y
 }
 "#,
     );
@@ -871,75 +873,97 @@ fn main() -> i64 {
     else {
         panic!("a mutated receiver has canonical local storage")
     };
-    // The checked add's fault edge hands back a copy and leaves the place to
-    // the defer, which reads it after the handback is made. A fault in the
-    // return's own cleanup hands back the receiver the return already holds.
-    let copies: Vec<_> = function
+    let takes: Vec<_> = function
         .blocks
         .iter()
         .flat_map(hew_sir::SemBlock::operations)
-        .filter(|op| matches!(op.kind, SemOpKind::LoadCopy { place } if place == receiver))
+        .filter(|op| matches!(op.kind, SemOpKind::LoadTake { place } if place == receiver))
         .map(|op| op.results[0].id)
         .collect();
-    let handbacks: Vec<_> = function
-        .blocks
-        .iter()
-        .filter_map(|block| match &block.terminator {
-            SemTerminator::ResumeUnwind {
-                handback: Some(handback),
-            } => Some(handback.operand.value),
-            _ => None,
-        })
-        .collect();
-    let returned: Vec<_> = function
-        .blocks
-        .iter()
-        .flat_map(hew_sir::SemBlock::operations)
-        .filter(|op| matches!(op.kind, SemOpKind::Destructure { .. }))
-        .flat_map(|op| op.results.iter().map(|result| result.id))
-        .collect();
-    assert!(handbacks.iter().any(|value| copies.contains(value)));
-    assert!(handbacks
-        .iter()
-        .all(|value| copies.contains(value) || returned.contains(value)));
-    assert!(!function
-        .blocks
-        .iter()
-        .flat_map(hew_sir::SemBlock::operations)
-        .any(|op| matches!(op.kind, SemOpKind::LoadTake { place } if place == receiver)));
-
-    // Taking the receiver there instead leaves the defer an empty place.
-    let mut taken = module;
-    for op in taken.functions[method]
-        .blocks
-        .iter_mut()
-        .flat_map(hew_sir::SemBlock::operations_mut)
-    {
-        if matches!(op.kind, SemOpKind::LoadCopy { place } if place == receiver)
-            && handbacks.contains(&op.results[0].id)
-        {
-            op.kind = SemOpKind::LoadTake { place: receiver };
+    // Every exit hands the caller the receiver taken from its place, the
+    // return as the second field of its result.
+    for block in &function.blocks {
+        match &block.terminator {
+            SemTerminator::ResumeUnwind { handback } => {
+                let handback = handback.as_ref().expect("a `var self` fault hands back");
+                assert_eq!(handback.decision, BoundaryDecision::Copy);
+                assert!(takes.contains(&handback.operand.value));
+            }
+            SemTerminator::Return { value: Some(value) } => {
+                let made = function
+                    .blocks
+                    .iter()
+                    .flat_map(hew_sir::SemBlock::operations)
+                    .find(|op| op.results.iter().any(|r| r.id == value.operand.value))
+                    .unwrap();
+                let SemOpKind::AggregateMake { fields, .. } = &made.kind else {
+                    panic!("{made:?}")
+                };
+                assert!(takes.contains(&fields[1].value));
+            }
+            _ => {}
         }
     }
-    let diagnostics = verify_module(&taken);
-    let [diagnostic] = diagnostics.as_slice() else {
-        panic!("{diagnostics:#?}")
-    };
-    let hew_sir::SirDiagnosticKind::PlaceLifetime { place, .. } = diagnostic.kind else {
-        panic!("{diagnostic:#?}")
-    };
-    let field = taken.functions[method]
-        .places
+    // No path takes the receiver while the defer it registered is pending.
+    let mut pending = vec![(function.entry, false)];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some((id, mut deferred)) = pending.pop() {
+        if !seen.insert((id, deferred)) {
+            continue;
+        }
+        let block = &function.blocks[id.0 as usize];
+        for op in block.operations() {
+            match op.kind {
+                SemOpKind::RegisterDefer { .. } => deferred = true,
+                SemOpKind::LoadTake { place } if place == receiver => assert!(!deferred),
+                _ => {}
+            }
+        }
+        if matches!(block.terminator, SemTerminator::FinishDefer { .. }) {
+            deferred = false;
+        }
+        block
+            .terminator
+            .visit_successors(|edge| pending.push((edge.target, deferred)));
+    }
+
+    // Taking the receiver for the return before its defer runs leaves the
+    // defer an ended place.
+    let mut early = module;
+    let function = &mut early.functions[method];
+    let late = function
+        .blocks
         .iter()
-        .find(|decl| decl.id == place)
+        .position(|block| {
+            block.ops.first().is_some_and(
+                |op| matches!(op.kind, SemOpKind::LoadTake { place } if place == receiver),
+            ) && matches!(block.terminator, SemTerminator::CleanupDispatch { .. })
+        })
         .unwrap();
-    assert!(matches!(
-        field.origin,
-        hew_sir::PlaceOrigin::Aggregate {
-            base: hew_sir::PlaceBase::Place(base),
-            ..
-        } if base == receiver
-    ));
+    let moved: Vec<_> = function.blocks[late].ops.drain(..2).collect();
+    let body = function
+        .blocks
+        .iter()
+        .position(|block| {
+            block
+                .ops
+                .iter()
+                .any(|op| matches!(op.kind, SemOpKind::Destructure { .. }))
+        })
+        .unwrap();
+    function.blocks[body].ops.extend(moved);
+    let diagnostics = verify_module(&early);
+    assert!(
+        diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic.kind,
+            hew_sir::SirDiagnosticKind::PlaceLifetime { place, .. }
+                if place == receiver || early.functions[method].places.iter().any(|decl| decl.id == place
+                    && matches!(decl.origin, hew_sir::PlaceOrigin::Aggregate {
+                        base: hew_sir::PlaceBase::Place(base), ..
+                    } if base == receiver))
+        )),
+        "{diagnostics:#?}"
+    );
 }
 
 #[test]

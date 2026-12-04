@@ -1,6 +1,50 @@
 //! Admission waits on reserved `NodeId` claims.
 
 use super::*;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+fn receive_before_backstop<T>(rx: &Receiver<T>) -> T {
+    rx.recv_timeout(Duration::from_millis(CLAIM_RESERVE_WAIT_MS / 2))
+        .expect("claim event must arrive before the admission backstop")
+}
+
+fn before_claim_backstop<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    let (tx, rx) = channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || tx.send(f()).expect("claim result receiver"));
+        receive_before_backstop(&rx)
+    })
+}
+
+fn read_reserved_claim(mgr: &HewConnMgr, conn_id: c_int, token: u64, reserved: &Sender<()>) -> u16 {
+    // The predicate runs under the claims mutex. Once Reserved is observed,
+    // publish or abort can take that mutex only when the reader parks.
+    wait_admitted_peer_node_id_for_conn(mgr, conn_id, token, |state| {
+        if state == ClaimState::Reserved {
+            reserved.send(()).expect("reservation observer");
+        }
+        state == ClaimState::Published
+    })
+}
+
+fn resolve_waiting_claim(
+    mgr: &HewConnMgr,
+    conn_id: c_int,
+    token: u64,
+    resolve: impl FnOnce(),
+) -> u16 {
+    let (reserved_tx, reserved_rx) = channel();
+    let (result_tx, result_rx) = channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let granted = read_reserved_claim(mgr, conn_id, token, &reserved_tx);
+            result_tx.send(granted).expect("claim result receiver");
+        });
+        receive_before_backstop(&reserved_rx);
+        resolve();
+        receive_before_backstop(&result_rx)
+    })
+}
 
 /// Shared scaffold for the admission-window (`Reserved → Published`) gate
 /// tests: a manager with one Strict ACTIVE connection whose claim is still
@@ -32,17 +76,9 @@ fn reserved_claim_same_conn_wait_grants_after_publish() {
                 0,
                 "a Reserved claim carries no authority in the non-waiting gate"
             );
-            let waiter = SendConnMgr(mgr);
-            let handle = std::thread::spawn(move || {
-                let waiter = waiter;
-                // SAFETY: manager outlives the join below.
-                wait_authenticated_peer_node_id_for_conn(&*waiter.0, 30, 77)
+            let granted = resolve_waiting_claim(&*mgr, 30, 77, || {
+                assert!(publish_claim(&*mgr, 5, 30, 77), "publication must be ours");
             });
-            // Give the waiter time to reach the condvar wait, then publish —
-            // modelling `publish_connection_established` completing.
-            std::thread::sleep(Duration::from_millis(50));
-            assert!(publish_claim(&*mgr, 5, 30, 77), "publication must be ours");
-            let granted = handle.join().expect("waiter thread");
             assert_eq!(
                 granted, 5,
                 "the waiting gate must grant once the local claim publishes"
@@ -59,15 +95,9 @@ fn reserved_claim_same_conn_wait_denies_after_abort() {
     with_reserved_strict_conn(6, 40, 88, |mgr| {
         // SAFETY: mgr is live for the whole closure.
         unsafe {
-            let waiter = SendConnMgr(mgr);
-            let handle = std::thread::spawn(move || {
-                let waiter = waiter;
-                // SAFETY: manager outlives the join below.
-                wait_authenticated_peer_node_id_for_conn(&*waiter.0, 40, 88)
+            let granted = resolve_waiting_claim(&*mgr, 40, 88, || {
+                abort_claim(&*mgr, 6, 40, 88, None);
             });
-            std::thread::sleep(Duration::from_millis(50));
-            abort_claim(&*mgr, 6, 40, 88, None);
-            let granted = handle.join().expect("waiter thread");
             assert_eq!(
                 granted, 0,
                 "an aborted admission must deny the waiting gate (fail-closed)"
@@ -92,15 +122,13 @@ fn reserved_claim_other_conn_denied_without_wait() {
             other.state.store(CONN_STATE_ACTIVE, Ordering::Release);
             (&*mgr).connections.access(|conns| conns.push(other));
 
-            let started = std::time::Instant::now();
+            let manager = &*mgr;
             assert_eq!(
-                wait_authenticated_peer_node_id_for_conn(&*mgr, 51, 100),
+                before_claim_backstop(|| wait_authenticated_peer_node_id_for_conn(
+                    manager, 51, 100
+                )),
                 0,
                 "a claim reserved by another connection must deny immediately"
-            );
-            assert!(
-                started.elapsed() < Duration::from_millis(CLAIM_RESERVE_WAIT_MS / 2),
-                "the other-owner denial must not consume the wait budget"
             );
         }
     });
@@ -119,19 +147,10 @@ fn reserved_claim_before_install_wait_grants_after_install_and_publish() {
     with_reserved_claim(8, 60, 111, false, |mgr| {
         // SAFETY: mgr is live for the whole closure.
         unsafe {
-            let waiter = SendConnMgr(mgr);
-            let handle = std::thread::spawn(move || {
-                let waiter = waiter;
-                // SAFETY: manager outlives the join below.
-                wait_authenticated_peer_node_id_for_conn(&*waiter.0, 60, 111)
+            let granted = resolve_waiting_claim(&*mgr, 60, 111, || {
+                install_strict_conn(&*mgr, 8, 60, 111);
+                assert!(publish_claim(&*mgr, 8, 60, 111), "publication must be ours");
             });
-            // Give the waiter time to reach the condvar wait, then install
-            // and publish — modelling `install_connection_actor` followed
-            // by `publish_connection_established`.
-            std::thread::sleep(Duration::from_millis(50));
-            install_strict_conn(&*mgr, 8, 60, 111);
-            assert!(publish_claim(&*mgr, 8, 60, 111), "publication must be ours");
-            let granted = handle.join().expect("waiter thread");
             assert_eq!(
                 granted, 8,
                 "the waiting gate must grant once install + publication complete"
@@ -149,15 +168,9 @@ fn reserved_claim_before_install_wait_denies_after_abort() {
     with_reserved_claim(9, 70, 122, false, |mgr| {
         // SAFETY: mgr is live for the whole closure.
         unsafe {
-            let waiter = SendConnMgr(mgr);
-            let handle = std::thread::spawn(move || {
-                let waiter = waiter;
-                // SAFETY: manager outlives the join below.
-                wait_authenticated_peer_node_id_for_conn(&*waiter.0, 70, 122)
+            let granted = resolve_waiting_claim(&*mgr, 70, 122, || {
+                abort_claim(&*mgr, 9, 70, 122, None);
             });
-            std::thread::sleep(Duration::from_millis(50));
-            abort_claim(&*mgr, 9, 70, 122, None);
-            let granted = handle.join().expect("waiter thread");
             assert_eq!(
                 granted, 0,
                 "an admission aborted pre-install must deny the waiting gate"
@@ -181,15 +194,13 @@ fn stale_token_on_reused_conn_id_denied_without_wait() {
         unsafe {
             // Successor mid-admission (claim Reserved, token 200): the stale
             // reader (token 150) must deny without consuming the wait budget.
-            let started = std::time::Instant::now();
+            let manager = &*mgr;
             assert_eq!(
-                wait_authenticated_peer_node_id_for_conn(&*mgr, 80, 150),
+                before_claim_backstop(|| wait_authenticated_peer_node_id_for_conn(
+                    manager, 80, 150
+                )),
                 0,
                 "a stale reader must not wait on a successor's Reserved claim"
-            );
-            assert!(
-                started.elapsed() < Duration::from_millis(CLAIM_RESERVE_WAIT_MS / 2),
-                "the stale-token denial must not consume the wait budget"
             );
 
             // Successor fully admitted (claim Published, token 200): the
@@ -212,30 +223,23 @@ fn stale_token_on_reused_conn_id_denied_without_wait() {
     });
 }
 
-/// Removal racing publication must resolve the admission wait PROMPTLY —
-/// pinned with a REAL joined reader: the installed actor's `reader_handle`
-/// IS a thread parked in `wait_authenticated_peer_node_id_for_conn`, and
-/// `hew_connmgr_remove` JOINS it (via the actor drop). Without the
-/// pre-join claim abort the join blocks for the full
-/// `CLAIM_RESERVE_WAIT_MS` backstop and the wall-clock assertion fails;
-/// with it the abort wakes the parked reader to a fail-closed deny and
-/// remove returns promptly. Also pins the cleanup: the aborted
-/// reservation leaves no dangling claim to wedge a reconnect's
-/// `reserve_claim`.
+/// Removal must abort a pending reservation before it joins the installed
+/// reader. The reader observes its own reservation under the claims mutex.
+/// Its denial and the removal must finish before the admission backstop,
+/// and a reconnect must find no dangling reservation.
 #[test]
 fn remove_during_admission_wait_resolves_promptly_and_cleans_claim() {
     with_reserved_claim(12, 90, 300, false, |mgr| {
         // SAFETY: mgr is live for the whole closure.
         unsafe {
-            let (started_tx, started_rx) = std::sync::mpsc::channel();
-            let (result_tx, result_rx) = std::sync::mpsc::channel();
+            let (reserved_tx, reserved_rx) = channel();
+            let (result_tx, result_rx) = channel();
             let waiter = SendConnMgr(mgr);
             let reader = std::thread::spawn(move || {
                 let waiter = waiter;
-                started_tx.send(()).expect("reader start signal");
                 // SAFETY: the manager outlives the join hew_connmgr_remove
                 // performs on this thread.
-                let granted = wait_authenticated_peer_node_id_for_conn(&*waiter.0, 90, 300);
+                let granted = read_reserved_claim(&*waiter.0, 90, 300, &reserved_tx);
                 result_tx.send(granted).expect("reader result");
             });
 
@@ -251,21 +255,14 @@ fn remove_during_admission_wait_resolves_promptly_and_cleans_claim() {
             actor.reader_handle = Some(reader);
             (*mgr).connections.access(|conns| conns.push(actor));
 
-            started_rx.recv().expect("reader thread started");
-            // Scheduling grace so the reader reaches the condvar wait; the
-            // verdict is interleaving-independent (an un-parked reader
-            // sees the aborted claim and denies just the same).
-            std::thread::sleep(Duration::from_millis(50));
-
-            let remove_started = std::time::Instant::now();
-            assert_eq!(hew_connmgr_remove(mgr, 90), 0, "remove must succeed");
-            let elapsed = remove_started.elapsed();
-            assert!(
-                elapsed < Duration::from_millis(CLAIM_RESERVE_WAIT_MS / 2),
-                "remove (which joins the parked reader) must resolve at the \
-                 abort, not the {CLAIM_RESERVE_WAIT_MS} ms backstop; took {elapsed:?}"
-            );
-            let granted = result_rx.recv().expect("reader result delivered");
+            receive_before_backstop(&reserved_rx);
+            let remover = SendConnMgr(mgr);
+            let status = before_claim_backstop(move || {
+                let remover = remover;
+                hew_connmgr_remove(remover.0, 90)
+            });
+            assert_eq!(status, 0, "remove must succeed");
+            let granted = result_rx.try_recv().expect("remove must join the reader");
             assert_eq!(
                 granted, 0,
                 "removal aborting the reservation must deny the waiting gate"

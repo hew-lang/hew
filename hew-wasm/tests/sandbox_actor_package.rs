@@ -367,6 +367,14 @@ fn supervisor_backoff_cancellation_keeps_the_unrecovered_fault() {
 }
 
 #[test]
+fn a_terminated_role_answers_as_its_restart_policy_decides() {
+    assert_native_manifest(
+        "supervisor-transient-terminate-answer-driver",
+        hew_compile::SourceSet::in_memory(),
+    );
+}
+
+#[test]
 fn supervised_restarting_role_reports_restarting_and_retries_after_recovery() {
     let source = include_str!("../../tests/core-acceptance/cases/supervisor-restarting-error.hew");
     let trace = execute_options(

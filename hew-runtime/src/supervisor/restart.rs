@@ -453,7 +453,13 @@ pub(crate) unsafe fn restart_child_supervisor_after_failure(
             .child_supervisor_specs
             .get_mut(failed_index)
             .and_then(Option::as_mut)
-            .filter(|spec| spec.backoff.selected() && spec.restart_policy != RESTART_TEMPORARY)
+            .filter(|spec| {
+                spec.backoff.selected()
+                    && restart_policy_restarts(
+                        spec.restart_policy,
+                        crate::internal::types::ActorEndReason::Crashed,
+                    )
+            })
             .map(|spec| {
                 // SAFETY: restart window is immutable throughout the parent lifetime.
                 let window = u64::try_from(unsafe { (*sup).window_secs })
@@ -753,9 +759,7 @@ unsafe fn decide_child_failure(
                 .saturating_mul(1_000_000_000);
             spec.backoff.advance(monotonic_time_ns(), window_ns);
         }
-        if spec.restart_policy == RESTART_TEMPORARY
-            || (spec.restart_policy == RESTART_TRANSIENT
-                && end_reason == crate::internal::types::ActorEndReason::Stopped)
+        if !restart_policy_restarts(spec.restart_policy, end_reason)
             || !circuit_breaker_should_restart(spec, sup_actor_id)
         {
             // Policy declines the restart: a `temporary` child, or a circuit
@@ -959,7 +963,10 @@ pub(crate) unsafe fn dispatch_child_supervisor_stopped(
         else {
             return;
         };
-        let restart = spec.restart_policy == RESTART_PERMANENT;
+        let restart = restart_policy_restarts(
+            spec.restart_policy,
+            crate::internal::types::ActorEndReason::Stopped,
+        );
         spec.spent = !restart;
         roster.child_supervisors[index] = ptr::null_mut();
         roster.child_supervisor_tokens[index] =

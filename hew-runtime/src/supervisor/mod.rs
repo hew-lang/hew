@@ -487,6 +487,20 @@ pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
 pub const RESTART_TEMPORARY: c_int = 2;
 
+/// Whether a child declared with `policy` comes back after it ends with `end`
+/// (spec 5.2): a permanent child always, a transient one unless it stopped,
+/// and a temporary one never.
+pub(crate) fn restart_policy_restarts(
+    policy: c_int,
+    end: crate::internal::types::ActorEndReason,
+) -> bool {
+    match policy {
+        RESTART_PERMANENT => true,
+        RESTART_TRANSIENT => end != crate::internal::types::ActorEndReason::Stopped,
+        _ => false,
+    }
+}
+
 /// Read the declared child's stop budget while its incarnation remains owned.
 /// # Safety
 /// The actor and its supervising tree remain live through this lookup.

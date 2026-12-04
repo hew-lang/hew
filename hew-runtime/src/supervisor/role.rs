@@ -122,7 +122,7 @@ unsafe fn supervisor_child_slot_is_restarting(sup: *mut HewSupervisor, slot: u32
     // is in flight to `supervisor_sys_dispatch`. Report restarting only when
     // the child is eligible for a restart (or escalation to a live parent).
     let spec = &s.child_specs[i];
-    if spec.spent || spec.restart_policy == RESTART_TEMPORARY {
+    if spec.spent {
         return false;
     }
     // SAFETY: `roster` keeps the non-null child allocation live.
@@ -131,7 +131,16 @@ unsafe fn supervisor_child_slot_is_restarting(sup: *mut HewSupervisor, slot: u32
     let crashed = state == HewActorState::Crashed as i32
         || state == HewActorState::Crashing as i32
         || actor.pending_external_trap_code.load(Ordering::Acquire) != 0;
-    if spec.restart_policy == RESTART_TRANSIENT && !crashed {
+    // SAFETY: the child retains its mailbox while `roster` keeps it live.
+    let terminated = unsafe { crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()) };
+    let end = if crashed {
+        crate::internal::types::ActorEndReason::Crashed
+    } else if terminated {
+        crate::internal::types::ActorEndReason::Terminated
+    } else {
+        crate::internal::types::ActorEndReason::Stopped
+    };
+    if !restart_policy_restarts(spec.restart_policy, end) {
         return false;
     }
     let native_action = actor

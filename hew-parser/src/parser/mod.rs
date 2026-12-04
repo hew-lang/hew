@@ -695,20 +695,8 @@ fn split_string_parts(
                         kind: ParseDiagnosticKind::InvalidLiteral,
                     });
                     // Skip from the second `{` through the matching closing `}`.
-                    let mut depth: u32 = 1;
-                    while idx < chars.len() {
-                        match chars[idx].1 {
-                            '{' => depth += 1,
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        idx += 1;
-                    }
+                    let end = hew_lexer::interpolation_end(inner.as_bytes(), expr_start_byte);
+                    idx = chars.partition_point(|&(byte, _)| byte < end);
                     // Advance past the closing `}`.
                     if idx < chars.len() {
                         idx += 1;
@@ -717,38 +705,10 @@ fn split_string_parts(
                 }
             }
 
-            // Scan for matching `}`, respecting nested braces and string literals
-            let mut depth: u32 = 1;
-            while idx < chars.len() {
-                let ch = chars[idx].1;
-                match ch {
-                    '{' => depth += 1,
-                    '}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    '"' => {
-                        // Skip over string literals inside the expression
-                        idx += 1;
-                        while idx < chars.len() && chars[idx].1 != '"' {
-                            if chars[idx].1 == '\\' {
-                                idx += 1;
-                            }
-                            idx += 1;
-                        }
-                    }
-                    _ => {}
-                }
-                idx += 1;
-            }
-
-            let expr_end_byte = if idx < chars.len() {
-                chars[idx].0
-            } else {
-                inner.len()
-            };
+            // The lexer's scan finds the matching `}`, so both read the same
+            // expression, quoted literals and all.
+            let expr_end_byte = hew_lexer::interpolation_end(inner.as_bytes(), expr_start_byte);
+            idx = chars.partition_point(|&(byte, _)| byte < expr_end_byte);
 
             // Skip the closing `}`
             if idx < chars.len() {

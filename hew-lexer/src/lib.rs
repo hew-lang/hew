@@ -255,33 +255,52 @@ fn char_literal<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, Le
 fn interpolated_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
     let bytes = lex.remainder().as_bytes();
     let mut i = 0;
-    let mut brace_depth: usize = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'\\' => i = (i + 2).min(bytes.len()),
-            b'{' => {
-                brace_depth += 1;
-                i += 1;
-            }
-            b'}' if brace_depth > 0 => {
-                brace_depth -= 1;
-                i += 1;
-            }
-            b'"' if brace_depth == 0 => {
+            b'{' => i = (interpolation_end(bytes, i + 1) + 1).min(bytes.len()),
+            b'"' => {
                 lex.bump(i + 1);
                 return Ok(lex.slice());
-            }
-            b'r' if brace_depth > 0 && matches!(bytes.get(i + 1), Some(b'"')) => {
-                i = skip_quoted(bytes, i + 1, b'"', false);
-            }
-            b'"' | b'\'' if brace_depth > 0 => {
-                i = skip_quoted(bytes, i, bytes[i], true);
             }
             _ => i += 1,
         }
     }
     lex.bump(bytes.len());
     Err(LexError::UnterminatedString)
+}
+
+/// Where the expression of an `f"..."` interpolation ends: the index of the
+/// `}` that closes the `{` just before `start`, or `bytes.len()` when none
+/// does. Braces nest, and a quoted literal inside the expression is skipped
+/// whole, so a brace or quote in `"..."`, `r"..."` or `'...'` belongs to that
+/// literal. The lexer and the parser both find interpolations with this scan.
+#[must_use]
+pub fn interpolation_end(bytes: &[u8], start: usize) -> usize {
+    let mut depth: usize = 1;
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(bytes.len()),
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+                i += 1;
+            }
+            b'r' if matches!(bytes.get(i + 1), Some(b'"')) => {
+                i = skip_quoted(bytes, i + 1, b'"', false);
+            }
+            b'"' | b'\'' => i = skip_quoted(bytes, i, bytes[i], true),
+            _ => i += 1,
+        }
+    }
+    bytes.len()
 }
 
 // ---------------------------------------------------------------------------

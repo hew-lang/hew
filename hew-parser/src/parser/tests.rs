@@ -2549,6 +2549,32 @@ fn lexer_refusals_name_their_reason() {
     }
 }
 
+/// A quoted literal inside an interpolation keeps its own quoting: a brace
+/// or a quote in a character, string or raw string literal is part of it.
+#[test]
+fn interpolation_skips_braces_and_quotes_inside_its_literals() {
+    for (expression, literal) in [
+        ("'}'", Literal::Char('}')),
+        ("'{'", Literal::Char('{')),
+        (r#"'"'"#, Literal::Char('"')),
+        (r"'\''", Literal::Char('\'')),
+        (r#""}""#, Literal::String("}".to_string())),
+        (r#""\"}""#, Literal::String("\"}".to_string())),
+        (r#"r"}""#, Literal::String("}".to_string())),
+        (r#"r"\""#, Literal::String("\\".to_string())),
+    ] {
+        let source = format!("fn main() {{ let value = f\"<{{{expression}}}>\"; }}");
+        let Expr::InterpolatedString(parts) = let_literal(&source) else {
+            panic!("{expression}: expected an interpolated string");
+        };
+        assert_eq!(parts.len(), 3, "{expression}: {parts:?}");
+        let StringPart::Expr((Expr::Literal(found), _)) = &parts[1] else {
+            panic!("{expression}: expected one expression part, got {parts:?}");
+        };
+        assert_eq!(found, &literal, "{expression}");
+    }
+}
+
 #[test]
 fn nested_tuple_index_splits_the_float_token() {
     let value = let_literal("fn main() { let value = t.0.1; }");

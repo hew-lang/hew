@@ -910,7 +910,8 @@ impl Parser<'_> {
         params
     }
 
-    /// `_` binds nothing, so it may repeat; every other name binds once.
+    /// A `_` parameter takes its argument without naming it, and `_` is
+    /// never read as a value, so it may repeat; every other name binds once.
     fn check_parameter_name(
         &mut self,
         names: &mut std::collections::HashSet<Ident>,

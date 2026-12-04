@@ -1025,6 +1025,17 @@ impl Parser<'_> {
                 let name = self.ident_at(name, &self.peek_span());
                 let name_span = self.peek_span();
                 self.advance();
+                // `_` names nothing: a wildcard parameter, pattern or `let`
+                // takes a value without binding it. Only the discard
+                // statement `_ = expr;` writes it where an expression starts.
+                if name.name == sym::UNDERSCORE && self.peek() != Some(&Token::Equal) {
+                    self.error_at_with_kind_and_hint(
+                        "`_` discards a value and cannot be read".into(),
+                        name_span.clone(),
+                        "give the value a name to read it",
+                        ParseDiagnosticKind::WildcardValue,
+                    );
+                }
 
                 if self.peek() == Some(&Token::Bang) {
                     self.advance();

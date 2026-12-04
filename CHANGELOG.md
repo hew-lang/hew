@@ -42,8 +42,10 @@
   the same methods when it finishes on the turn before state changes or
   execution suspends. The compiler identifies the reason when a callback
   cannot call a method, including a field it cannot snapshot.
-- Duplicate parameter names are refused at the second name. Reusing an affine
-  item after a failed stream send now reports where the send consumed it.
+- Duplicate parameter names are refused at the second name, and `_` is never
+  read as a value: a `_` parameter, closure parameter or handler binder takes
+  its argument without naming it. Reusing an affine item after a failed
+  stream send now reports where the send consumed it.
 
 ## [0.11.3] - 2026-12-02
 

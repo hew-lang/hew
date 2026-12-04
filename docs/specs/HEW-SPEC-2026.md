@@ -9685,7 +9685,9 @@ inside `std/`. A program that names one outside the standard library gets
 ### 12.7 Calls and named arguments
 
 Parameter names within a declaration must be distinct. The parser reports
-`E_DUPLICATE_PARAMETER` at a repeated name. A call may name its arguments
+`E_DUPLICATE_PARAMETER` at a repeated name. A parameter written `_` takes its
+argument without naming it and may repeat; `_` is never read as a value, so
+an expression that reads it is `E_WILDCARD_VALUE`. A call may name its arguments
 with the callee's parameter names. Positional arguments come first, then
 named ones in any order.
 

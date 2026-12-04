@@ -1,0 +1,15 @@
+// `_` names nothing. A wildcard parameter, closure parameter, `let` or
+// handler binder takes a value without binding it, so reading `_` is refused
+// wherever it appears; `_ = expr;` is the only place it starts a statement.
+fn parse(text: string) -> Result<i64, string> {
+    if text == "7" { .Ok(7) } else { .Err(text) }
+}
+
+fn second(_: i64, _: i64) -> i64 { _ }
+
+fn main() {
+    let read = parse("x") handle _ { _.len() };
+    let bump = |_: i64| -> i64 { _ + 1 };
+    _ = second(1, 2);
+    println(read + bump(1));
+}

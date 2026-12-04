@@ -339,12 +339,24 @@ fn settled_claim_epochs(sched: &Scheduler) -> Option<u64> {
     Some(sum)
 }
 
-/// Whether a worker is awake: running a turn, looking for one, or about to
-/// park. The last one to park raises an idle edge.
+/// Whether a worker is awake: running a turn, looking for one, about to park,
+/// notified and not yet out of its wait, or waiting out a watch interval. Each
+/// runs again with nothing else happening; the last one to park raises an
+/// idle edge.
 pub(crate) fn worker_awake() -> bool {
-    get_scheduler().is_some_and(|sched| {
-        usize::try_from(sched.parked_workers.load(Ordering::SeqCst)) != Ok(sched.worker_count)
-    })
+    get_scheduler().is_some_and(|sched| !all_asleep(sched))
+}
+
+/// Whether every worker sleeps until something wakes it. A notified worker
+/// still counts itself parked until it leaves its wait, and so does the slot
+/// watcher through the interval it waits out; either will run regardless.
+fn all_asleep(sched: &Scheduler) -> bool {
+    usize::try_from(sched.parked_workers.load(Ordering::SeqCst)) == Ok(sched.worker_count)
+        && sched.watcher.load(Ordering::SeqCst) != WATCH_HELD
+        && sched
+            .parkers
+            .iter()
+            .all(|parker| parker.parked.load(Ordering::SeqCst))
 }
 
 /// Whether another activation or continuation can use a yielded worker.
@@ -1533,14 +1545,11 @@ pub fn sched_try_wake() {
     }
 }
 
-/// Wake one worker when every worker has parked, so that it parks again as
-/// the last one and looks at the program anew.
+/// Wake one worker when every worker sleeps, so that it parks again as the
+/// last one and looks at the program anew.
 pub(crate) fn wake_a_parked_worker() {
     if let Some(sched) = get_scheduler() {
-        if sched.worker_count != 0
-            && usize::try_from(sched.parked_workers.load(Ordering::SeqCst))
-                == Ok(sched.worker_count)
-        {
+        if sched.worker_count != 0 && all_asleep(sched) {
             let _ = notify_parked_worker_inner(sched, 0);
         }
     }
@@ -2313,14 +2322,6 @@ fn park_worker(
     }
 
     crate::observe::record_scheduler_park();
-    if usize::try_from(sched.parked_workers.load(Ordering::SeqCst)) == Ok(sched.worker_count) {
-        // The last busy worker parks: the program may have gone idle. A
-        // notifier clears `parked` under the mutex, which the waits below
-        // read before they sleep.
-        drop(guard);
-        crate::program_end::all_idle();
-        guard = parker.mutex.lock_or_recover();
-    }
     #[cfg(test)]
     if !probe_queues {
         let (_guard, result) = parker.cond.wait_timeout_or_recover(guard, PARK_TIMEOUT);
@@ -2358,6 +2359,15 @@ fn park_worker(
         }
         watch.due = true;
         return WorkerParkOutcome::Watched;
+    }
+    if all_asleep(sched) {
+        // The last busy worker parks: the program may have gone idle. A
+        // watcher decides this when it gives up its role at a later park. A
+        // notifier clears `parked` under the mutex, which the wait below reads
+        // before it sleeps.
+        drop(guard);
+        crate::program_end::all_idle();
+        guard = parker.mutex.lock_or_recover();
     }
     while parker.parked.load(Ordering::Acquire) {
         guard = parker.cond.wait_or_recover(guard);
@@ -4158,6 +4168,53 @@ mod tests {
         ));
         release_slot_watch(&sched, 1, &mut pick.watch);
         drop(claim);
+    }
+
+    /// A woken worker counts itself parked until it leaves its wait, yet it
+    /// runs again with nothing else happening. A stall check that took it for
+    /// asleep reported a stop still finishing under load as one that nothing
+    /// could finish.
+    #[test]
+    fn a_woken_worker_still_in_its_wait_can_progress() {
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = RealSchedulerForTest::install_with_workers(2);
+        let sched = get_scheduler().expect("real scheduler installed");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !all_asleep(sched) {
+            assert!(Instant::now() < deadline, "the idle workers park");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!worker_awake());
+
+        // Wake worker 0 as a notifier does, and hold its mutex so that it
+        // cannot leave the wait.
+        let parker = &sched.parkers[0];
+        let held = parker.mutex.lock_or_recover();
+        parker.parked.store(false, Ordering::SeqCst);
+        parker.cond.notify_one();
+        assert_eq!(
+            sched.parked_workers.load(Ordering::SeqCst),
+            2,
+            "the woken worker has yet to leave its wait"
+        );
+        assert!(worker_awake());
+        assert!(crate::shutdown::can_progress());
+        drop(held);
+    }
+
+    /// The slot watcher counts itself parked through the interval it waits
+    /// out, and runs again when the interval ends: the scheduler is not
+    /// asleep while it holds the role.
+    #[test]
+    fn a_held_slot_watch_keeps_the_scheduler_awake() {
+        let (sched, _local0, _local1) = two_worker_scheduler();
+        for id in 0..2 {
+            sched.parkers[id].parked.store(true, Ordering::SeqCst);
+        }
+        sched.parked_workers.store(2, Ordering::SeqCst);
+        assert!(all_asleep(&sched));
+        sched.watcher.store(WATCH_HELD, Ordering::SeqCst);
+        assert!(!all_asleep(&sched));
     }
 
     /// With nothing to watch a parker does not take the role, and it settles

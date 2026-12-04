@@ -373,13 +373,24 @@ fn pick() -> Option<Participant> {
     if len == 0 {
         return None;
     }
-    let index = match config.schedule {
+    let mut index = match config.schedule {
         Schedule::Fifo => 0,
         Schedule::Random => ready
             .random
             .get_or_insert_with(|| SplitMix64::new(config.seed))
             .next_index(len),
     };
+    // A supervisor teardown holds the driver's thread until it returns, and
+    // a root that is ready to run waits beneath it: the root goes first.
+    if matches!(ready.entries[index], Participant::SupervisorStop(_)) {
+        if let Some(root) = ready
+            .entries
+            .iter()
+            .position(|entry| matches!(entry, Participant::Root(_)))
+        {
+            index = root;
+        }
+    }
     let participant = ready.entries.remove(index);
     drop(ready);
     let steps = STEPS.fetch_add(1, Ordering::Relaxed) + 1;

@@ -1369,6 +1369,18 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "tests/core-acceptance/cases/program-end-stop-none-child.hew",
         ProgramEndReport::Quiet,
     ),
+    (
+        "program-end-stuck-stop-while-main-waits",
+        "tests/core-acceptance/cases/program-end-stuck-stop-while-main-waits.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Consumer#", "suspended"),
+            ],
+            unlisted: &[],
+        },
+    ),
 ];
 
 // Program end under the deterministic driver: the same stdout, stderr and

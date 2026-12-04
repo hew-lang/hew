@@ -625,3 +625,172 @@ fn main() {
         ..QUIET
     });
 }
+
+#[test]
+fn stop_runs_clients_before_the_services_they_call() {
+    check(&Case {
+        intent: "unsupervised clients stop first and their hooks call supervised services",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stop-order-clients-first.hew"
+        ),
+        stdout: "client stop: call succeeded\napi stop\nstore stop\njournal stop at 2 entries\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn a_supervised_stall_still_runs_its_stop_hook() {
+    check(&Case {
+        intent:
+            "a supervised child stuck in a turn is reported, cancelled and stopped with its hook",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-supervised-stall-runs-hooks.hew"
+        ),
+        stdout: "main done\nconsumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Consumer#1: suspended\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// The unsupervised actors stop together, so only the relay's hook prints: on
+/// worker threads the others' hooks run in either order.
+#[test]
+fn close_refuses_a_root_call_parked_on_a_full_mailbox() {
+    check(&Case {
+        intent: "Close refuses main's parked call at once while the relay's parked calls deliver",
+        source: r#"
+actor Slow {
+    mailbox 1;
+    receive fn work() {
+        sleep(1s);
+    }
+}
+
+actor Relay {
+    let slow: Slow;
+    var delivered: i64 = 0;
+    receive fn forward() {
+        for _ in 0..3 {
+            if mailbox(slow, on_full: .Wait).work().is_ok() {
+                delivered += 1;
+            }
+        }
+    }
+    #[on(stop)]
+    fn finish() { println(f"relay delivered {delivered}"); }
+}
+
+actor Stopper {
+    receive fn stop_soon() {
+        sleep(10ms);
+        shutdown();
+    }
+}
+
+fn main() {
+    let started = instant.now();
+    let direct = spawn Slow;
+    let relayed = spawn Slow;
+    let relay = spawn Relay { slow: relayed };
+    let stopper = spawn Stopper;
+    let _ = mailbox(relay).forward();
+    let _ = mailbox(stopper).stop_soon();
+    var sent = 0;
+    var refused = 0;
+    for _ in 0..5 {
+        match mailbox(direct, on_full: .Wait).work() {
+            .Ok(_) => { sent += 1; }
+            .Err(_) => { refused += 1; }
+        }
+    }
+    let before_a_slot = instant.now().duration_since(started).millis() < 500;
+    println(f"main sent {sent}, refused {refused}, before a slot freed: {before_a_slot}");
+}
+"#,
+        stdout: "main sent 2, refused 3, before a slot freed: true\nrelay delivered 3\n",
+        ..QUIET
+    });
+}
+
+/// A stop that nothing can finish while `main` waits for it stalls the
+/// program: it is reported and `main` is cancelled, and the stuck turn is
+/// cancelled so the child's hook still runs.
+#[test]
+fn a_stuck_stop_while_main_waits_is_a_stall() {
+    check(&Case {
+        intent: "stopping a supervisor whose child waits on nothing stalls the program and runs the hook",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-while-main-waits.hew"
+        ),
+        stdout: "consumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Consumer#1: suspended\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// While `main` runs it can still wake a stopping child, so the stop waits.
+#[test]
+fn a_stop_waits_while_main_can_still_wake_the_child() {
+    check(&Case {
+        intent: "a stop whose child main later feeds finishes the turn and its hook",
+        source: r#"
+import std.stream;
+
+actor Feeder {
+    var sink: Option<Sink<i64>> = .None;
+
+    receive fn hold(tx: Sink<i64>) {
+        sink = .Some(tx);
+    }
+
+    receive fn feed() {
+        if let .Some(tx) = sink {
+            tx.send(7).expect("send");
+        }
+    }
+}
+
+actor Consumer {
+    receive fn drain(feeder: Feeder) {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        feeder.hold(tx).expect("hold");
+        if let .Some(value) = rx.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop");
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+fn main() {
+    let feeder = spawn Feeder;
+    let pipeline = spawn Pipeline;
+    let _ = mailbox(pipeline.consumer).drain(feeder);
+    sleep(10ms);
+    stop(pipeline);
+    var n = 0;
+    for i in 0..30000000 {
+        n += i % 7;
+    }
+    feeder.feed().expect("feed");
+    stopped(pipeline);
+    assert(n > 0);
+    println("main after stop");
+}
+"#,
+        stdout: "got 7\nconsumer stop\nmain after stop\n",
+        ..QUIET
+    });
+}

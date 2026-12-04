@@ -162,8 +162,8 @@ struct State {
     /// wake those turns, so the stop sequence cancels them and their hooks
     /// still run.
     stalled_turns: Vec<u64>,
-    /// A stall during Stop was reported.
-    stop_stall_reported: bool,
+    /// A stall was reported. A program reports one: it then ends.
+    stall_reported: bool,
     /// Sticky observers that reached a suspension after expiry on a native
     /// worker. The cut publishes cancellation before releasing their readiness.
     #[cfg(not(target_arch = "wasm32"))]
@@ -186,7 +186,7 @@ impl State {
             stage: Stage::Running,
             deadline_timer: None,
             stalled_turns: Vec::new(),
-            stop_stall_reported: false,
+            stall_reported: false,
             #[cfg(not(target_arch = "wasm32"))]
             cut_observers: Vec::new(),
         }
@@ -742,10 +742,20 @@ pub(crate) fn has_stalled() -> bool {
 }
 
 /// Whether a stop that has not finished can no longer finish on the threaded
-/// runtime: nothing can wake anything. The stop is itself the work, so no
-/// suspended turn need remain.
+/// runtime: nothing can wake anything, `main` included. The stop is itself the
+/// work, so no suspended turn need remain.
 pub(crate) fn stop_stalled() -> bool {
-    !crate::platform::executor::program_can_progress()
+    main_is_still() && !crate::platform::executor::program_can_progress()
+}
+
+/// Whether `main` can wake nothing: it has not started or has ended, it waits
+/// at a suspension, or it is the caller, blocked in this stop.
+fn main_is_still() -> bool {
+    crate::coro_root::current_context_is_process_root()
+        || match lock().main {
+            MainTask::Live(main) => main.is_waiting(),
+            MainTask::Unreachable | MainTask::Cancelled | MainTask::Returned => true,
+        }
 }
 
 /// How long the threaded end loop waits between observations. A request, a
@@ -784,19 +794,18 @@ pub(crate) fn report_stall() {
     write_stall_report();
 }
 
-/// Report a stall during Stop: a stop that nothing can wake. Once per
-/// program Stop; a supervisor stopped while the program runs reports each.
+/// Report a stop that nothing can wake. While `main` waits for something the
+/// program has stalled: `main` is cancelled as well.
 pub(crate) fn report_stop_stall() {
-    let first = {
-        let mut state = lock();
-        state.stage != Stage::Stopping || !std::mem::replace(&mut state.stop_stall_reported, true)
-    };
-    if first {
+    if !stall_main() {
         write_stall_report();
     }
 }
 
 fn write_stall_report() {
+    if std::mem::replace(&mut lock().stall_reported, true) {
+        return;
+    }
     let main = main_activity(&lock());
     let work = census();
     lock().stalled_turns.extend(

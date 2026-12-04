@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stuck-stop-while-main-waits"
+intent = "A supervisor stop whose child waits on nothing while main waits for the stop stalls the program: it is reported, main is cancelled, the child's hook runs and the run exits 1."
+source = "cases/program-end-stuck-stop-while-main-waits.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "consumer stop\n"
+exit = 1

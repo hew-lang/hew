@@ -475,6 +475,25 @@ mod program_end {
     fn deadline_cuts_work() {
         assert_native_wasi_cases(&["program-end-deadline-cuts-work"]);
     }
+
+    #[test]
+    fn stop_order() {
+        assert_native_wasi_cases(&[
+            "program-end-idle-actors-stop-in-reverse-order",
+            "program-end-stop-order-clients-first",
+            "program-end-stop-none-child",
+        ]);
+    }
+
+    #[test]
+    fn supervised_stall_runs_hooks() {
+        assert_native_wasi_cases(&["program-end-supervised-stall-runs-hooks"]);
+    }
+
+    #[test]
+    fn close_refuses_parked_root_call() {
+        assert_native_wasi_cases(&["program-end-close-refuses-parked-root-call"]);
+    }
 }
 
 // Each fixture keeps native/WASI and O0/O2 coverage under its own test deadline.

@@ -1175,46 +1175,37 @@ fn f(p: Packet) -> i64 {
     }
 
     #[test]
-    fn struct_variant_field_real_constructor_still_rejected() {
-        // Soundness guard: a bare identifier that DOES resolve as a variant of the
-        // field type is still a nested constructor and must be rejected.
-        // `Packet::Data { value: Red }` where `Red` is a unit variant of `Color`
-        // must remain an `UnsupportedPayloadSubpattern` error.
-        let output = check_source(
-            r"enum Color {
+    fn struct_variant_field_constructor_is_accepted_in_every_spelling() {
+        // A bare name that resolves as a variant of the field type is a
+        // constructor, and a struct variant's field holds one whether the
+        // variant is written qualified or contextually.
+        for arm in ["Packet.Data { value: .Red }", ".Data { value: .Red }"] {
+            let output = check_source(&format!(
+                r"enum Color {{
     Red;
     Blue;
-}
+}}
 
-enum Packet {
-    Data { value: Color;  }
+enum Packet {{
+    Data {{ value: Color;  }}
     Empty;
-}
+}}
 
-fn f(p: Packet) -> i64 {
-    match p {
-        Packet.Data { value: .Red } => 1,
-        Packet.Data { value: _ } => 2,
+fn f(p: Packet) -> i64 {{
+    match p {{
+        {arm} => 1,
+        Packet.Data {{ value: Color.Blue }} => 2,
         .Empty => 0,
-    }
-}
-",
-        );
-        let has_unsupported = output.errors.iter().any(|e| {
-            matches!(
-                &e.kind,
-                crate::error::TypeErrorKind::UnsupportedPayloadSubpattern {
-                    kind_label,
-                    ..
-                } if kind_label == "nested constructor"
-            )
-        });
-        assert!(
-            has_unsupported,
-            "enum variant `Red` in struct field position must remain UnsupportedPayloadSubpattern; \
-             got: {:#?}",
-            output.errors
-        );
+    }}
+}}
+"
+            ));
+            assert!(
+                output.errors.is_empty(),
+                "`{arm}` must check, and with `Blue` cover `Data`; got: {:#?}",
+                output.errors
+            );
+        }
     }
 
     #[test]

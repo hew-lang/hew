@@ -1,0 +1,10 @@
+[[case]]
+id = "struct-variant-field-constructors"
+intent = "A constructor in a struct variant's field selects the arm and counts toward coverage, with the variant written contextually or qualified."
+source = "cases/struct-variant-field-constructors.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "7 -7 0\n7 12 0\n1 2 3 4\ngreen 7\nnot red\n"
+exit = 0

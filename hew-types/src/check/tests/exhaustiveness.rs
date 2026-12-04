@@ -169,7 +169,7 @@ enum Packet {
 
 fn f(p: Packet) -> i64 {
     match p {
-        Packet.Data { value: .Red } => 1,
+        Packet.Data { value: .Red | .Blue } => 1,
     }
 }
 ",

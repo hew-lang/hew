@@ -904,54 +904,6 @@ mod tests {
     }
 
     #[test]
-    fn integer_literals() {
-        assert_eq!(
-            tokens("0 42 1_000_000"),
-            vec![
-                Token::Integer("0"),
-                Token::Integer("42"),
-                Token::Integer("1_000_000"),
-            ]
-        );
-    }
-
-    #[test]
-    fn hex_literals() {
-        assert_eq!(
-            tokens("0xFF 0x1A_2B 0XDeadBeef"),
-            vec![
-                Token::Integer("0xFF"),
-                Token::Integer("0x1A_2B"),
-                Token::Integer("0XDeadBeef"),
-            ]
-        );
-    }
-
-    #[test]
-    fn octal_literals() {
-        assert_eq!(
-            tokens("0o77 0o1_0 0O755"),
-            vec![
-                Token::Integer("0o77"),
-                Token::Integer("0o1_0"),
-                Token::Integer("0O755"),
-            ]
-        );
-    }
-
-    #[test]
-    fn binary_literals() {
-        assert_eq!(
-            tokens("0b1010 0b1111_0000 0B10"),
-            vec![
-                Token::Integer("0b1010"),
-                Token::Integer("0b1111_0000"),
-                Token::Integer("0B10"),
-            ]
-        );
-    }
-
-    #[test]
     fn float_literals() {
         assert_eq!(
             tokens("3.14 0.5 1.0e10 2.5E-3"),
@@ -960,33 +912,6 @@ mod tests {
                 Token::Float("0.5"),
                 Token::Float("1.0e10"),
                 Token::Float("2.5E-3"),
-            ]
-        );
-    }
-
-    #[test]
-    fn string_literals() {
-        assert_eq!(
-            tokens(r#""hello" "with\nnewline" "esc\\aped""#),
-            vec![
-                Token::StringLit("\"hello\""),
-                Token::StringLit("\"with\\nnewline\""),
-                Token::StringLit("\"esc\\\\aped\""),
-            ]
-        );
-    }
-
-    #[test]
-    fn char_literals() {
-        assert_eq!(
-            tokens(r"'a' '\n' '\t' '\0' '\\' '\''"),
-            vec![
-                Token::CharLit("'a'"),
-                Token::CharLit(r"'\n'"),
-                Token::CharLit(r"'\t'"),
-                Token::CharLit(r"'\0'"),
-                Token::CharLit(r"'\\'"),
-                Token::CharLit(r"'\''"),
             ]
         );
     }

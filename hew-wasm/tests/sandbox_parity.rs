@@ -766,6 +766,10 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/record-shorthand-binding-positions.hew",
     },
     ParityCase {
+        test_name: "duration_literal_patterns",
+        source_rel: "tests/core-acceptance/cases/duration-literal-patterns.hew",
+    },
+    ParityCase {
         test_name: "negated_literal_least_i64",
         source_rel: "tests/core-acceptance/cases/negated-literal-least-i64.hew",
     },

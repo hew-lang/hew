@@ -97,6 +97,18 @@ pub(super) fn nominal_path_leaf(path: &hew_parser::ast::Path) -> Option<&str> {
     path.segments.last().map(|(ident, _)| ident.name.as_str())
 }
 
+/// The supported payload subpattern forms, shown with every
+/// `UnsupportedPayloadSubpattern` refusal.
+const PAYLOAD_SUBPATTERN_NOTE: &str =
+    "payload subpatterns support bindings (`x`), wildcards (`_`), \
+     literal predicates, nested constructor patterns and tuple or record destructures \
+     whose parts are bindings or wildcards; test any other part with an arm guard";
+
+/// The supported forms inside a nested constructor's payload.
+const NESTED_CONSTRUCTOR_PAYLOAD_NOTE: &str = "a nested constructor's payload supports bindings \
+     (`x`), wildcards (`_`), literal predicates and further nested constructors; test any \
+     other part with an arm guard";
+
 /// Classify the payload subpattern kind label for use in
 /// `UnsupportedPayloadSubpattern` diagnostics.
 ///
@@ -113,23 +125,49 @@ fn unsupported_payload_subpattern_label(pattern: &Pattern) -> Option<&'static st
         Pattern::Identifier(name) if name.name.as_str().contains("::") => {
             Some("nested constructor")
         }
-        // Plain binding (bare identifier), wildcard, literal predicates, and
-        // named aggregate payload destructures are supported or deferred to the
-        // call site; HIR binds the aggregate slot to a temp and destructures it.
+        // Plain binding (bare identifier), wildcard and literal predicates are
+        // supported or deferred to the call site.
+        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Identifier(_) => None,
+        // Named aggregate payload destructures are supported when they cannot
+        // fail: HIR binds the aggregate slot to a temp and destructures it into
+        // plain bindings, so every leaf inside must be a binding or wildcard.
         // Shorthand `{ a, b }` has no such HIR route, so it stays refused.
-        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Tuple(_) | Pattern::Identifier(_) => {
-            None
-        }
+        Pattern::Tuple(elements) => elements
+            .iter()
+            .find_map(|(element, _)| refutable_destructure_leaf_label(element)),
         Pattern::NominalPath {
             path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-        } if path.segments.len() == 1 => None,
+            payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
+        } if path.segments.len() == 1 => fields
+            .iter()
+            .filter_map(|field| field.pattern.as_ref())
+            .find_map(|(field, _)| refutable_destructure_leaf_label(field)),
         Pattern::RecordShorthand { .. } => Some("record destructure"),
         Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => Some("nested constructor"),
         Pattern::Or(_) => Some("or-pattern"),
         // Regex literals are only legal as top-level match-arm predicates
         // (scrutinee must be `string`). A regex in payload subpattern
         // position makes no semantic sense; reject as unsupported.
+        Pattern::Regex { .. } => Some("regex pattern"),
+    }
+}
+
+/// Classify a pattern nested inside a payload aggregate destructure.
+///
+/// The destructure binds every element unconditionally, so only bindings,
+/// wildcards and further destructures of the same kind are admitted. A
+/// refutable leaf (literal, constructor, or-pattern or regex) would need a
+/// predicate on a projection path, which the match lowering does not carry.
+fn refutable_destructure_leaf_label(pattern: &Pattern) -> Option<&'static str> {
+    match pattern {
+        Pattern::Wildcard | Pattern::Identifier(_) => None,
+        Pattern::Tuple(_) | Pattern::NominalPath { .. } => {
+            unsupported_payload_subpattern_label(pattern)
+        }
+        Pattern::RecordShorthand { .. } => Some("record destructure"),
+        Pattern::Literal(_) => Some("literal inside a destructure"),
+        Pattern::ContextVariant(_) => Some("nested constructor"),
+        Pattern::Or(_) => Some("or-pattern"),
         Pattern::Regex { .. } => Some("regex pattern"),
     }
 }
@@ -1672,11 +1710,7 @@ impl Checker {
                             "payload subpattern `{label}` in `{short_name}(...)` is unsupported"
                         ),
                         pattern_span,
-                        "v0.5 payload subpatterns support plain bindings (`x`), wildcards (`_`), \
-                         literal predicates, and nested constructor patterns; aggregate \
-                         destructures and or-patterns are reserved for a future \
-                         match-destructure stage"
-                            .to_string(),
+                        PAYLOAD_SUBPATTERN_NOTE.to_string(),
                     );
                     return None;
                 }
@@ -1989,10 +2023,7 @@ impl Checker {
                                             pf.name
                                         ),
                                         pattern_span,
-                                        "v0.5 payload subpatterns must be a plain binding (`x`) or wildcard (`_`); \
-                                         and literal predicates; nested patterns are reserved for a future \
-                                         match-destructure stage"
-                                            .to_string(),
+                                        PAYLOAD_SUBPATTERN_NOTE.to_string(),
                                     );
                                     return;
                                 }
@@ -2013,10 +2044,7 @@ impl Checker {
                                         pf.name
                                     ),
                                     pattern_span,
-                                    "v0.5 payload subpatterns must be a plain binding (`x`) or wildcard (`_`); \
-                                     and literal predicates; nested patterns are reserved for a future \
-                                     match-destructure stage"
-                                        .to_string(),
+                                    PAYLOAD_SUBPATTERN_NOTE.to_string(),
                                 );
                                 return;
                             }
@@ -2325,10 +2353,7 @@ impl Checker {
                                                 source_field.name
                                             ),
                                             pattern_span,
-                                            "v0.5 payload subpatterns must be a plain binding (`x`) or wildcard (`_`); \
-                                             and literal predicates; nested patterns are reserved for a future \
-                                             match-destructure stage"
-                                                .to_string(),
+                                            PAYLOAD_SUBPATTERN_NOTE.to_string(),
                                         );
                                         return;
                                     }
@@ -2547,10 +2572,7 @@ impl Checker {
                             "payload subpattern `{label}` in `{short_name}(...)` is unsupported"
                         ),
                         pattern_span,
-                        "nested constructor payloads support literal predicates, plain bindings (`x`), wildcards \
-                         (`_`), and further nested constructors; other subpattern shapes are \
-                         reserved for a future match-destructure stage"
-                            .to_string(),
+                        NESTED_CONSTRUCTOR_PAYLOAD_NOTE.to_string(),
                     );
                     return None;
                 }

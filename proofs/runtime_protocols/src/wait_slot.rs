@@ -1,60 +1,90 @@
 //! What a walk reads from the production wait slot: one registration's
-//! targets and blocking rule, and never a wait that has not pended. The slot's
-//! own Loom models cover its wake and claim races.
+//! targets and whether a report may fault it, and never a wait that has not
+//! pended; and what a report finds there: that registration's waker, which its
+//! end releases. The slot's own Loom models cover its wake and claim races and
+//! the cycles walks find.
 //!
-//! The actor's turn owns its slot, so registering, arming and confirming never
-//! race each other; walks and wakes run on other threads.
+//! The continuation that owns a slot registers, arms, confirms and retires its
+//! waits, so those never race each other; walks and wakes run on other threads.
 
 mod sync {
     pub(super) use loom::hint::spin_loop;
-    pub(super) use loom::sync::atomic::{fence, AtomicU64, AtomicU8, Ordering};
+    pub(super) use loom::sync::atomic::{fence, AtomicU64, AtomicU8, AtomicUsize, Ordering};
     pub(super) use loom::sync::Mutex;
 }
 
+/// The waker a registration keeps for a report to resume its operation.
+#[derive(Clone, Debug)]
+struct OwnedWaker;
+
 #[path = "../../../hew-runtime/src/actor_native_wait_graph_slot.rs"]
+#[allow(dead_code, reason = "the models drive a subset of the slot")]
 mod slot;
 
 use crate::lifetime::live_actors::ActorIncarnation;
+use crate::lifetime::local_handles::HewLocalPidId;
 use loom::sync::Arc;
-use slot::ActorWaitSlot;
+use slot::{PendingNode, WaitSlot};
 
-/// One wait an actor registers.
+/// One wait a continuation registers.
 #[derive(Clone, Copy)]
 struct Wait {
     targets: &'static [u64],
-    external_progress: bool,
+    /// Its operation finishes mandatory cleanup, which no report may fault.
+    shielded: bool,
+    /// It keeps a waker for a report to resume it.
+    woken: bool,
 }
 
 const ASK: Wait = Wait {
     targets: &[10],
-    external_progress: false,
+    shielded: false,
+    woken: false,
 };
 /// A `select` over several actors.
 const SELECT: Wait = Wait {
     targets: &[20, 21, 22],
-    external_progress: false,
+    shielded: false,
+    woken: false,
 };
-/// A `select` a timer or another outside source can also complete.
-const ESCAPING: Wait = Wait {
+/// Cleanup waiting on two actors, which a report may not fault.
+const CLEANUP: Wait = Wait {
     targets: &[30, 31],
-    external_progress: true,
+    shielded: true,
+    woken: false,
+};
+/// An ask a report resumes, as in a turn that also runs tasks.
+const RESUMED: Wait = Wait {
+    targets: &[40],
+    shielded: false,
+    woken: true,
+};
+/// A wait on the turn's own tasks alone.
+const TASKS: Wait = Wait {
+    targets: &[],
+    shielded: false,
+    woken: true,
 };
 
+static WAKER: OwnedWaker = OwnedWaker;
+
+/// An id and token that agree, so a torn pair of them equals no actor.
 fn target(id: &u64) -> ActorIncarnation {
-    ActorIncarnation::from_id(*id)
+    ActorIncarnation::from_parts(*id, HewLocalPidId::for_actor_address(*id))
 }
 
 impl Wait {
-    fn install(self, slot: &ActorWaitSlot) -> u64 {
-        let extra: Vec<_> = self.targets[1..].iter().map(target).collect();
-        slot.install(
-            self.targets.first().map(target),
-            &extra,
-            self.external_progress,
-        )
+    fn install(self, slot: &WaitSlot) -> u64 {
+        let targets: Vec<_> = self.targets.iter().map(target).collect();
+        slot.install(&slot::Wait {
+            primary: targets.first().copied(),
+            extra: targets.get(1..).unwrap_or_default(),
+            waker: self.woken.then_some(&WAKER),
+            shielded: self.shielded,
+        })
     }
 
-    fn pend(self, slot: &ActorWaitSlot) -> u64 {
+    fn pend(self, slot: &WaitSlot) -> u64 {
         let seq = self.install(slot);
         slot.prepare(seq);
         assert!(slot.try_mark_pending(seq));
@@ -62,11 +92,24 @@ impl Wait {
     }
 
     /// A walk that read this registration saw all of it.
-    fn assert_whole(self, node: &slot::PendingNode) {
+    fn assert_whole(self, node: &PendingNode) {
         let expected: Vec<_> = self.targets.iter().map(target).collect();
-        let read: Vec<_> = node.targets().collect();
-        assert_eq!(read, expected, "torn targets");
-        assert_eq!(node.can_block, !self.external_progress, "torn flags");
+        assert_eq!(node.targets(), expected, "torn targets");
+        assert_eq!(
+            node.can_fault(),
+            !self.targets.is_empty() && !self.shielded,
+            "torn flags"
+        );
+    }
+
+    /// A report on this registration, read once its owner is quiet, finds its
+    /// waker.
+    fn assert_reachable(self, slot: &WaitSlot, node: &PendingNode) {
+        assert_eq!(
+            slot.waker(node).is_some(),
+            self.woken,
+            "a report found another registration's waker"
+        );
     }
 }
 
@@ -80,7 +123,7 @@ fn model(body: impl Fn() + Sync + Send + 'static) {
 /// `after` sees all of one of them, or neither.
 fn replacement_is_read_whole(before: Wait, after: Wait) {
     model(move || {
-        let slot = Arc::new(ActorWaitSlot::default());
+        let slot = Arc::new(WaitSlot::default());
         let first = before.pend(&slot);
         let owner = slot.clone();
         let next = loom::thread::spawn(move || after.pend(&owner));
@@ -97,6 +140,7 @@ fn replacement_is_read_whole(before: Wait, after: Wait) {
         let node = slot.snapshot_if_pending().expect("pending");
         assert_eq!(node.seq, second);
         after.assert_whole(&node);
+        after.assert_reachable(&slot, &node);
     });
 }
 
@@ -111,13 +155,23 @@ fn loom_ask_replacing_a_select_is_read_whole() {
 }
 
 #[test]
-fn loom_escaping_select_replacing_a_select_is_read_whole() {
-    replacement_is_read_whole(SELECT, ESCAPING);
+fn loom_cleanup_replacing_a_select_is_read_whole() {
+    replacement_is_read_whole(SELECT, CLEANUP);
 }
 
 #[test]
-fn loom_ask_replacing_an_escaping_select_is_read_whole() {
-    replacement_is_read_whole(ESCAPING, ASK);
+fn loom_ask_replacing_cleanup_is_read_whole() {
+    replacement_is_read_whole(CLEANUP, ASK);
+}
+
+#[test]
+fn loom_resumed_ask_replacing_a_select_is_read_whole() {
+    replacement_is_read_whole(SELECT, RESUMED);
+}
+
+#[test]
+fn loom_wait_on_tasks_replacing_an_ask_is_read_whole() {
+    replacement_is_read_whole(ASK, TASKS);
 }
 
 /// A registration is not pending until its owner confirms it, even when it
@@ -125,7 +179,7 @@ fn loom_ask_replacing_an_escaping_select_is_read_whole() {
 #[test]
 fn loom_unconfirmed_registration_is_never_read_as_pending() {
     model(|| {
-        let slot = Arc::new(ActorWaitSlot::default());
+        let slot = Arc::new(WaitSlot::default());
         let first = ASK.pend(&slot);
         let owner = slot.clone();
         let next = loom::thread::spawn(move || {
@@ -143,34 +197,34 @@ fn loom_unconfirmed_registration_is_never_read_as_pending() {
     });
 }
 
-/// Without a target there is nothing for a cycle to run through.
+/// A wait on no actor, such as one on the turn's own tasks, is no step of a
+/// cycle a report may fault.
 #[test]
-fn loom_wait_without_a_target_cannot_block() {
+fn loom_wait_on_tasks_alone_cannot_fault() {
     model(|| {
-        let slot = ActorWaitSlot::default();
-        let seq = slot.install(None, &[], false);
-        slot.prepare(seq);
-        assert!(slot.try_mark_pending(seq));
+        let slot = WaitSlot::default();
+        TASKS.pend(&slot);
         let node = slot.snapshot_if_pending().expect("pending");
-        assert_eq!(node.targets().count(), 0);
-        assert!(!node.can_block, "a wait without a target blocks");
+        TASKS.assert_whole(&node);
+        assert!(!node.can_fault(), "a wait on no actor can fault");
     });
 }
 
-/// A walk that reads a slot while its owner ends the wait sees all of it or
-/// nothing, and nothing afterwards.
-#[test]
-fn loom_ended_wait_is_read_whole_or_not_at_all() {
-    model(|| {
-        let slot = Arc::new(ActorWaitSlot::default());
-        let seq = SELECT.pend(&slot);
+/// A walk that reads a slot while its owner ends `wait` sees all of it or
+/// nothing, and nothing afterwards; the end releases its waker, and the wait
+/// never pends again.
+fn ended_wait_is_read_whole_or_not_at_all(wait: Wait) {
+    model(move || {
+        let slot = Arc::new(WaitSlot::default());
+        let seq = wait.pend(&slot);
         let owner = slot.clone();
-        let end = loom::thread::spawn(move || owner.clear_on_free(seq, true));
+        let end = loom::thread::spawn(move || owner.retire(seq));
         let read = slot.snapshot_if_pending();
-        end.join().unwrap();
-        if let Some(node) = read {
+        assert!(end.join().unwrap(), "a pending wait ended as not pending");
+        if let Some(node) = &read {
             assert_eq!(node.seq, seq);
-            SELECT.assert_whole(&node);
+            wait.assert_whole(node);
+            assert!(slot.waker(node).is_none(), "an ended wait kept its waker");
         }
         assert!(!slot.is_pending(), "an ended wait is pending");
         assert!(
@@ -182,12 +236,27 @@ fn loom_ended_wait_is_read_whole_or_not_at_all() {
     });
 }
 
+#[test]
+fn loom_ended_select_is_read_whole_or_not_at_all() {
+    ended_wait_is_read_whole_or_not_at_all(SELECT);
+}
+
+#[test]
+fn loom_ended_resumed_ask_is_read_whole_or_not_at_all() {
+    ended_wait_is_read_whole_or_not_at_all(RESUMED);
+}
+
+#[test]
+fn loom_ended_ask_is_read_whole_or_not_at_all() {
+    ended_wait_is_read_whole_or_not_at_all(ASK);
+}
+
 /// Each arming confirms at most one pending period, and a wake or a cycle
 /// claim ends it.
 #[test]
 fn loom_wait_pends_once_per_arming() {
     model(|| {
-        let slot = ActorWaitSlot::default();
+        let slot = WaitSlot::default();
         let seq = ASK.pend(&slot);
         assert!(!slot.try_mark_pending(seq), "one arming confirmed twice");
         assert!(slot.disarm(), "a pending wait was not withdrawn");
@@ -207,9 +276,9 @@ fn loom_wait_pends_once_per_arming() {
 #[test]
 fn loom_replaced_registration_cannot_touch_its_successor() {
     model(|| {
-        let slot = ActorWaitSlot::default();
+        let slot = WaitSlot::default();
         let first = SELECT.pend(&slot);
-        let second = ESCAPING.install(&slot);
+        let second = CLEANUP.install(&slot);
         slot.prepare(second);
         assert!(!slot.try_mark_pending(first), "a replaced wait pended");
         assert!(
@@ -219,36 +288,40 @@ fn loom_replaced_registration_cannot_touch_its_successor() {
         let node = slot.snapshot_if_pending().expect("pending");
         slot.prepare(first);
         assert!(!slot.try_mark_pending(first), "a replaced wait pended");
-        slot.clear_on_free(first, true);
+        assert!(!slot.retire(first), "a replaced wait ended as pending");
         assert!(slot.pending_since(&node), "a replaced wait ended another");
         let node = slot.snapshot_if_pending().expect("pending");
         assert_eq!(node.seq, second);
-        ESCAPING.assert_whole(&node);
+        CLEANUP.assert_whole(&node);
     });
 }
 
 /// The end of a wait revives neither it nor the one it replaced, and leaves the
-/// slot to the next.
+/// slot to the next, whether or not it kept more than one target.
 #[test]
 fn loom_ended_wait_is_never_revived() {
     model(|| {
-        let slot = ActorWaitSlot::default();
-        let first = ASK.pend(&slot);
-        let second = SELECT.pend(&slot);
-        slot.clear_on_free(second, true);
-        for ended in [first, second] {
-            slot.prepare(ended);
-            assert!(!slot.try_mark_pending(ended), "an ended wait pended again");
+        let slot = WaitSlot::default();
+        // The first is replaced; the others end, with and without extras.
+        let mut ended = vec![ASK.pend(&slot)];
+        for wait in [SELECT, ASK] {
+            let seq = wait.pend(&slot);
+            assert!(slot.retire(seq));
+            ended.push(seq);
+            for &seq in &ended {
+                slot.prepare(seq);
+                assert!(!slot.try_mark_pending(seq), "an ended wait pended again");
+            }
         }
-        let third = ESCAPING.pend(&slot);
+        let fourth = CLEANUP.pend(&slot);
         let node = slot.snapshot_if_pending().expect("pending");
-        ESCAPING.assert_whole(&node);
-        for ended in [first, second] {
-            slot.prepare(ended);
-            assert!(!slot.try_mark_pending(ended), "an ended wait pended again");
-            slot.clear_on_free(ended, true);
+        CLEANUP.assert_whole(&node);
+        for &seq in &ended {
+            slot.prepare(seq);
+            assert!(!slot.try_mark_pending(seq), "an ended wait pended again");
+            assert!(!slot.retire(seq), "an ended wait ended again");
         }
-        assert_eq!(node.seq, third);
+        assert_eq!(node.seq, fourth);
         assert!(slot.pending_since(&node), "an ended wait ended another");
     });
 }
@@ -258,8 +331,8 @@ fn loom_ended_wait_is_never_revived() {
 #[test]
 fn loom_concurrent_cycle_is_walked_by_one_member() {
     model(|| {
-        let slots = Arc::new([ActorWaitSlot::default(), ActorWaitSlot::default()]);
-        let confirm = |slots: &[ActorWaitSlot; 2], own: usize, seq| {
+        let slots = Arc::new([WaitSlot::default(), WaitSlot::default()]);
+        let confirm = |slots: &[WaitSlot; 2], own: usize, seq| {
             assert!(slots[own].try_mark_pending(seq));
             slots[1 - own].snapshot_if_pending().is_some()
         };

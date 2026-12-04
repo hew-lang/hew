@@ -193,41 +193,40 @@ value the slot records. The models assume that only the actor's own turn
 registers, arms, confirms and ends its waits, so those never race each other;
 walks and wakes run on other threads.
 
-| Model                                                                                             | Checked outcome                                                                                             |
-| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `loom_concurrent_cycle_is_seen_by_one_member`                                                     | Two actors closing a cycle at once: at least one sees the other pending                                     |
-| `loom_wake_never_leaves_a_satisfied_wait_pending`                                                 | A wake that satisfies the predicate never leaves its wait pending                                           |
-| `loom_snapshot_never_reads_a_torn_registration`                                                   | A walk reading a slot while its owner registers again sees one registration's first target or none          |
-| `loom_re_pend_after_a_read_is_not_pending_throughout`                                             | A wake and re-pend between a read and its claim refute the read                                             |
-| `loom_claim_and_wake_have_one_winner`                                                             | A cycle claim and a wake on one pending wait: exactly one wins                                              |
-| `loom_*_replacing_*_is_read_whole`: ask to select, select to ask, and to and from an escaping one | A walk sees every target and the blocking rule of one registration, or none                                 |
-| `loom_unconfirmed_registration_is_never_read_as_pending`                                          | A registration that replaces a pending one is not pending until it is confirmed                             |
-| `loom_wait_without_a_target_cannot_block`                                                         | A wait on no actor never blocks                                                                             |
-| `loom_ended_wait_is_read_whole_or_not_at_all`                                                     | A walk during the end of a wait sees all of it or none; afterwards it is neither pending nor armable        |
-| `loom_wait_pends_once_per_arming`                                                                 | One arming confirms one pending period; a woken or claimed wait is armed anew                               |
-| `loom_replaced_registration_cannot_touch_its_successor`                                           | Arming, confirming or ending a replaced registration leaves the newer one's arming and waiting as they were |
-| `loom_ended_wait_is_never_revived`                                                                | Ending a wait revives neither it nor the one it replaced, and the slot then takes the next wait             |
-| `loom_concurrent_cycle_is_walked_by_one_member`                                                   | Two actors closing a cycle at once: at least one's walk reads the other's registration                      |
+| Model                                                                                                          | Checked outcome                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom_concurrent_cycle_is_seen_by_one_member`                                                                  | Two actors closing a cycle at once: at least one sees the other pending                                                                |
+| `loom_wake_never_leaves_a_satisfied_wait_pending`                                                              | A wake that satisfies the predicate never leaves its wait pending                                                                      |
+| `loom_snapshot_never_reads_a_torn_registration`                                                                | A walk reading a slot while its owner registers again sees one registration's first target or none                                     |
+| `loom_re_pend_after_a_read_is_not_pending_throughout`                                                          | A wake and re-pend between a read and its claim refute the read                                                                        |
+| `loom_claim_and_wake_have_one_winner`                                                                          | A cycle claim and a wake on one pending wait: exactly one wins                                                                         |
+| `loom_*_replacing_*_is_read_whole`: ask and select both ways, cleanup and back, a resumed ask, a wait on tasks | A walk sees every target of one registration and whether a report may fault it, or none; a report then finds that registration's waker |
+| `loom_unconfirmed_registration_is_never_read_as_pending`                                                       | A registration that replaces a pending one is not pending until it is confirmed                                                        |
+| `loom_wait_on_tasks_alone_cannot_fault`                                                                        | A wait on no actor, such as one on the turn's own tasks, is no step of a cycle a report may fault                                      |
+| `loom_ended_*_is_read_whole_or_not_at_all`: a select, a resumed ask, an ask                                    | A walk during the end of a wait sees all of it or none, and no waker; afterwards it is neither pending nor armable                     |
+| `loom_wait_pends_once_per_arming`                                                                              | One arming confirms one pending period; a woken or claimed wait is armed anew                                                          |
+| `loom_replaced_registration_cannot_touch_its_successor`                                                        | Arming, confirming or ending a replaced registration leaves the newer one's arming and waiting as they were                            |
+| `loom_ended_wait_is_never_revived`                                                                             | Ending a wait, with or without alternatives, revives no earlier wait, and the slot then takes the next wait                            |
+| `loom_concurrent_cycle_is_walked_by_one_member`                                                                | Two actors closing a cycle at once: at least one's walk reads the other's registration                                                 |
 
 The slot's own models run with three preemptions, the others without a bound.
-An escaping wait is one an outside source can also complete. Run them with
-`python3 proofs/runtime_protocols/run.py wait_slot`. The mutation runner
-requires a counterexample for 22 slot defects, at least one for each model:
-among them an unbumped epoch, a missing sequence recheck, flags stored before
-the old wait is withdrawn, lost or stale alternatives, a pending state that
-outlives its registration, and operations that ignore which registration they
-name.
+A cleanup wait is shielded: its operation finishes mandatory cleanup, which no
+report may fault. A resumed wait keeps a waker for a report to resume it. Run
+them with `python3 proofs/runtime_protocols/run.py wait_slot`. The mutation
+runner requires a counterexample for 31 slot defects, at least one for each
+model: among them an unbumped epoch, a read that does not find its state word
+unchanged or compares only its mode, a read of the sequence before the state,
+flags stored before the old wait is withdrawn, lost alternatives, a lost or
+kept waker, a stale target token, a pending state that outlives its
+registration, and operations that ignore which registration they name.
 
 The sequence counter, the state word and the second checks repeat one another,
 so removing one of some pairs changes no outcome under the rule above: the
-rechecks that follow arming and confirmation, the odd sequence, its checks and
-the second state check of a read, the filter on alternatives and a claim's
-sequence check. The seqlock fences in `install` and `snapshot_if_pending`, the
-release order of the published sequence, and the order of the reads that only
-spare a claim its try (`pending_since`, the second state check) are not
-covered: a torn read also needs the slot to stay pending in the same epoch,
-which the `SeqCst` state word already excludes in every execution Loom
-explores.
+rechecks that follow arming and confirmation, the filter on alternatives and a
+claim's sequence check. The seqlock fences in `install` and
+`snapshot_if_pending` and the release order of the published sequence are not
+covered: Loom explores no execution in which a read takes a newer
+registration's field while its final load still finds the old state word.
 
 ## Vectors
 

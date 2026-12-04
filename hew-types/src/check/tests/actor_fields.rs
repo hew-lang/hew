@@ -2386,9 +2386,22 @@ fn main() {
 }
 "#,
     );
-    assert_eq!(output.errors.len(), 3, "{:#?}", output.errors);
-    assert!(output
+    let reasons: Vec<_> = output
         .errors
         .iter()
-        .all(|error| matches!(error.kind, TypeErrorKind::ActorMethodOutsideActor { .. })));
+        .map(|error| match &error.kind {
+            TypeErrorKind::ActorMethodOutsideActor { reason } => reason.clone(),
+            _ => panic!("unexpected diagnostic: {error:?}"),
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            crate::error::ActorMethodRefusal::OutsideActor,
+            crate::error::ActorMethodRefusal::Stored,
+            crate::error::ActorMethodRefusal::Stored,
+        ],
+        "{:#?}",
+        output.errors
+    );
 }

@@ -1,0 +1,10 @@
+// Float literals beyond `f64` and `...` written as a range operator are
+// refused at the literal or the operator.
+
+fn main() {
+    let huge = 1.0e309;
+    let tiny = 1.0e-400;
+    let n = 5;
+    let r = 1...n;
+    println(f"{huge} {tiny} {r.start}");
+}

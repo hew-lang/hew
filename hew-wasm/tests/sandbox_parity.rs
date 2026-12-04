@@ -3236,3 +3236,45 @@ fn main() {
 "#,
     );
 }
+
+/// The sandbox refuses the programs native refuses in the reject cases for
+/// late-settled range bounds and lexical refusals, at the same places and with
+/// no bytecode, rather than reaching SIR verification.
+#[test]
+fn sandbox_refuses_late_range_bounds_and_lexical_mistakes() {
+    for (source, source_text, kind, count) in [
+        (
+            "range-bound-settled-late.hew",
+            include_str!("../../tests/core-acceptance/cases/range-bound-settled-late.hew"),
+            "E_RANGE_BOUND_TYPES",
+            4,
+        ),
+        (
+            "lexical-refusals.hew",
+            include_str!("../../tests/core-acceptance/cases/lexical-refusals.hew"),
+            "",
+            3,
+        ),
+    ] {
+        let refused = compile_to_sandbox_bytecode_with_inputs(
+            source_text,
+            Some(SANDBOX_PROFILE),
+            hew_compile::SourceSet::in_memory(),
+        )
+        .expect("frontend diagnostic output");
+        let errors: Vec<&Diagnostic> = refused
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == "error")
+            .collect();
+        assert_eq!(errors.len(), count, "{source}: {errors:?}");
+        assert!(
+            kind.is_empty() || errors.iter().all(|diagnostic| diagnostic.kind == kind),
+            "{source}: {errors:?}"
+        );
+        assert!(
+            refused.bytecode.is_none(),
+            "{source}: a refused program must not produce bytecode"
+        );
+    }
+}

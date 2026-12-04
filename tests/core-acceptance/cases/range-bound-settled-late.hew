@@ -1,0 +1,45 @@
+// A range bound whose type is settled by a later use is refused once
+// inference has finished, at the bound that is not an integer.
+
+fn first<T>(values: Vec<T>) -> T {
+    values[0]
+}
+
+fn float_bounds() {
+    var vs = Vec.new();
+    let span = vs[0]..vs[1];
+    vs.push(1.5);
+    for x in span {
+        println(x);
+    }
+}
+
+fn char_bounds() {
+    var cs = Vec.new();
+    for c in cs[0]..=cs[1] {
+        println(c);
+    }
+    cs.push('a');
+}
+
+fn generic_bound() {
+    var names = Vec.new();
+    let lo = first(names);
+    let r = lo..lo;
+    names.push("s");
+    println(r.start);
+}
+
+fn literal_beside_float() {
+    let q: f64 = 3.0;
+    for z in 0..q {
+        println(z);
+    }
+}
+
+fn main() {
+    float_bounds();
+    char_bounds();
+    generic_bound();
+    literal_beside_float();
+}

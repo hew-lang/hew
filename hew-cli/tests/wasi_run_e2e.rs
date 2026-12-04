@@ -482,6 +482,7 @@ mod program_end {
             "program-end-idle-actors-stop-in-reverse-order",
             "program-end-stop-order-clients-first",
             "program-end-stop-none-child",
+            "program-end-stop-none-names-a-parameter",
         ]);
     }
 

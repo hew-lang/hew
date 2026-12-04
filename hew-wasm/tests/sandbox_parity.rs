@@ -1390,6 +1390,11 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         ProgramEndReport::Quiet,
     ),
     (
+        "program-end-stop-none-names-a-parameter",
+        "tests/core-acceptance/cases/program-end-stop-none-names-a-parameter.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
         "program-end-background-sleeper",
         "tests/core-acceptance/cases/program-end-background-sleeper.hew",
         ProgramEndReport::Quiet,

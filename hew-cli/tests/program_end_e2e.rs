@@ -692,6 +692,18 @@ fn stop_runs_clients_before_the_services_they_call() {
 }
 
 #[test]
+fn stop_none_is_a_bound_where_it_names_a_parameter() {
+    check(&Case {
+        intent: "`stop: none` naming a parameter bounds the hook; with no such value it does not",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stop-none-names-a-parameter.hew"
+        ),
+        stdout: "main done\nopen flushed\n",
+        ..QUIET
+    });
+}
+
+#[test]
 fn a_supervised_stall_still_runs_its_stop_hook() {
     check(&Case {
         intent:

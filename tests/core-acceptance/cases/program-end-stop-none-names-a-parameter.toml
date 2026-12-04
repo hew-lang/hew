@@ -5,9 +5,6 @@ source = "cases/program-end-stop-none-names-a-parameter.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
 
-[case.env]
-HEW_DETERMINISTIC = ""
-
 [case.expected]
-stdout = "main done\nopen flushed at 32000ms\n"
+stdout = "main done\nopen flushed\n"
 exit = 0

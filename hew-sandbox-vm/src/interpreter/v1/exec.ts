@@ -7894,6 +7894,7 @@ class ExecutorV1 {
       (at) => now - at < owner.layout.window_secs * 1000,
     );
     if (owner.restartTimes.length >= owner.layout.max_restarts) {
+      this.reportGiveup(owner, child);
       this.escalateSupervisor(owner, debts);
       return;
     }
@@ -7994,6 +7995,24 @@ class ExecutorV1 {
       if (owner.constructor) owner.constructor.restart = true;
     };
     stop();
+  }
+
+  /// Report that `owner` exhausted its restart intensity on `child`, in the
+  /// line native writes: a pool member is named by its place in the pool, and
+  /// a nested supervisor by its place among the supervisor children.
+  private reportGiveup(owner: SupervisorInstance, child: number): void {
+    const spec = owner.specs[child]!;
+    const name =
+      "supervisor" in spec.role
+        ? `supervisor[${owner.specs.slice(0, child).filter((other) => "supervisor" in other.role).length}]`
+        : spec.is_pool
+          ? `${spec.name}[${child - owner.specs.indexOf(spec)}]`
+          : spec.name;
+    const outcome = owner.supervisor ? "escalating" : "stopping";
+    this.trace.writeStderr(
+      `hew: supervisor supervisor#${owner.identity} [${owner.layout.strategy}] giving up on child ${name}: restart intensity ${owner.restartTimes.length} in ${owner.layout.window_secs}s exceeded; ${outcome}\n`,
+      null,
+    );
   }
 
   private escalateSupervisor(owner: SupervisorInstance, debts: number[]): void {

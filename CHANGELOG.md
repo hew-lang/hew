@@ -45,6 +45,9 @@
 - A crash report names the incarnation it was restarted from only within its
   own supervisor; a new supervisor's first crash no longer names a child of an
   ended one. The sandbox reports the same line.
+- The sandbox reports a supervisor giving up on a child with the line native
+  writes, and native names a `simple_one_for_one` supervisor's strategy instead
+  of `unknown` in that line.
 
 ## [0.11.3] - 2026-12-02
 

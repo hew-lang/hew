@@ -1,0 +1,28 @@
+// A pool supervisor with no restart budget gives up on the member that
+// crashes, naming the member by its place in the pool and the supervisor by
+// its `simple_one_for_one` strategy, and the crash stays unrecovered.
+actor Worker {
+    receive fn fail() {
+        panic("pool member failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Pool {
+    strategy: simple_one_for_one;
+    intensity: 0 within 60s;
+    pool member: Worker count: 2;
+}
+
+fn main() {
+    let pool = spawn Pool;
+    let member = pool.member.get(1).expect("a second member");
+    let _ = member.fail();
+    restarted(member);
+    println(f"the member stays down: {member.ping().is_err()}");
+    stop(pool);
+    stopped(pool);
+}

@@ -40,6 +40,7 @@ fn supervisor_strategy_name(strategy: c_int) -> &'static str {
         STRATEGY_ONE_FOR_ONE => "one_for_one",
         STRATEGY_ONE_FOR_ALL => "one_for_all",
         STRATEGY_REST_FOR_ONE => "rest_for_one",
+        STRATEGY_SIMPLE_ONE_FOR_ONE => "simple_one_for_one",
         _ => "unknown",
     }
 }

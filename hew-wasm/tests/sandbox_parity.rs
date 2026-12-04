@@ -999,6 +999,27 @@ fn supervisor_group_restart_matches_native() {
     }
 }
 
+// A supervisor that spends its budget reports giving up on the child, an actor,
+// a nested supervisor or a pool member, with the same line in both executors.
+#[cfg(unix)]
+#[test]
+fn supervisor_giveup_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "supervisor-zero-budget",
+            source_rel: "tests/core-acceptance/cases/supervisor-zero-budget.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-pool-giveup",
+            source_rel: "tests/core-acceptance/cases/supervisor-pool-giveup.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn machine_parallel_regions_match_native() {
@@ -2443,10 +2464,6 @@ fn comparable_stderr(stderr: &str) -> Vec<String> {
                 || line.starts_with("hew: exiting 1: ")
                     && (line.ends_with(" unrecovered actor crash")
                         || line.ends_with(" unrecovered actor crashes"))
-                || line.starts_with("hew: supervisor ")
-                    && line.contains(" giving up on child ")
-                    && line.contains(": restart intensity ")
-                    && line.ends_with(" exceeded; escalating")
             {
                 return None;
             }
@@ -2515,7 +2532,9 @@ hew:   supervised as supervisor#3/worker\n\
 hew: supervisor supervisor#3 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
 user stderr\nhew: exiting 1: 1 unrecovered actor crashes\n";
     let sandbox = "hew: failure: UserPanic (212): bad: value\n\
-hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
+hew: actor crash in Worker.run (actor 2): UserPanic\n\
+hew: supervisor supervisor#3 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
+user stderr\n";
     assert_eq!(comparable_stderr(native), comparable_stderr(sandbox));
     assert_eq!(
         comparable_stderr(&native.replace(" (thread hew-worker-1)", "")),
@@ -2540,6 +2559,10 @@ hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
     assert_ne!(
         comparable_stderr(native),
         comparable_stderr(&format!("{sandbox}hew: supervisor unexpected failure\n"))
+    );
+    assert_ne!(
+        comparable_stderr(native),
+        comparable_stderr(&sandbox.replace("; escalating", "; stopping"))
     );
     assert_ne!(
         comparable_stderr(native),

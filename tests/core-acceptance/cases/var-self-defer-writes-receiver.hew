@@ -1,9 +1,16 @@
 // A `var self` method's deferred actions run before its receiver goes back
-// to the caller, so the caller sees what they wrote, on return and when the
-// method fails. A resource field a deferred action replaces closes once.
+// to the caller, so the caller sees what they wrote: on return, on a
+// `return error` or `?` exit and when the method fails. A resource field a
+// deferred action replaces closes once, and so does an owned result that a
+// failing deferred action discards.
 #[resource]
 type Seat { number: i64; }
 impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn check(ok: bool) -> i64 fails string {
+    if !ok { return error "refused"; }
+    1
+}
 
 type Point { x: i64; y: i64; }
 
@@ -24,6 +31,28 @@ impl Booth {
         defer { println(f"saw {n}"); }
         n + values[k]
     }
+
+    fn name(var self, values: Vec<i64>, at: i64) -> string {
+        defer { self.label = f"{self.label}{values[at]}"; }
+        f"name {self.label}"
+    }
+
+    fn hand(var self, values: Vec<i64>, at: i64) -> Seat {
+        defer { println(f"handing {values[at]}"); }
+        Seat { number: 50 + at }
+    }
+
+    fn early(var self, ok: bool) -> i64 fails string {
+        defer { self.label = f"{self.label}+"; }
+        if !ok { return error "early"; }
+        2
+    }
+
+    fn propagated(var self, ok: bool) -> i64 fails string {
+        defer { self.label = f"{self.label}?"; }
+        let n = check(ok)?;
+        n
+    }
 }
 
 fn main() {
@@ -34,10 +63,24 @@ fn main() {
     let failed = scope { p.bump(values, 5) } handle _ { -1 };
     println(f"{failed} {p.x} {p.y}");
 
-    var b = Booth { seat: Seat { number: 1 }, label: "booth" };
+    var b = Booth { seat: Seat { number: 1 }, label: "b" };
     println(b.reseat(0, values));
     println(b.seat.number);
     let missed = scope { b.reseat(3, values) } handle _ { -1 };
     println(f"{missed} {b.seat.number} {b.label}");
+
+    println(b.name(values, 0));
+    let unnamed = scope { b.name(values, 4) } handle _ { "unnamed" };
+    println(f"{unnamed} {b.label}");
+    let seat = b.hand(values, 1);
+    println(seat.number);
+    let unhanded = scope { b.hand(values, 3).number } handle _ { -1 };
+    println(unhanded);
+
+    println(b.early(true) handle _ { -2 });
+    println(b.early(false) handle _ { -2 });
+    println(b.propagated(true) handle _ { -3 });
+    println(b.propagated(false) handle _ { -3 });
+    println(b.label);
     println("done");
 }

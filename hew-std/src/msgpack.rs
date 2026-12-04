@@ -507,52 +507,59 @@ mod tests {
         );
     }
 
-    #[test]
-    fn json_roundtrip_object() {
-        let json = r#"{"name":"hew","version":42}"#;
-        let c_json = CString::new(json).unwrap();
-        let mut len: usize = 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    mod properties {
+        use super::*;
+        use crate::json::tests::{build_json, read_json, value_tree};
+        use crate::json::{hew_json_free, hew_json_parse, hew_json_stringify};
+        use proptest::prelude::*;
 
-        // SAFETY: c_json is a valid C string; len is a valid pointer.
-        unsafe {
-            let buf = hew_msgpack_from_json(c_json.as_ptr(), &raw mut len);
-            assert!(!buf.is_null());
-            assert!(len > 0);
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
 
-            let result = hew_msgpack_to_json(buf, len);
-            assert!(!result.is_null());
-            // SAFETY: result is a valid NUL-terminated C string from malloc.
-            let result_str = CStr::from_ptr(result).to_str().unwrap();
-            let v1: serde_json::Value = serde_json::from_str(json).unwrap();
-            let v2: serde_json::Value = serde_json::from_str(result_str).unwrap();
-            assert_eq!(v1, v2);
+            #[test]
+            fn msgpack_roundtrip_agrees_with_json(tree in value_tree(), depth in 0..=8) {
+                let model = (0..depth).fold(tree, |child, level| {
+                    if level % 2 == 0 { serde_json::json!([child]) } else { serde_json::json!({"child": child}) }
+                });
+                let value = build_json(&model);
+                // SAFETY: the builders and codec calls return owned values. The input
+                // strings and byte buffers stay live through their last read.
+                unsafe {
+                    let input = hew_json_stringify(value);
+                    hew_json_free(value);
+                    let c_input = CString::new(string_as_str(input)).unwrap();
+                    let mut len = 0;
+                    let buf = hew_msgpack_from_json(c_input.as_ptr(), &raw mut len);
+                    assert!(!buf.is_null() && len > 0);
+                    let wire = rmp_serde::from_slice::<serde_json::Value>(
+                        std::slice::from_raw_parts(buf, len)
+                    );
+                    set_msgpack_last_error("previous decode failed");
+                    let output = hew_msgpack_to_json(buf, len);
+                    hew_msgpack_free(buf);
+                    assert!(!output.is_null());
+                    let raw = serde_json::from_slice::<serde_json::Value>(
+                        CStr::from_ptr(output).to_bytes()
+                    );
+                    hew_cabi::cabi::free_cstring(output); // CSTRING-FREE: str-open (decoded JSON)
+                    prop_assert_eq!(read_and_free_managed(hew_msgpack_last_error()), "");
 
-            hew_cabi::cabi::free_cstring(result); // CSTRING-FREE: str-open (to_json result)
-            hew_msgpack_free(buf);
-        }
-    }
-
-    #[test]
-    fn json_roundtrip_array() {
-        let json = r#"[1,2,3,"hello",true,null]"#;
-        let c_json = CString::new(json).unwrap();
-        let mut len: usize = 0;
-
-        // SAFETY: c_json is a valid C string; len is a valid pointer.
-        unsafe {
-            let buf = hew_msgpack_from_json(c_json.as_ptr(), &raw mut len);
-            assert!(!buf.is_null());
-
-            let result = hew_msgpack_to_json(buf, len);
-            assert!(!result.is_null());
-            // SAFETY: result is a valid NUL-terminated C string from malloc.
-            let result_str = CStr::from_ptr(result).to_str().unwrap();
-            let v1: serde_json::Value = serde_json::from_str(json).unwrap();
-            let v2: serde_json::Value = serde_json::from_str(result_str).unwrap();
-            assert_eq!(v1, v2);
-
-            hew_cabi::cabi::free_cstring(result); // CSTRING-FREE: str-open (to_json result)
-            hew_msgpack_free(buf);
+                    let encoded = hew_msgpack_from_json_hew(input);
+                    string_release(input);
+                    set_msgpack_last_error("previous decode failed");
+                    let decoded = hew_msgpack_to_json_hew(&raw const encoded);
+                    hew_runtime::bytes::hew_bytes_drop(encoded.ptr);
+                    assert!(!decoded.is_null());
+                    let parsed = hew_json_parse(decoded);
+                    string_release(decoded);
+                    assert!(!parsed.is_null());
+                    prop_assert_eq!(&read_json(parsed), &model);
+                    prop_assert_eq!(&wire.unwrap(), &model);
+                    prop_assert_eq!(raw.unwrap(), model);
+                    prop_assert_eq!(read_and_free_managed(hew_msgpack_last_error()), "");
+                }
+            }
         }
     }
 
@@ -565,30 +572,6 @@ mod tests {
             assert!(hew_msgpack_from_json(std::ptr::null(), &raw mut len).is_null());
             assert!(hew_msgpack_to_json(std::ptr::null(), 10).is_null());
             assert!(hew_msgpack_to_json([0u8].as_ptr(), 0).is_null());
-        }
-    }
-
-    #[test]
-    fn nested_json_roundtrip() {
-        let json = r#"{"a":{"b":{"c":[1,2,3]}}}"#;
-        let c_json = CString::new(json).unwrap();
-        let mut len: usize = 0;
-
-        // SAFETY: c_json is a valid C string; len is a valid pointer.
-        unsafe {
-            let buf = hew_msgpack_from_json(c_json.as_ptr(), &raw mut len);
-            assert!(!buf.is_null());
-
-            let result = hew_msgpack_to_json(buf, len);
-            assert!(!result.is_null());
-            // SAFETY: result is a valid NUL-terminated C string from malloc.
-            let result_str = CStr::from_ptr(result).to_str().unwrap();
-            let v1: serde_json::Value = serde_json::from_str(json).unwrap();
-            let v2: serde_json::Value = serde_json::from_str(result_str).unwrap();
-            assert_eq!(v1, v2);
-
-            hew_cabi::cabi::free_cstring(result); // CSTRING-FREE: str-open (to_json result)
-            hew_msgpack_free(buf);
         }
     }
 
@@ -762,30 +745,6 @@ mod tests {
     }
 
     #[test]
-    fn to_json_allows_normal_nested_msgpack() {
-        let msgpack = rmp_serde::to_vec(&serde_json::json!({
-            "level1": [{"level2": {"level3": [{"level4": {"level5": null}}]}}]
-        }))
-        .unwrap();
-
-        // SAFETY: msgpack is a valid buffer.
-        unsafe {
-            let json = hew_msgpack_to_json(msgpack.as_ptr(), msgpack.len());
-            assert!(!json.is_null());
-
-            let json_str = CStr::from_ptr(json).to_str().unwrap();
-            let expected = serde_json::json!({
-                "level1": [{"level2": {"level3": [{"level4": {"level5": null}}]}}]
-            });
-            let actual: serde_json::Value = serde_json::from_str(json_str).unwrap();
-            assert_eq!(actual, expected);
-            assert_eq!(read_and_free_managed(hew_msgpack_last_error()), "");
-
-            hew_cabi::cabi::free_cstring(json); // CSTRING-FREE: str-open (to_json json)
-        }
-    }
-
-    #[test]
     fn to_json_allows_empty_array() {
         let empty_array = [0x90u8];
 
@@ -796,100 +755,6 @@ mod tests {
             assert_eq!(CStr::from_ptr(json).to_str().unwrap(), "[]");
             assert_eq!(read_and_free_managed(hew_msgpack_last_error()), "");
             hew_cabi::cabi::free_cstring(json); // CSTRING-FREE: str-open (to_json json)
-        }
-    }
-
-    // ----- Boundary values -----
-
-    // ----- JSON type coverage -----
-
-    #[test]
-    fn json_roundtrip_boolean_and_null() {
-        for json in &["true", "false", "null"] {
-            let c_json = CString::new(*json).unwrap();
-            let mut len: usize = 0;
-            // SAFETY: c_json is a valid C string; len is a valid pointer.
-            unsafe {
-                let buf = hew_msgpack_from_json(c_json.as_ptr(), &raw mut len);
-                assert!(!buf.is_null(), "encode failed for {json}");
-
-                let result = hew_msgpack_to_json(buf, len);
-                assert!(!result.is_null(), "decode failed for {json}");
-                let result_str = CStr::from_ptr(result).to_str().unwrap();
-                let v1: serde_json::Value = serde_json::from_str(json).unwrap();
-                let v2: serde_json::Value = serde_json::from_str(result_str).unwrap();
-                assert_eq!(v1, v2, "roundtrip mismatch for {json}");
-
-                hew_cabi::cabi::free_cstring(result); // CSTRING-FREE: str-open (to_json result)
-                hew_msgpack_free(buf);
-            }
-        }
-    }
-
-    #[test]
-    fn json_roundtrip_float() {
-        let json = "3.14159";
-        let c_json = CString::new(json).unwrap();
-        let mut len: usize = 0;
-        // SAFETY: c_json is a valid C string; len is a valid pointer.
-        unsafe {
-            let buf = hew_msgpack_from_json(c_json.as_ptr(), &raw mut len);
-            assert!(!buf.is_null());
-
-            let result = hew_msgpack_to_json(buf, len);
-            assert!(!result.is_null());
-            let result_str = CStr::from_ptr(result).to_str().unwrap();
-            let v1: serde_json::Value = serde_json::from_str(json).unwrap();
-            let v2: serde_json::Value = serde_json::from_str(result_str).unwrap();
-            assert_eq!(v1, v2);
-
-            hew_cabi::cabi::free_cstring(result); // CSTRING-FREE: str-open (to_json result)
-            hew_msgpack_free(buf);
-        }
-    }
-
-    #[test]
-    fn json_roundtrip_empty_object_and_array() {
-        for json in &["{}", "[]"] {
-            let c_json = CString::new(*json).unwrap();
-            let mut len: usize = 0;
-            // SAFETY: c_json is a valid C string; len is a valid pointer.
-            unsafe {
-                let buf = hew_msgpack_from_json(c_json.as_ptr(), &raw mut len);
-                assert!(!buf.is_null(), "encode failed for {json}");
-
-                let result = hew_msgpack_to_json(buf, len);
-                assert!(!result.is_null(), "decode failed for {json}");
-                let result_str = CStr::from_ptr(result).to_str().unwrap();
-                let v1: serde_json::Value = serde_json::from_str(json).unwrap();
-                let v2: serde_json::Value = serde_json::from_str(result_str).unwrap();
-                assert_eq!(v1, v2, "roundtrip mismatch for {json}");
-
-                hew_cabi::cabi::free_cstring(result); // CSTRING-FREE: str-open (to_json result)
-                hew_msgpack_free(buf);
-            }
-        }
-    }
-
-    #[test]
-    fn json_roundtrip_unicode_string() {
-        let json = r#""Hello 🌍 café""#;
-        let c_json = CString::new(json).unwrap();
-        let mut len: usize = 0;
-        // SAFETY: c_json is a valid C string; len is a valid pointer.
-        unsafe {
-            let buf = hew_msgpack_from_json(c_json.as_ptr(), &raw mut len);
-            assert!(!buf.is_null());
-
-            let result = hew_msgpack_to_json(buf, len);
-            assert!(!result.is_null());
-            let result_str = CStr::from_ptr(result).to_str().unwrap();
-            let v1: serde_json::Value = serde_json::from_str(json).unwrap();
-            let v2: serde_json::Value = serde_json::from_str(result_str).unwrap();
-            assert_eq!(v1, v2);
-
-            hew_cabi::cabi::free_cstring(result); // CSTRING-FREE: str-open (to_json result)
-            hew_msgpack_free(buf);
         }
     }
 

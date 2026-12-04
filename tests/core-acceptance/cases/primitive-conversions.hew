@@ -1,5 +1,6 @@
 // Integer widths, `as` conversions, `char` as a Unicode scalar and `bytes`
-// holding arbitrary bytes. No numeric conversion happens without `as`.
+// holding arbitrary bytes. A binding, argument or return value never changes
+// numeric type; an operator's operands of one family meet at the wider type.
 
 fn widths() {
     let isize_max: isize = 9223372036854775807;
@@ -42,6 +43,29 @@ fn char_and_bool() {
     let zero: i64 = 0;
     let two: i64 = 2;
     println(f"{true as i64} {false as u8} {zero as bool} {two as bool}");
+    // Any non-zero value is `true`, whatever its low bits.
+    let low_zero: i64 = 256;
+    let high: u64 = 9223372036854775808;
+    let negative: i16 = -256;
+    let past_u32: i64 = 4294967296;
+    println(f"{low_zero as bool} {high as bool} {negative as bool} {past_u32 as bool}");
+    let flag = two as bool;
+    println(f"{flag == true} {flag as i64} {(low_zero as bool) as u8}");
+}
+
+fn operand_widening() {
+    let narrow: i32 = 2147483647;
+    let wide: i64 = 2;
+    let small: u8 = 255;
+    let large: u32 = 1;
+    let single: f32 = 1.5;
+    let double: f64 = 0.25;
+    // Same-signed integers, or `f32` with `f64`, meet at the wider type.
+    let sum = narrow + wide;
+    println(f"{sum} {small + large} {single + double} {narrow < wide}");
+    // A binding does not widen: the sum is already an `i64`.
+    let total: i64 = narrow as i64 + wide;
+    println(total);
 }
 
 fn exact_conversions() {
@@ -69,6 +93,7 @@ fn main() {
     integer_casts();
     float_casts();
     char_and_bool();
+    operand_widening();
     exact_conversions();
     raw_bytes();
 }

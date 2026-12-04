@@ -1,0 +1,45 @@
+// Tuple types and literals, fixed arrays `[T; N]`, and what a bracket
+// literal is when nothing asks for an array. An index past the end faults.
+
+fn min_max(values: Vec<i64>) -> (i64, i64) {
+    var low = values[0];
+    var high = values[0];
+    for value in values {
+        if value < low {
+            low = value;
+        }
+        if value > high {
+            high = value;
+        }
+    }
+    (low, high)
+}
+
+fn sum3(cells: [i64; 3]) -> i64 {
+    cells[0] + cells[1] + cells[2]
+}
+
+fn main() {
+    let pair: (string, i64) = ("width", 40);
+    println(f"{pair.0} {pair.1}");
+    let (low, high) = min_max([4, -2, 9, 3]);
+    println(f"{low} {high}");
+    let nested = ((1, 2), "three");
+    println(f"{nested.0.1} {nested.1}");
+    let same = ((1, 2), "three");
+    println(f"{nested == same} {(1, 2) < (1, 3)}");
+
+    var cells: [i64; 3] = [1, 2, 3];
+    cells[1] = 20;
+    println(f"{cells.len()} {sum3(cells)}");
+    let zeros: [i64; 4] = [0; 4];
+    println(f"{zeros.len()} {zeros[3]}");
+
+    var list = [1, 2, 3];
+    list.push(4);
+    println(f"{list.len()} {list.get(9).is_none()}");
+
+    let at = list.len();
+    println(f"reading {at}");
+    println(list[at]);
+}

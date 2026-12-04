@@ -70,12 +70,44 @@
 //! as `\u{E9}`, not `\xE9`. `r"..."`
 //! is a raw string with no escapes, `b"..."` is a `bytes` value, and
 //! `f"..."` interpolates `{expr}`, with `\{` and `\}` for literal braces.
-//! A tuple's elements are read by position, as in `pair.0` and `pair.1`.
 //! `/* ... */` comments nest. `///` documents the item, field or variant that
 //! follows it. Inside a function body, and written with four or more slashes,
 //! it is an ordinary comment; anywhere else a `///` that documents nothing is
 //! an error, so write `//` for other notes. `.5` and `5.` are not numbers:
 //! write `0.5` and `5.0`.
+//!
+//! ## Numbers, characters and bytes
+//!
+//! `isize` and `usize` are 64 bits natively and in the sandbox, and 32 bits on
+//! `wasm32-wasi`. No number changes type on its own, not even to a wider one:
+//! passing an `i32` where an `i64` is expected, or adding an `i32` to a `u32`,
+//! is an error until one side is converted with `as`. `as` sign-extends or
+//! zero-extends a widening integer conversion, keeps the low bits of a
+//! narrowing one, and truncates a float toward zero, saturating at the target's
+//! limits with `NaN` as `0`. The `try_to_*` methods, such as `n.try_to_u8()`,
+//! return `None` instead of changing the value.
+//!
+//! A `char` is one Unicode scalar value. `c as u32` gives its scalar, and
+//! `n.try_to_char()` goes the other way, because not every integer is a
+//! scalar. `bytes` holds any bytes, including `0` and bytes that are not UTF-8;
+//! a `string` is always UTF-8.
+//!
+//! A tuple is written `(a, b)` with type `(A, B)` and read by position, as in
+//! `pair.0`; there is no one-element tuple. A fixed array has type `[T; N]`.
+//! A bracket literal is a `Vec` unless the expected type is a fixed array or
+//! `bytes`. `v[i]` past the end stops the program with `IndexOutOfBounds`;
+//! `v.get(i)` returns an `Option` instead.
+//!
+//! ```hew
+//! fn main() {
+//!     let small: i32 = -5;
+//!     let total: i64 = small as i64 + 10;
+//!     let ratio: f64 = 7.9;
+//!     let pair: (string, char) = ("e-acute", 'é');
+//!     let cells: [u8; 3] = [1, 2, 3];
+//!     println(f"{total} {ratio as i64} {small as u8} {pair.1 as u32} {cells.len()}");
+//! }
+//! ```
 //!
 //! ## Functions, ownership, and errors
 //!

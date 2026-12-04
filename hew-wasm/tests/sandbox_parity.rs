@@ -781,6 +781,22 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "range_patterns",
         source_rel: "tests/core-acceptance/cases/range-patterns.hew",
     },
+    ParityCase {
+        test_name: "primitive_conversions",
+        source_rel: "tests/core-acceptance/cases/primitive-conversions.hew",
+    },
+    ParityCase {
+        test_name: "tuples_and_fixed_arrays",
+        source_rel: "tests/core-acceptance/cases/tuples-and-fixed-arrays.hew",
+    },
+    ParityCase {
+        test_name: "pattern_flow",
+        source_rel: "tests/core-acceptance/cases/pattern-flow.hew",
+    },
+    ParityCase {
+        test_name: "collection_value_semantics",
+        source_rel: "tests/core-acceptance/cases/collection-value-semantics.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[

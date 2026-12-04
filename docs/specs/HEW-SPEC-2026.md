@@ -1218,6 +1218,46 @@ example, `private: i64;` declares an ordinary field named `private`.
 - **Actor references**: an actor handle is sendable.
 - **Pipe halves**: `Stream<T>` (readable) and `Sink<T>` (writable) — move-only handles, `Send` when `T` is (§6.4).
 
+#### Tuples, fixed arrays and vectors (normative)
+
+A tuple type lists two or more element types in parentheses, `(string, i64)`,
+and a tuple value lists its elements the same way, `("width", 40)`. `t.0`
+reads an element (§12), and a tuple pattern destructures one. There is no
+one-element tuple: `(x)` is `x` in parentheses, and `(x,)`, in a type, value
+or pattern, is an error. `()` is the unit type and its only value. Tuples
+compare element by element, in order.
+
+A fixed array `[T; N]` holds exactly `N` values of `T`; `N` is an integer
+literal and part of the type. It is written `[a, b, c]` or `[seed; N]` where
+the expected type is `[T; N]`. A bracket literal with no such expected type is
+a `Vec<T>`, so `let xs = [1, 2, 3];` is a growable vector; the bare type
+spelling `[T]` is `Vec<T>` too (§3.3.1).
+
+Indexing with `v[i]` reads element `i` of a `Vec`, fixed array, `bytes` or
+`string`. An index outside `0` to `len() - 1` faults with `IndexOutOfBounds`
+at run time; a literal index outside a fixed array's length is a compile
+error. `v.get(i)` is the non-faulting read and returns an `Option`.
+
+```hew
+fn sum3(cells: [i64; 3]) -> i64 {
+    cells[0] + cells[1] + cells[2]
+}
+
+fn main() {
+    let pair: (string, i64) = ("width", 40);
+    let (name, value) = pair;
+    var cells: [i64; 3] = [1, 2, 3];
+    cells[1] = 20;
+    var list = [1, 2, 3];
+    list.push(4);
+    println(f"{name} {value} {pair.1} {sum3(cells)} {list.len()}");
+    println(list.get(9).is_none());
+}
+// Output:
+// width 40 40 24 4
+// true
+```
+
 #### Variant spelling (normative)
 
 One spelling serves both positions and every enum. A variant is written
@@ -1533,7 +1573,9 @@ The compiler automatically determines `Send` and `Frozen` for user-defined types
 
 `bytes` is a built-in compiler type with stdlib-registered methods: a growable,
 heap-allocated byte buffer — semantically a `Vec<u8>` — with its own type name
-and value semantics.
+and value semantics. It holds any sequence of bytes, including `0` and bytes
+that are not valid UTF-8: `b"a\x00\xff"` has length 3. A `string` is always
+valid UTF-8 and may also contain `\0`.
 
 ```hew
 fn main() {
@@ -1711,6 +1753,31 @@ fn main() {
     // q.x = 10;     // compile error — q is let-bound
     println(f"{p.x} {q.x}");
 }
+```
+
+**Collections are values (normative).** A `Vec`, `HashMap`, `HashSet`,
+`string`, `bytes`, record or enum passed to a function, assigned to another
+binding or stored in a field is an independent value. A `var` parameter is the
+callee's own copy, so changing it never changes the caller's value; a function
+that changes a collection for its caller returns the new value. Copies share
+storage until one side writes, so passing a collection does not copy its
+elements.
+
+```hew
+fn with_item(var items: Vec<i64>, item: i64) -> Vec<i64> {
+    items.push(item);
+    items
+}
+
+fn main() {
+    let original = [1, 2, 3];
+    let grown = with_item(original, 4);
+    var copy = original;
+    copy[0] = 100;
+    println(f"{original.len()} {grown.len()} {original[0]} {copy[0]}");
+}
+// Output:
+// 3 4 1 100
 ```
 
 **Type field syntax:**
@@ -2408,7 +2475,9 @@ partial order preserve incomparability instead of defining a non-strict result
 by negating the reverse strict comparison.
 
 - Records and enums are `Eq` and `Hash` structurally: field by field, variant by
-  variant, with no declaration.
+  variant, with no declaration. Two enum values are equal when they are the
+  same variant and their payloads are equal: `.Circle(1.5) == .Circle(1.5)`,
+  while `.Circle(1.5) != .Circle(2.0)` and no `Circle` equals a `Rect`.
 - `bytes` is ordinary data and carries `Eq` and `Hash` like `string` (D451):
   both are valid `HashMap` keys on their own, and a record or enum with a
   `bytes` field derives `Eq`/`Hash` over it structurally like any other field.
@@ -9254,11 +9323,19 @@ not make them recommended alternatives.
 | ------------------------- | ------------- | ----------------------- |
 | `i8`, `i16`, `i32`, `i64` | 1/2/4/8 bytes | Signed integers (fixed-width) |
 | `u8`, `u16`, `u32`, `u64` | 1/2/4/8 bytes | Unsigned integers (fixed-width) |
-| `isize`                   | platform      | Platform-sized signed integer: 32-bit on WASM32, 64-bit on native. Distinct from any fixed-width integer type. |
-| `usize`                   | platform      | Platform-sized unsigned integer: 32-bit on WASM32, 64-bit on native. Distinct from any fixed-width integer type. |
+| `isize`                   | 4/8 bytes     | Pointer-width signed integer: 64-bit on 64-bit native targets and in the sandbox, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
+| `usize`                   | 4/8 bytes     | Pointer-width unsigned integer: 64-bit on 64-bit native targets and in the sandbox, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
 | `f32`, `f64`              | 4/8 bytes     | IEEE 754 floating point |
 | `bool`                    | 1 byte        | Boolean (true/false)    |
 | `char`                    | 4 bytes       | Unicode scalar value    |
+
+A literal checked against `isize` or `usize` must fit the width of the target
+being compiled, so `let n: isize = 9223372036854775807;` builds natively and
+is refused for `wasm32-wasi`.
+
+A `char` holds one Unicode scalar value: `U+0000` to `U+D7FF` or `U+E000` to
+`U+10FFFF`. A surrogate code point is not a `char`, so `'\u{D800}'` is
+refused. `char` values order by scalar value.
 
 **Type aliases** (compile-time synonyms only — the aliased type is what the checker sees):
 
@@ -9296,8 +9373,14 @@ fn main() {
 }
 ```
 
-**Mixed-width arithmetic requires an explicit cast.** The type checker rejects expressions
-that mix distinct integer widths without a cast. Example:
+**Conversions are explicit (normative).** No value changes numeric type
+implicitly, not even to a wider type: an `i32` does not become an `i64` or an
+`f64` when passed, assigned, returned or combined with one. The conversion is
+written with `as`, or with a `try_to_*` method when it must be exact. An
+operator's operands share one type, so `a + b` with an `i32` and a `u32`
+operand, or `x < y` with an `i64` and an `f64`, is an error. Only a literal
+adapts to its context, as **Literal types** above describes; one that no use
+constrains is an `i64` or an `f64`. Example:
 
 ```hew
 fn main() {
@@ -9330,19 +9413,20 @@ fn main() {
 
     // Float → integer (saturating)
     let pi: f64 = 3.14;
-    let n: i32 = pi as i32;       // 3 (truncates toward zero for in-range values)
+    let n: i32 = pi as i32;       // 3: truncates toward zero
 
-    // Out-of-range and non-finite values are meant to saturate instead of
-    // producing poison (see the known-bug note below the table):
+    // Out-of-range and non-finite values saturate.
     let big: f64 = 1.0e30;
-    let clamped: i32 = big as i32;      // intended: positive overflow clamps to 2147483647
+    let clamped: i32 = big as i32;          // 2147483647
     let neg_big: f64 = -1.0e30;
-    let neg_clamped: i32 = neg_big as i32; // negative overflow clamps to -2147483648
+    let neg_clamped: i32 = neg_big as i32;  // -2147483648
     let nan: f64 = 0.0 / 0.0;
-    let nan_as_int: i32 = nan as i32;       // intended: NaN converts to zero
+    let nan_as_int: i32 = nan as i32;       // 0
 
     println(f"{f} {n} {clamped} {neg_clamped} {nan_as_int}");
 }
+// Output:
+// 42 3 2147483647 -2147483648 0
 ```
 
 **`as` conversion semantics:**
@@ -9355,6 +9439,12 @@ fn main() {
 | Float → wider float | Extends precision. |
 | Float → narrower float | Rounds to the nearest representable value for the target float type. |
 | Float → integer | Truncates toward zero for in-range finite values, then saturates for out-of-range and non-finite values as specified below. |
+| `char` → integer | The scalar value, to `u32`, `i32`, `u64`, `i64`, `usize` or `isize`. A narrower target does not hold every scalar and is refused; write `c.as_u32().try_to_u8()`. |
+| integer → `char` | Refused, because most integers are not scalars; `n.try_to_char()` returns `Option<char>`. |
+| `bool` → integer | `true` is `1`, `false` is `0`. |
+| integer → `bool` | Zero is `false`; every other value is `true`. |
+
+Floats do not convert to or from `char` or `bool`.
 
 **Float-to-integer `as` semantics:**
 

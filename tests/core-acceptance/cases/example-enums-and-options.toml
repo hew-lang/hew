@@ -1,0 +1,9 @@
+[[case]]
+id = "example-enums-and-options"
+intent = "The published enums example compiles, runs and prints exactly what it advertises: unit and payload enums, Option and Result matching, `if let` and `??`."
+source = "../../examples/enums_and_options.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+[case.expected]
+stdout_file = "../../examples/enums_and_options.expected"
+exit = 0

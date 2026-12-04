@@ -620,11 +620,13 @@ impl Checker {
         // Exhaustiveness check for enums/Option/Result
         self.check_exhaustiveness(scrutinee_ty, arms, span);
 
-        // If all arms diverge (Never/Error), the match itself diverges
+        // If every arm diverges, the match itself diverges. An arm that
+        // reaches the join with no type had its error reported already, so a
+        // join with no typed arm is an error too, and later checks stay quiet.
         if arm_exits.iter().all(|arm| arm.diverges) {
             Ty::Never
         } else {
-            result_ty.unwrap_or(Ty::Never)
+            result_ty.unwrap_or(Ty::Error)
         }
     }
 

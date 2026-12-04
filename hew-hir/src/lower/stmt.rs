@@ -714,7 +714,7 @@ impl LowerCtx<'_> {
                 let break_expr = HirExpr {
                     node: self.ids.node(),
                     site: self.ids.site(),
-                    ty: ResolvedTy::Unit,
+                    ty: ResolvedTy::Never,
                     intent: IntentKind::Read,
                     kind: HirExprKind::Break {
                         label: label.map(|ident| ident.to_string()),
@@ -730,7 +730,7 @@ impl LowerCtx<'_> {
                 let continue_expr = HirExpr {
                     node: self.ids.node(),
                     site: self.ids.site(),
-                    ty: ResolvedTy::Unit,
+                    ty: ResolvedTy::Never,
                     intent: IntentKind::Read,
                     kind: HirExprKind::Continue {
                         label: label.map(|ident| ident.to_string()),

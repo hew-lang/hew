@@ -1797,7 +1797,7 @@ impl LowerCtx<'_> {
             ConditionFallthrough::Break => HirExpr {
                 node: self.ids.node(),
                 site: self.ids.site(),
-                ty: ResolvedTy::Unit,
+                ty: ResolvedTy::Never,
                 intent: IntentKind::Read,
                 kind: HirExprKind::Break { label: None },
                 span: span.clone(),

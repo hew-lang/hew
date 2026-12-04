@@ -795,7 +795,7 @@ impl LowerCtx<'_> {
         );
         let none_body = self.make_expr(
             HirExprKind::Break { label: None },
-            ResolvedTy::Unit,
+            ResolvedTy::Never,
             IntentKind::Read,
             span.clone(),
         );

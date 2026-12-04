@@ -1,0 +1,32 @@
+// An `if` used as a value may leave its loop from either branch: a block that
+// ends in `break` or `continue` never produces a value, so the `if` takes the
+// other branch's type.
+fn id(n: i64) -> i64 {
+    n
+}
+
+fn main() {
+    for i in 0..3 {
+        let y = if i == 0 { 5 } else { break; };
+        println(y);
+    }
+    for i in 0..3 {
+        let y: i64 = if i != 1 { i } else { continue; };
+        println(f"{id(y)}");
+    }
+    var total = 0;
+    for i in 0..4 {
+        total += if i < 2 { 5 } else if i == 2 { continue } else { break };
+    }
+    println(total);
+    for i in 0..3 {
+        let word = if i == 0 { "a" } else { break };
+        println(word);
+    }
+    var n = 0;
+    loop {
+        let y = if n < 2 { n } else { break; };
+        n += 1;
+        println(y + 100);
+    }
+}

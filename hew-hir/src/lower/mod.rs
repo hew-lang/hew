@@ -145,16 +145,6 @@ fn if_branch_result_ty(then_ty: &ResolvedTy, else_ty: Option<&ResolvedTy>) -> Re
     }
 }
 
-/// True when a tail-less block's statements guarantee control never falls off
-/// the end — i.e. the block diverges and has type `ResolvedTy::Never`.
-///
-/// A block diverges when its last reachable statement diverges: a bare
-/// `return`, or a value/expression statement whose lowered type is `Never`
-/// (a `return <expr>` expression, or an `if`/`match` whose every branch
-/// diverges). This is the HIR mirror of the checker's `check_block`
-/// divergence tracking, kept narrow: only the LAST statement is inspected,
-/// matching the well-formed case where any earlier diverging statement makes
-/// the rest unreachable (the checker already warned on that).
 /// The source extent a block's lexical scope covers: from its first statement
 /// to the end of its tail expression.
 fn block_extent(block: &Block) -> std::ops::Range<usize> {
@@ -174,6 +164,16 @@ fn block_extent(block: &Block) -> std::ops::Range<usize> {
     }
 }
 
+/// True when a tail-less block's statements guarantee control never falls off
+/// the end — i.e. the block diverges and has type `ResolvedTy::Never`.
+///
+/// A block diverges when its last reachable statement diverges: a bare
+/// `return`, or a value/expression statement whose lowered type is `Never`
+/// (`break`, `continue`, a `return <expr>` expression, or an `if`/`match`
+/// whose every branch diverges). This is the HIR mirror of the checker's
+/// `check_block` divergence tracking, kept narrow: only the LAST statement is
+/// inspected, matching the well-formed case where any earlier diverging
+/// statement makes the rest unreachable (the checker already warned on that).
 fn block_diverges(statements: &[HirStmt]) -> bool {
     let Some(last) = statements.last() else {
         return false;

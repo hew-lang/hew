@@ -2297,7 +2297,8 @@ pub enum HirExprKind {
         /// a wildcard arm or `Some(VariantMatch)` for a unit-variant arm.
         arms: Vec<HirMatchArm>,
     },
-    /// Early exit from the innermost loop or the enclosing loop with the given label.
+    /// Early exit from the innermost loop or the enclosing loop with the given
+    /// label. Like `Return`, a `Never`-typed leaf.
     Break {
         label: Option<String>,
     },
@@ -2319,7 +2320,7 @@ pub enum HirExprKind {
     /// condition/bounds-check header for `while`/`while_let`, the dedicated
     /// increment block for `for`-range, or the body block for a bare `loop`).
     ///
-    /// The expression type is always `Unit`. Labeled forms carry
+    /// The expression type is always `Never`. Labeled forms carry
     /// `label: Some(name)` to MIR; the type checker rejects unknown labels.
     Continue {
         label: Option<String>,

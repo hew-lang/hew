@@ -547,6 +547,12 @@ impl SupervisorControl {
         self.pins.begin_close()
     }
 
+    /// Whether an admitted operation still holds a pin.
+    pub(crate) fn has_pins(&self) -> bool {
+        self.pins.has_pins()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait_for_pins(&self, timeout: Duration) -> bool {
         let deadline = Instant::now().checked_add(timeout);
         let mut guard = self
@@ -605,6 +611,7 @@ impl Drop for SupervisorPin {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             self.0.drained.notify_all();
+            crate::program_end::idle_edge();
         }
     }
 }
@@ -773,7 +780,6 @@ impl LocalHandles {
     }
 
     /// Whether a supervisor's teardown is under way.
-    #[cfg(not(target_arch = "wasm32"))]
     fn supervisor_teardowns_in_flight(&self) -> bool {
         self.supervisor_teardown_gate
             .state
@@ -1239,7 +1245,6 @@ pub(crate) fn close_current_supervisor_teardown_admission() {
 }
 
 /// Whether a supervisor's teardown is under way on the current runtime.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn current_supervisor_teardowns_in_flight() -> bool {
     current_handles().is_some_and(LocalHandles::supervisor_teardowns_in_flight)
 }

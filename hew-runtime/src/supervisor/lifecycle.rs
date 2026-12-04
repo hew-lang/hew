@@ -303,12 +303,12 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
                     if unsafe { claim_nested_supervisor_for_detach(child_sup, child_token) } {
                         // SAFETY: the successful claim is passed explicitly;
                         // this stop path must not race the claim a second time.
-                        unsafe {
+                        let _ = unsafe {
                             stop_supervisor_with_teardown_authority(
                                 child_sup,
                                 teardown,
                                 crate::lifetime::local_handles::TeardownClaim::Won,
-                            );
+                            )
                         };
                     }
                 }
@@ -828,8 +828,8 @@ pub(crate) unsafe fn finish_claimed_supervisor(
 }
 
 /// Ownership transferred from a nonblocking supervisor request to the
-/// deterministic driver's ready list. The teardown lease keeps runtime
-/// cleanup from reclaiming the allocation before this entry runs.
+/// driver's ready list. The teardown lease keeps runtime cleanup from
+/// reclaiming the allocation before this entry runs.
 pub(crate) struct QueuedSupervisorStop {
     pub(crate) supervisor: *mut HewSupervisor,
     pub(crate) root_unregistered: bool,
@@ -841,15 +841,19 @@ pub(crate) struct QueuedSupervisorStop {
 unsafe impl Send for QueuedSupervisorStop {}
 
 impl QueuedSupervisorStop {
+    /// Begin the teardown; one that waits parks with the driver, which takes
+    /// it further whenever what it waits for ends.
     pub(crate) fn run(self) {
+        if !self.root_unregistered {
+            // SAFETY: the claimed allocation is live and was registered when
+            // started.
+            unsafe { roots::hew_shutdown_unregister_supervisor(self.supervisor) };
+        }
+        run_supervisor_teardown_hook_for_test();
         // SAFETY: this entry exclusively owns the already-claimed teardown.
-        unsafe {
-            finish_claimed_supervisor(
-                self.supervisor,
-                self.root_unregistered,
-                self.teardown,
-                false,
-            );
+        let mut stop = unsafe { SupervisorTeardown::new(self.supervisor, self.teardown) };
+        if let TeardownPoll::Waiting { .. } = stop.poll() {
+            crate::driver::park_supervisor_stop(stop);
         }
     }
 }
@@ -860,6 +864,9 @@ impl QueuedSupervisorStop {
 /// restart construction as declined, and the declined restart starts a
 /// token-owned root's own stop; claiming first leaves that stop nothing to win.
 ///
+/// Returns false when the tree was handed back to runtime cleanup before, so
+/// this stop leaves it there.
+///
 /// # Safety
 ///
 /// `sup` must have been live when `claim` was taken. Only a won claim lets
@@ -868,12 +875,12 @@ pub(crate) unsafe fn stop_supervisor_with_teardown_authority(
     sup: *mut HewSupervisor,
     teardown: crate::lifetime::local_handles::SupervisorTeardownLease,
     claim: crate::lifetime::local_handles::TeardownClaim,
-) {
+) -> bool {
     use crate::lifetime::local_handles::TeardownClaim;
     match claim {
         TeardownClaim::Won => {}
         // A live owner may free the allocation at any moment; leave it alone.
-        TeardownClaim::Held => return,
+        TeardownClaim::Held => return true,
         TeardownClaim::HandedBack => {
             // The owner gave the live top-level allocation back to canonical
             // cleanup and keeps its claim; the caller may have taken it from
@@ -883,7 +890,7 @@ pub(crate) unsafe fn stop_supervisor_with_teardown_authority(
             // SAFETY: canonical cleanup owns the live allocation until it
             // consumes the restored root.
             unsafe { roots::hew_shutdown_register_supervisor(sup) };
-            return;
+            return false;
         }
     }
     request_supervisor_shutdown(sup);
@@ -893,10 +900,11 @@ pub(crate) unsafe fn stop_supervisor_with_teardown_authority(
     if unsafe { begin_supervisor_access_close(sup) }.is_none() {
         // SAFETY: closure failed without consuming this claimed allocation.
         unsafe { return_supervisor_to_runtime_cleanup(sup) };
-        return;
+        return true;
     }
     // SAFETY: teardown ownership was claimed above and remains unique.
     unsafe { stop_claimed_supervisor(sup, false, teardown) };
+    true
 }
 
 /// Stop the supervisor and all its children.
@@ -918,7 +926,7 @@ pub unsafe extern "C" fn hew_supervisor_stop(sup: *mut HewSupervisor) {
     // SAFETY: the public raw-pointer contract guarantees a live supervisor at
     // the claim; the acquired lease remains visible to cleanup through final
     // reclamation.
-    unsafe { stop_supervisor_with_teardown_authority(sup, teardown, claim) };
+    let _ = unsafe { stop_supervisor_with_teardown_authority(sup, teardown, claim) };
 }
 
 /// Return the stable direct identity for one supervisor allocation.
@@ -1464,48 +1472,50 @@ mod tests {
     }
 
     #[test]
-    fn supervisor_teardown_quiescence_waits_expire_fail_closed() {
+    fn supervisor_teardown_waits_for_each_ownership_edge_without_a_limit() {
         let _rt = crate::runtime_test_guard();
-        // SAFETY: this test owns the fresh tree and restores terminal states
-        // before consuming it through the normal public stop path.
+        // SAFETY: this test owns the fresh tree and hands it to the teardown.
         unsafe {
-            let (sup, child, self_actor) = make_supervisor_with_child();
-
-            // A worker can die with any one of these ownership edges still
-            // active.  Each wait must return at its shared deadline rather than
-            // spin forever; the caller then returns the tree to cleanup without
-            // freeing a live actor or timer-borrowed supervisor.
+            let (sup, _child, self_actor) = make_supervisor_with_child();
+            let teardown = begin_supervisor_teardown(sup).expect("teardown lease");
+            assert_eq!(
+                claim_supervisor_teardown(sup),
+                crate::lifetime::local_handles::TeardownClaim::Won
+            );
+            // An operation that still holds the supervisor pinned.
+            let pin = crate::lifetime::local_handles::pin_current_supervisor((*sup).local_pid_id)
+                .expect("live supervisor pin");
+            let mut stop = SupervisorTeardown::new(sup, teardown);
+            // The self actor's last turn is still running.
             (*self_actor)
                 .actor_state
                 .store(HewActorState::Running as i32, Ordering::Release);
-            assert!(!wait_for_supervisor_self_actor_quiescent(
-                sup,
-                Instant::now()
+            assert!(matches!(
+                stop.poll(),
+                TeardownPoll::Waiting { moved: false }
             ));
+            assert!(!stop.can_advance(), "a running turn holds the teardown");
+            assert!(!stop.stalled(), "a running turn cannot be cancelled");
 
-            let timer = (*sup)
-                .restart_timers
-                .begin(FaultRecord::NONE)
-                .expect("fresh supervisor accepts a timer lease");
-            assert!(!wait_for_pending_restart_timers(
-                &(*sup).restart_timers,
-                Instant::now()
-            ));
-
-            (*child)
-                .actor_state
-                .store(HewActorState::Runnable as i32, Ordering::Release);
-            assert!(!wait_for_child_quiescent(child, Instant::now()));
-
-            drop(timer);
             (*self_actor)
                 .actor_state
                 .store(HewActorState::Stopped as i32, Ordering::Release);
-            (*child)
-                .actor_state
-                .store(HewActorState::Stopped as i32, Ordering::Release);
-            hew_supervisor_stop(sup);
+            assert!(stop.can_advance());
+            assert!(matches!(stop.poll(), TeardownPoll::Waiting { moved: true }));
+            assert!(
+                !stop.can_advance(),
+                "the operation's pin holds the teardown"
+            );
+            assert!(!stop.stalled(), "a pin cannot be cancelled");
+
+            drop(pin);
+            assert!(stop.can_advance());
+            assert!(matches!(stop.poll(), TeardownPoll::Done(true)));
         }
+        assert_eq!(
+            crate::lifetime::local_handles::current_supervisor_counts_for_test(),
+            (0, 0)
+        );
     }
 
     #[test]
@@ -2885,6 +2895,9 @@ mod tests {
                 actor_id: (*child).id,
                 ..HewExecutionContext::default()
             });
+            // This thread stands in for the workers running both turns: the
+            // teardown waits for it rather than finding the program stalled.
+            let turns = crate::shutdown::HostSource::register();
             // The deferred teardown owns the tree until the test lets both
             // actors reach Stopped, so the second stop can only return by not
             // racing into teardown ownership.
@@ -2907,6 +2920,8 @@ mod tests {
             (*child)
                 .actor_state
                 .store(HewActorState::Stopped as i32, Ordering::Release);
+            // Both turns end: the teardown goes on.
+            drop(turns);
 
             // Child actor should still be released after the deferred winner completes.
             wait_until(|| !actor::is_actor_live_with_id(child_id, child));
@@ -4876,6 +4891,9 @@ mod tests {
                 .expect("parent pin before stop");
             let (ready, waker) = crate::wake::blocking::Readiness::new();
             let observer = crate::actor_native::hew_actor_wait_new(token, waker.descriptor());
+            // This thread holds the pin as an operation would: the teardown
+            // waits for it rather than finding the program stalled.
+            let operation = crate::shutdown::HostSource::register();
 
             let entered = Arc::new(std::sync::Barrier::new(2));
             let release = Arc::new(std::sync::Barrier::new(2));
@@ -4899,6 +4917,7 @@ mod tests {
             assert_eq!(locked_roster!(sup).children[0], initial);
             drop(hook);
             drop(pin);
+            drop(operation);
 
             ready.wait();
             assert_eq!(crate::actor_native::hew_actor_wait_poll(observer), 1);
@@ -5668,7 +5687,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_supervisor_teardown_retains_unvisited_siblings_on_timeout() {
+    fn nested_supervisor_teardown_retains_unvisited_siblings_when_its_scheduler_stops() {
         let _rt = crate::runtime_test_guard();
         // SAFETY: test owns parent and both attached nested supervisors until handback cleanup.
         unsafe {
@@ -5700,7 +5719,7 @@ mod tests {
                 .set_shutdown_for_test();
             assert!(
                 !stop_supervisor_owned(parent, &teardown),
-                "unfinished retiring child during shutdown must time out after first child"
+                "a retiring child its stopped scheduler cannot finish hands the tree back after the first child"
             );
             drop(teardown);
 

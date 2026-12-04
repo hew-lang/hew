@@ -690,6 +690,11 @@ impl ConstructionReadiness {
         *self.ready.lock_or_recover() = false;
     }
 
+    fn is_ready(&self) -> bool {
+        *self.ready.lock_or_recover()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn wait(&self, deadline: Instant) {
         if crate::driver::active() {
             crate::driver::advance_program(|| !*self.ready.lock_or_recover());
@@ -720,6 +725,7 @@ fn group_restart_waker(
         let target = unsafe { &*context.cast::<Target>() };
         *target.readiness.ready.lock_or_recover() = true;
         target.readiness.changed.notify_one();
+        crate::program_end::idle_edge();
         signal_group_restart(target.supervisor);
     }
     unsafe extern "C" fn retain(context: *mut c_void) {
@@ -1200,13 +1206,8 @@ impl HewSupervisor {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const SUPERVISOR_PIN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
-/// A public stop must never spin forever when a failed worker left a
-/// supervisor/child activation Runnable or Running.  This matches the
-/// actor-termination quiescence window: on expiry we preserve the allocation
-/// and hand it back to canonical post-worker cleanup rather than free live
-/// state.
-const SUPERVISOR_QUIESCENCE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Canonical cleanup runs after workers have stopped, but an in-flight
 /// delayed-restart callback can still hold a raw supervisor borrow. Its
 /// bounded lease retains the allocation instead of freeing under that borrow.
@@ -1298,6 +1299,16 @@ impl RestartTimerControl {
         }
     }
 
+    /// Wait until no delayed restart still borrows the supervisor. Called
+    /// after [`Self::cancel`], whose timers each let go on their own.
+    fn wait_until_drained(&self) {
+        let mut state = self.state.lock_or_recover();
+        while state.pending != 0 {
+            state = self.changed.wait_or_recover(state);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn wait_for_drain(&self, deadline: Instant) -> bool {
         let mut state = self.state.lock_or_recover();
         while state.pending != 0 {
@@ -1673,6 +1684,7 @@ unsafe fn begin_supervisor_access_close(
     Some((control, std::ptr::from_ref(handles)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 unsafe fn close_supervisor_access(
     sup: *mut HewSupervisor,
     timeout: Duration,

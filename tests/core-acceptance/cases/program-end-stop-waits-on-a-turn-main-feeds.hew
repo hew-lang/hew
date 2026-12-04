@@ -1,0 +1,38 @@
+// stop(p); main sleeps, then feeds the turn the stop waits for; stopped(p).
+import std.stream;
+
+actor Feeder {
+    let out: Sink<i64>;
+    receive fn feed() {
+        let _ = out.send(7);
+    }
+}
+
+actor Reader {
+    receive fn drain(input: Stream<i64>) {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+    #[on(stop)]
+    fn finish() {
+        println("reader stop");
+    }
+}
+
+supervisor Pipeline {
+    child reader: Reader;
+}
+
+fn main() {
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let feeder = spawn Feeder { out: out };
+    let pipeline = spawn Pipeline;
+    let _ = mailbox(pipeline.reader).drain(input);
+    sleep(10ms);
+    stop(pipeline);
+    sleep(20ms);
+    let _ = feeder.feed();
+    stopped(pipeline);
+    println("main after stop");
+}

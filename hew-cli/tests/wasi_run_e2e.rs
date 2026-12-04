@@ -519,6 +519,19 @@ mod program_end {
     }
 
     #[test]
+    fn stop_under_way_runs_beside_main() {
+        assert_native_wasi_cases(&[
+            "program-end-stop-hook-feeds-main",
+            "program-end-stop-waits-on-a-turn-main-feeds",
+        ]);
+    }
+
+    #[test]
+    fn slow_close_has_no_limit() {
+        assert_native_wasi_cases(&["program-end-slow-close-has-no-limit"]);
+    }
+
+    #[test]
     fn cut_names_waits() {
         assert_native_wasi_cases(&["program-end-cut-names-waits"]);
     }

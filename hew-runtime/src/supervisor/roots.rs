@@ -121,10 +121,11 @@ impl TakenSupervisorRoot {
     /// Stop the taken root. Once the roots lock is released, a token stop
     /// that already claimed teardown may free the allocation at any moment,
     /// so the claim is taken through the control read under the lock and the
-    /// allocation is touched only when that claim is won.
-    pub(crate) fn stop(self) {
+    /// allocation is touched only when that claim is won. False when the
+    /// tree was already handed back to runtime cleanup, which keeps it.
+    pub(crate) fn stop(self) -> bool {
         let Some(teardown) = self.teardown else {
-            return;
+            return true;
         };
         let claim = self.control.as_deref().map_or(
             crate::lifetime::local_handles::TeardownClaim::Held,
@@ -134,7 +135,7 @@ impl TakenSupervisorRoot {
         drop(self.control);
         // SAFETY: the root was live when taken; the claim outcome decides
         // whether this stop may touch it.
-        unsafe { super::stop_supervisor_with_teardown_authority(self.supervisor, teardown, claim) };
+        unsafe { super::stop_supervisor_with_teardown_authority(self.supervisor, teardown, claim) }
     }
 }
 
@@ -172,7 +173,7 @@ pub(crate) fn take_supervisor_roots() -> Vec<TakenSupervisorRoot> {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn stop_registered_supervisors() -> bool {
     for root in take_supervisor_roots().into_iter().rev() {
-        root.stop();
+        let _ = root.stop();
     }
     with_supervisor_roots(|roots| roots.is_empty())
 }

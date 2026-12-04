@@ -276,6 +276,14 @@ fn stop_actors() -> bool {
             }
             continue;
         }
+        // A stop `main` requested finishes its own tree, hooks included.
+        let under_way = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
+        if under_way() {
+            if crate::driver::advance_program(under_way) == crate::driver::Advance::Stuck {
+                return false;
+            }
+            continue;
+        }
         let actors = crate::lifetime::live_actors::snapshot_live_incarnations();
         if actors.is_empty() {
             return true;
@@ -380,7 +388,7 @@ pub(crate) fn program_work_remains() -> bool {
         || crate::timer_periodic::has_pending_one_shots()
         || crate::supervisor::roots::has_pending_guest_work();
     any && (!crate::actor_names::has_background()
-        || crate::driver::has_queued_supervisor_stop()
+        || crate::lifetime::local_handles::current_supervisor_teardowns_in_flight()
         || crate::supervisor::roots::has_pending_guest_transition()
         || crate::program_end::foreground_work_remains())
 }

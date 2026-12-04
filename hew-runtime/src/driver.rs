@@ -237,8 +237,8 @@ enum Participant {
     Task(Arc<dyn crate::wake::scheduled::ReadyWork>),
     /// A parked root or hosting boundary whose readiness latch is set.
     Root(Arc<Readiness>),
-    /// An admitted supervisor teardown. Teardown may step the driver while
-    /// children finish, but its source-level requester has already returned.
+    /// An admitted supervisor teardown; its source-level requester has already
+    /// returned. It runs until its first wait, then parks.
     SupervisorStop(crate::supervisor::QueuedSupervisorStop),
     #[cfg(target_arch = "wasm32")]
     ActorFree(Vec<*mut crate::actor::HewActor>),
@@ -347,15 +347,59 @@ pub(crate) fn has_queued_work() -> bool {
     !READY.lock_or_recover().entries.is_empty()
 }
 
-/// Whether a supervisor teardown waits for its turn.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn has_queued_supervisor_stop() -> bool {
-    active()
-        && READY
-            .lock_or_recover()
-            .entries
-            .iter()
-            .any(|entry| matches!(entry, Participant::SupervisorStop(_)))
+/// Supervisor teardowns parked at a wait, oldest first. Each is polled before
+/// every pick, so it goes on as soon as what it waits for ends and never holds
+/// the process thread while it waits.
+static PARKED_STOPS: Mutex<Vec<crate::supervisor::SupervisorTeardown>> = Mutex::new(Vec::new());
+
+/// Park a teardown at its wait.
+pub(crate) fn park_supervisor_stop(stop: crate::supervisor::SupervisorTeardown) {
+    PARKED_STOPS.lock_or_recover().push(stop);
+}
+
+/// Take the parked teardowns out to poll them; a poll may park another.
+fn take_parked_stops() -> Vec<crate::supervisor::SupervisorTeardown> {
+    std::mem::take(&mut *PARKED_STOPS.lock_or_recover())
+}
+
+fn restore_parked_stops(stops: Vec<crate::supervisor::SupervisorTeardown>) {
+    let mut parked = PARKED_STOPS.lock_or_recover();
+    let newer = std::mem::replace(&mut *parked, stops);
+    parked.extend(newer);
+}
+
+/// Take each parked teardown as far as it can go. Returns whether any moved.
+fn poll_parked_stops() -> bool {
+    let mut stops = take_parked_stops();
+    if stops.is_empty() {
+        return false;
+    }
+    let mut moved = false;
+    stops.retain_mut(|stop| match stop.poll() {
+        crate::supervisor::TeardownPoll::Done(_) => {
+            moved = true;
+            false
+        }
+        crate::supervisor::TeardownPoll::Waiting { moved: further } => {
+            moved |= further;
+            true
+        }
+    });
+    restore_parked_stops(stops);
+    moved
+}
+
+/// Nothing can wake what the parked teardowns wait for: each cancels the stop
+/// hook it waits on, or gives its tree back to runtime cleanup when it has
+/// none to cancel. Returns whether there was one.
+fn offer_parked_stall() -> bool {
+    let mut stops = take_parked_stops();
+    if stops.is_empty() {
+        return false;
+    }
+    stops.retain_mut(|stop| stop.stalled() || stop.give_up());
+    restore_parked_stops(stops);
+    true
 }
 
 /// Whether something would go ahead of a participant that yields: another one
@@ -384,24 +428,13 @@ fn pick() -> Option<Participant> {
     if len == 0 {
         return None;
     }
-    let mut index = match config.schedule {
+    let index = match config.schedule {
         Schedule::Fifo => 0,
         Schedule::Random => ready
             .random
             .get_or_insert_with(|| SplitMix64::new(config.seed))
             .next_index(len),
     };
-    // A supervisor teardown holds the driver's thread until it returns, and
-    // a root that is ready to run waits beneath it: the root goes first.
-    if matches!(ready.entries[index], Participant::SupervisorStop(_)) {
-        if let Some(root) = ready
-            .entries
-            .iter()
-            .position(|entry| matches!(entry, Participant::Root(_)))
-        {
-            index = root;
-        }
-    }
     let participant = ready.entries.remove(index);
     drop(ready);
     let steps = STEPS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -422,6 +455,9 @@ fn run_next() -> bool {
         if crate::program_end::cut_if_due() {
             return true;
         }
+    }
+    if poll_parked_stops() {
+        return true;
     }
     let Some(participant) = pick() else {
         return false;
@@ -546,6 +582,9 @@ pub(crate) fn advance_program(still_waiting: impl FnOnce() -> bool) -> Advance {
     if !still_waiting() || host_work_in_flight() || next_timer().is_some() || has_queued_work() {
         return Advance::Recheck;
     }
+    if offer_parked_stall() {
+        return Advance::Recheck;
+    }
     Advance::Stuck
 }
 
@@ -594,7 +633,7 @@ pub(crate) fn step() {
     if await_host() {
         return;
     }
-    if crate::program_end::stall_main() {
+    if offer_parked_stall() || crate::program_end::stall_main() {
         return;
     }
     fail("deadlock: nothing is runnable and no timer can come due");

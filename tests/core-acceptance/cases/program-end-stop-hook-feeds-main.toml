@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stop-hook-feeds-main"
+intent = "A stop hook that sends to `main` runs beside it: `main` drains what the hook flushes while the stop it requested is under way, on the driver as on threads."
+source = "cases/program-end-stop-hook-feeds-main.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "buffer flushed\ndrained 6\n"
+exit = 0

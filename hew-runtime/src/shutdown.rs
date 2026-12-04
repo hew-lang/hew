@@ -569,10 +569,13 @@ fn stop_in_order(selection: StopSelection) -> bool {
         } else {
             Vec::new()
         };
-        if !roots.is_empty() {
-            for root in roots.into_iter().rev() {
-                root.stop();
-            }
+        // A tree handed back to runtime cleanup stays with it: taking it
+        // again would find it handed back again.
+        let mut stopped = false;
+        for root in roots.into_iter().rev() {
+            stopped |= root.stop();
+        }
+        if stopped {
             confirmed = false;
             continue;
         }

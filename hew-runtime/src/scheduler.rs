@@ -875,6 +875,9 @@ fn teardown_workers(
     for parker in &sched.parkers {
         parker.notify_one();
     }
+    // A teardown thread waiting on a child hands its tree back once no
+    // worker can run the child.
+    crate::program_end::idle_edge();
 
     loop {
         match sched.worker_join_state.load(Ordering::Acquire) {

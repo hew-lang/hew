@@ -44,12 +44,15 @@ fn defer_verifies_the_body_reached_through_a_callback_parameter() {
          fn delayed(x: i64) -> i64 { sleep(1ms); x }
          fn main() { defer println(apply(|x| x + 1)); println(delayed(0)); }",
     );
-    let delayed = module
-        .functions
-        .iter()
-        .find(|f| module.defs.name(f.declaration).as_str() == "delayed")
-        .unwrap()
-        .callable;
+    let callable = |name: &str| {
+        module
+            .functions
+            .iter()
+            .find(|f| module.defs.name(f.declaration).as_str() == name)
+            .unwrap()
+            .callable
+    };
+    let (delayed, main) = (callable("delayed"), callable("main"));
     let apply = module
         .functions
         .iter_mut()
@@ -64,9 +67,12 @@ fn defer_verifies_the_body_reached_through_a_callback_parameter() {
         })
         .unwrap();
     targets.known.push(delayed);
-    assert!(verify_module(&module).iter().any(|d|
-        matches!(&d.kind, hew_sir::SirDiagnosticKind::InvalidTerminator {reason} if reason == "defer call has unproven or suspending effects")
-    ));
+    // The unchanged module verifies; once `apply` may reach a suspending body,
+    // the deferred call in `main` is refused.
+    assert!(verify_module(&module)
+        .iter()
+        .any(|d| d.callable == Some(main)
+            && matches!(d.kind, hew_sir::SirDiagnosticKind::InvalidTerminator { .. })));
 }
 
 #[test]

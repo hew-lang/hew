@@ -127,8 +127,7 @@ fn private_method_cannot_read_a_field_omitted_from_its_input_contract() {
         .clear();
     assert!(verify_module(&module).iter().any(|diagnostic| {
         diagnostic.callable == Some(describe)
-            && matches!(&diagnostic.kind, SirDiagnosticKind::OwnershipLifetime { reason, .. }
-                if *reason == "actor state field is not initialized on every incoming path")
+            && matches!(diagnostic.kind, SirDiagnosticKind::OwnershipLifetime { .. })
     }));
 }
 

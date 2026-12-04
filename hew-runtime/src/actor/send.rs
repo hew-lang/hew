@@ -430,6 +430,13 @@ pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    /// Runs once on the terminating thread right after admission closes.
+    pub(crate) static TERMINATE_ADMISSION_CLOSED_HOOK: Cell<Option<Box<dyn FnOnce()>>> =
+        const { Cell::new(None) };
+}
+
 /// Request forceful actor termination without waiting for release.
 ///
 /// Admission closes immediately, queued messages are discarded by the next
@@ -445,10 +452,17 @@ pub unsafe extern "C" fn hew_actor_terminate(actor: *mut HewActor) {
     let a = unsafe { &*actor };
     let mb = a.mailbox.cast::<HewMailbox>();
     if !mb.is_null() {
-        // SAFETY: the mailbox remains live with this actor.
-        unsafe { mailbox::mailbox_close(mb) };
+        // Record the cause before admission closes: a turn that ends on the
+        // closed mailbox ends the actor itself and reads the cause to decide
+        // whether its stop hooks run.
         // SAFETY: termination is a distinct end reason from legacy stop.
         unsafe { mailbox::mailbox_request_terminate(mb) };
+        // SAFETY: the mailbox remains live with this actor.
+        unsafe { mailbox::mailbox_close(mb) };
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if let Some(hook) = TERMINATE_ADMISSION_CLOSED_HOOK.take() {
+            hook();
+        }
         // SAFETY: the flag is a nonallocating out-of-band cancellation request.
         unsafe { mailbox::mailbox_request_stop(mb) };
     }

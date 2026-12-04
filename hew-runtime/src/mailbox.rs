@@ -3457,7 +3457,9 @@ pub(crate) unsafe fn mailbox_request_stop(mb: *mut HewMailbox) {
     std::sync::atomic::fence(Ordering::SeqCst);
 }
 
-/// Record the forceful terminal cause before latching cancellation.
+/// Record the forceful terminal cause before latching cancellation, and
+/// before closing admission: a turn that finds the mailbox closed acquires
+/// this store through the close and ends the actor without its stop hooks.
 ///
 /// # Safety
 /// `mb` must be a valid mailbox pointer or null.

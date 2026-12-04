@@ -1,0 +1,42 @@
+// A closure whose parameter reaches `monitor` or `link` takes its actor type
+// from its call, so it observes the actor it is called with.
+import std.link_monitor.{DownNotification, MonitorRef};
+
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Watcher {
+    var watch: Option<MonitorRef> = .None;
+    var downs: i64 = 0;
+
+    receive fn observe(peer: Peer) {
+        let follow = |target| monitor(target);
+        let tie = |target| link(target);
+        watch = .Some(follow(peer).expect("an actor can monitor"));
+        tie(peer).expect("an actor can link");
+    }
+
+    receive fn downs() -> i64 {
+        downs
+    }
+
+    #[on(down)]
+    fn down(note: DownNotification) {
+        downs += 1;
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let watcher = spawn Watcher;
+    watcher.observe(peer).expect("the watcher runs");
+    stop(peer);
+    stopped(peer);
+    while watcher.downs().expect("the watcher runs") < 1 {
+        sleep(1ms);
+    }
+    println("the closure's monitor heard the stop, and its link stayed quiet");
+}

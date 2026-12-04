@@ -1579,6 +1579,29 @@ impl Checker {
             .collect();
         self.errors.extend(deferred_negate_errors);
 
+        // An actor builtin checked while its operand was still an inference
+        // variable (`let watch = |s| monitor(s); watch(tree);`) is judged here
+        // once the operand settles, so an operand that is no actor, or is a
+        // supervisor, never reaches lowering.
+        for check in std::mem::take(&mut self.deferred_actor_operands) {
+            let operand = self
+                .subst
+                .resolve(&check.operand)
+                .materialize_literal_defaults();
+            let error = if operand.has_inference_var() {
+                Some(TypeError::inference_failed(
+                    check.span.clone(),
+                    &format!("`{}` operand type", check.actor.callee),
+                ))
+            } else {
+                self.actor_operand_error(&operand, check.actor, check.span.clone())
+            };
+            if let Some(mut error) = error {
+                error.source_module = check.source_module;
+                self.errors.push(error);
+            }
+        }
+
         // Re-run every `is` whose operands were still inference variables when
         // the expression was checked (a closure body checked before its call
         // site unified the parameter types). Unification has settled by now, so

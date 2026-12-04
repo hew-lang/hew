@@ -3391,6 +3391,18 @@ pub(super) struct DeferredInferenceHole {
     pub(super) source_module: Option<String>,
 }
 
+/// An actor builtin's operand whose type was still an inference variable when
+/// the call was checked, as in a closure body checked before its call site;
+/// the operand is judged once inference settles.
+#[derive(Debug, Clone)]
+pub(super) struct DeferredActorOperand {
+    pub(super) span: Span,
+    pub(super) operand: Ty,
+    pub(super) actor: super::calls::ActorOperand,
+    /// Diagnostic routing token captured while the source item was active.
+    pub(super) source_module: Option<String>,
+}
+
 /// A negation whose operand type was still an inference variable when the
 /// expression was checked; an unsigned resolution is refused after inference.
 #[derive(Debug, Clone)]
@@ -3798,6 +3810,7 @@ pub struct Checker {
     pub(super) deferred_call_returns: Vec<super::return_inference::CallReturn>,
     pub(super) deferred_cast_checks: Vec<DeferredCastCheck>,
     pub(super) deferred_negate_checks: Vec<DeferredNegateCheck>,
+    pub(super) deferred_actor_operands: Vec<DeferredActorOperand>,
     /// `is` obligations recorded while an operand type was still an
     /// inference variable, keyed by the `is` expression so a body checked more
     /// than once records one obligation.
@@ -4745,6 +4758,7 @@ impl Checker {
             deferred_call_returns: Vec::new(),
             deferred_cast_checks: Vec::new(),
             deferred_negate_checks: Vec::new(),
+            deferred_actor_operands: Vec::new(),
             deferred_is_checks: BTreeMap::new(),
             deferred_monomorphic_sites: Vec::new(),
             fn_def_spans: HashMap::new(),

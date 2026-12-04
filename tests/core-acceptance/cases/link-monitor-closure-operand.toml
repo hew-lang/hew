@@ -1,0 +1,10 @@
+[[case]]
+id = "link-monitor-closure-operand"
+intent = "A closure that passes its inferred parameter to monitor or link observes the actor it is called with."
+source = "cases/link-monitor-closure-operand.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "the closure's monitor heard the stop, and its link stayed quiet\n"
+exit = 0

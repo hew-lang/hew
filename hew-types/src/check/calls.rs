@@ -111,7 +111,7 @@ pub(super) fn supervisor_observation_error(ty: &Ty, callee: &str, span: Span) ->
 }
 
 /// The actor operand of a structural actor builtin.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct ActorOperand {
     /// The argument that carries the actor.
     pub(super) slot: usize,
@@ -3139,11 +3139,15 @@ impl Checker {
         ) {
             self.record_submission_suspension(span, true);
         }
-        if self.require_actor_handle_argument(&resolved, operand.callee, span)
-            && operand.observes_exit
-            && self.is_supervisor_handle(&resolved)
-        {
-            let mut error = supervisor_observation_error(&resolved, operand.callee, span.clone());
+        if matches!(resolved, Ty::Var(_)) {
+            self.deferred_actor_operands
+                .push(super::types::DeferredActorOperand {
+                    span: span.clone(),
+                    operand: resolved,
+                    actor: operand,
+                    source_module: self.current_diagnostic_source_module(),
+                });
+        } else if let Some(mut error) = self.actor_operand_error(&resolved, operand, span.clone()) {
             error.source_module.clone_from(&self.current_module);
             self.errors.push(error);
         }
@@ -3180,24 +3184,35 @@ impl Checker {
         })
     }
 
-    /// Require a local actor handle as a builtin's operand.
+    /// Why `ty` cannot be the actor operand of a structural actor builtin, if
+    /// it cannot: it is not a local actor handle, or it is a supervisor's and
+    /// the builtin observes an actor's exit.
     ///
     /// An actor is the type of its handle, so these builtins carry a free
     /// variable in their registered signature and prove the operand here
     /// against the checked fact instead of against a wrapper type.
-    fn require_actor_handle_argument(&mut self, ty: &Ty, callee: &str, span: &Span) -> bool {
-        if ty.as_local_actor_ref().is_some() || matches!(ty, Ty::Error | Ty::Var(_)) {
-            return true;
+    pub(super) fn actor_operand_error(
+        &self,
+        ty: &Ty,
+        operand: ActorOperand,
+        span: Span,
+    ) -> Option<TypeError> {
+        if matches!(ty, Ty::Error) {
+            return None;
         }
-        self.report_error(
-            TypeErrorKind::InvalidOperation,
-            span,
-            format!(
-                "`{callee}` expects an actor handle; `{}` is not one",
-                ty.user_facing()
-            ),
-        );
-        false
+        if ty.as_local_actor_ref().is_none() {
+            return Some(TypeError::new(
+                TypeErrorKind::InvalidOperation,
+                span,
+                format!(
+                    "`{}` expects an actor handle; `{}` is not one",
+                    operand.callee,
+                    ty.user_facing()
+                ),
+            ));
+        }
+        (operand.observes_exit && self.is_supervisor_handle(ty))
+            .then(|| supervisor_observation_error(ty, operand.callee, span))
     }
 
     /// Whether a source declaration owns `name` in the current scope.

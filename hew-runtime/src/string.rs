@@ -447,32 +447,10 @@ pub unsafe extern "C" fn hew_float_to_fixed(value: f64, decimals: i64) -> *mut H
 /// Called from compiled Hew programs via C ABI. No preconditions.
 #[no_mangle]
 pub unsafe extern "C" fn hew_float_to_string(f: f64) -> *mut HewString {
-    let mut buf = [0u8; 64];
-    let text = render_f64(f, &mut buf);
+    let text = crate::print::render_f64(f);
+    let text = text.as_str();
     // SAFETY: the rendering is valid UTF-8 of its own length.
     unsafe { string_alloc_utf8_unchecked(text.as_ptr(), text.len()) }
-}
-
-/// Render like C's `%g`: compact, with scientific notation for very large or
-/// small values and trailing zeros trimmed.
-fn render_f64(f: f64, buf: &mut [u8; 64]) -> &str {
-    unsafe extern "C" {
-        fn snprintf(buf: *mut c_char, size: usize, fmt: *const c_char, ...) -> i32;
-    }
-    let f = crate::print::canonical_f64_for_render(f);
-    // SAFETY: buf is large enough for any %g output. snprintf is available
-    // on all platforms (MSVC CRT, glibc, musl).
-    let len = unsafe {
-        snprintf(
-            buf.as_mut_ptr().cast::<c_char>(),
-            buf.len(),
-            c"%g".as_ptr(),
-            f,
-        )
-    };
-    let len = usize::try_from(len).unwrap_or(0).min(buf.len());
-    // snprintf writes ASCII digits, signs, exponents, `inf` and `nan`.
-    std::str::from_utf8(&buf[..len]).unwrap_or_default()
 }
 
 /// Convert a `bool` to `"true"` or `"false"`. Caller must free the result with `hew_string_drop`.
@@ -909,9 +887,9 @@ pub unsafe extern "C" fn hew_string_append_f64_checked(
     out_status: *mut i32,
 ) -> *mut HewString {
     cabi_guard!(out_status.is_null(), core::ptr::null_mut());
-    let mut buf = [0u8; 64];
+    let text = crate::print::render_f64(number);
     // SAFETY: the caller transfers the receiver and lends the status.
-    unsafe { append_text_checked(value, render_f64(number, &mut buf), out_status) }
+    unsafe { append_text_checked(value, text.as_str(), out_status) }
 }
 
 /// Append `true` or `false`.

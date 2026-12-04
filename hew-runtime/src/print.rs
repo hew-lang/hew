@@ -46,35 +46,125 @@ fn decode_i64(bits: u64) -> i64 {
     i64::from_ne_bytes(bits.to_ne_bytes())
 }
 
-/// Canonicalize NaN for user-visible formatting.
-///
-/// IEEE-754 leaves the sign and payload of a NaN unspecified for arithmetic
-/// such as `0.0 / 0.0`; LLVM optimization and target hardware may therefore
-/// produce different bits for the same Hew expression. Hew renders every NaN
-/// as the unsigned spelling `nan`, independent of those non-semantic bits.
-pub(crate) fn canonical_f64_for_render(value: f64) -> f64 {
-    if value.is_nan() {
-        f64::NAN
-    } else {
-        value
+/// A float's display text, held on the stack: at most a sign, six digits, a
+/// point and a four-character exponent.
+pub(crate) struct FloatText {
+    bytes: [u8; 16],
+    len: usize,
+}
+
+impl FloatText {
+    const fn new() -> Self {
+        Self {
+            bytes: [0; 16],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.bytes[self.len] = byte;
+        self.len += 1;
+    }
+
+    fn push_all(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.push(byte);
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).expect("float text is ASCII")
     }
 }
 
-/// C `%g` rendering, kept so float output is byte-for-byte what it was.
-fn render_f64(x: f64) -> Vec<u8> {
-    let mut buffer = [0_u8; 64];
-    // SAFETY: the buffer is writable for its length and the format is a valid
-    // NUL-terminated literal consuming one double.
-    let len = unsafe {
-        libc::snprintf(
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            c"%g".as_ptr(),
-            canonical_f64_for_render(x),
+impl std::fmt::Write for FloatText {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        if self.len + text.len() > self.bytes.len() {
+            return Err(std::fmt::Error);
+        }
+        self.push_all(text.as_bytes());
+        Ok(())
+    }
+}
+
+/// Render a float as Hew displays it: six significant digits, rounded to
+/// nearest with ties to even on the exact binary value, trailing zeros and a
+/// trailing point dropped, and exponent form when the rounded exponent is
+/// below -4 or at least 6. Every NaN is `nan`, whatever its sign or payload.
+/// The sandbox VM's `renderF64` implements the same rule.
+pub(crate) fn render_f64(value: f64) -> FloatText {
+    use std::fmt::Write as _;
+    let mut text = FloatText::new();
+    if value.is_nan() {
+        text.push_all(b"nan");
+        return text;
+    }
+    if value.is_sign_negative() {
+        text.push(b'-');
+    }
+    if value.is_infinite() {
+        text.push_all(b"inf");
+        return text;
+    }
+    if value == 0.0 {
+        text.push(b'0');
+        return text;
+    }
+    // Rust's exponent form rounds the exact value to the requested digits,
+    // ties to even, and both the fixed and the exponent form of `%g` round
+    // at that same digit.
+    let mut scientific = FloatText::new();
+    write!(scientific, "{:.5e}", value.abs()).expect("six digits and an exponent fit");
+    let (mantissa, exponent) = scientific
+        .as_str()
+        .split_once('e')
+        .expect("exponent form has an exponent");
+    let exponent: i32 = exponent.parse().expect("exponent is an integer");
+    let mut digits = [0_u8; 6];
+    for (slot, digit) in digits
+        .iter_mut()
+        .zip(mantissa.bytes().filter(u8::is_ascii_digit))
+    {
+        *slot = digit;
+    }
+    let significant = digits
+        .iter()
+        .rposition(|&digit| digit != b'0')
+        .map_or(1, |last| last + 1);
+    let digits = &digits[..significant];
+    if (-4..6).contains(&exponent) {
+        let whole = usize::try_from(exponent + 1).unwrap_or(0);
+        if whole == 0 {
+            text.push_all(b"0.");
+            for _ in exponent + 1..0 {
+                text.push(b'0');
+            }
+            text.push_all(digits);
+        } else if digits.len() <= whole {
+            text.push_all(digits);
+            for _ in digits.len()..whole {
+                text.push(b'0');
+            }
+        } else {
+            text.push_all(&digits[..whole]);
+            text.push(b'.');
+            text.push_all(&digits[whole..]);
+        }
+    } else {
+        text.push(digits[0]);
+        if digits.len() > 1 {
+            text.push(b'.');
+            text.push_all(&digits[1..]);
+        }
+        write!(
+            text,
+            "e{}{:02}",
+            if exponent < 0 { '-' } else { '+' },
+            exponent.unsigned_abs()
         )
-    };
-    let len = usize::try_from(len).unwrap_or(0).min(buffer.len() - 1);
-    buffer[..len].to_vec()
+        .expect("an exponent fits");
+    }
+    text
 }
 
 /// Print a Hew value using the generic runtime print dispatcher.
@@ -95,7 +185,10 @@ pub unsafe extern "C" fn hew_print_value(kind: u8, bits: u64, newline: bool) {
         PrintKind::I64 => decode_i64(bits).to_string().into_bytes(),
         // The compiler stores u8 zero-extended in the u64 bits field.
         PrintKind::U8 => (bits & 0xFF).to_string().into_bytes(),
-        PrintKind::F64 => render_f64(f64::from_bits(bits)),
+        PrintKind::F64 => render_f64(f64::from_bits(bits))
+            .as_str()
+            .as_bytes()
+            .to_vec(),
         PrintKind::Bool => if bits != 0 { "true" } else { "false" }.into(),
         PrintKind::Str => {
             let Ok(ptr_bits) = usize::try_from(bits) else {
@@ -116,35 +209,59 @@ pub unsafe extern "C" fn hew_print_value(kind: u8, bits: u64, newline: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_f64_for_render, render_f64};
+    use super::render_f64;
 
     #[test]
-    fn f64_rendering_matches_c_general_format() {
+    fn f64_rendering_keeps_six_significant_digits() {
         for (value, text) in [
             (42.5, "42.5"),
             (1e21, "1e+21"),
             (0.1, "0.1"),
+            (0.1 + 0.2, "0.3"),
+            (100_000.0, "100000"),
+            (1_000_000.0, "1e+06"),
+            (999_999.5, "1e+06"),
+            (0.0001, "0.0001"),
+            (0.000_099_999_95, "0.0001"),
+            (0.000_015, "1.5e-05"),
+            (123_456_789.125, "1.23457e+08"),
+            (-1.5, "-1.5"),
+            (5e-324, "4.94066e-324"),
+            (f64::MAX, "1.79769e+308"),
             (-0.0, "-0"),
-            (f64::NAN, "nan"),
+            (0.0, "0"),
             (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
         ] {
-            assert_eq!(render_f64(value), text.as_bytes());
+            assert_eq!(render_f64(value).as_str(), text, "{value:e}");
         }
     }
 
     #[test]
-    fn f64_rendering_canonicalizes_nan_sign_and_payload() {
-        let negative_payload_nan = f64::from_bits(0xfff8_0000_0000_0042);
-        assert_eq!(
-            canonical_f64_for_render(negative_payload_nan).to_bits(),
-            f64::NAN.to_bits()
-        );
+    fn f64_rendering_rounds_exact_ties_to_even() {
+        for (value, text) in [
+            (100_000.5, "100000"),
+            (100_001.5, "100002"),
+            (123_456.5, "123456"),
+            (262_144.5, "262144"),
+            (1_234_565.0, "1.23456e+06"),
+            (1_234_575.0, "1.23458e+06"),
+            (0.000_012_5, "1.25e-05"),
+            (0.001_953_125, "0.00195312"),
+            (0.001_953_175, "0.00195318"),
+        ] {
+            assert_eq!(render_f64(value).as_str(), text, "{value:e}");
+        }
     }
 
     #[test]
-    fn f64_rendering_preserves_non_nan_bits() {
-        for value in [-0.0, 0.0, f64::INFINITY, f64::NEG_INFINITY, 42.5] {
-            assert_eq!(canonical_f64_for_render(value).to_bits(), value.to_bits());
+    fn f64_rendering_shows_every_nan_unsigned() {
+        for bits in [
+            0x7ff8_0000_0000_0000,
+            0xfff8_0000_0000_0042,
+            0x7ff0_0000_0000_0001,
+        ] {
+            assert_eq!(render_f64(f64::from_bits(bits)).as_str(), "nan");
         }
     }
 }

@@ -454,65 +454,87 @@ function taggedI64Literal(value: JsonValue): bigint | null {
   return BigInt.asIntN(64, parsed) === parsed ? parsed : null;
 }
 
-/// Render an f64 value to a string matching native Hew output.
-///
-/// Native uses `printf("%g", x)` which produces:
-/// - `inf`, `-inf`, `nan` for non-finite values (lowercase)
-/// - Negative zero as `-0`
-/// - 6 significant digits with trailing-zero removal
-/// - Scientific notation (`e+NN`/`e-NN`, at least 2 exponent digits) when the
-///   exponent is < -4 or >= 6; fixed notation otherwise
-///
-/// JavaScript's `String()` diverges from `%g` in several ways:
-/// - `String(-0)` → `"0"` (drops the sign)
-/// - Uses shortest round-trip digits (Ryu), not 6 sig-figs
-/// - Switches between fixed/scientific at different thresholds
-///
-/// This function replicates `printf("%g")` semantics for all finite cases.
+/// Render a float as Hew displays it, the same rule as the native runtime's
+/// `render_f64`: six significant digits, rounded to nearest with ties to even
+/// on the exact binary value, trailing zeros and a trailing point dropped, and
+/// exponent form (`e+NN`/`e-NN`, at least two exponent digits) when the
+/// rounded exponent is below -4 or at least 6. Every NaN is `nan`.
 export function renderF64(value: number): string {
   if (Number.isNaN(value)) return "nan";
-  if (value === Infinity) return "inf";
-  if (value === -Infinity) return "-inf";
-  // Negative zero: %g outputs "-0"; JavaScript's String() outputs "0".
-  if (Object.is(value, -0)) return "-0";
-  if (value === 0) return "0";
+  const sign = value < 0 || Object.is(value, -0) ? "-" : "";
+  const magnitude = Math.abs(value);
+  if (magnitude === Infinity) return `${sign}inf`;
+  if (magnitude === 0) return `${sign}0`;
 
-  const absVal = Math.abs(value);
-  // `%g` precision is 6 significant digits; the format choice (fixed vs
-  // scientific) is based on the exponent of the *rounded* value, not the
-  // original. For example, 999999.5 rounds to 1000000 (exp=6) → scientific;
-  // 0.00009999995 rounds to 0.0001 (exp=-4) → fixed.
-  // Computing exp directly from Math.log10(absVal) gives the wrong answer at
-  // rounding boundaries, so we round first and recompute.
-  const rounded = parseFloat(absVal.toPrecision(6));
-  const exp = Math.floor(Math.log10(rounded));
-
-  let s: string;
-  if (exp < -4 || exp >= 6) {
-    // Scientific path: toExponential(5) gives 5 digits after the decimal
-    // point = 6 significant digits, then we strip trailing zeros and
-    // normalise the exponent to at least 2 digits with an explicit sign.
-    s = rounded.toExponential(5);
-    const eIdx = s.indexOf("e");
-    let mantissa = s.slice(0, eIdx);
-    const expPart = s.slice(eIdx + 1); // e.g. "+20" or "-324"
-    if (mantissa.includes(".")) {
-      mantissa = mantissa.replace(/\.?0+$/, "");
+  const { digits: rounded, exponent } = sixSignificantDigits(magnitude);
+  const digits = rounded.replace(/0+$/, "") || "0";
+  let text: string;
+  if (exponent >= -4 && exponent < 6) {
+    const whole = exponent + 1;
+    if (whole <= 0) {
+      text = `0.${"0".repeat(-whole)}${digits}`;
+    } else if (digits.length <= whole) {
+      text = digits + "0".repeat(whole - digits.length);
+    } else {
+      text = `${digits.slice(0, whole)}.${digits.slice(whole)}`;
     }
-    const sign = expPart[0]; // "+" or "-"
-    let digits = expPart.slice(1);
-    if (digits.length < 2) digits = "0" + digits;
-    s = (value < 0 ? "-" : "") + mantissa + "e" + sign + digits;
   } else {
-    // Fixed path: toPrecision(6) gives 6 significant digits; strip trailing
-    // zeros (and the decimal point if it becomes empty).
-    s = absVal.toPrecision(6);
-    if (s.includes(".")) {
-      s = s.replace(/\.?0+$/, "");
-    }
-    if (value < 0) s = "-" + s;
+    const mantissa =
+      digits.length > 1 ? `${digits[0]}.${digits.slice(1)}` : digits;
+    const exponentDigits = String(Math.abs(exponent)).padStart(2, "0");
+    text = `${mantissa}e${exponent < 0 ? "-" : "+"}${exponentDigits}`;
   }
-  return s;
+  return sign + text;
+}
+
+/// The six significant decimal digits of a positive finite `magnitude` and the
+/// decimal exponent of the first, rounded to nearest with ties to even.
+/// `toExponential` rounds correctly except that it breaks an exact tie upward,
+/// so an exact tie whose sixth digit is even keeps the truncated digits.
+function sixSignificantDigits(magnitude: number): {
+  digits: string;
+  exponent: number;
+} {
+  const seven = splitExponential(magnitude.toExponential(6));
+  if (
+    seven.digits[6] === "5" &&
+    Number(seven.digits[5]) % 2 === 0 &&
+    isExactDecimal(magnitude, BigInt(seven.digits), seven.exponent - 6)
+  ) {
+    return { digits: seven.digits.slice(0, 6), exponent: seven.exponent };
+  }
+  return splitExponential(magnitude.toExponential(5));
+}
+
+function splitExponential(text: string): { digits: string; exponent: number } {
+  const [mantissa, exponent] = text.split("e");
+  return { digits: mantissa.replace(".", ""), exponent: Number(exponent) };
+}
+
+/// Whether the double `magnitude` equals `digits × 10^exponent` exactly.
+function isExactDecimal(
+  magnitude: number,
+  digits: bigint,
+  exponent: number,
+): boolean {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, magnitude);
+  const bits = view.getBigUint64(0);
+  const biased = Number((bits >> 52n) & 0x7ffn);
+  let significand = bits & ((1n << 52n) - 1n);
+  let binaryExponent = -1074;
+  if (biased !== 0) {
+    significand |= 1n << 52n;
+    binaryExponent = biased - 1075;
+  }
+  // significand × 2^binaryExponent = digits × 10^exponent, scaled to integers.
+  let left = significand;
+  let right = digits;
+  if (binaryExponent >= 0) left <<= BigInt(binaryExponent);
+  else right <<= BigInt(-binaryExponent);
+  if (exponent >= 0) right *= 10n ** BigInt(exponent);
+  else left *= 10n ** BigInt(-exponent);
+  return left === right;
 }
 
 export function renderStdout(value: VmValue): string {

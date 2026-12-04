@@ -1208,17 +1208,30 @@ impl Checker {
                 // A required optional binding is the existing Some-pattern
                 // bind-or-diverge operation. Preserve the user's binder span
                 // so resolution and HIR use its ordinary binding identity.
-                let required_pattern;
-                let pattern = if required_optional {
+                let val_ty = if required_optional {
                     let resolved = self.subst.resolve(&val_ty);
                     if resolved.as_option().is_none() && !matches!(resolved, Ty::Var(_) | Ty::Error)
                     {
                         self.report_error(
                             TypeErrorKind::InvalidOperation,
                             &pattern.1,
-                            "a required binding with `else` requires Option; handle Result errors explicitly".to_string(),
+                            format!(
+                                "a required binding with `else` requires Option, found \
+                                 `{}`; handle Result errors explicitly",
+                                resolved.user_facing()
+                            ),
                         );
+                        // The binder takes the error type, so the `.Some`
+                        // pattern built below raises no second error.
+                        Ty::Error
+                    } else {
+                        val_ty
                     }
+                } else {
+                    val_ty
+                };
+                let required_pattern;
+                let pattern = if required_optional {
                     required_pattern = (
                         Pattern::ContextVariant(hew_parser::ast::ContextVariantPattern {
                             name: Ident::new("Some"),

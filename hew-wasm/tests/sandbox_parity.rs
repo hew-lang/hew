@@ -1013,6 +1013,14 @@ fn supervisor_group_restart_matches_native() {
             test_name: "supervisor-group-restart-absorbs-delay",
             source_rel: "tests/core-acceptance/cases/supervisor-group-restart-absorbs-delay.hew",
         },
+        ParityCase {
+            test_name: "supervisor-group-restart-stop-interrupted",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-interrupted.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-stop-interrupted-long-bound",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-interrupted-long-bound.hew",
+        },
     ] {
         assert_case(&case, "");
     }
@@ -1175,6 +1183,11 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "program-end-periodic-ticks-while-work-remains",
         "tests/core-acceptance/cases/program-end-periodic-ticks-while-work-remains.hew",
         ProgramEndReport::Quiet,
+    ),
+    (
+        "supervisor-group-restart-stop-cut",
+        "tests/core-acceptance/cases/supervisor-group-restart-stop-cut.hew",
+        ProgramEndReport::Unchecked,
     ),
     (
         "program-end-deadline-cuts-work",

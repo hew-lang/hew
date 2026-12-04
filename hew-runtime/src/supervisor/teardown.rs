@@ -428,17 +428,22 @@ fn take_nested_supervisor_slot(
 
 /// The self actor has quiesced, transferring its pending invocation to this
 /// unique teardown owner. Keep siblings/config live until typed cleanup ends.
+/// A group restart still stopping siblings has no constructor yet; it stays
+/// for [`finish_interrupted_group_stops`].
 pub(super) unsafe fn drain_cancelled_native_group(
     sup: *mut HewSupervisor,
     deadline: Instant,
 ) -> bool {
-    // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
-    let Some(mut group) = unsafe { &(*sup).roster }
-        .lock_or_recover()
-        .pending_group_restart
-        .take()
-    else {
-        return true;
+    let mut group = {
+        // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        match roster.pending_group_restart.take() {
+            Some(group) if group.construction.is_some() => group,
+            stopping => {
+                roster.pending_group_restart = stopping;
+                return true;
+            }
+        }
     };
     if let Some(construction) = group.construction.as_mut() {
         loop {
@@ -460,6 +465,56 @@ pub(super) unsafe fn drain_cancelled_native_group(
     }
     group.abandon();
     true
+}
+
+/// A group restart this stop interrupted may still be stopping siblings. Each
+/// finishes as this stop finishes any child: within its own `stop:` bound,
+/// terminated once that bound passes or the stop itself must terminate, and
+/// stopped at once by a worker-less runtime; a nested supervisor stops its own
+/// children within its bound, which this stop's termination ends. A sibling
+/// cut short, by this stop or by the restart before it, has the quiescence
+/// period to finish, as a child has.
+///
+/// # Safety
+/// The caller holds the unique teardown claim on the live `sup`.
+unsafe fn finish_interrupted_group_stops(
+    sup: *mut HewSupervisor,
+    control: &crate::lifetime::local_handles::SupervisorControl,
+) -> bool {
+    // SAFETY: the unique teardown claim keeps `sup` live, and its quiesced
+    // self actor no longer advances the group.
+    let Some(mut group) = unsafe { &(*sup).roster }
+        .lock_or_recover()
+        .pending_group_restart
+        .take()
+    else {
+        return true;
+    };
+    let mut quiescence = None;
+    loop {
+        if !actor_progress_available() {
+            group.stop_unfinished_now();
+        } else if control.terminating() {
+            group.terminate_unfinished();
+        } else {
+            group.terminate_overdue();
+        }
+        if group.finished() {
+            group.abandon();
+            return true;
+        }
+        if quiescence.is_none() && group.cut_short_unfinished() {
+            quiescence = Some(Instant::now() + SUPERVISOR_QUIESCENCE_TIMEOUT);
+        }
+        if quiescence.is_some_and(supervisor_quiescence_expired) {
+            // SAFETY: as above; canonical cleanup finishes the group.
+            unsafe { &(*sup).roster }
+                .lock_or_recover()
+                .pending_group_restart = Some(group);
+            return false;
+        }
+        progress_supervisor_wait();
+    }
 }
 
 fn wait_for_retiring_children(
@@ -555,6 +610,13 @@ pub(crate) unsafe fn stop_supervisor_owned(
         set_last_error("supervisor teardown timed out waiting for restart timers");
         // SAFETY: no ownership was consumed; a timer may still hold a raw
         // borrow, so canonical cleanup must retain the allocation.
+        unsafe { return_supervisor_to_runtime_cleanup(sup) };
+        return false;
+    }
+    // SAFETY: this unique teardown owner keeps the supervisor live.
+    if !unsafe { finish_interrupted_group_stops(sup, &control) } {
+        set_last_error("supervisor teardown timed out finishing a group restart's stops");
+        // SAFETY: no ownership was consumed; the group stays with the roster.
         unsafe { return_supervisor_to_runtime_cleanup(sup) };
         return false;
     }
@@ -689,12 +751,6 @@ pub(crate) unsafe fn stop_supervisor_owned(
         unsafe { return_supervisor_to_runtime_cleanup(sup) };
         return false;
     }
-    // Every incarnation a pending group restart stopped has finished above.
-    let pending = s.roster.lock_or_recover().pending_group_restart.take();
-    if let Some(group) = pending {
-        group.abandon();
-    }
-
     if !s.self_actor.is_null() {
         // SAFETY: self_actor was stopped and waited above; it is no longer
         // dispatching and now only needs final pointer cleanup and free.

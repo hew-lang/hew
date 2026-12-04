@@ -1376,6 +1376,249 @@ mod tests {
         }};
     }
 
+    /// A started `one_for_all` supervisor whose permanent children carry
+    /// `labels` in declaration order, each recording its stop and carrying a
+    /// native completion, as compiled actors do.
+    unsafe fn make_group_with_recorded_children(labels: &mut [u64]) -> *mut HewSupervisor {
+        // SAFETY: the test owns the fresh tree; each declaration copies its
+        // label before the next one is built.
+        unsafe {
+            let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ALL, 5, 60);
+            assert!(!sup.is_null());
+            for label in labels.iter_mut() {
+                let spec = HewChildSpec {
+                    name: ptr::null(),
+                    init_state: std::ptr::from_mut(label).cast(),
+                    init_state_size: std::mem::size_of::<u64>(),
+                    dispatch: Some(noop_child_dispatch),
+                    sys_dispatch: None,
+                    restart_policy: RESTART_PERMANENT,
+                    mailbox_capacity: -1,
+                    overflow: OVERFLOW_DROP_NEW,
+                    coalesce_match_fn: None,
+                    coalesce_fallback: OVERFLOW_DROP_NEW,
+                    message_drop_fn: None,
+                    cycle_capable: 0,
+                    lifecycle_fn: None,
+                    init_fn: None,
+                    config: ptr::null_mut(),
+                    config_size: 0,
+                };
+                assert_eq!(hew_supervisor_add_child_spec(sup, &raw const spec), 0);
+            }
+            assert_eq!(hew_supervisor_start(sup), 0);
+            for &child in &locked_roster!(sup).children {
+                (*child).native = Some(crate::actor_native::NativeActor::default());
+                actor::hew_actor_set_terminate(child, record_child_stop);
+            }
+            sup
+        }
+    }
+
+    fn child_identity(sup: *mut HewSupervisor, index: usize) -> u64 {
+        locked_roster!(sup).child_specs[index].identity
+    }
+
+    #[test]
+    fn worker_less_group_restart_stops_each_sibling_at_once() {
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        CHILD_STOP_ORDER.lock_or_recover().clear();
+        let mut labels = [1_u64, 2, 3];
+        // SAFETY: the test owns the tree and drives its restart as the
+        // supervisor's dispatch would.
+        unsafe {
+            let sup = make_group_with_recorded_children(&mut labels);
+            let before: Vec<u64> = locked_roster!(sup)
+                .children
+                .iter()
+                .map(|&child| (*child).id)
+                .collect();
+            let ruling = restart::restart_children_for_strategy(
+                sup,
+                STRATEGY_ONE_FOR_ALL,
+                RestartChildRole::Actor(child_identity(sup, 0)),
+                FaultRecord::NONE,
+            );
+            assert_eq!(ruling, FaultRuling::Handled);
+            assert_eq!(*CHILD_STOP_ORDER.lock_or_recover(), [3, 2, 1]);
+            let roster = locked_roster!(sup);
+            assert!(roster.pending_group_restart.is_none());
+            assert!(roster
+                .children
+                .iter()
+                .zip(&before)
+                .all(|(&now, &old)| !now.is_null() && (*now).id != old));
+            drop(roster);
+            // Each sibling that ended reported to the supervisor; run those
+            // turns as a worker would before the stop.
+            while sched.activate_one_global() {}
+            hew_supervisor_stop(sup);
+        }
+        assert_eq!(*CHILD_STOP_ORDER.lock_or_recover(), [3, 2, 1]);
+    }
+
+    #[test]
+    fn giving_up_mid_group_restart_finishes_the_sibling_still_stopping() {
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        CHILD_STOP_ORDER.lock_or_recover().clear();
+        let mut labels = [1_u64, 2, 3];
+        // SAFETY: the test owns the tree, stands in for the group restart that
+        // began stopping the last sibling while workers ran, and drives the
+        // joining failure as the supervisor's dispatch would.
+        unsafe {
+            let sup = make_group_with_recorded_children(&mut labels);
+            let (first, second, last) = (
+                child_identity(sup, 0),
+                child_identity(sup, 1),
+                child_identity(sup, 2),
+            );
+            let mut group = PendingGroupRestart::new(sup);
+            group
+                .failures
+                .push((RestartChildRole::Actor(first), FaultRecord::NONE));
+            let (stopping, _) = take_child_slot_by_identity(sup, last);
+            let completion = Arc::clone((*stopping).native_completion().expect("native"));
+            retain_child_completion(sup, Arc::clone(&completion));
+            completion.wake_on_finish(&group.waker);
+            group.stopping.push(StoppedIncarnation {
+                actor: stopping,
+                completion: Arc::clone(&completion),
+                stop: SiblingStop::Graceful,
+                deadline: None,
+                nested: None,
+            });
+            locked_roster!(sup).pending_group_restart = Some(group);
+
+            // The failed role is retired while the group waits, so the next
+            // failure finds nothing to restart it into and the supervisor gives
+            // up with the last sibling still stopping.
+            assert_eq!(hew_supervisor_remove_child(sup, 0), 0);
+            let ruling = restart::restart_children_for_strategy(
+                sup,
+                STRATEGY_ONE_FOR_ALL,
+                RestartChildRole::Actor(second),
+                FaultRecord::NONE,
+            );
+            assert_eq!(ruling, FaultRuling::Unrecovered);
+            assert!(!completion.is_finished());
+            assert_eq!(
+                locked_roster!(sup)
+                    .pending_group_restart
+                    .as_ref()
+                    .map(|group| group.stopping.len()),
+                Some(1)
+            );
+            assert_eq!(*CHILD_STOP_ORDER.lock_or_recover(), [1]);
+
+            // The supervisor's own stop finishes that sibling before it stops
+            // the children it still holds.
+            // Each sibling that ended reported to the supervisor; run those
+            // turns as a worker would before the stop.
+            while sched.activate_one_global() {}
+            hew_supervisor_stop(sup);
+            assert!(completion.is_finished());
+        }
+        assert_eq!(*CHILD_STOP_ORDER.lock_or_recover(), [1, 3, 2]);
+    }
+
+    #[test]
+    fn a_sibling_cut_short_that_does_not_finish_hands_the_supervisor_back() {
+        let _rt = crate::runtime_test_guard();
+        CHILD_STOP_ORDER.lock_or_recover().clear();
+        let mut labels = [1_u64, 2];
+        // SAFETY: the test owns the tree and stands in for a group restart
+        // whose stop of the last sibling is still waiting on that sibling's
+        // running turn.
+        unsafe {
+            let sup = make_group_with_recorded_children(&mut labels);
+            let (first, last) = (child_identity(sup, 0), child_identity(sup, 1));
+            let mut group = PendingGroupRestart::new(sup);
+            group
+                .failures
+                .push((RestartChildRole::Actor(first), FaultRecord::NONE));
+            let (stopping, _) = take_child_slot_by_identity(sup, last);
+            let completion = Arc::clone((*stopping).native_completion().expect("native"));
+            retain_child_completion(sup, Arc::clone(&completion));
+            completion.wake_on_finish(&group.waker);
+            group.stopping.push(StoppedIncarnation {
+                actor: stopping,
+                completion: Arc::clone(&completion),
+                stop: SiblingStop::Stopped,
+                deadline: None,
+                nested: None,
+            });
+            locked_roster!(sup).pending_group_restart = Some(group);
+
+            // The stop waits out the quiescence period, then hands the tree
+            // to canonical cleanup without touching the children it holds.
+            hew_supervisor_stop(sup);
+            assert!(!completion.is_finished());
+            assert!(crate::shutdown::is_supervisor_registered_for_test(sup));
+            assert!(CHILD_STOP_ORDER.lock_or_recover().is_empty());
+
+            // The turn ends; cleanup frees the sibling and stops the rest.
+            actor::hew_actor_stop(stopping);
+            assert!(completion.is_finished());
+        }
+        crate::scheduler::hew_runtime_cleanup();
+        assert!(crate::runtime::default_runtime_ptr(Ordering::Acquire).is_null());
+        assert_eq!(*CHILD_STOP_ORDER.lock_or_recover(), [2, 1]);
+    }
+
+    #[test]
+    fn a_nested_sibling_past_its_bound_that_does_not_finish_hands_the_supervisor_back() {
+        let _rt = crate::runtime_test_guard();
+        CHILD_STOP_ORDER.lock_or_recover().clear();
+        let mut labels = [1_u64, 2];
+        // SAFETY: the test owns both trees and stands in for a group restart
+        // whose stop of a nested supervisor has passed that supervisor's
+        // `stop:` bound without finishing.
+        unsafe {
+            let sup = make_group_with_recorded_children(&mut labels);
+            let nested = hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 1, 1);
+            assert!(!nested.is_null());
+            let control = crate::lifetime::local_handles::current_supervisor_control_for_raw(
+                (*nested).local_pid_id,
+                nested,
+            )
+            .expect("a live supervisor has a control");
+            control.request_terminate();
+            let mut group = PendingGroupRestart::new(sup);
+            group.failures.push((
+                RestartChildRole::Actor(child_identity(sup, 0)),
+                FaultRecord::NONE,
+            ));
+            let completion = Arc::new(crate::actor_native::NativeActorCompletion::default());
+            retain_child_completion(sup, Arc::clone(&completion));
+            completion.wake_on_finish(&group.waker);
+            group.stopping.push(StoppedIncarnation {
+                actor: ptr::null_mut(),
+                completion: Arc::clone(&completion),
+                stop: SiblingStop::Graceful,
+                deadline: None,
+                nested: Some(control),
+            });
+            locked_roster!(sup).pending_group_restart = Some(group);
+
+            // The stop waits out the quiescence period, then hands the tree
+            // to canonical cleanup without touching the children it holds.
+            hew_supervisor_stop(sup);
+            assert!(!completion.is_finished());
+            assert!(crate::shutdown::is_supervisor_registered_for_test(sup));
+            assert!(CHILD_STOP_ORDER.lock_or_recover().is_empty());
+
+            // The nested stop ends; cleanup releases the group and stops each
+            // child it holds once.
+            completion.finish(0);
+            hew_supervisor_stop(nested);
+        }
+        crate::scheduler::hew_runtime_cleanup();
+        assert!(crate::runtime::default_runtime_ptr(Ordering::Acquire).is_null());
+        let mut stopped = CHILD_STOP_ORDER.lock_or_recover().clone();
+        stopped.sort_unstable();
+        assert_eq!(stopped, [1, 2]);
+    }
+
     unsafe fn teardown_is_claimed(sup: *mut HewSupervisor) -> bool {
         // SAFETY: callers pass a test-owned live supervisor.
         let token = unsafe { (*sup).local_pid_id };

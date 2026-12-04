@@ -54,8 +54,9 @@
 - A group restart stops each sibling as its supervisor's own stop does: the
   running turn and the calls queued behind it finish first, within the child's
   `stop:` bound, and `stop: 0s` terminates at once; before, the running turn
-  was cancelled and the queued calls dropped. The sandbox applies the bound the
-  same way.
+  was cancelled and the queued calls dropped. A stop of the supervisor, or the
+  program's end, lets a sibling still stopping finish within its bound. The
+  sandbox applies the bound the same way.
 - The sandbox joins a crash that arrives while a group restart still stops its
   siblings into that restart, as native does; before, it restarted the group a
   second time.

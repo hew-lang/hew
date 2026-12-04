@@ -6710,7 +6710,10 @@ and the requests queued behind it finish first, within its `stop:` bound. Under
 bound passes is terminated then; a request that termination leaves unrun
 reports `Restarting` (§5.6). A crash that arrives while a group restart is
 still stopping its siblings joins it: the roles that crash restarts are
-stopped with the rest, and each role restarts once.
+stopped with the rest, and each role restarts once. A stop that reaches the
+supervisor in the meantime, including the program's end, lets a sibling already
+stopping finish within its own bound, as it stops any child; the restart does
+not run.
 
 ### 5.4 Restart Budget and Escalation
 

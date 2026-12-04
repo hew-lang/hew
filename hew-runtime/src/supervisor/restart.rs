@@ -142,9 +142,17 @@ unsafe fn advance_group_restart(
         }
     }
     if !restartable {
-        // A failed role was spent or retired while the group waited.
+        // A failed role was spent or retired while the group waited, so the
+        // supervisor gives up; its own stop finishes the siblings still
+        // stopping.
         let failures = std::mem::take(&mut group.failures);
-        group.abandon();
+        group.release_finished();
+        if !group.stopping.is_empty() {
+            // SAFETY: the caller keeps `sup` live for this roster update.
+            unsafe { &(*sup).roster }
+                .lock_or_recover()
+                .pending_group_restart = Some(group);
+        }
         return Some((false, failures));
     }
     roles.sort_unstable_by_key(|role| role.identity());
@@ -239,10 +247,10 @@ unsafe fn stop_group_role(
                 completion.wake_on_finish(&group.waker);
             }
             // SAFETY: the extracted slot transferred this live incarnation.
-            let graceful = unsafe { begin_sibling_stop(child, stop_ns) };
+            let stop = unsafe { begin_sibling_stop(child, stop_ns) };
             match completion {
                 Some(completion) => {
-                    let deadline = (graceful && stop_ns > 0).then(|| {
+                    let deadline = (stop == SiblingStop::Graceful && stop_ns > 0).then(|| {
                         // SAFETY: the group's waker outlives the sleep, which
                         // retains its own reference to it.
                         let sleep = unsafe {
@@ -254,7 +262,9 @@ unsafe fn stop_group_role(
                     group.stopping.push(StoppedIncarnation {
                         actor: child,
                         completion,
+                        stop,
                         deadline,
+                        nested: None,
                     });
                 }
                 // Nothing reports when this actor finishes; free it off the
@@ -299,7 +309,11 @@ unsafe fn stop_group_role(
                 group.stopping.push(StoppedIncarnation {
                     actor: ptr::null_mut(),
                     completion,
+                    stop: SiblingStop::Graceful,
                     deadline: None,
+                    nested: crate::lifetime::local_handles::current_supervisor_control_for_raw(
+                        token, child,
+                    ),
                 });
             }
             stop_detached_nested_supervisor(sup, child, token, stop_ns);
@@ -309,26 +323,26 @@ unsafe fn stop_group_role(
 
 /// Begin stopping a detached sibling as the supervisor's own teardown stops a
 /// child (§5.1): `stop: 0s` terminates it at once, and otherwise its running
-/// turn and queued requests finish first. Returns whether the stop is
-/// graceful, so the caller bounds it by `stop_ns`.
+/// turn and queued requests finish first, so the caller bounds a graceful
+/// stop by `stop_ns`.
 ///
 /// # Safety
 /// The caller owns the live detached child.
-unsafe fn begin_sibling_stop(child: *mut HewActor, stop_ns: i64) -> bool {
+unsafe fn begin_sibling_stop(child: *mut HewActor, stop_ns: i64) -> SiblingStop {
     if !crate::platform::executor::actor_progress_available() {
         // A worker-less runtime keeps the synchronous terminal contract; no
         // queued request could run there.
         // SAFETY: the caller owns the live child.
         unsafe { actor::hew_actor_stop(child) };
-        false
+        SiblingStop::Stopped
     } else if stop_ns == 0 {
         // SAFETY: the caller owns the live child.
         unsafe { actor::hew_actor_terminate(child) };
-        false
+        SiblingStop::Terminated
     } else {
         // SAFETY: the caller owns the live child.
         unsafe { actor::hew_actor_request_stop(child) };
-        true
+        SiblingStop::Graceful
     }
 }
 

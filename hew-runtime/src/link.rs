@@ -187,7 +187,7 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
                 // or with a normal exit when a clean free retired it without
                 // a terminal sweep.
                 let reason = LINK_TABLE[get_shard_index(target_id)]
-                    .read_access(|shard| shard.terminal_exits.get(&target_id).copied());
+                    .access(|shard| shard.terminal_exits.get(&target_id).copied());
                 send_exit_signal(current.id, target_id, reason.unwrap_or(0));
                 return (0, None);
             };

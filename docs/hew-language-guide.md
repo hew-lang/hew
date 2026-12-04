@@ -4533,7 +4533,7 @@ fn main() {
 
 `abs`/`min`/`max` are generic over Num (work on `i64` and `f64`); `sqrt`/`pow`/`floor`/`ceil`/`round`/`trunc` take `f64`. Use `math.pi()`/`math.e()` (functions, not bare constants).
 
-The trigonometric, hyperbolic, exponential and rounding family also takes `f64`: `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `exp2`, `log2`, `log10`, `log1p`, `expm1`, `cbrt`, `hypot(x, y)`, `fma(a, b, c)`, `copysign(x, y)`, `powi(x, n)` (integer exponent `n: i32`), and `from_bits(bits: u64)` (the inverse of `.to_bits()`; spelled as a module function because a bare type name such as `f64` cannot be used as a call receiver). Each lowers to the matching LLVM intrinsic where one exists, or to the C library implementation otherwise (`log1p`, `expm1`, `cbrt`, `hypot`).
+The trigonometric, hyperbolic, exponential and rounding family also takes `f64`: `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `exp2`, `log2`, `log10`, `log1p`, `expm1`, `cbrt`, `hypot(x, y)`, `fmod(x, y)` (the float remainder; `%` is integer-only), `fma(a, b, c)`, `copysign(x, y)`, `powi(x, n)` (integer exponent `n: i32`), and `from_bits(bits: u64)` (the inverse of `.to_bits()`; spelled as a module function because a bare type name such as `f64` cannot be used as a call receiver). Each lowers to the matching LLVM intrinsic where one exists, or to the C library implementation otherwise (`log1p`, `expm1`, `cbrt`, `hypot`, `fmod`).
 
 Integer types (`i8`..`i64`, `isize`, `u8`..`u64`, `usize`) support bit-manipulation and overflow-policy methods directly, without importing `std.math`:
 

@@ -1389,6 +1389,12 @@ const schema19 = {
           type: "string",
         },
         {
+          const: "Fmod",
+          description:
+            "Libm-only, like `Log1p`: codegen calls `fmod` directly. The result\ntakes the dividend's sign.",
+          type: "string",
+        },
+        {
           const: "Powi",
           description:
             "`x.powi(n)`: `llvm.powi.f64.i32`. `n` is `i32` — LLVM's `powi` overload\nis parameterized on a fixed integer width and does not generalize to\n`i64`; widening `n` to `i64` in source would silently truncate at the\ncall site instead of at the declared signature.",
@@ -57462,6 +57468,12 @@ const schema91 = {
       type: "string",
     },
     {
+      const: "Fmod",
+      description:
+        "Libm-only, like `Log1p`: codegen calls `fmod` directly. The result\ntakes the dividend's sign.",
+      type: "string",
+    },
+    {
       const: "Powi",
       description:
         "`x.powi(n)`: `llvm.powi.f64.i32`. `n` is `i32` — LLVM's `powi` overload\nis parameterized on a fixed integer width and does not generalize to\n`i64`; widening `n` to `i64` in source would silently truncate at the\ncall site instead of at the declared signature.",
@@ -57741,12 +57753,12 @@ function validate283(
             }
             errors++;
           }
-          if ("Powi" !== data) {
+          if ("Fmod" !== data) {
             const err11 = {
               instancePath,
               schemaPath: "#/oneOf/5/const",
               keyword: "const",
-              params: { allowedValue: "Powi" },
+              params: { allowedValue: "Fmod" },
               message: "must be equal to constant",
             };
             if (vErrors === null) {
@@ -57781,12 +57793,12 @@ function validate283(
               }
               errors++;
             }
-            if ("FromBits" !== data) {
+            if ("Powi" !== data) {
               const err13 = {
                 instancePath,
                 schemaPath: "#/oneOf/6/const",
                 keyword: "const",
-                params: { allowedValue: "FromBits" },
+                params: { allowedValue: "Powi" },
                 message: "must be equal to constant",
               };
               if (vErrors === null) {
@@ -57805,6 +57817,47 @@ function validate283(
                 valid0 = true;
                 passing0 = 6;
               }
+              const _errs15 = errors;
+              if (typeof data !== "string") {
+                const err14 = {
+                  instancePath,
+                  schemaPath: "#/oneOf/7/type",
+                  keyword: "type",
+                  params: { type: "string" },
+                  message: "must be string",
+                };
+                if (vErrors === null) {
+                  vErrors = [err14];
+                } else {
+                  vErrors.push(err14);
+                }
+                errors++;
+              }
+              if ("FromBits" !== data) {
+                const err15 = {
+                  instancePath,
+                  schemaPath: "#/oneOf/7/const",
+                  keyword: "const",
+                  params: { allowedValue: "FromBits" },
+                  message: "must be equal to constant",
+                };
+                if (vErrors === null) {
+                  vErrors = [err15];
+                } else {
+                  vErrors.push(err15);
+                }
+                errors++;
+              }
+              var _valid0 = _errs15 === errors;
+              if (_valid0 && valid0) {
+                valid0 = false;
+                passing0 = [passing0, 7];
+              } else {
+                if (_valid0) {
+                  valid0 = true;
+                  passing0 = 7;
+                }
+              }
             }
           }
         }
@@ -57812,7 +57865,7 @@ function validate283(
     }
   }
   if (!valid0) {
-    const err14 = {
+    const err16 = {
       instancePath,
       schemaPath: "#/oneOf",
       keyword: "oneOf",
@@ -57820,9 +57873,9 @@ function validate283(
       message: "must match exactly one schema in oneOf",
     };
     if (vErrors === null) {
-      vErrors = [err14];
+      vErrors = [err16];
     } else {
-      vErrors.push(err14);
+      vErrors.push(err16);
     }
     errors++;
     validate283.errors = vErrors;

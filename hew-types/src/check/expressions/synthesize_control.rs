@@ -1777,9 +1777,10 @@ impl Checker {
                 TypeErrorKind::BinaryOperandTypes,
                 left.span(),
                 format!(
-                    "`{op}` requires integer operands; found `{}` and `{}`; use an explicit cast",
+                    "`{op}` requires integer operands; found `{}` and `{}`; {}",
                     left_resolved.user_facing(),
-                    right_resolved.user_facing()
+                    right_resolved.user_facing(),
+                    integer_operator_hint(op, &left_resolved, &right_resolved)
                 ),
             );
             return Ty::Error;
@@ -1810,9 +1811,16 @@ impl Checker {
                     | BinaryOp::RangeInclusive
             );
             if integer && (left_resolved.is_float() || right_resolved.is_float()) {
-                self.report_error(TypeErrorKind::BinaryOperandTypes, left.span(), format!(
-                    "operator `{op}` requires integer operands, found `{}` and `{}`; use an explicit cast",
-                    left_resolved.user_facing(), right_resolved.user_facing()));
+                self.report_error(
+                    TypeErrorKind::BinaryOperandTypes,
+                    left.span(),
+                    format!(
+                        "`{op}` requires integer operands; found `{}` and `{}`; {}",
+                        left_resolved.user_facing(),
+                        right_resolved.user_facing(),
+                        integer_operator_hint(op, &left_resolved, &right_resolved)
+                    ),
+                );
                 return Ty::Error;
             }
             let common = self.numeric_operation(
@@ -2224,5 +2232,16 @@ impl Checker {
         self.expression_value_candidates.insert(key, candidates);
 
         result
+    }
+}
+
+/// How to repair an integer-only operator applied to a float or `Num`
+/// operand. A float remainder is `math.fmod`, which keeps the fraction a cast
+/// to an integer would drop.
+fn integer_operator_hint(op: BinaryOp, left: &Ty, right: &Ty) -> &'static str {
+    if op == BinaryOp::Modulo && (left.is_float() || right.is_float()) {
+        "use `math.fmod(x, y)` for a float remainder"
+    } else {
+        "use an explicit cast"
     }
 }

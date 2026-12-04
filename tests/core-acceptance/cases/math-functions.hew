@@ -20,6 +20,10 @@ fn main() {
     near(math.expm1(0.0), 0.0);
     near(math.cbrt(27.0), 3.0);
     near(math.hypot(3.0, 4.0), 5.0);
+    // A float remainder truncates toward zero and keeps the dividend's sign.
+    near(math.fmod(7.5, 2.0), 1.5);
+    near(math.fmod(-7.5, 2.0), -1.5);
+    near(math.fmod(7.5, -2.0), 1.5);
     near(math.fma(2.0, 3.0, 4.0), 10.0);
     near(math.trunc(-1.9), -1.0);
     near(math.trunc(1.9), 1.0);

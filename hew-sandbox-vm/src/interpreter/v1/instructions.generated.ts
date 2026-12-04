@@ -421,6 +421,7 @@ export type MathIntrinsic =
   | "Expm1"
   | "Cbrt"
   | "Hypot"
+  | "Fmod"
   | "Fma"
   | "Trunc"
   | "Copysign"

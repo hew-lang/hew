@@ -2,17 +2,30 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- Untyped integer arithmetic in a float context now computes in floating
+  point: `let half: f64 = 7 / 2;` gives `3.5` where it gave `3`. An untyped
+  literal binding that reaches a float context becomes a float everywhere it
+  is used, so after `let n = 7; let half: f64 = n / 2;` the unannotated
+  `let q = n / 2;` is also `3.5`. To keep integer division, annotate the
+  binding and cast its float uses: `let n: i64 = 7;` and
+  `let half: f64 = (n / 2) as f64;`.
+- `%` and `%=` require integer operands. A float remainder is
+  `math.fmod(x, y)`, which truncates toward zero and keeps the dividend's
+  sign as `%` did. A generic `T: Num` body cannot use `%`, since `Num`
+  admits floats.
+- Integer-only expressions such as `1 << 3`, `7 % 2` and `~3` require an
+  explicit cast in a float context.
+
 ### Language and tooling
 
 - Numeric literals take their type from all their uses, in any order. An
   immutable integer literal binding used as both `i32` and `i64` takes type
   `i32` and widens at the `i64` use. A method call on the binding sees the
-  same inferred type. Untyped arithmetic in a float context uses float
-  operands, so `let half: f64 = 7 / 2;` gives `3.5`. Integer-only expressions
-  such as `1 << 3`, `7 % 2` and `~3` now require an explicit cast in a
-  float context. Numeric `%` and `%=` also reject explicitly typed float
-  operands. When only arithmetic or comparisons constrain the width, the
-  binding takes the widest peer width.
+  same inferred type. When only arithmetic or comparisons constrain the
+  width, the binding takes the widest peer width.
+- `math.fmod(x, y)` returns the float remainder of `x / y`.
 - Synchronous callbacks can call an actor's read-only, non-suspending
   methods and assign the result to an actor field. A lazy iterator can use
   the same methods when it finishes on the turn before state changes or

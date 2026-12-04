@@ -1313,6 +1313,8 @@ const MATH_SHIMS = {
   Pow: float2(Math.pow),
   Atan2: float2(Math.atan2),
   Hypot: float2(Math.hypot),
+  // JavaScript `%` on numbers is C `fmod`: the result takes the dividend's sign.
+  Fmod: float2((x, y) => x % y),
   Copysign: float2(copysign),
   MinF64: float2(minnum),
   MaxF64: float2(maxnum),

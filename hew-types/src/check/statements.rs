@@ -640,11 +640,17 @@ impl Checker {
             Op::Shl => "<<=",
             Op::Shr => ">>=",
         };
-        self.report_error(
-            TypeErrorKind::BinaryOperandTypes,
-            span,
-            format!("cannot apply `{spelling}` to `{}`", resolved.user_facing()),
-        );
+        let message = format!("cannot apply `{spelling}` to `{}`", resolved.user_facing());
+        if op == Op::Modulo && resolved.is_float() {
+            self.report_error_with_suggestions(
+                TypeErrorKind::BinaryOperandTypes,
+                span,
+                message,
+                vec!["use `x = math.fmod(x, y)` for a float remainder".to_string()],
+            );
+        } else {
+            self.report_error(TypeErrorKind::BinaryOperandTypes, span, message);
+        }
     }
 
     fn stream_source_actor_handler(&mut self, iterable: &Expr) -> Option<crate::DefId> {

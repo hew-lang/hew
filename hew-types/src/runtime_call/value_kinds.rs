@@ -1519,6 +1519,9 @@ pub enum MathIntrinsic {
     Cbrt,
     /// Libm-only, like `Log1p`: codegen calls `hypot` directly.
     Hypot,
+    /// Libm-only, like `Log1p`: codegen calls `fmod` directly. The result
+    /// takes the dividend's sign.
+    Fmod,
     Fma,
     Trunc,
     Copysign,

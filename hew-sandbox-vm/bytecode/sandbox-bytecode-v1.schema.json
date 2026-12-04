@@ -1685,6 +1685,11 @@
           "type": "string"
         },
         {
+          "const": "Fmod",
+          "description": "Libm-only, like `Log1p`: codegen calls `fmod` directly. The result\ntakes the dividend's sign.",
+          "type": "string"
+        },
+        {
           "const": "Powi",
           "description": "`x.powi(n)`: `llvm.powi.f64.i32`. `n` is `i32` — LLVM's `powi` overload\nis parameterized on a fixed integer width and does not generalize to\n`i64`; widening `n` to `i64` in source would silently truncate at the\ncall site instead of at the declared signature.",
           "type": "string"

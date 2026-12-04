@@ -1218,6 +1218,31 @@ fn main() {
 }
 
 #[test]
+fn float_remainder_is_refused_with_its_library_replacement() {
+    for (source, needle) in [
+        ("fn f(x: f64) -> f64 { x % 2.0 }", "x % 2.0"),
+        ("fn f() -> f64 { let x = 7.5; x % 2 }", "x % 2"),
+        ("fn f(x: f64) { var y = x; y %= 2.0; }", "y %= 2.0"),
+    ] {
+        let output = check_source(source);
+        let start = source.find(needle).unwrap();
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:#?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::BinaryOperandTypes, "{source}");
+        assert_eq!(error.span.start, start, "{source}");
+        assert!(
+            std::iter::once(&error.message)
+                .chain(&error.suggestions)
+                .any(|text| text.contains("math.fmod")),
+            "{source}: {error:#?}"
+        );
+    }
+    let integer = check_source("fn f(x: i64) -> i64 { let k = 7; x % k }");
+    assert!(integer.errors.is_empty(), "{:#?}", integer.errors);
+}
+
+#[test]
 fn uninferable_expressions_report_in_source_order() {
     let source = r#"fn pick<T>() -> T { pick() }
 fn main() {

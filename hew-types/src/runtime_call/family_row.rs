@@ -1388,6 +1388,28 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Direct,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::MathIntrinsic(MathIntrinsic::Fmod) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "fmod",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::F64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::F64,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::BitCopy(K::F64),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::PreStaged,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::MathIntrinsic(MathIntrinsic::Fma) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "fma",

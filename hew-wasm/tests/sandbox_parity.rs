@@ -732,6 +732,28 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "interpolation_quoted_literals",
         source_rel: "tests/core-acceptance/cases/interpolation-quoted-literals.hew",
     },
+    ParityCase {
+        test_name: "interpolation_comments",
+        source_rel: "tests/core-acceptance/cases/interpolation-comments.hew",
+    },
+    ParityCase {
+        // Both engines round a float's exact value to six digits with an
+        // exact tie going to the even digit.
+        test_name: "float_display_ties",
+        source_rel: "tests/core-acceptance/cases/float-display-ties.hew",
+    },
+    ParityCase {
+        test_name: "struct_variant_field_constructors",
+        source_rel: "tests/core-acceptance/cases/struct-variant-field-constructors.hew",
+    },
+    ParityCase {
+        test_name: "if_value_loop_exit",
+        source_rel: "tests/core-acceptance/cases/if-value-loop-exit.hew",
+    },
+    ParityCase {
+        test_name: "let_else_irrefutable_destructure",
+        source_rel: "tests/core-acceptance/cases/let-else-irrefutable-destructure.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[

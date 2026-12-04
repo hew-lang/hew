@@ -411,20 +411,41 @@ impl Builder<'_, '_> {
         seats.unsettled.retain(|place, _| outer(place));
     }
 
-    /// The source name of the binding `place` lies in, for a refusal.
+    /// The source spelling of `place` for a refusal: its binding, then each
+    /// field selected beneath it.
     fn place_name(&self, place: PlaceId) -> Option<String> {
         let mut root = place;
+        let mut fields = Vec::new();
         while let PlaceOrigin::Aggregate {
             base: crate::PlaceBase::Place(parent),
-            ..
+            shape,
+            field,
         } = self.places[root.0 as usize].origin
         {
+            fields.push(match shape {
+                crate::AggregateShapeRef::Record(id) => self
+                    .service
+                    .aggregate_shapes
+                    .get(id.0 as usize)?
+                    .fields
+                    .get(field as usize)?
+                    .name
+                    .clone(),
+                crate::AggregateShapeRef::Tuple => field.to_string(),
+            });
             root = parent;
         }
-        self.source_bindings
+        let mut name = self
+            .source_bindings
             .iter()
-            .find(|binding| binding.target == super::BindingTarget::Place(root))
-            .map(|binding| binding.name.clone())
+            .find(|binding| binding.target == super::BindingTarget::Place(root))?
+            .name
+            .clone();
+        for field in fields.iter().rev() {
+            name.push('.');
+            name.push_str(field);
+        }
+        Some(name)
     }
 
     /// Refuse a step that `use`s `place`, which a fault path left unsettled.

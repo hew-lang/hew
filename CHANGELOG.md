@@ -49,6 +49,33 @@
 - A range pattern whose bound is a float, string, name or constant, or that
   is written `1...5` or `1..=5..=9`, gets a diagnostic naming that mistake.
 
+### Program lifetime and shutdown
+
+- `#[background]` on an actor declaration now takes effect: such an actor's
+  turns, waits, timers and restart backoffs no longer hold a program open, and
+  once everything else is done it is cancelled without its stop hooks, without
+  a report and without changing the exit status.
+- A child's graceful stop now has no limit unless its `stop:` clause sets one,
+  and `stop: none` is accepted. Unsupervised actors have no stop limit either.
+- Stop now runs in the documented order on every engine: unsupervised actors
+  in reverse spawn order, stopped together, then top-level supervisors, latest
+  first. A supervisor stop already under way, such as one `main` requested,
+  finishes before the program ends. A turn that was parked when the program
+  stalled is cancelled, so its stop hook still runs, and a stop that nothing
+  can wake is reported once as a stall, including while `main` waits for it.
+- Close refuses a root call parked on a full mailbox, as it already refused one
+  that had not yet parked.
+- The held-open, stall and cut reports name actor types without the profiler,
+  so WASI and release builds no longer print every actor as `Actor`. A parked
+  turn's line names its handler and what it waits on: `sleeping, wakes in 58m`,
+  `waiting for a reply`, `waiting on a stream`, `waiting on I/O` or
+  `waiting for a task`, and `suspended` for any other wait.
+- The threaded runtime decides a program's end when its last wake source goes,
+  its last worker parks or `main` parks, instead of polling every 10ms. A
+  `main` parked on work that nothing can wake is reported as a stall and the
+  program exits 1, as under the deterministic driver, instead of running until
+  it is killed.
+
 ## [0.11.3] - 2026-12-02
 
 ### Program lifetime and shutdown

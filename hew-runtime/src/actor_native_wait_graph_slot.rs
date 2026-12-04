@@ -288,8 +288,12 @@ impl WaitSlot {
     /// transition that made it so, and the sequence read after it is then no
     /// older than that registration. The other way around, a member that
     /// pended last could read a stale sequence and miss the cycle it closes.
-    /// A wake or a newer registration since then refutes the node later, when
-    /// [`Self::pending_since`] compares its state.
+    /// The copy stands only if the state word is unchanged after it: a new
+    /// registration disarms the slot before it writes, an end disarms it
+    /// before it releases its targets, and each pending period counts anew,
+    /// so an unchanged word proves one registration stayed pending
+    /// throughout. A wake or a newer registration after the read refutes the
+    /// node later, when [`Self::pending_since`] compares its state.
     pub(crate) fn snapshot_if_pending(&self) -> Option<PendingNode> {
         loop {
             let state = self.state.load(Ordering::SeqCst);
@@ -314,7 +318,7 @@ impl WaitSlot {
                 Box::default()
             };
             fence(Ordering::Acquire);
-            if (seq & 1) == 0 && self.seq.load(Ordering::Relaxed) == seq {
+            if self.state.load(Ordering::SeqCst) == state {
                 return Some(PendingNode {
                     seq,
                     state,

@@ -61,7 +61,11 @@
 //! binding arm. Guarded arms do not count toward coverage. Patterns are
 //! literals, `_`, bindings, variants, tuples, records, regex literals and
 //! or-patterns `a | b`; there are no range patterns, so test a range with a
-//! guard.
+//! guard. A variant written without its payload, as in `.Some`, matches that
+//! variant whatever it carries. A written payload follows the declaration: a
+//! tuple variant lists one subpattern per value, as in `.Some(n)`, and a
+//! struct variant's braces name the fields the arm needs. A record pattern
+//! names every field or ends with `..`, as in `Point { x, .. }`.
 //!
 //! Nesting inside a `match`, `if let`, `while let` or `let ... else` pattern
 //! is not yet free. A destructure inside a variant payload takes only
@@ -71,8 +75,8 @@
 //! top of a pattern, a tuple or record cannot hold another tuple or record, as
 //! in `(a, (b, c))`; bind the inner value and destructure it with `let`, where
 //! nesting is allowed. Or-patterns and regex literals stand only at the top of
-//! a pattern, and record shorthand `{ x, y }` only in a `let`. The language
-//! specification (§12.12) lists each case.
+//! a pattern, and record shorthand `{ x, y }` only in a `let` or `for`
+//! binding. The language specification (§12.12) lists each case.
 //!
 //! `if let` and `while let` use the same pattern language when only one case
 //! matters. Conditions may chain boolean expressions and `let` patterns with

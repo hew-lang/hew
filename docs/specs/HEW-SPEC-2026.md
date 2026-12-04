@@ -1323,7 +1323,8 @@ is, including a machine transition body (§3.11.3).
 The same dots spell the rest of a record pattern, `Point { x, .. }`: on the
 pattern side they stand for the fields the pattern does not name, as on the
 expression side they stand for the fields or elements the literal does not
-write.
+write. A record pattern names every field or ends with `..`; a struct-variant
+pattern may also leave fields out without it (§12.12).
 
 #### Field-init shorthand (normative)
 
@@ -1333,8 +1334,8 @@ wherever fields are named by an initializer — record literals, enum struct
 variants (`Type.Variant { … }` and contextual `.Variant { … }`), record
 update, `spawn` keys and supervisor child keys, and machine `emit` and
 transition field lists — and
-mirrors the record pattern, where `.Circle { radius }` binds the field
-`radius` to a name of the same spelling. Bare and explicit fields mix in any
+mirrors the field list of a pattern, where `.Circle { radius }` and
+`Point { x, .. }` bind a field to a name of the same spelling. Bare and explicit fields mix in any
 order, and a bare field is a named field: it overrides `..base` and counts
 toward "names a field more than once".
 
@@ -9035,7 +9036,10 @@ a leading U+FEFF is an error at the start of the file. Spaces, tabs, carriage
 returns and newlines separate tokens and are otherwise insignificant; a
 newline never ends a statement or member. A line ends at a newline (LF). A
 carriage return is whitespace, so a CR LF ending reads as a newline, and a
-lone CR ends neither a `//` comment nor a character literal.
+lone CR ends neither a `//` comment nor a character literal. Inside the body
+of a string, raw string, byte-string, `f"..."` or regex literal a carriage
+return is part of the value: a string literal that spans a CR LF line end
+holds both characters.
 
 **Comments.** `//` starts a comment that runs to the end of its line. `/*`
 starts a block comment that ends at its matching `*/`; block comments nest, so
@@ -9074,7 +9078,11 @@ an optional exponent: `e` or `E`, an optional `+` or `-`, and decimal digits.
 `1.5`, `1_000.000_5`, `2.5E-2` and `6.02e+23` are float literals. Both sides of
 the point need a digit, so `.5` and `5.` are not literals, and an exponent
 needs the fractional part: `1e10` is an error at the literal, written
-`1.0e10`.
+`1.0e10`. The digits before the point and those after it each take `_` after
+their first digit, as an integer literal's do, so `1_.5`, `1.5_` and
+`1.0__5` are literals. A `_` directly after the point is not part of a
+number: `1._5` names the field `_5` of `1`. The exponent's digits take no
+`_`, so `1.5e1_0` and `1.5e_1` are errors at the literal.
 
 **No suffixes.** Numeric literals take no type suffix. `1u8` and `2.0f32` are
 errors at the literal; annotate the binding (`let x: u8 = 1;`) or cast
@@ -10198,10 +10206,10 @@ fn main() {
 
 - `_`, which matches anything and binds nothing, or a name, which matches
   anything and binds it;
-- a literal: an integer (including a negative one), float, `bool`, `char` or
-  string literal;
+- a literal: an integer (including a negative one), float, `bool`, `char`,
+  string or duration literal;
 - an enum variant, `.Variant`, `.Variant(p, ...)` or `.Variant { field: p, ... }`,
-  or the same qualified by its type (§3.1);
+  or the same qualified by its type (§3.1), as described below;
 - a tuple `(p, ...)` or a record `Type { field: p, ... }`, with the nesting
   limits below;
 - an or-pattern `p | q`, which matches when either side does; both sides
@@ -10211,13 +10219,36 @@ fn main() {
 There are no range patterns; test a range with a guard such as
 `n if n >= 1 && n <= 5`.
 
+**Variant and record patterns (normative).** A variant written without a
+payload, `.Hop`, matches that variant whatever it carries and binds nothing.
+A written payload follows the variant's declaration:
+
+- A tuple variant's `.Hop(p, ...)` lists one subpattern for each value the
+  variant carries. On `Hop(i64, i64)`, `.Hop(a, _)` matches, while `.Hop(a)`
+  and `.Hop(a, b, c)` are errors.
+- A unit variant takes no payload: `.Stay(_)` is an error.
+- A struct variant's `.Moved { field: p, ... }` names declared fields and may
+  leave the rest out, with or without `..`: `.Moved { tint }` matches every
+  `Moved` and binds its `tint`. Naming a field the variant does not declare is
+  an error.
+- Braces on a tuple or unit variant, and parentheses on a struct variant, are
+  errors.
+
+A record pattern `Type { field: p, ... }` names a record type, the
+scrutinee's own. It names every field or ends with `..`: on
+`type Point { x: i64; y: i64; }`, `Point { x }` is an error and
+`Point { x, .. }` matches. An enum's name written as a record pattern, as in
+`Shape { .. }`, is an error; match its variants.
+
 **Exhaustiveness (normative).** Every `match` must cover every value of its
 scrutinee's type; a match that does not is a compile error naming a missing
 case. `bool` is covered by `true` and `false`, an enum by each of its
 variants, `Option` by `.Some(_)` and `.None`, and `Result` by `.Ok(_)` and
 `.Err(_)`. Integer, float, `char` and string scrutinees have too many values
 to list, so their matches need a wildcard or binding arm. Tuples, records and
-variant payloads are covered position by position. An arm with a guard
+variant payloads are covered position by position; a variant written without
+a payload, an omitted struct-variant field and a `..` rest cover every value
+in their place. An arm with a guard
 covers nothing, because its guard may be false. Since every match is
 exhaustive, a compiled program never reaches a `match` that no arm takes.
 
@@ -10246,10 +10277,12 @@ part; test that part with a guard instead.
 - An or-pattern or a regex literal stands only at the top of a pattern, never
   inside a payload, tuple or field: `.Some(1 | 2)` and `(n, re"^a")` are
   refused. Write `.Some(n) if n == 1 || n == 2` instead.
-- Record shorthand `{ x, y }` is a `let` form only: it is refused at the top
-  of a `match` arm, `if let`, `while let` or `let … else` pattern and in any
-  nested position. Name the type, as in `Point { x, y } =>` or
-  `.Some(Point { x, y })`.
+- Record shorthand `{ x, y }` stands only where a binding cannot fail: in a
+  `let` or `for` binding, at the top or nested inside a tuple or record
+  destructure there, as in `for { x, y } in points` and
+  `let (n, { x, y }) = pair;`. It is refused at the top of a `match` arm,
+  `if let`, `while let` or `let … else` pattern and in any nested position
+  there. Name the type, as in `Point { x, y } =>` or `.Some(Point { x, y })`.
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"

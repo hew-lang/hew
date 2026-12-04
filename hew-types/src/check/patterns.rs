@@ -2337,14 +2337,15 @@ impl Checker {
                     payload_variant_patterns,
                 }
             }
-            // Shorthand `{ a, b }` is a plain `let` form only: a match arm,
-            // `if let`, `while let` and `let … else` refuse it here.
+            // Shorthand `{ a, b }` stands only where a binding cannot fail, in
+            // a `let` or `for` binding: a match arm, `if let`, `while let` and
+            // `let … else` refuse it here.
             Pattern::RecordShorthand { .. } => {
                 self.report_error(
                     crate::error::TypeErrorKind::InvalidOperation,
                     pattern_span,
-                    "record shorthand pattern `{ .. }` is valid only in a plain `let`; \
-                     use a typed record pattern `TypeName { .. }` instead"
+                    "record shorthand pattern `{ .. }` stands only in a `let` or `for` \
+                     binding; name the type here, as in `TypeName { .. }`"
                         .to_string(),
                 );
                 return;

@@ -1,0 +1,25 @@
+// Record shorthand stands wherever a binding cannot fail: a `let` or `for`
+// binding, at the top or nested inside a tuple or record destructure.
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+type Placed {
+    at: Point;
+    label: string;
+}
+
+fn main() {
+    let points = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }];
+    for { x, y } in points {
+        println(x + y);
+    }
+    let pair = (5, Point { x: 1, y: 2 });
+    let (n, { x, y }) = pair;
+    println(n + x + y);
+    let placed = Placed { at: Point { x: 6, y: 7 }, label: "corner" };
+    let Placed { at: { x: across, .. }, label } = placed;
+    println(f"{label} {across}");
+}

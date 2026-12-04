@@ -64,9 +64,9 @@ fn run(binary: &Path, source: &Path, engine: Engine, opt_level: &str) -> Output 
     support::run_bounded_command(command, label)
 }
 
-/// The program-end reports in `stderr`. A worker's number, and under WASI an
-/// actor's type (its runtime keeps no type names), are not the report's text.
-fn reports(stderr: &[u8], engine: Engine) -> String {
+/// The program-end reports in `stderr`. A worker's number is not the report's
+/// text.
+fn reports(stderr: &[u8]) -> String {
     const HEADINGS: [&str; 5] = [
         "hew: program cannot finish",
         "hew: shutdown deadline",
@@ -89,11 +89,7 @@ fn reports(stderr: &[u8], engine: Engine) -> String {
             reported.push('\n');
         }
     }
-    if engine == Engine::Wasi {
-        without_types(&reported)
-    } else {
-        reported
-    }
+    reported
 }
 
 fn without_worker(line: &str) -> String {
@@ -104,18 +100,6 @@ fn without_worker(line: &str) -> String {
         }
         None => line.to_owned(),
     }
-}
-
-fn without_types(report: &str) -> String {
-    report
-        .lines()
-        .map(|line| match line.split_once('#') {
-            Some((before, after)) if before.starts_with("hew:   ") => {
-                format!("hew:   Actor#{after}\n")
-            }
-            _ => format!("{line}\n"),
-        })
-        .collect()
 }
 
 fn check(case: &Case) {
@@ -148,14 +132,12 @@ fn check(case: &Case) {
                 case.stdout,
                 "{context}"
             );
-            let actual = reports(&output.stderr, engine);
+            let actual = reports(&output.stderr);
             if engine == Engine::Threads && !case.threaded_reports.is_empty() {
                 assert!(
                     case.threaded_reports.contains(&actual.as_str()),
                     "{context}"
                 );
-            } else if engine == Engine::Wasi {
-                assert_eq!(actual, without_types(case.report), "{context}");
             } else {
                 assert_eq!(actual, case.report, "{context}");
             }

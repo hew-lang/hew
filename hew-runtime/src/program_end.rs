@@ -1212,7 +1212,7 @@ fn describe(actor: &crate::actor::HewActor, running: &[RunningTurn]) -> Option<A
         return None;
     }
     let dispatch = actor.dispatch.map_or(0, |dispatch| dispatch as usize);
-    let type_name = crate::profiler::actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch);
+    let type_name = crate::actor_names::type_name(dispatch);
     // The registry holds `Type.handler`; the line already names the type.
     let handler = turn.and_then(|turn| turn.handler.as_ref()).map(|name| {
         name.strip_prefix(&type_name)

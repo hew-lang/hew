@@ -202,15 +202,13 @@ pub(crate) fn describe_current_actor(record: &mut FailureRecord) {
 
 /// Fill the actor identity of `record` from its id and dispatch registration.
 fn describe_actor(record: &mut FailureRecord, id: u64, msg_type: i32, dispatch: usize) {
-    use crate::profiler::actor_registry;
-
     record.actor.id = id;
     record.actor.msg_type = msg_type;
     copy_name(
         &mut record.actor.actor_type,
-        &actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch),
+        &crate::actor_names::type_name(dispatch),
     );
-    if let Some(handler) = actor_registry::handler_name_by_ptr(dispatch, msg_type) {
+    if let Some(handler) = crate::actor_names::handler_name(dispatch, msg_type) {
         copy_name(&mut record.actor.handler, &handler);
     }
 }

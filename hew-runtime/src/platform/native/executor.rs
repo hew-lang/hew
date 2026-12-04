@@ -359,10 +359,7 @@ pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
         .into_iter()
         .map(|busy| crate::program_end::RunningTurn {
             actor_id: busy.actor_id,
-            handler: crate::profiler::actor_registry::handler_name_by_ptr(
-                busy.dispatch,
-                busy.msg_type,
-            ),
+            handler: crate::actor_names::handler_name(busy.dispatch, busy.msg_type),
             place: match busy.worker_id {
                 0 => "the main thread".to_owned(),
                 worker => format!("worker {}", worker - 1),

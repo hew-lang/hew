@@ -7462,10 +7462,7 @@ fn a_terminated_pool_keeps_its_retired_count_after_the_free() {
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
     let _hot = HotTier;
     crate::observe::set_hot_tier_enabled(true);
-    crate::profiler::actor_registry::register_dispatch_type(
-        Some(pool_dispatch),
-        "RetiringPool".to_owned(),
-    );
+    crate::actor_names::register_dispatch_type(Some(pool_dispatch), "RetiringPool".to_owned());
     let pool: Vec<_> = (0..3)
         .map(|_| {
             publish_native_test_actor_with(

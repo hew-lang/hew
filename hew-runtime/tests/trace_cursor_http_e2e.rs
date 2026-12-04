@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hew_runtime::actor::{hew_actor_send, HewActor};
+use hew_runtime::actor_names::{register_dispatch_type, register_handler_name};
 use hew_runtime::execution_context::{set_current_context, HewExecutionContext};
-use hew_runtime::profiler::actor_registry::{register_dispatch_type, register_handler_name};
 use hew_runtime::profiler::{run_tcp_with_listener, ProfilerContext};
 use hew_runtime::tracing::{
     hew_trace_enable, hew_trace_lifecycle, hew_trace_reset, HewTraceContext, SPAN_SPAWN, SPAN_STOP,

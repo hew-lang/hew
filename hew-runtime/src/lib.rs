@@ -432,44 +432,6 @@ pub mod profiler {
         pub fn runnable_coroutine_count() -> u64 {
             0
         }
-
-        /// Stub dispatch-type lookup when profiler registry is unavailable.
-        ///
-        /// Always returns `"Actor"` — the same default the real registry returns
-        /// for unregistered pointers.
-        #[must_use]
-        pub fn lookup_dispatch_type_by_ptr(_dispatch_ptr: usize) -> &'static str {
-            "Actor"
-        }
-
-        /// Stub owned dispatch-type lookup when profiler registry is unavailable.
-        ///
-        /// Always returns `"Actor".to_owned()` — the same default the real
-        /// registry returns for unregistered pointers. Mirrors
-        /// `lookup_dispatch_type_by_ptr_owned`, which signal/tracing callers use
-        /// to copy the name under the registry lock; the stub has no registry, so
-        /// there is no lock or race to mirror — only the default value.
-        #[must_use]
-        pub fn lookup_dispatch_type_by_ptr_owned(_dispatch_ptr: usize) -> String {
-            "Actor".to_owned()
-        }
-
-        /// Stub registered-type lookup: without a registry nothing is registered.
-        #[must_use]
-        pub fn lookup_registered_dispatch_type_by_ptr_owned(
-            _dispatch_ptr: usize,
-        ) -> Option<String> {
-            None
-        }
-
-        /// Stub handler-name lookup when profiler registry is unavailable.
-        ///
-        /// Always returns `None` — the same default the real registry returns
-        /// for unregistered (`dispatch_fn`, `msg_type`) pairs.
-        #[must_use]
-        pub fn handler_name_by_ptr(_dispatch_ptr: usize, _msg_type: i32) -> Option<String> {
-            None
-        }
     }
 
     pub mod allocator {
@@ -652,6 +614,7 @@ pub mod iter;
 pub mod path;
 pub mod stdio;
 
+pub mod actor_names;
 mod code_owner;
 /// Target-neutral COW mailbox payload envelope lifecycle.
 pub mod cow_envelope;

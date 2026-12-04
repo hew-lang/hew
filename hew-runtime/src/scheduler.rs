@@ -781,13 +781,10 @@ pub extern "C" fn hew_sched_init() -> c_int {
     };
     sched.worker_handles.access(|lock| *lock = handles);
 
-    // Register subsystem reset hooks for JIT session lifecycle.
-    // Tracing first so events are cleared before the profiler type registry.
+    // Register subsystem reset hooks for JIT session lifecycle. Tracing first
+    // so events are cleared before the type names they refer to.
     crate::tracing::register_trace_reset_hook();
-    // Profiler dispatch-registry clear second (native + profiler feature only;
-    // the stub profiler module does not expose register_reset_hooks).
-    #[cfg(all(not(target_arch = "wasm32"), feature = "profiler"))]
-    crate::profiler::register_reset_hooks();
+    crate::actor_names::register_reset_hook();
 
     // Start the profiler if HEW_PPROF is set.
     crate::profiler::maybe_start();

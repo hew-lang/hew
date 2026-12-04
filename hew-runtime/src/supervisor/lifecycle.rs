@@ -5751,8 +5751,7 @@ fn supervisor_label(sup: *mut HewSupervisor) -> String {
     };
     // Supervisors register no type name of their own.
     let name =
-        crate::profiler::actor_registry::lookup_registered_dispatch_type_by_ptr_owned(dispatch)
-            .unwrap_or_else(|| "supervisor".to_owned());
+        crate::actor_names::registered_type(dispatch).unwrap_or_else(|| "supervisor".to_owned());
     format!("{name}#{}", crate::pid::hew_pid_serial(id))
 }
 

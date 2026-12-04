@@ -657,7 +657,9 @@ impl<'a> Formatter<'a> {
             (multiline && starts.len() == items.len()).then_some((starts, open_token, close_token))
         });
         let Some((starts, open_token, close_token)) = layout else {
-            self.write(open);
+            // An empty list closes against its opener, as in `Empty {}`.
+            let empty = items.is_empty();
+            self.write(if empty { open.trim_end() } else { open });
             self.comma_sep(items, fmt_item);
             if let Some((_, close_token)) = bounds {
                 // The cursor stops at the closer; writing it moves past.
@@ -665,7 +667,12 @@ impl<'a> Formatter<'a> {
                 self.flush_inline_comments(close_pos);
                 self.prev_source_pos = self.prev_source_pos.max(close_pos);
             }
-            self.write(close);
+            // A comment before the closer already ends with its space.
+            if empty || self.output.ends_with(' ') {
+                self.write(close.trim_start());
+            } else {
+                self.write(close);
+            }
             return;
         };
         self.write(open.trim_end());
@@ -5550,6 +5557,10 @@ impl<'a> Formatter<'a> {
         fields: &[PatternField],
         rest: Option<&Range<usize>>,
     ) {
+        if fields.is_empty() && rest.is_none() {
+            self.write("{}");
+            return;
+        }
         self.write("{ ");
         self.comma_sep(fields, Self::format_pattern_field);
         if rest.is_some() {

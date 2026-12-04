@@ -21,3 +21,10 @@ fn multiline_record_arrays_keep_one_item_per_line() {
 fn compact_lists_stay_compact() {
     assert_layout("fn main() {\n    let values = [1, 2, 3];\n    println(values.len());\n}\n");
 }
+
+#[test]
+fn empty_braces_close_against_their_opener() {
+    assert_layout(
+        "type Empty {\n}\n\ntype P {\n    x: i64;\n}\n\nenum Step {\n    Moved { by: i64; }\n}\n\nfn main() {\n    let e = Empty {};\n    let Empty {} = e;\n    let step = Step.Moved { by: 1 };\n    match step {\n        .Moved {} => println(0),\n    }\n    let kept = Empty { /* none yet */ };\n    let p = P { x: 1 /* the only field */ };\n    println(p.x);\n}\n",
+    );
+}

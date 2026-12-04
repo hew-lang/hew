@@ -66,12 +66,12 @@ fn main() {
     stop(local);
     stopped(local);
     let weak_only = {
-        let value = Rc.new(WeakOnly {  });
+        let value = Rc.new(WeakOnly {});
         value.downgrade()
     };
     assert(weak_only.upgrade().is_none());
     {
-        let freed = Rc.new(FreedPayload {  });
+        let freed = Rc.new(FreedPayload {});
         let _ = freed;
     };
     // This root-owned cycle is disclosed at orderly process exit, not swept.

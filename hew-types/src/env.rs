@@ -249,17 +249,52 @@ fn apply_binding_effect(binding: &mut Binding, effect: &BindingEffect, regions: 
     }
 }
 
-/// Where `binding` lost the value at `path`, or any part of it, if it holds
-/// none there.
-fn unavailable_at(binding: &Binding, path: &[String]) -> Option<Option<Span>> {
-    if binding.is_moved {
-        return Some(binding.moved_at.clone());
-    }
-    binding
-        .moved_places
+/// The conflict a deferred body's store to `path` on only some of its paths
+/// meets when `binding` holds no value there, or in any part of it.
+fn uneven_store_conflict(binding: &Binding, path: &[String]) -> Option<DeferredConflictKind> {
+    let moved_at = if binding.is_moved {
+        binding.moved_at.clone()
+    } else {
+        let moved = binding
+            .moved_places
+            .iter()
+            .find(|moved| path_extends(path, &moved.path) || path_extends(&moved.path, path))?;
+        Some(moved.moved_at.clone())
+    };
+    Some(DeferredConflictKind::UnevenStore { moved_at })
+}
+
+/// Records each place deferred body region `defer` stores on some of the
+/// `exits` reaching a join and not on others, for binding `id`.
+fn record_partial_stores(
+    id: TypeBindingId,
+    exits: &[OwnershipSnapshot],
+    defer: usize,
+    partial_stores: &mut Vec<(TypeBindingId, PlacePath)>,
+) {
+    let reaching = exits
         .iter()
-        .find(|moved| path_extends(path, &moved.path) || path_extends(&moved.path, path))
-        .map(|moved| Some(moved.moved_at.clone()))
+        .filter_map(|exit| exit.states.get(&id))
+        .collect::<Vec<_>>();
+    let stored = |state: &OwnershipState, path: &[String]| {
+        state
+            .loop_fresh
+            .iter()
+            .any(|fresh| fresh.regions > defer && path_extends(path, &fresh.path))
+    };
+    for fresh in reaching
+        .iter()
+        .flat_map(|state| state.loop_fresh.iter())
+        .filter(|fresh| fresh.regions > defer)
+    {
+        if reaching.iter().any(|state| !stored(state, &fresh.path))
+            && !partial_stores
+                .iter()
+                .any(|(binding, path)| *binding == id && *path == fresh.path)
+        {
+            partial_stores.push((id, fresh.path.clone()));
+        }
+    }
 }
 
 /// What keeps the state `binding` holds at an exit from satisfying a deferred
@@ -615,7 +650,7 @@ struct FlowRegion {
 
 #[derive(Debug, Clone)]
 enum RegionKind {
-    Loop(LoopFrame),
+    Loop(Box<LoopFrame>),
     /// A deferred body, with the places it stores on only some of its paths.
     Defer(Vec<PartialStore>),
 }
@@ -977,14 +1012,14 @@ impl TypeEnv {
             floor: self.deferred_scopes.len(),
             entry: self.ownership_snapshot(),
             exposed_uses: Vec::new(),
-            kind: RegionKind::Loop(LoopFrame {
+            kind: RegionKind::Loop(Box::new(LoopFrame {
                 candidate_site: site.clone(),
                 label: label.map(str::to_string),
                 exits: Vec::new(),
                 back_edges: Vec::new(),
                 condition: None,
                 observing_reads,
-            }),
+            })),
         });
         // Calls checked before a write must also see replacements from later
         // iterations. Exit joins the entry with the actual checked back edges.
@@ -1347,13 +1382,13 @@ impl TypeEnv {
                 let mut nested = Vec::new();
                 if let Some((name, binding)) = self.action_binding(*id, &mut hidden) {
                     for (path, join) in &effect.partial_stores {
-                        if let Some(moved_at) = unavailable_at(binding, path) {
+                        if let Some(kind) = uneven_store_conflict(binding, path) {
                             conflicts.push(DeferredConflict {
                                 binding: binding.id,
                                 name,
                                 ty: binding.ty.clone(),
                                 span: join.clone(),
-                                kind: DeferredConflictKind::UnevenStore { moved_at },
+                                kind,
                             });
                         } else if innermost_defer.is_some_and(|defer| {
                             !binding.loop_fresh.iter().any(|fresh| {
@@ -1994,29 +2029,7 @@ impl TypeEnv {
         let innermost_defer = self.innermost_defer();
         for (id, entry_state) in &entry.states {
             if let Some(defer) = innermost_defer {
-                let reaching = exits
-                    .iter()
-                    .filter_map(|exit| exit.states.get(id))
-                    .collect::<Vec<_>>();
-                let stored = |state: &OwnershipState, path: &[String]| {
-                    state
-                        .loop_fresh
-                        .iter()
-                        .any(|fresh| fresh.regions > defer && path_extends(path, &fresh.path))
-                };
-                for fresh in reaching
-                    .iter()
-                    .flat_map(|state| state.loop_fresh.iter())
-                    .filter(|fresh| fresh.regions > defer)
-                {
-                    if reaching.iter().any(|state| !stored(state, &fresh.path))
-                        && !partial_stores
-                            .iter()
-                            .any(|(binding, path)| binding == id && *path == fresh.path)
-                    {
-                        partial_stores.push((*id, fresh.path.clone()));
-                    }
-                }
+                record_partial_stores(*id, exits, defer, &mut partial_stores);
             }
             let moved_at = exits
                 .iter()

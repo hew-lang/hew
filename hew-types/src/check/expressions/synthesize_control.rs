@@ -474,6 +474,10 @@ impl Checker {
                 let prev_in_generator = self.in_generator;
                 let prev_return_type = self.current_return_type.take();
                 let previous_defer = self.deferred_body.take();
+                // A generator body runs on its own resumptions: `break` and
+                // `continue` inside it cannot reach a loop around the block.
+                let previous_loop_depth = std::mem::take(&mut self.loop_depth);
+                let previous_loop_labels = std::mem::take(&mut self.loop_labels);
                 let prev_failure_edge = self.current_failure_edge.take();
                 let prev_failure_edge_inferred =
                     std::mem::replace(&mut self.failure_edge_inferred, false);
@@ -502,6 +506,8 @@ impl Checker {
                 self.in_generator = prev_in_generator;
                 self.current_return_type = prev_return_type;
                 self.deferred_body = previous_defer;
+                self.loop_depth = previous_loop_depth;
+                self.loop_labels = previous_loop_labels;
                 self.current_failure_edge = prev_failure_edge;
                 self.failure_edge_inferred = prev_failure_edge_inferred;
                 self.inferred_lambda = previous_inferred;

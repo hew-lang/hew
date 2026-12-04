@@ -1009,6 +1009,10 @@ impl Checker {
         // not the outer function's.
         let prev_return_type = self.current_return_type.take();
         let previous_defer = self.deferred_body.take();
+        // A closure body is its own function: `break` and `continue` inside it
+        // cannot reach a loop that encloses the closure literal.
+        let previous_loop_depth = std::mem::take(&mut self.loop_depth);
+        let previous_loop_labels = std::mem::take(&mut self.loop_labels);
         let prev_failure_edge = self.current_failure_edge.take();
 
         let previous_inferred = self.inferred_lambda.take();
@@ -1067,6 +1071,8 @@ impl Checker {
 
         self.current_return_type = prev_return_type;
         self.deferred_body = previous_defer;
+        self.loop_depth = previous_loop_depth;
+        self.loop_labels = previous_loop_labels;
         self.current_failure_edge = prev_failure_edge;
         self.failure_edge_inferred = prev_failure_edge_inferred;
         self.in_actor_handler_context = prev_actor_handler_context;

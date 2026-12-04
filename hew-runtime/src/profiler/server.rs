@@ -921,6 +921,8 @@ mod tests {
 
     #[test]
     fn current_metrics_json_round_trips_tcp_fields() {
+        // The series list follows the hot tier, which other tests switch.
+        let _guard = crate::runtime_test_guard();
         let json = current_metrics_json(&crate::profiler::metrics::MetricsSnapshot {
             timestamp_secs: 1,
             tasks_spawned: 2,

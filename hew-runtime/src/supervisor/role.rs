@@ -266,9 +266,9 @@ fn role_resolve_current_child(
 
 /// Read one stable-role slot in one `roster` critical section: its occupant,
 /// or the classified reason it has none with the child that last held it. A
-/// supervisor that is shutting down still names the child it holds until its
-/// teardown takes it. An owner the role path no longer reaches answers with
-/// the child [`last_role_occupant`] finds.
+/// supervisor that is shutting down names the child it holds, or once its
+/// role ends are recorded, the child they name. An owner the role path no
+/// longer reaches answers with the child [`last_role_occupant`] finds.
 fn role_slot(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
@@ -296,10 +296,14 @@ fn role_slot(
             || ((*sup).running.load(Ordering::Acquire) == 0
                 && !(*sup).constructing.load(Ordering::Acquire))
     } {
-        return Err((
-            ChildSlotReason::SupervisorShutdown as u8,
-            s.last_occupant(i),
-        ));
+        // Teardown records the role ends under this lock before it takes any
+        // child, so once they are set they name the child this role held.
+        // SAFETY: the stable-identity pin keeps the allocation live.
+        let last = unsafe { (*sup).role_ends.get() }.map_or_else(
+            || s.last_occupant(i),
+            |ends| ends.actors.get(i).cloned().flatten(),
+        );
+        return Err((ChildSlotReason::SupervisorShutdown as u8, last));
     }
 
     if i >= s.child_count {

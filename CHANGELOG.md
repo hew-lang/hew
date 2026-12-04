@@ -13,7 +13,8 @@
   `let half: f64 = (n / 2) as f64;`.
 - `%` and `%=` require integer operands. A float remainder is
   `math.fmod(x, y)`, which truncates toward zero and keeps the dividend's
-  sign as `%` did. A generic `T: Num` body cannot use `%`, since `Num`
+  sign as `%` did; an `f32` remainder is
+  `math.fmod(x as f64, y as f64) as f32`. A generic `T: Num` body cannot use `%`, since `Num`
   admits floats.
 - Integer-only expressions such as `1 << 3`, `7 % 2` and `~3` require an
   explicit cast in a float context.

@@ -1223,6 +1223,9 @@ fn float_remainder_is_refused_with_its_library_replacement() {
         ("fn f(x: f64) -> f64 { x % 2.0 }", "x % 2.0"),
         ("fn f() -> f64 { let x = 7.5; x % 2 }", "x % 2"),
         ("fn f(x: f64) { var y = x; y %= 2.0; }", "y %= 2.0"),
+        ("fn f(x: f32) -> f32 { x % 2.0 }", "x % 2.0"),
+        ("fn f<T: Num>(x: T, y: T) -> T { x % y }", "x % y"),
+        ("fn f<T: Num>(x: T) { var y = x; y %= x; }", "y %= x"),
     ] {
         let output = check_source(source);
         let start = source.find(needle).unwrap();
@@ -1231,12 +1234,9 @@ fn float_remainder_is_refused_with_its_library_replacement() {
         };
         assert_eq!(error.kind, TypeErrorKind::BinaryOperandTypes, "{source}");
         assert_eq!(error.span.start, start, "{source}");
-        assert!(
-            std::iter::once(&error.message)
-                .chain(&error.suggestions)
-                .any(|text| text.contains("math.fmod")),
-            "{source}: {error:#?}"
-        );
+        // The hint's replacement is compiled and run by
+        // `float_remainder_hint_computes_the_remainder` in hew-cli.
+        assert_eq!(error.suggestions.len(), 1, "{source}: {error:#?}");
     }
     let integer = check_source("fn f(x: i64) -> i64 { let k = 7; x % k }");
     assert!(integer.errors.is_empty(), "{:#?}", integer.errors);

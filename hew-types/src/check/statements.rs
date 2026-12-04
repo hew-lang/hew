@@ -707,12 +707,13 @@ impl Checker {
             Op::Shr => ">>=",
         };
         let message = format!("cannot apply `{spelling}` to `{}`", resolved.user_facing());
-        if op == Op::Modulo && resolved.is_float() {
+        if op == Op::Modulo && (resolved.is_float() || self.is_numeric_parameter(&resolved)) {
+            let hint = self.remainder_hint(&resolved, &resolved, true);
             self.report_error_with_suggestions(
                 TypeErrorKind::BinaryOperandTypes,
                 span,
                 message,
-                vec!["use `x = math.fmod(x, y)` for a float remainder".to_string()],
+                vec![hint],
             );
         } else {
             self.report_error(TypeErrorKind::BinaryOperandTypes, span, message);

@@ -9147,7 +9147,8 @@ explicit conversion, as in `let x: f64 = (1 << 3) as f64;`.
 Numeric remainder requires integer operands even when both have an explicit
 type. A `T: Num` bound admits floats and cannot establish this requirement.
 The float remainder is the library function `math.fmod(x, y)`, which
-truncates the quotient toward zero and takes the sign of `x`.
+truncates the quotient toward zero and takes the sign of `x`. It takes `f64`
+operands, so an `f32` remainder is `math.fmod(x as f64, y as f64) as f32`.
 The `duration % duration` overload is defined in §12.3. A literal pattern's
 value must fit its scrutinee's settled type, including a field or variant
 payload.

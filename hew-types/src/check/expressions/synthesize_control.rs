@@ -1773,15 +1773,16 @@ impl Checker {
             || self.is_numeric_parameter(&left_resolved)
             || self.is_numeric_parameter(&right_resolved))
         {
-            self.report_error(
+            let hint = self.integer_operator_hint(op, &left_resolved, &right_resolved);
+            self.report_error_with_suggestions(
                 TypeErrorKind::BinaryOperandTypes,
                 left.span(),
                 format!(
-                    "`{op}` requires integer operands; found `{}` and `{}`; {}",
+                    "`{op}` requires integer operands; found `{}` and `{}`",
                     left_resolved.user_facing(),
                     right_resolved.user_facing(),
-                    integer_operator_hint(op, &left_resolved, &right_resolved)
                 ),
+                vec![hint],
             );
             return Ty::Error;
         }
@@ -1811,15 +1812,16 @@ impl Checker {
                     | BinaryOp::RangeInclusive
             );
             if integer && (left_resolved.is_float() || right_resolved.is_float()) {
-                self.report_error(
+                let hint = self.integer_operator_hint(op, &left_resolved, &right_resolved);
+                self.report_error_with_suggestions(
                     TypeErrorKind::BinaryOperandTypes,
                     left.span(),
                     format!(
-                        "`{op}` requires integer operands; found `{}` and `{}`; {}",
+                        "`{op}` requires integer operands; found `{}` and `{}`",
                         left_resolved.user_facing(),
                         right_resolved.user_facing(),
-                        integer_operator_hint(op, &left_resolved, &right_resolved)
                     ),
+                    vec![hint],
                 );
                 return Ty::Error;
             }
@@ -1882,7 +1884,15 @@ impl Checker {
                     self.expect_type(&left_ty, &right_ty, &right.1);
                     left_ty
                 } else {
-                    self.report_error(
+                    let numeric = [&left_resolved, &right_resolved]
+                        .iter()
+                        .any(|ty| ty.is_float() || self.is_numeric_parameter(ty));
+                    let hints = if numeric {
+                        vec![self.integer_operator_hint(op, &left_resolved, &right_resolved)]
+                    } else {
+                        Vec::new()
+                    };
+                    self.report_error_with_suggestions(
                         TypeErrorKind::BinaryOperandTypes,
                         left.span(),
                         format!(
@@ -1890,6 +1900,7 @@ impl Checker {
                             left_resolved.user_facing(),
                             right_resolved.user_facing()
                         ),
+                        hints,
                     );
                     Ty::Error
                 }
@@ -2235,13 +2246,35 @@ impl Checker {
     }
 }
 
-/// How to repair an integer-only operator applied to a float or `Num`
-/// operand. A float remainder is `math.fmod`, which keeps the fraction a cast
-/// to an integer would drop.
-fn integer_operator_hint(op: BinaryOp, left: &Ty, right: &Ty) -> &'static str {
-    if op == BinaryOp::Modulo && (left.is_float() || right.is_float()) {
-        "use `math.fmod(x, y)` for a float remainder"
-    } else {
-        "use an explicit cast"
+impl Checker {
+    /// How to repair an integer-only operator, spelled `op`, applied to a
+    /// float or `Num` operand.
+    fn integer_operator_hint(&self, op: BinaryOp, left: &Ty, right: &Ty) -> String {
+        if op == BinaryOp::Modulo {
+            self.remainder_hint(left, right, false)
+        } else if self.is_numeric_parameter(left) || self.is_numeric_parameter(right) {
+            format!(
+                "a `Num` type parameter admits floats, so `{op}` cannot apply to it; use a concrete integer type"
+            )
+        } else {
+            "cast the operands to an integer type with `as`".to_string()
+        }
+    }
+
+    /// How to take a remainder of float or `Num` operands. `math.fmod`
+    /// computes in `f64` and keeps the fraction a cast to an integer would
+    /// drop; an `f32` round-trips through it. A `Num` type parameter admits
+    /// floats, so no spelling of `%` fits it. `assign` gives the `%=` form.
+    pub(in crate::check) fn remainder_hint(&self, left: &Ty, right: &Ty, assign: bool) -> String {
+        if self.is_numeric_parameter(left) || self.is_numeric_parameter(right) {
+            return "a `Num` type parameter admits floats, so `%` cannot apply to it; use a concrete integer type".to_string();
+        }
+        let call = if matches!(left, Ty::F32) || matches!(right, Ty::F32) {
+            "math.fmod(x as f64, y as f64) as f32"
+        } else {
+            "math.fmod(x, y)"
+        };
+        let target = if assign { "x = " } else { "" };
+        format!("use `{target}{call}` from `std.math` for a float remainder")
     }
 }

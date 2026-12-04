@@ -6,6 +6,7 @@ pub enum SirOwnershipError {
     ConsumeBorrowed,
     GuardConsume,
     PartialConsume,
+    UnsettledSeat,
 }
 
 impl SirOwnershipError {
@@ -15,6 +16,7 @@ impl SirOwnershipError {
             Self::ConsumeBorrowed => "E_OWN_CONSUME_BORROWED",
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
             Self::PartialConsume => "E_OWN_PARTIAL_CONSUME",
+            Self::UnsettledSeat => "E_OWN_UNSETTLED_SEAT",
         }
     }
 }

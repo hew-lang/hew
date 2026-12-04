@@ -571,6 +571,8 @@ pub struct LoopCarriedMove {
 pub struct LoopExit {
     /// Deferred init fields whose initialization differs between paths.
     pub deferred_init_conflicts: Vec<TypeBindingId>,
+    /// Bindings moved whole on some paths through the loop and held on others.
+    pub uneven_moves: Vec<(TypeBindingId, Span)>,
     /// Reaching live values hidden by the merged unavailable-place facts.
     pub cleanup: Vec<Binding>,
     /// Values an iteration consumes and the next iteration uses again.
@@ -638,6 +640,8 @@ impl FlowRegion {
 /// resolves the body's spellings again against the bindings in scope there.
 #[derive(Debug, Default)]
 pub struct DeferredAction {
+    /// A `defer err` action, which runs only on a failure exit.
+    failure_only: bool,
     /// Uses of outer bindings that observe the state the exit hands over.
     uses: Vec<ExposedUse>,
     /// The body's effect on each outer binding it changes.
@@ -738,6 +742,9 @@ pub struct OwnershipJoin {
     pub conflicts: Vec<TypeBindingId>,
     /// Reaching live values hidden by the merged unavailable-place facts.
     pub cleanup: Vec<Binding>,
+    /// Bindings moved whole on some reaching paths and held on others, each
+    /// with a site that moved it.
+    pub uneven_moves: Vec<(TypeBindingId, Span)>,
 }
 
 /// A diagnostic about a binding discovered at scope exit.
@@ -888,18 +895,23 @@ impl TypeEnv {
         self.deferred_scopes
             .last()
             .into_iter()
-            .flat_map(|frame| frame.actions.iter().rev().cloned())
+            .flat_map(|frame| frame.actions.iter().rev())
+            .filter(|action| !action.failure_only)
+            .cloned()
             .collect()
     }
 
     /// Deferred actions run by a function-return edge, in runtime order:
-    /// innermost scope first, LIFO within each scope.
+    /// innermost scope first, LIFO within each scope. A failure edge also
+    /// runs the `defer err` actions.
     #[must_use]
-    pub fn return_edge_defers(&self) -> Vec<Arc<DeferredAction>> {
+    pub fn return_edge_defers(&self, failure: bool) -> Vec<Arc<DeferredAction>> {
         self.deferred_scopes
             .iter()
             .rev()
-            .flat_map(|frame| frame.actions.iter().rev().cloned())
+            .flat_map(|frame| frame.actions.iter().rev())
+            .filter(|action| failure || !action.failure_only)
+            .cloned()
             .collect()
     }
 
@@ -1086,6 +1098,7 @@ impl TypeEnv {
         }
         LoopExit {
             deferred_init_conflicts: join.conflicts,
+            uneven_moves: join.uneven_moves,
             cleanup: join.cleanup,
             carried_moves,
             value_candidates,
@@ -1108,7 +1121,9 @@ impl TypeEnv {
             self.deferred_scopes[region.floor..]
                 .iter()
                 .rev()
-                .flat_map(|frame| frame.actions.iter().rev().cloned())
+                .flat_map(|frame| frame.actions.iter().rev())
+                .filter(|action| !action.failure_only)
+                .cloned()
                 .collect(),
         )
     }
@@ -1139,7 +1154,7 @@ impl TypeEnv {
     ///
     /// Panics if the innermost flow region is not a deferred body, which
     /// indicates an unbalanced checker traversal.
-    pub(crate) fn exit_defer_body(&mut self) -> DeferredAction {
+    pub(crate) fn exit_defer_body(&mut self, failure_only: bool) -> DeferredAction {
         let region = self.regions.pop().expect("active deferred body");
         assert!(
             matches!(region.kind, RegionKind::Defer),
@@ -1178,6 +1193,7 @@ impl TypeEnv {
             }
         }
         DeferredAction {
+            failure_only,
             uses: region.exposed_uses,
             effects,
         }
@@ -1818,7 +1834,22 @@ impl TypeEnv {
             IndexMap::with_capacity(entry.states.len());
         let mut conflicts = Vec::new();
         let mut cleanup = Vec::new();
+        let mut uneven_moves = Vec::new();
         for (id, entry_state) in &entry.states {
+            let moved_at = exits
+                .iter()
+                .filter_map(|exit| exit.states.get(id))
+                .find(|state| state.is_moved)
+                .and_then(|state| state.moved_at.clone());
+            if let Some(moved_at) = moved_at {
+                if exits
+                    .iter()
+                    .filter_map(|exit| exit.states.get(id))
+                    .any(|state| !state.is_moved)
+                {
+                    uneven_moves.push((*id, moved_at));
+                }
+            }
             let mut reaching = exits.iter().filter_map(|exit| exit.states.get(id));
             // Entry identifies bindings, not an additional execution path.
             // Joining only reaching exits lets every arm repair a moved field.
@@ -1886,7 +1917,11 @@ impl TypeEnv {
         Self::apply_ownership(&mut self.scopes, &merged);
         conflicts.sort_unstable_by_key(|id| id.0);
         conflicts.dedup();
-        OwnershipJoin { conflicts, cleanup }
+        OwnershipJoin {
+            conflicts,
+            cleanup,
+            uneven_moves,
+        }
     }
 
     fn apply_ownership(
@@ -2517,6 +2552,24 @@ mod tests {
         let b = env.lookup_ref(Ident::new("x")).unwrap();
         assert!(b.is_moved, "moved on one path means moved after the join");
         assert_eq!(b.moved_at, Some(10..20));
+    }
+
+    #[test]
+    fn merge_ownership_names_moves_that_only_some_paths_made() {
+        let mut env = TypeEnv::new();
+        env.define_with_span(Ident::new("x"), Ty::String, false, 0..1);
+        let id = env.lookup_ref(Ident::new("x")).unwrap().id;
+        let entry = env.ownership_snapshot();
+        let live_exit = env.ownership_snapshot();
+        assert!(env.mark_moved(Ident::new("x"), 10..20));
+        let moved_exit = env.ownership_snapshot();
+
+        let uneven = env.merge_ownership(&entry, &[live_exit.clone(), moved_exit.clone()]);
+        assert_eq!(uneven.uneven_moves, vec![(id, 10..20)]);
+        let both_moved = env.merge_ownership(&entry, &[moved_exit.clone(), moved_exit]);
+        assert!(both_moved.uneven_moves.is_empty());
+        let both_live = env.merge_ownership(&entry, &[live_exit.clone(), live_exit]);
+        assert!(both_live.uneven_moves.is_empty());
     }
 
     #[test]

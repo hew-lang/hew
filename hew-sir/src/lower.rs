@@ -1787,6 +1787,7 @@ struct ControlState {
     cleanup_draining: bool,
     deferred_initialized: BTreeSet<PlaceId>,
     state_taken: BTreeSet<PlaceId>,
+    state_unsettled: BTreeSet<PlaceId>,
 }
 
 /// The scope loans one `let` binding holds on a borrowed collection.
@@ -2016,6 +2017,13 @@ struct Builder<'hir, 'service> {
     deferred_initialized: BTreeSet<PlaceId>,
     /// Mutable actor-state seats consumed on this path and awaiting `StoreInit`.
     state_taken: BTreeSet<PlaceId>,
+    /// Seats a deferred action's paths left in different states: taken on
+    /// some paths into its finish and present on others. Nothing after it
+    /// may touch them, since no single operation suits both.
+    state_unsettled: BTreeSet<PlaceId>,
+    /// Whether a fault may be parked on the normal scope drain being
+    /// emitted: a failure-only defer runs on that drain only if one is.
+    drain_fault_pending: bool,
     /// Collections an indexed write took from their place, with that place.
     /// A fault before the write publishes puts each one back unchanged.
     fault_restores: Vec<(ValueId, PlaceId)>,

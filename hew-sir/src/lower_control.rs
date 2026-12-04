@@ -325,6 +325,22 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn append_op(&mut self, op: crate::SemOp) -> Result<(), SirLoweringError> {
+        if !self.state_unsettled.is_empty() {
+            let mut touched = false;
+            op.kind
+                .visit_places(|place| touched |= self.touches_unsettled_seat(place));
+            if touched {
+                return Err(SirLoweringError::Ownership {
+                    kind: crate::SirOwnershipError::UnsettledSeat,
+                    message: "a deferred action that can fail, or a `defer err` action, \
+                              leaves an actor state or `var self` receiver field empty on \
+                              some paths and full on others, and this later step uses it; \
+                              keep the field whole across each deferred action by \
+                              re-initializing it there before anything that can fail"
+                        .into(),
+                });
+            }
+        }
         let block = self.current;
         let index = self.current_block().ops.len();
         for (result, value) in op.results.iter().enumerate() {

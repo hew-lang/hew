@@ -1,0 +1,13 @@
+[[case]]
+id = "defer-unsettled-actor-state-refused"
+intent = "A deferred action that can fail between consuming an actor field and restoring it leaves the field empty on one path and full on another; a later deferred action that assigns the field is refused rather than compiled with a guess."
+source = "cases/defer-unsettled-actor-state-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_SEAT"
+line = 14
+column = 9

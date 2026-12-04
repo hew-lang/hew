@@ -145,6 +145,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             failure_exit: false,
             deferred_initialized: BTreeSet::new(),
             state_taken: BTreeSet::new(),
+            state_unsettled: BTreeSet::new(),
+            drain_fault_pending: false,
             fault_restores: Vec::new(),
             stream_sink,
             dual_return: None,
@@ -1073,6 +1075,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             cleanup_draining: self.cleanup_draining,
             deferred_initialized: self.deferred_initialized.clone(),
             state_taken: self.state_taken.clone(),
+            state_unsettled: self.state_unsettled.clone(),
         }
     }
 
@@ -1096,6 +1099,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.deferred_initialized
             .clone_from(&state.deferred_initialized);
         self.state_taken.clone_from(&state.state_taken);
+        self.state_unsettled.clone_from(&state.state_unsettled);
     }
 
     pub(super) fn retain_bindings(
@@ -1203,10 +1207,16 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     .into(),
             );
         }
-        if states
+        let unsettled = states
             .iter()
-            .any(|state| state.state_taken != first.state_taken)
-        {
+            .flat_map(|state| state.state_unsettled.iter().copied())
+            .collect::<BTreeSet<_>>();
+        if states.iter().any(|state| {
+            state
+                .state_taken
+                .difference(&unsettled)
+                .ne(first.state_taken.difference(&unsettled))
+        }) {
             return Err(
                 "control-flow predecessors disagree on consumed actor state or receiver fields"
                     .into(),
@@ -1225,6 +1235,10 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         }
         let mut joined = first.clone();
         joined.cleanup_may_fail = states.iter().any(|state| state.cleanup_may_fail);
+        joined
+            .state_taken
+            .retain(|place| !unsettled.contains(place));
+        joined.state_unsettled = unsettled;
         self.binding_declarations
             .clone_from(&first.binding_declarations);
         self.bindings.clone_from(&first.bindings);

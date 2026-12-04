@@ -30,6 +30,13 @@
   refused: a fault after the move runs the action before the value is
   assigned again. A deferred action that assigns an actor field restores it
   whether the exit came before or after the field moved.
+- An actor state field that is empty on some paths and full on others where
+  a branch, `match` or loop joins is refused at the join, instead of failing
+  inside the compiler. A `defer err` action no longer counts as restoring a
+  field on an exit that does not fail.
+- Deferred actions that take and restore an actor field run from the state
+  the previous action left. An action that can fail between consuming the
+  field and restoring it is refused when a later action uses the field.
 - Synchronous callbacks can call an actor's read-only, non-suspending
   methods and assign the result to an actor field. A lazy iterator can use
   the same methods when it finishes on the turn before state changes or

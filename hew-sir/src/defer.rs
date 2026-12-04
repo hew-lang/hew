@@ -89,6 +89,7 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
         let mut pending = vec![body.target];
         let mut finished = false;
         let mut diverged = false;
+        let mut operations = 0_usize;
         while let Some(id) = pending.pop() {
             if !region.blocks.insert(id) {
                 continue;
@@ -100,6 +101,7 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
                 region.values.insert(arg.value);
             }
             for op in block.operations() {
+                operations += 1;
                 if let SemOpKind::AllocPlace { place } = op.kind {
                     region.locals.insert(place);
                 }
@@ -179,7 +181,10 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
             false
         };
         used.retain(|place| !local_place(*place));
-        if used != registration.dependencies {
+        // An entry that runs nothing is a failure-only body skipped on a
+        // drain where no fault can be pending; the other entries name the
+        // dependencies.
+        if used != registration.dependencies && operations != 0 {
             return Err("defer dependencies do not equal the body's free places");
         }
         plan.regions.insert(block.id, region);

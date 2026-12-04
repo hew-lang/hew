@@ -1,0 +1,111 @@
+// Deferred actions run in LIFO order, and each one finds the actor field in
+// the state the previous one left: a later defer can take the field and an
+// earlier one fill it again. A `defer err` body runs only on a failing exit,
+// so on a normal exit the plain defer finds the field as the body left it.
+// Every seat closes exactly once.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+
+fn open_seat(n: i64) -> Seat {
+    let numbers: Vec<i64> = [n];
+    Seat { number: numbers[0] }
+}
+
+fn check(ok: bool) -> i64 fails string {
+    if !ok {
+        return error "refused";
+    }
+    1
+}
+
+actor Booth {
+    var seat: Seat;
+
+    receive fn handover(ok: bool) -> i64 fails string {
+        defer { seat = Seat { number: 9 }; }
+        defer {
+            let n = take(seat);
+            println(f"took {n}");
+        }
+        let w = check(ok)?;
+        seat.number + w
+    }
+
+    receive fn swapped(ok: bool) -> i64 fails string {
+        defer { seat = Seat { number: 12 }; }
+        let n = take(seat);
+        seat = Seat { number: 11 };
+        defer {
+            let m = take(seat);
+            println(f"took {m}");
+        }
+        let w = check(ok)?;
+        n + w
+    }
+
+    receive fn fallback(ok: bool) -> i64 fails string {
+        defer { seat = open_seat(20); }
+        defer err { seat = Seat { number: 7 }; }
+        let n = take(seat);
+        check(ok)?;
+        n
+    }
+
+    receive fn refill(k: i64) -> i64 {
+        var n = 0;
+        for i in 0..3 {
+            if i == k {
+                n = n + take(seat);
+                seat = Seat { number: 30 + i };
+            }
+        }
+        let m = if k > 5 {
+            let v = take(seat);
+            seat = Seat { number: 40 };
+            v
+        } else {
+            0
+        };
+        n + m
+    }
+
+    receive fn read() -> i64 { seat.number }
+}
+
+actor Hands {
+    var seat: Seat;
+    receive fn run(i: i64) -> i64 {
+        defer err {
+            let n = take(seat);
+            println(f"handed over {n}");
+        }
+        let items: Vec<i64> = [1];
+        items[i]
+    }
+}
+
+fn main() {
+    let b = spawn Booth { seat: Seat { number: 1 } };
+    println(b.handover(true).expect("handover"));
+    println(b.handover(false).is_err());
+    println(b.swapped(true).expect("swapped"));
+    println(b.swapped(false).is_err());
+    println(b.fallback(true).expect("fallback"));
+    println(b.read().expect("read"));
+    println(b.fallback(false).is_err());
+    println(b.read().expect("read"));
+    println(b.refill(1).expect("refill"));
+    println(b.refill(7).expect("refill"));
+    stop(b);
+    stopped(b);
+
+    let h = spawn Hands { seat: Seat { number: 50 } };
+    println(h.run(0).expect("run"));
+    let failed = h.run(1);
+    stop(h);
+    stopped(h);
+    println(f"failed {failed.is_err()}");
+}

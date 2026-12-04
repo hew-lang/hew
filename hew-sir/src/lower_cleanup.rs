@@ -35,12 +35,14 @@ pub(super) enum ExitStep {
     ///
     /// A body that assigns a consumed actor-state or receiver place
     /// initializes it, and one that assigns a present place replaces it, so
-    /// the body is lowered per entry state: `taken` is what the exit had
-    /// consumed when it began and `after` the defers it ran before this one.
+    /// the body is lowered per entry state: `taken` and `unsettled` are the
+    /// exit's seat state when it began and `after` the defers it ran before
+    /// this one, whose takes and stores carry into this body.
     Defer {
         id: DeferId,
         view: Vec<(BindingId, BindingTarget)>,
         taken: Vec<PlaceId>,
+        unsettled: Vec<PlaceId>,
         after: Vec<DeferId>,
     },
     /// End a local binding's storage, or a deferred actor-state seat (D447).
@@ -62,6 +64,9 @@ pub(super) enum ExitEnd {
 pub(super) struct CleanupLadder {
     rungs: BTreeMap<(ExitStep, crate::BlockId), crate::BlockId>,
     unwind: Option<crate::BlockId>,
+    /// The seat state each deferred-body rung leaves. Other rungs leave the
+    /// seats as they found them.
+    defer_exits: BTreeMap<crate::BlockId, super::deferred::SeatState>,
 }
 
 /// The ordered releases of a scope drain, and whether its outcome must be
@@ -180,6 +185,7 @@ impl Builder<'_, '_> {
                 .filter_map(|binding| self.bindings.get(binding).map(|target| (*binding, *target)))
                 .collect(),
             taken: self.state_taken.iter().copied().collect(),
+            unsettled: self.state_unsettled.iter().copied().collect(),
             after: after.to_vec(),
         }
     }
@@ -267,9 +273,16 @@ impl Builder<'_, '_> {
         let plan = self.plan_scope_drain(floor);
         let previous_draining = self.cleanup_draining;
         self.cleanup_draining = true;
+        let previous_pending =
+            std::mem::replace(&mut self.drain_fault_pending, self.cleanup_may_fail);
         for step in &plan.steps {
             self.emit_exit_step(step, false)?;
+            if let ExitStep::EndLifetime(place) = step {
+                let ty = self.places[place.0 as usize].ty.clone();
+                self.drain_fault_pending |= self.release_may_fault(&ty);
+            }
         }
+        self.drain_fault_pending = previous_pending;
         let loan_floor = self
             .scope_loan_floors
             .get(floor)
@@ -345,15 +358,17 @@ impl Builder<'_, '_> {
 
     /// Emit `steps` as rungs of the body's cleanup ladder ending at `end`,
     /// reusing every rung whose step and remaining cleanup were already
-    /// emitted, and return the first rung. New rungs are emitted top-down
-    /// from the current lexical state, which each step advances; once a rung
-    /// exists, so does everything below it.
+    /// emitted, and return the first rung with the seat state the ladder
+    /// reaches `end` with. New rungs are emitted top-down from the current
+    /// lexical state, which each step advances; once a rung exists, so does
+    /// everything below it.
     pub(super) fn enter_cleanup_ladder(
         &mut self,
         steps: &[ExitStep],
         end: ExitEnd,
-    ) -> Result<crate::BlockId, SirLoweringError> {
+    ) -> Result<(crate::BlockId, super::deferred::SeatState), SirLoweringError> {
         let site = self.current_site.take();
+        let mut seats = self.seat_state();
         let bottom = match end {
             ExitEnd::Finish(block) => block,
             ExitEnd::Unwind => self.unwind_block()?,
@@ -376,10 +391,21 @@ impl Builder<'_, '_> {
             }
             self.current = block;
             self.emit_exit_step(step, true)?;
+            if matches!(step, ExitStep::Defer { .. }) {
+                self.cleanup_ladder
+                    .defer_exits
+                    .insert(block, self.seat_state());
+            }
             self.set_terminator(SemTerminator::Goto(edge(rungs[index + 1].0)))?;
         }
+        if let Some(index) = steps
+            .iter()
+            .rposition(|step| matches!(step, ExitStep::Defer { .. }))
+        {
+            seats.clone_from(&self.cleanup_ladder.defer_exits[&rungs[index].0]);
+        }
         self.current_site = site;
-        Ok(rungs[0].0)
+        Ok((rungs[0].0, seats))
     }
 
     /// The body's one `resume_unwind`, the bottom of every ladder that

@@ -3263,7 +3263,11 @@ A fault can exit the scope at any point after a value moves, before the body
 assigns it again, so a deferred action that reads a value requires it to be
 live from the move onward, not only at the scope's normal exits. A deferred
 action that assigns the value restores it whether the exit came before or
-after the move: it fills a moved place and replaces a live one.
+after the move: it fills a moved place and replaces a live one. Deferred
+actions run in LIFO order, each from the state the previous one left. An
+action that can fail after consuming an actor field and before restoring it
+leaves the field's state unknown to the actions after it, so a later action
+that uses the field is refused.
 
 `defer err { body }` shares that LIFO stack but runs only when its scope exits
 through a declared `fails` edge, a fault or cancellation. Ordinary returned
@@ -3712,6 +3716,8 @@ explicit move semantics, including when the method reads the same field.
 A `Copy` field keeps its value in the actor. Moving an owned field requires
 the actor to re-initialize it on every exit, including a failure propagated
 by `?`. A later fallible argument can take that exit before the call begins.
+Where the paths of a branch, `match` or loop meet, the field holds a value on
+all of them or on none.
 
 A lazy iterator adapter retains its callback until the iterator is driven.
 An inline chain or an iterator held in a local binding can call an actor

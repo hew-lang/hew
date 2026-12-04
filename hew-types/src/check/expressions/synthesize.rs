@@ -607,7 +607,7 @@ impl Checker {
                 self.record_receiver_output(self.env.has_pending_defers());
                 let ty = self.subst.resolve(&ty);
                 if ty.as_option().is_some() || ty.as_result().is_some() {
-                    self.check_propagating_actor_exit(span);
+                    self.check_propagating_actor_exit(span, ty.as_result().is_some());
                 }
                 // `?` on an `Option` propagates absence to an `Option` return;
                 // `?` on a `Result` leaves through the failure edge.
@@ -782,7 +782,7 @@ impl Checker {
                         span,
                     );
                 }
-                self.run_return_edge_defers();
+                self.run_return_edge_defers(true);
                 if self.reports_actor_state_at_exit() {
                     self.report_actor_state_holes(Some(span));
                 }

@@ -120,7 +120,7 @@ impl Checker {
         if self.deferred_body.is_some() {
             return;
         }
-        let defers = self.env.return_edge_defers();
+        let defers = self.env.return_edge_defers(true);
         if defers.is_empty() {
             return;
         }
@@ -133,18 +133,20 @@ impl Checker {
         self.run_deferred_actions(&self.env.current_scope_defers());
     }
 
-    pub(super) fn run_return_edge_defers(&mut self) {
-        self.run_deferred_actions(&self.env.return_edge_defers());
+    /// Run the defers a return runs; `failure` marks a failure edge
+    /// (`return error`, `?` on a `Result`), which also runs `defer err`.
+    pub(super) fn run_return_edge_defers(&mut self, failure: bool) {
+        self.run_deferred_actions(&self.env.return_edge_defers(failure));
     }
 
     /// An unsuccessful `?` leaves this callable after running its defers.
     /// Preserve the successful edge's state for the statements that follow.
-    pub(super) fn check_propagating_actor_exit(&mut self, span: &Span) {
+    pub(super) fn check_propagating_actor_exit(&mut self, span: &Span, failure: bool) {
         if !self.reports_actor_state_at_exit() {
             return;
         }
         let ownership = self.env.ownership_snapshot();
-        self.run_return_edge_defers();
+        self.run_return_edge_defers(failure);
         self.report_actor_state_holes(Some(span));
         self.env.restore_ownership(&ownership);
     }
@@ -992,7 +994,7 @@ impl Checker {
             if let Some((expr, span)) = value {
                 self.record_value_transfer(expr, span);
             }
-            self.run_return_edge_defers();
+            self.run_return_edge_defers(false);
             return;
         }
         if self.checking_actor_init {
@@ -1050,7 +1052,7 @@ impl Checker {
         if let Some((value, span)) = value {
             self.record_value_transfer(value, span);
         }
-        self.run_return_edge_defers();
+        self.run_return_edge_defers(false);
         // M-4: a `return CrashAction::…;` inside a `#[on(crash)]` hook is now
         // fully wired (the MIR return boundary extracts the variant tag; the
         // supervisor honours it). The former fail-closed reject is removed; the
@@ -2027,7 +2029,7 @@ impl Checker {
                     &SpanKey::in_module(span, self.current_module_idx),
                 );
                 let body_ty = self.check_block(body, None);
-                self.exit_loop_checked(&body_ty);
+                self.exit_loop_checked(&body_ty, span);
                 self.loop_depth -= 1;
                 if label.is_some() {
                     self.loop_labels.pop();
@@ -2262,7 +2264,7 @@ impl Checker {
                 }
                 self.loop_depth += 1;
                 let body_ty = self.check_block(body, None);
-                self.exit_loop_checked(&body_ty);
+                self.exit_loop_checked(&body_ty, span);
                 self.loop_depth -= 1;
                 if label.is_some() {
                     self.loop_labels.pop();
@@ -2312,7 +2314,7 @@ impl Checker {
                 }
                 self.loop_depth += 1;
                 let body_ty = self.check_block(body, None);
-                self.exit_loop_checked(&body_ty);
+                self.exit_loop_checked(&body_ty, span);
                 self.loop_depth -= 1;
                 if label.is_some() {
                     self.loop_labels.pop();
@@ -2334,7 +2336,7 @@ impl Checker {
                 }
                 self.loop_depth += 1;
                 let body_ty = self.check_block(body, None);
-                self.exit_loop_checked(&body_ty);
+                self.exit_loop_checked(&body_ty, span);
                 self.loop_depth -= 1;
                 if label.is_some() {
                     self.loop_labels.pop();
@@ -2407,7 +2409,10 @@ impl Checker {
                 let scr_ty = self.synthesize(&scrutinee.0, &scrutinee.1);
                 self.check_match_stmt(&scr_ty, scrutinee, arms, span);
             }
-            Stmt::Defer { body: expr, .. } => {
+            Stmt::Defer {
+                body: expr,
+                failure_only,
+            } => {
                 let ownership = self.env.ownership_snapshot();
                 let previous = self
                     .deferred_body
@@ -2415,7 +2420,7 @@ impl Checker {
                 self.env.enter_initialization_boundary();
                 self.env.enter_defer_body();
                 self.synthesize(&expr.0, &expr.1);
-                let action = Arc::new(self.env.exit_defer_body());
+                let action = Arc::new(self.env.exit_defer_body(*failure_only));
                 self.env.exit_initialization_boundary();
                 self.deferred_body = previous;
                 self.env.restore_ownership(&ownership);

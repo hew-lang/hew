@@ -1,0 +1,54 @@
+// An actor state field without a copy must hold the same state on every
+// path where paths meet: a branch, `match` or loop that leaves it empty on
+// some paths and full on others is refused at the join. A `defer err`
+// body does not restore a field on an exit that does not fail.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+
+actor Booth {
+    var seat: Seat;
+
+    receive fn branch(c: bool) -> i64 {
+        defer { seat = Seat { number: 9 }; }
+        var n = 0;
+        if c { n = take(seat); }
+        n
+    }
+
+    receive fn arm(k: i64) -> i64 {
+        let n = match k { 0 => take(seat), _ => 5 };
+        seat = Seat { number: 10 + k };
+        n
+    }
+
+    receive fn early(k: i64) -> i64 {
+        var n = 0;
+        for i in 0..3 {
+            if i == k { n = take(seat); break; }
+        }
+        seat = Seat { number: 20 };
+        n
+    }
+
+    receive fn refilled(c: bool) -> i64 {
+        let n = take(seat);
+        if c { seat = Seat { number: 30 }; }
+        seat = Seat { number: 31 };
+        n
+    }
+
+    receive fn failure_only() -> i64 {
+        defer err { seat = Seat { number: 40 }; }
+        take(seat)
+    }
+}
+
+fn main() {
+    let b = spawn Booth { seat: Seat { number: 1 } };
+    println(b.branch(true).expect("branch"));
+    stop(b);
+    stopped(b);
+}

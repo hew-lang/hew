@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::SirLoweringError;
+use crate::{PlaceId, SirLoweringError};
 
 use super::{
     BlockId, Builder, Edge, HirExpr, PlaceOrigin, Provenance, ResolvedTy, SemOpKind, SemTerminator,
@@ -30,6 +30,35 @@ pub(super) struct BodyBoundary {
     loop_depth: usize,
     loan_depth: usize,
     preserved_loans: BTreeSet<ValueId>,
+    /// The seat state each fault exit inside the body carries to `finish`.
+    fault_seats: Vec<SeatState>,
+}
+
+/// Which actor-state and receiver seats a path has taken, and which earlier
+/// paths left unsettled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SeatState {
+    pub(super) taken: BTreeSet<PlaceId>,
+    pub(super) unsettled: BTreeSet<PlaceId>,
+}
+
+impl SeatState {
+    /// The state after paths in `states` meet: a seat taken on some paths
+    /// and present on others is unsettled.
+    fn join(states: &[SeatState]) -> Option<SeatState> {
+        let first = states.first()?;
+        let mut unsettled = states
+            .iter()
+            .flat_map(|state| state.unsettled.iter().copied())
+            .collect::<BTreeSet<_>>();
+        let mut taken = first.taken.clone();
+        for state in &states[1..] {
+            unsettled.extend(taken.symmetric_difference(&state.taken).copied());
+            taken.retain(|place| state.taken.contains(place));
+        }
+        taken.retain(|place| !unsettled.contains(place));
+        Some(SeatState { taken, unsettled })
+    }
 }
 
 fn edge(target: BlockId) -> Edge {
@@ -154,6 +183,35 @@ impl Builder<'_, '_> {
         !self.defer_bodies.is_empty()
     }
 
+    pub(super) fn seat_state(&self) -> SeatState {
+        SeatState {
+            taken: self.state_taken.clone(),
+            unsettled: self.state_unsettled.clone(),
+        }
+    }
+
+    /// Whether `place` is an unsettled seat, lies beneath one, or contains one.
+    pub(super) fn touches_unsettled_seat(&self, place: PlaceId) -> bool {
+        self.state_unsettled
+            .iter()
+            .any(|&seat| self.place_within(place, seat) || self.place_within(seat, place))
+    }
+
+    fn place_within(&self, mut place: PlaceId, ancestor: PlaceId) -> bool {
+        loop {
+            if place == ancestor {
+                return true;
+            }
+            match self.places[place.0 as usize].origin {
+                PlaceOrigin::Aggregate {
+                    base: crate::PlaceBase::Place(parent),
+                    ..
+                } => place = parent,
+                _ => return false,
+            }
+        }
+    }
+
     pub(super) fn check_deferred_loop_exit(
         &self,
         target_depth: usize,
@@ -239,6 +297,8 @@ impl Builder<'_, '_> {
             for step in self.plan_fault_drain(floor, &preserved, boundary.is_none())? {
                 self.emit_exit_step(&step, true)?;
             }
+            let seats = self.seat_state();
+            self.note_body_fault_seats(boundary.as_ref(), seats);
             self.set_terminator(
                 boundary.map_or(SemTerminator::ResumeUnwind { handback }, |body| {
                     SemTerminator::Goto(edge(body.finish))
@@ -246,11 +306,14 @@ impl Builder<'_, '_> {
             )?;
         } else {
             steps.extend(self.plan_fault_drain(floor, &preserved, boundary.is_none())?);
-            let end = boundary.map_or(super::cleanup::ExitEnd::Unwind, |body| {
-                super::cleanup::ExitEnd::Finish(body.finish)
-            });
+            let end = boundary
+                .as_ref()
+                .map_or(super::cleanup::ExitEnd::Unwind, |body| {
+                    super::cleanup::ExitEnd::Finish(body.finish)
+                });
             let landing = self.current;
-            let top = self.enter_cleanup_ladder(&steps, end)?;
+            let (top, seats) = self.enter_cleanup_ladder(&steps, end)?;
+            self.note_body_fault_seats(boundary.as_ref(), seats);
             self.current = landing;
             self.set_terminator(SemTerminator::Goto(edge(top)))?;
         }
@@ -349,6 +412,21 @@ impl Builder<'_, '_> {
         self.finish_fault_exit()
     }
 
+    /// A fault exit that ends at the innermost deferred body's finish
+    /// carries `seats` into that finish.
+    fn note_body_fault_seats(&mut self, boundary: Option<&BodyBoundary>, seats: SeatState) {
+        let Some(boundary) = boundary else {
+            return;
+        };
+        if let Some(body) = self
+            .defer_bodies
+            .last_mut()
+            .filter(|body| body.finish == boundary.finish)
+        {
+            body.fault_seats.push(seats);
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one deferred body preserves the shared cleanup and fault state"
@@ -359,7 +437,32 @@ impl Builder<'_, '_> {
         failure: bool,
     ) -> Result<(), SirLoweringError> {
         let saved = self.control_state();
-        let run = if let Some((skip, run)) = action.run_flags.filter(|_| !failure) {
+        let entry = self.seat_state();
+        let park = crate::FaultParkId(action.scope.0);
+        let dynamic = action.run_flags.filter(|_| !failure);
+        if dynamic.is_some() && !self.drain_fault_pending {
+            // No step of this drain can have parked a fault yet, so the
+            // failure-only body cannot run here.
+            let body = self.new_block(Vec::new());
+            let finish = self.new_block(Vec::new());
+            self.set_terminator(SemTerminator::EnterDefer {
+                defer: action.id,
+                park,
+                body: edge(body),
+            })?;
+            self.current = body;
+            self.set_terminator(SemTerminator::Goto(edge(finish)))?;
+            self.current = finish;
+            let next = self.new_block(Vec::new());
+            self.set_terminator(SemTerminator::FinishDefer {
+                defer: action.id,
+                park,
+                next: edge(next),
+            })?;
+            self.current = next;
+            return Ok(());
+        }
+        let run = if let Some((skip, run)) = dynamic {
             let argument = crate::BlockArg {
                 value: self.fresh_value(),
                 ty: ResolvedTy::Bool,
@@ -381,7 +484,6 @@ impl Builder<'_, '_> {
         } else {
             None
         };
-        let park = crate::FaultParkId(action.scope.0);
         let body = self.new_block(Vec::new());
         let finish = self.new_block(Vec::new());
         let place_floor = self.places.len();
@@ -410,17 +512,28 @@ impl Builder<'_, '_> {
             loop_depth: self.loops.len(),
             loan_depth: self.argument_receiver_loans.len(),
             preserved_loans: self.live_loans.clone(),
+            fault_seats: Vec::new(),
         });
         let previous_failure = self.failure_exit;
         self.failure_exit = false;
         let outcome = self.lower_discarded_expr(&action.body);
         self.failure_exit = previous_failure;
         outcome?;
+        // A body that takes or restores actor state or receiver fields
+        // changes what the cleanup after it finds in those seats. Its finish
+        // joins the skip edge, the completed body and the body's fault exits.
+        let mut paths = Vec::new();
+        if run.is_some() {
+            paths.push(entry);
+        }
         if self.is_open() {
             self.destroy_live_since(&saved.owned_live)?;
             self.set_terminator(SemTerminator::Goto(edge(finish)))?;
+            paths.push(self.seat_state());
         }
-        self.defer_bodies.pop();
+        let boundary = self.defer_bodies.pop().expect("active deferred body");
+        let body_faults = !boundary.fault_seats.is_empty();
+        paths.extend(boundary.fault_seats);
 
         // Emitted operations provide the dependencies. The verifier independently
         // proves the body's exact free places and their availability at every exit.
@@ -483,6 +596,11 @@ impl Builder<'_, '_> {
             }
         }
         self.restore_control_state(&saved);
+        if let Some(seats) = SeatState::join(&paths) {
+            self.state_taken = seats.taken;
+            self.state_unsettled = seats.unsettled;
+        }
+        self.drain_fault_pending |= body_faults;
         self.current = finish;
         let next = self.new_block(Vec::new());
         self.set_terminator(SemTerminator::FinishDefer {
@@ -516,6 +634,7 @@ impl Builder<'_, '_> {
             loop_depth: self.loops.len(),
             loan_depth: self.argument_receiver_loans.len(),
             preserved_loans: self.live_loans.clone(),
+            fault_seats: Vec::new(),
         });
         let result_ty = self.ty(&whole.ty);
         let result = match &scope.kind {

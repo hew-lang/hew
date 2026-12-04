@@ -1,0 +1,10 @@
+[[case]]
+id = "defer-restores-actor-state-in-order"
+intent = "Deferred actions that take and restore an actor field run in LIFO order from the seat state the previous action left; a defer err body runs only on a failing exit; every seat closes exactly once on normal, `?` and fault exits."
+source = "cases/defer-restores-actor-state-in-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\ntook 1\n2\nclose 9\ntook 9\ntrue\nclose 9\nclose 11\ntook 11\n10\nclose 12\nclose 11\ntook 11\ntrue\nclose 12\n12\n20\nclose 20\nclose 7\ntrue\n20\nclose 20\n20\nclose 31\n31\nclose 40\n1\nclose 50\nhanded over 50\nfailed true\n"
+exit = 1

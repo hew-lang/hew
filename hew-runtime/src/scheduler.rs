@@ -339,6 +339,14 @@ fn settled_claim_epochs(sched: &Scheduler) -> Option<u64> {
     Some(sum)
 }
 
+/// Whether a worker is awake: running a turn, looking for one, or about to
+/// park. The last one to park raises an idle edge.
+pub(crate) fn worker_awake() -> bool {
+    get_scheduler().is_some_and(|sched| {
+        usize::try_from(sched.parked_workers.load(Ordering::SeqCst)) != Ok(sched.worker_count)
+    })
+}
+
 /// Whether another activation or continuation can use a yielded worker.
 pub(crate) fn has_runnable_work() -> bool {
     let bound = CURRENT_WORKER.with(std::cell::Cell::get);
@@ -1014,22 +1022,28 @@ pub extern "C" fn hew_sched_shutdown() {
 /// to cost a bounded wait. A healthy program observes idle on the first poll.
 const SHUTDOWN_QUIESCE_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Poll interval for [`quiesce_before_worker_teardown`].
-const SHUTDOWN_QUIESCE_POLL: Duration = Duration::from_millis(1);
-
 /// Wait, bounded, until `settled` holds. The one wait loop every termination
-/// path runs; what each waits FOR is the only thing that differs.
+/// path runs; what each waits FOR is the only thing that differs. The driver
+/// steps until nothing it could run would change the answer, within the
+/// window on its clock; threads wait for idle edges within the window.
 fn quiesce_until(timeout: Duration, settled: impl Fn() -> bool) {
-    let mut deadline = crate::clock::RuntimeDeadline::after(timeout);
+    if crate::driver::active() {
+        let until = crate::clock::runtime_now_ns()
+            .saturating_add(u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX));
+        while !settled()
+            && crate::clock::runtime_now_ns() < until
+            && crate::driver::advance_program(|| !settled()) == crate::driver::Advance::Recheck
+        {
+        }
+        return;
+    }
+    let until = Instant::now() + timeout;
     loop {
-        if settled() {
+        let edge = crate::program_end::EdgeSample::take();
+        if settled() || Instant::now() >= until {
             return;
         }
-        if deadline.remaining().is_zero() {
-            return;
-        }
-        crate::driver::drain_poll(SHUTDOWN_QUIESCE_POLL, || !settled());
-        deadline.polled(SHUTDOWN_QUIESCE_POLL);
+        edge.wait(Some(until));
     }
 }
 
@@ -2283,6 +2297,14 @@ fn park_worker(
     }
 
     crate::observe::record_scheduler_park();
+    if usize::try_from(sched.parked_workers.load(Ordering::SeqCst)) == Ok(sched.worker_count) {
+        // The last busy worker parks: the program may have gone idle. A
+        // notifier clears `parked` under the mutex, which the waits below
+        // read before they sleep.
+        drop(guard);
+        crate::program_end::all_idle();
+        guard = parker.mutex.lock_or_recover();
+    }
     #[cfg(test)]
     if !probe_queues {
         let (_guard, result) = parker.cond.wait_timeout_or_recover(guard, PARK_TIMEOUT);

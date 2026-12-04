@@ -1,0 +1,31 @@
+// `main` waits on a pipe whose only sink an idle actor holds: nothing can feed
+// it, so the program has stalled. Worker threads see it when the last of them
+// parks, as the driver does when it has nothing to run: the stall is reported,
+// `main` is cancelled, and the actor's stop hook still runs. The run exits 1.
+//
+// Negative control: a threaded runtime that looks for a stall only after
+// `main` returns never ends this run.
+import std.stream;
+
+actor Producer {
+    let out: Sink<i64>;
+
+    receive fn produce() {
+        let _ = out.send(7);
+    }
+
+    #[on(stop)]
+    fn stopped() {
+        println("producer stopped");
+    }
+}
+
+fn main() {
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let producer = spawn Producer { out: out };
+    match input.recv() {
+        .Some(value) => println(f"got {value}"),
+        .None => println("ended"),
+    }
+    let _ = producer;
+}

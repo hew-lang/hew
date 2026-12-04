@@ -590,7 +590,12 @@ pub unsafe extern "C" fn hew_timer_wheel_remove(
         .inner
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    remove_entry(&mut w, entry, generation)
+    let removed = remove_entry(&mut w, entry, generation);
+    drop(w);
+    if !removed.is_null() {
+        crate::program_end::idle_edge_if_parked();
+    }
+    removed
 }
 
 /// Advance `tw` through `now` and synchronously run every callback due in that

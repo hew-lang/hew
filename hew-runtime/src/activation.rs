@@ -719,6 +719,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
     let mailbox = a.mailbox.cast::<HewMailbox>();
 
     let _activation_metrics = ActivationMetricsGuard::new();
+    let _ended = ActivationEnd {
+        without_completion: a.native_completion().is_none(),
+    };
 
     let mut msgs_processed: u32 = 0;
     let mut crashed = false;
@@ -1577,6 +1580,21 @@ pub(crate) unsafe fn release_scheduler_queue_ref_for_test(actor: *mut HewActor) 
 #[cfg(test)]
 pub(crate) fn activate_actor(actor: *mut HewActor) {
     activate_actor_for_test(actor);
+}
+/// The activation has published its actor's state. A cut that watches the
+/// turn decides it from that state, and so does a supervisor's stop of an
+/// actor without a native completion, which reports its end only there.
+struct ActivationEnd {
+    without_completion: bool,
+}
+impl Drop for ActivationEnd {
+    fn drop(&mut self) {
+        if self.without_completion {
+            crate::program_end::idle_edge();
+        } else {
+            crate::program_end::turn_left();
+        }
+    }
 }
 struct ActivationMetricsGuard;
 impl ActivationMetricsGuard {

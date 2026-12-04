@@ -235,6 +235,7 @@ impl NativeActorCompletion {
         self.code.store(code, Ordering::Relaxed);
         self.phase.store(2, Ordering::Release);
         self.ready.finish();
+        crate::program_end::idle_edge();
     }
 }
 

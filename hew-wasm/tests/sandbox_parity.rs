@@ -1390,6 +1390,20 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         ProgramEndReport::Quiet,
     ),
     (
+        "program-end-main-stalls-on-a-pipe",
+        "tests/core-acceptance/cases/program-end-main-stalls-on-a-pipe.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 0 actors wait on work that cannot arrive",
+            listed: &[("hew:   main", "suspended")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-main-waits-on-a-late-feed",
+        "tests/core-acceptance/cases/program-end-main-waits-on-a-late-feed.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
         "program-end-stuck-stop-while-main-waits",
         "tests/core-acceptance/cases/program-end-stuck-stop-while-main-waits.hew",
         ProgramEndReport::Report {

@@ -1482,6 +1482,7 @@ mod native_backings {
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
             {
                 CHILD_EXITS_AWAITED.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                crate::program_end::idle_edge();
             }
         }
     }

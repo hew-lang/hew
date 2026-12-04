@@ -705,31 +705,6 @@ pub extern "C" fn hew_guest_resume() {
     GUEST_INGRESS_OPEN.store(true, Ordering::Release);
 }
 
-/// A bounded shutdown wait's poll: where the threaded runtime sleeps while
-/// workers finish, the driver runs the work itself, moving the clock to the
-/// next timer once nothing is ready so cleanup that sleeps still completes.
-///
-/// Returns whether the poll could make progress. On the driver, false means
-/// nothing ran, no timer can come due and no host operation is in flight, so
-/// whatever the caller waits for can never happen. The clock never moves to
-/// end a wait: a wait the driver cannot satisfy is stuck, not late. The
-/// threaded runtime always reports progress; its workers move on their own.
-/// On the driver, confirm the caller is still waiting before declaring a stall.
-pub(crate) fn drain_poll(
-    interval: std::time::Duration,
-    still_waiting: impl FnOnce() -> bool,
-) -> bool {
-    if !active() {
-        if crate::deterministic::simtime_now().is_some() {
-            std::thread::yield_now();
-        } else {
-            std::thread::sleep(interval);
-        }
-        return true;
-    }
-    advance_program(still_waiting) == Advance::Recheck
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

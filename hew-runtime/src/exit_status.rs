@@ -148,6 +148,8 @@ pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) 
     if ruling == FaultRuling::ArmedForRestart && AUTHORITY.is_open(record) {
         armed.push(record);
     }
+    drop(armed);
+    crate::program_end::idle_edge();
 }
 
 /// Bounded by [`state::MAX_OPEN_RECORDS`], since a record is settled once.
@@ -329,6 +331,7 @@ impl CrashPublication {
 impl Drop for CrashPublication {
     fn drop(&mut self) {
         AUTHORITY.end_publication();
+        crate::program_end::idle_edge();
     }
 }
 

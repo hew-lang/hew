@@ -786,6 +786,37 @@ fn a_stuck_stop_while_main_waits_is_a_stall() {
     });
 }
 
+/// `main` waits on a pipe that nothing can feed: worker threads find the stall
+/// when the last of them parks, as the driver does, and the actor's hook runs.
+#[test]
+fn main_waiting_on_a_pipe_nothing_feeds_is_a_stall() {
+    check(&Case {
+        intent: "main parked on a pipe an idle actor holds stalls the program on every engine",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-main-stalls-on-a-pipe.hew"
+        ),
+        stdout: "producer stopped\n",
+        report: "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+                 hew:   main: suspended\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A sleeping handler that will feed `main`'s pipe can still wake it, so the
+/// workers that park meanwhile find no stall.
+#[test]
+fn main_waiting_on_a_late_feed_is_not_a_stall() {
+    check(&Case {
+        intent: "main parked on a pipe a sleeping handler feeds ends normally",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-main-waits-on-a-late-feed.hew"
+        ),
+        stdout: "got 7\n",
+        ..QUIET
+    });
+}
+
 /// While `main` runs it can still wake a stopping child, so the stop waits.
 #[test]
 fn a_stop_waits_while_main_can_still_wake_the_child() {

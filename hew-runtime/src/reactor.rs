@@ -319,6 +319,7 @@ fn waiter_added(operation: &HewAsyncIo) {
 fn waiter_removed(operation: &HewAsyncIo) {
     waiters_of(operation).fetch_sub(1, Ordering::SeqCst);
     crate::observe::record_reactor_unregistration(1);
+    crate::program_end::idle_edge_if_parked();
 }
 
 fn busy() -> IoFailure {
@@ -1064,6 +1065,7 @@ impl crate::reactor_wait::Driver for ReactorDriver<'_> {
             // SAFETY: the wheel stays live until the reactor has joined.
             unsafe { crate::timer_wheel::hew_timer_wheel_tick(self.wheel) };
             FIRES_TIMERS.store(false, Ordering::SeqCst);
+            crate::program_end::idle_edge_if_parked();
         }
     }
 }

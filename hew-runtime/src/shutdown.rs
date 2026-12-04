@@ -19,7 +19,6 @@
 use std::ffi::c_int;
 use std::sync::atomic::{fence, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
 
 use crate::lifetime::live_actors::StopSelection;
 use crate::program_end::Phase;
@@ -103,6 +102,7 @@ impl Drop for IngressPermit<'_> {
     fn drop(&mut self) {
         if let Some(ingress) = self.0 {
             ingress.0.fetch_sub(1, Ordering::Release);
+            crate::program_end::idle_edge_if_parked();
         }
     }
 }
@@ -180,9 +180,6 @@ pub(crate) fn external_work_is_idle() -> bool {
 fn shutdown_phase_load(ordering: Ordering) -> i32 {
     rt_default().map_or(PHASE_RUNNING, |rt| rt.shutdown_phase.load(ordering))
 }
-
-/// Poll interval of the stop sequence's cleanup wait.
-const DRAIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 use crate::supervisor::roots::with_supervisor_roots;
 pub use crate::supervisor::roots::{
@@ -318,12 +315,13 @@ impl HostSource {
 impl Drop for HostSource {
     fn drop(&mut self) {
         HOST_SOURCES.fetch_sub(1, Ordering::AcqRel);
+        crate::program_end::idle_edge();
     }
 }
 
 /// Whether something outside the program's own turns and timers could still
-/// wake its work: an I/O wait, a library thread that delivers to actors, a
-/// blocking-pool job, a signal subscription, a child process's exit or a
+/// wake its work: an I/O wait, a library or teardown thread that delivers to
+/// actors, a blocking-pool job, a signal subscription, a child process's exit or a
 /// distributed node, an admitted producer or an armed supervisor restart.
 pub(crate) fn host_can_wake() -> bool {
     reactor::has_waiters()
@@ -350,9 +348,9 @@ fn child_exit_awaited() -> bool {
 }
 
 /// Whether anything could still wake the program's remaining work on the
-/// threaded runtime: runnable or running turns, live tasks, any armed timer
-/// (periodic ones included), an armed restart, which waits on a thread of its
-/// own, a producer mid-publication, or the host.
+/// threaded runtime: runnable or running turns, a worker that has not parked,
+/// live tasks, any armed timer (periodic ones included), an armed restart,
+/// which waits on a thread of its own, a producer mid-publication, or the host.
 ///
 /// The sources are read one at a time, while a turn moves between them: its
 /// wake leaves one, and its run parks it on another. Every wake schedules an
@@ -381,7 +379,8 @@ fn has_wake_source() -> bool {
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || host_can_wake()
         || timer_armed()
-        || (scheduler::actor_progress_available() && has_runnable_actor())
+        || (scheduler::actor_progress_available()
+            && (scheduler::worker_awake() || has_runnable_actor()))
 }
 
 /// Whether an actor is queued or running. It is a wake source only while a
@@ -569,28 +568,37 @@ fn end_together(
             Some((live, completion, false))
         })
         .collect();
-    let mut quiet_polls = 0;
+    let settled = |stopping: &[Stopping]| {
+        stopping
+            .iter()
+            .all(|(_, completion, _)| completion.is_finished())
+            && runtime_is_quiet()
+    };
+    // The driver steps once more after a quiet sample, so a wake published
+    // between its probes is seen. A thread sees one as an idle edge.
+    let mut quiet = false;
     loop {
-        let settled = |stopping: &[Stopping]| {
-            stopping
-                .iter()
-                .all(|(_, completion, _)| completion.is_finished())
-                && runtime_is_quiet()
-        };
+        let edge = crate::program_end::EdgeSample::take();
         if settled(&stopping) {
-            // Quiet on two consecutive samples, so a wake published between
-            // the probes is seen.
-            quiet_polls += 1;
-            if quiet_polls >= 2 {
+            if quiet || (!crate::driver::active() && edge.is_current()) {
                 return true;
             }
+            quiet = crate::driver::active();
+            if !quiet {
+                continue;
+            }
         } else {
-            quiet_polls = 0;
+            quiet = false;
         }
-        let progressed = crate::driver::drain_poll(DRAIN_POLL_INTERVAL, || !settled(&stopping));
-        if quiet_polls > 0
-            || (progressed && (crate::driver::active() || !crate::program_end::stop_stalled()))
-        {
+        if crate::driver::active() {
+            if crate::driver::advance_program(|| !settled(&stopping))
+                == crate::driver::Advance::Recheck
+                || quiet
+            {
+                continue;
+            }
+        } else if !crate::program_end::stop_stalled() {
+            edge.wait(None);
             continue;
         }
         // Nothing can wake anything now; a stop that finished meanwhile is no

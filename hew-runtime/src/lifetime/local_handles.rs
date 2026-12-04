@@ -387,6 +387,7 @@ impl SupervisorControl {
 
     pub(crate) fn request_terminate(&self) {
         self.terminate_requested.store(true, Ordering::Release);
+        crate::program_end::idle_edge();
     }
 
     pub(crate) fn terminating(&self) -> bool {

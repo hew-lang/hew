@@ -692,7 +692,7 @@ impl ConstructionReadiness {
 
     fn wait(&self, deadline: Instant) {
         if crate::driver::active() {
-            crate::driver::drain_poll(Duration::ZERO, || !*self.ready.lock_or_recover());
+            crate::driver::advance_program(|| !*self.ready.lock_or_recover());
         } else {
             let ready = self.ready.lock_or_recover();
             if !*ready {

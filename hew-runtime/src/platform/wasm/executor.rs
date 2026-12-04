@@ -338,11 +338,12 @@ fn await_ends(actors: &[crate::lifetime::live_actors::ActorIncarnation], request
         if stopping.is_empty() {
             return true;
         }
-        if crate::driver::drain_poll(std::time::Duration::ZERO, || {
+        if crate::driver::advance_program(|| {
             stopping
                 .iter()
                 .any(|(_, completion)| !completion.is_finished())
-        }) {
+        }) == crate::driver::Advance::Recheck
+        {
             continue;
         }
         if terminated {

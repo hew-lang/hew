@@ -222,6 +222,7 @@ unsafe extern "C" fn supervisor_stop_deadline_elapsed(data: *mut c_void) {
     // SAFETY: the wait handed this timer one reference; firing releases it.
     let elapsed = unsafe { Arc::from_raw(data.cast::<AtomicBool>()) };
     elapsed.store(true, Ordering::Release);
+    crate::program_end::idle_edge();
 }
 
 /// How a child's stop wait ended.
@@ -232,10 +233,6 @@ enum ChildStop {
     /// Nothing can wake what the stop waits for.
     Stalled,
 }
-
-/// How long a child stop waits between observations when it cannot block on
-/// the driver.
-const CHILD_STOP_POLL: Duration = Duration::from_millis(10);
 
 /// Stop a child gracefully within its bound: its own `stop:` clause and any
 /// bound its parent's stop inherited, neither when it has none. A turn that
@@ -334,14 +331,19 @@ fn wait_for_child_stop(
         Some(timer)
     });
     let outcome = loop {
+        let edge = crate::program_end::EdgeSample::take();
         if done() {
             break ChildStop::Finished;
         }
         if control.terminating() || elapsed.load(Ordering::Acquire) {
             break ChildStop::Overran;
         }
-        let progressed = crate::driver::drain_poll(CHILD_STOP_POLL, || !done());
-        if progressed && (crate::driver::active() || !crate::program_end::stop_stalled()) {
+        if crate::driver::active() {
+            if crate::driver::advance_program(|| !done()) == crate::driver::Advance::Recheck {
+                continue;
+            }
+        } else if !crate::program_end::stop_stalled() {
+            edge.wait(None);
             continue;
         }
         if !done() {

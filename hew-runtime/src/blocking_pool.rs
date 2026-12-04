@@ -685,6 +685,7 @@ fn worker_loop(inner: &Arc<PoolInner>) {
             if RETIRE_INTERRUPTED.get() {
                 queue.threads -= 1;
                 crate::observe::record_pool_threads(queue.threads);
+                crate::program_end::idle_edge();
                 if !queue.tasks.is_empty() && inner.should_grow(&mut queue) {
                     inner.spawn_worker(&mut queue);
                 }
@@ -697,6 +698,7 @@ fn worker_loop(inner: &Arc<PoolInner>) {
                 }
                 let expired = if queue.running {
                     queue.idle += 1;
+                    crate::program_end::idle_edge_if_parked();
                     let (next, waited) = inner
                         .work
                         .wait_timeout_or_recover(queue, inner.idle_timeout);

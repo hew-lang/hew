@@ -2397,7 +2397,7 @@ impl Builder<'_, '_> {
         let stream = self.fresh_value();
         let sink = self.fresh_value();
         let id = OpId(self.ops);
-        self.current_block_mut().append_op(crate::SemOp {
+        self.append_op(crate::SemOp {
             id,
             results: vec![
                 ValueDef {

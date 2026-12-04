@@ -187,7 +187,7 @@ impl Builder<'_, '_> {
         if op.results[0].own == OwnKind::Owned {
             self.owned_live.insert(value, result_ty.clone());
         }
-        self.current_block_mut().append_op(op)?;
+        self.append_op(op)?;
         self.ops += 1;
         Ok(value)
     }
@@ -316,8 +316,22 @@ impl Builder<'_, '_> {
 
     pub(super) fn new_block(&mut self, args: Vec<BlockArg>) -> BlockId {
         let id = BlockId(u32::try_from(self.blocks.len()).expect("SIR block count exceeds u32"));
+        for (index, arg) in args.iter().enumerate() {
+            self.value_sites
+                .insert(arg.value, super::ValueSite::Argument(id, index));
+        }
         self.blocks.push(PendingBlock::new(id, args));
         id
+    }
+
+    pub(super) fn append_op(&mut self, op: crate::SemOp) -> Result<(), SirLoweringError> {
+        let block = self.current;
+        let index = self.current_block().ops.len();
+        for (result, value) in op.results.iter().enumerate() {
+            self.value_sites
+                .insert(value.id, super::ValueSite::Result(block, index, result));
+        }
+        self.current_block_mut().append_op(op)
     }
     pub(super) fn current_block(&self) -> &PendingBlock {
         &self.blocks[self.current.0 as usize]
@@ -336,6 +350,11 @@ impl Builder<'_, '_> {
         let provenance = self
             .current_site
             .map_or(Provenance::Synthesized, Provenance::Site);
+        let current = self.current;
+        let sites = &mut self.value_sites;
+        term.visit_results(|result| {
+            sites.insert(result.id, super::ValueSite::Terminator(current));
+        });
         let block = self.current_block_mut();
         block.terminator_provenance = provenance;
         if block.terminator.is_some() {

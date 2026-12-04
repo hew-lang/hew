@@ -1772,7 +1772,7 @@ impl Builder<'_, '_> {
                     });
                 }
                 let id = crate::OpId(self.ops);
-                self.current_block_mut().append_op(SemOp {
+                self.append_op(SemOp {
                     id,
                     results: fields.clone(),
                     kind: SemOpKind::VariantDestructure {

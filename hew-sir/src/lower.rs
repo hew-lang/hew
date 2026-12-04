@@ -1939,6 +1939,13 @@ struct ScalarAggregateParent {
     fields: Vec<ValueDef>,
 }
 
+#[derive(Clone, Copy)]
+enum ValueSite {
+    Argument(BlockId, usize),
+    Result(BlockId, usize, usize),
+    Terminator(BlockId),
+}
+
 struct Builder<'hir, 'service> {
     function: Cow<'hir, HirFn>,
     service: &'service mut InstanceService<'hir>,
@@ -1951,6 +1958,9 @@ struct Builder<'hir, 'service> {
     current: BlockId,
     values: u32,
     ops: u32,
+    /// Where each block argument, operation result and terminator result
+    /// was defined, so a value's type and ownership are found directly.
+    value_sites: HashMap<ValueId, ValueSite>,
     bindings: HashMap<BindingId, BindingTarget>,
     binding_declarations: HashMap<BindingId, usize>,
     owned_live: BTreeMap<ValueId, ResolvedTy>,

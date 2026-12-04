@@ -122,6 +122,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             owned_live,
             live_loans: BTreeSet::new(),
             borrow_parents: HashMap::new(),
+            value_sites: HashMap::new(),
             scope_loans: Vec::new(),
             scope_loan_floors: vec![0],
             binding_loans: Vec::new(),
@@ -864,67 +865,49 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         Ok(())
     }
 
-    /// A value is defined once, so the newest block that names it is the one
-    /// that defines it. Searching from the newest block keeps a lookup close to
-    /// the operation that just produced the value; searching forward costs the
-    /// square of the body size on a function with hundreds of bindings.
+    /// A value is defined once; `value_sites` records where, so a lookup does
+    /// not search the body built so far.
     pub(super) fn value_own_kind(&self, value: ValueId) -> Option<OwnKind> {
-        self.params
-            .iter()
-            .find(|param| param.value == value)
-            .map(|param| param.own)
-            .or_else(|| {
-                self.blocks
-                    .iter()
-                    .rev()
-                    .flat_map(|block| block.args.iter())
-                    .find(|arg| arg.value == value)
-                    .map(|arg| arg.own)
-            })
-            .or_else(|| {
-                self.blocks
-                    .iter()
-                    .rev()
-                    .flat_map(|block| block.ops.iter())
-                    .flat_map(|op| op.results.iter())
-                    .find(|result| result.id == value)
-                    .map(|result| result.own)
-            })
+        if let Some(param) = self.params.iter().find(|param| param.value == value) {
+            return Some(param.own);
+        }
+        match *self.value_sites.get(&value)? {
+            super::ValueSite::Argument(block, index) => {
+                Some(self.blocks[block.0 as usize].args[index].own)
+            }
+            super::ValueSite::Result(block, op, result) => {
+                Some(self.blocks[block.0 as usize].ops[op].results[result].own)
+            }
+            super::ValueSite::Terminator(_) => None,
+        }
     }
 
     pub(super) fn value_ty(&self, value: ValueId) -> Option<ResolvedTy> {
-        self.params
-            .iter()
-            .find(|param| param.value == value)
-            .map(|param| param.ty.clone())
-            .or_else(|| {
-                self.blocks
-                    .iter()
-                    .rev()
-                    .flat_map(|block| block.args.iter())
-                    .find(|arg| arg.value == value)
-                    .map(|arg| arg.ty.clone())
-            })
-            .or_else(|| {
-                self.blocks
-                    .iter()
-                    .rev()
-                    .flat_map(|block| block.ops.iter())
-                    .flat_map(|op| op.results.iter())
-                    .find(|result| result.id == value)
-                    .map(|result| result.ty.clone())
-            })
-            .or_else(|| {
-                self.blocks.iter().rev().find_map(|block| {
-                    let mut found = None;
-                    block.terminator.as_ref()?.visit_results(|result| {
+        if let Some(param) = self.params.iter().find(|param| param.value == value) {
+            return Some(param.ty.clone());
+        }
+        match *self.value_sites.get(&value)? {
+            super::ValueSite::Argument(block, index) => {
+                Some(self.blocks[block.0 as usize].args[index].ty.clone())
+            }
+            super::ValueSite::Result(block, op, result) => Some(
+                self.blocks[block.0 as usize].ops[op].results[result]
+                    .ty
+                    .clone(),
+            ),
+            super::ValueSite::Terminator(block) => {
+                let mut found = None;
+                self.blocks[block.0 as usize]
+                    .terminator
+                    .as_ref()?
+                    .visit_results(|result| {
                         if result.id == value {
                             found = Some(result.ty.clone());
                         }
                     });
-                    found
-                })
-            })
+                found
+            }
+        }
     }
 
     pub(super) fn record_binding_version(
@@ -1044,7 +1027,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             self.note_release_may_fault(&ty);
         }
         let id = OpId(self.ops);
-        self.current_block_mut().append_op(SemOp {
+        self.append_op(SemOp {
             id,
             results: Vec::new(),
             kind: SemOpKind::DestroyValue {

@@ -528,7 +528,7 @@ impl Builder<'_, '_> {
             },
             provenance,
         };
-        self.current_block_mut().append_op(operation)?;
+        self.append_op(operation)?;
         self.ops += 1;
         self.owned_live.remove(&aggregate);
         for result in &results {

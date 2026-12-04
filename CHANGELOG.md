@@ -33,11 +33,26 @@
   whether the exit came before or after the field moved.
 - An actor state field that is empty on some paths and full on others where
   a branch, `match` or loop joins is refused at the join, instead of failing
-  inside the compiler. A `defer err` action no longer counts as restoring a
-  field on an exit that does not fail.
-- Deferred actions that take and restore an actor field run from the state
-  the previous action left. An action that can fail between consuming the
-  field and restoring it is refused when a later action uses the field.
+  inside the compiler, including a join inside a deferred action. A
+  `defer err` action no longer counts as restoring a field on an exit that
+  does not fail.
+- Deferred actions that take and restore an actor field or a local run from
+  the state the previous action left. When a step that can fail runs while
+  the value is moved out, in a deferred action or in a `scope ... handle`
+  that recovers, a later use of the value is refused, including a read
+  through one of the actor's own methods. Preparing the refill value before
+  the move keeps such code valid.
+- A `match` that binds a payload by value takes its scrutinee whole, so a
+  second `match` that binds it again reports a use of a moved value instead
+  of failing inside the compiler.
+- Deferred actions can loop with `for` and `while` and call `var self`
+  methods on locals and fields, including a field inside a resource. A
+  `var self` method's deferred actions run before its receiver returns to
+  the caller, so the caller sees what they write, on return and when the
+  method fails.
+- An actor state field of type `Option`, `Vec` or tuple can move into a
+  `consume` parameter, a literal, a `move` closure, a spawned actor, a
+  message or a forked task, including while a sibling field is borrowed.
 - Synchronous callbacks can call an actor's read-only, non-suspending
   methods and assign the result to an actor field. A lazy iterator can use
   the same methods when it finishes on the turn before state changes or

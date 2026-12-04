@@ -3264,10 +3264,23 @@ assigns it again, so a deferred action that reads a value requires it to be
 live from the move onward, not only at the scope's normal exits. A deferred
 action that assigns the value restores it whether the exit came before or
 after the move: it fills a moved place and replaces a live one. Deferred
-actions run in LIFO order, each from the state the previous one left. An
-action that can fail after consuming an actor field and before restoring it
-leaves the field's state unknown to the actions after it, so a later action
-that uses the field is refused.
+actions run in LIFO order, each from the state the previous one left. A
+`var self` method's deferred actions run before its receiver returns to the
+caller, on return and when the method fails, so the caller sees what they
+write.
+
+A value must be settled wherever a later step uses it: full on every path
+that reaches the step, or empty on every path. A deferred action that can
+fail after moving a local, an actor state field or a field of a `var self`
+receiver, and before refilling it, leaves the value full on the paths that
+completed and empty on the path that failed, so a later action that uses it
+is refused, a read through one of the actor's own methods included. A
+`scope ... handle` that recovers a failure that struck while the value was
+moved out leaves it unsettled the same way for the code after the scope.
+Preparing the refill value before the move keeps each step between the move
+and the refill from failing. A store inside a deferred action that refills
+an actor state field on some paths and not on others is refused where those
+paths meet.
 
 `defer err { body }` shares that LIFO stack but runs only when its scope exits
 through a declared `fails` edge, a fault or cancellation. Ordinary returned

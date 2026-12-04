@@ -50,17 +50,21 @@ pub(crate) fn now_for_wheel() -> Deadline {
 pub type HewTimerCb = unsafe extern "C" fn(*mut c_void);
 
 // ---------------------------------------------------------------------------
-// Insert hook
+// Insert and removal hooks
 //
 // The reactor ticks the process wheel and sleeps until its next deadline.
 // `timer_periodic` registers a hook here that wakes the reactor when an insert
-// lands before that deadline. The hook lives in `timer_wheel` because the
-// wheel is the insert site and `timer_periodic` depends on `timer_wheel`.
+// lands before that deadline, and one that reports a removal, which can end
+// the program's last wake source. The hooks live in `timer_wheel` because the
+// wheel is the insert and removal site and `timer_periodic` depends on
+// `timer_wheel`.
 // ---------------------------------------------------------------------------
 
 type InsertHook = fn(*mut HewTimerWheel, u64);
+type RemoveHook = fn(*mut HewTimerWheel);
 
 static INSERT_HOOK: OnceLock<InsertHook> = OnceLock::new();
+static REMOVE_HOOK: OnceLock<RemoveHook> = OnceLock::new();
 
 /// Register the process wheel's insert hook. Only the first registration
 /// takes effect.
@@ -77,6 +81,24 @@ pub(crate) fn register_insert_hook(hook: InsertHook) {
 fn notify_inserted(tw: *mut HewTimerWheel, deadline_ns: u64) {
     if let Some(hook) = INSERT_HOOK.get() {
         hook(tw, deadline_ns);
+    }
+}
+
+/// Register the process wheel's removal hook. Only the first registration
+/// takes effect.
+//
+// KEEP(wasm32): nothing on wasm32 waits for the program's idle edges, so it
+// never registers and `notify_removed` is a no-op there.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn register_remove_hook(hook: RemoveHook) {
+    let _ = REMOVE_HOOK.set(hook);
+}
+
+/// Report a pending entry's removal. Called with the wheel lock released.
+#[inline]
+fn notify_removed(tw: *mut HewTimerWheel) {
+    if let Some(hook) = REMOVE_HOOK.get() {
+        hook(tw);
     }
 }
 
@@ -593,7 +615,7 @@ pub unsafe extern "C" fn hew_timer_wheel_remove(
     let removed = remove_entry(&mut w, entry, generation);
     drop(w);
     if !removed.is_null() {
-        crate::program_end::idle_edge_if_parked();
+        notify_removed(tw);
     }
     removed
 }

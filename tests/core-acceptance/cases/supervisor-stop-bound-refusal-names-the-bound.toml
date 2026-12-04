@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-stop-bound-refusal-names-the-bound"
+intent = "A `stop:` bound that would take apart a supervisor parameter it borrows is refused at the bound itself."
+source = "cases/supervisor-stop-bound-refusal-names-the-bound.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+line = 18
+column = 51

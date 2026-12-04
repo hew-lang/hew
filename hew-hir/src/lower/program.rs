@@ -1649,6 +1649,13 @@ pub fn lower_program(
             Item::Supervisor(decl) => {
                 check_supervisor_target_gate(&mut ctx, decl.name, span);
                 if let Some(supervisor) = ctx.lower_supervisor(decl, span.clone()) {
+                    // Positive root-origin record, as for an actor: the
+                    // supervisor's configuration, child and stop-bound
+                    // expressions index the root source, so a refusal in one
+                    // of them can point at it.
+                    if ctx.current_module_idx == 0 && !ctx.lowering_injected_items {
+                        ctx.root_item_ids.insert(supervisor.id);
+                    }
                     items.push(HirItem::Supervisor(supervisor));
                 }
             }

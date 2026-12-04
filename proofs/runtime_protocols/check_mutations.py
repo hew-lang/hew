@@ -601,6 +601,14 @@ MUTATIONS = [
         "loom_end_from_another_continuation_spares_an_ask",
     ),
     (
+        "wait_slot_replaced_end_keeps_waker",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "if !current || self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA != 0 {",
+        "if current && self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA != 0 {",
+        "loom_end_from_another_continuation_spares_an_ask",
+    ),
+    (
         "wait_slot_read_ending",
         "wait_slot_loom",
         "actor_native_wait_graph_slot.rs",

@@ -215,13 +215,14 @@ The slot's own models run with three preemptions, the others without a bound.
 A cleanup wait is shielded: its operation finishes mandatory cleanup, which no
 report may fault. A resumed wait keeps a waker for a report to resume it. Run
 them with `python3 proofs/runtime_protocols/run.py wait_slot`. The mutation
-runner requires a counterexample for 32 slot defects, at least one for each
+runner requires a counterexample for 33 slot defects, at least one for each
 model: among them an unbumped epoch, a read that does not find its state word
 unchanged or compares only its mode, a read of the sequence before the state
 or of one an end holds, flags stored before the old wait is withdrawn, lost
 alternatives, a lost or kept waker, a stale target token, a pending state that
-outlives its registration, an end that withdraws before it holds the sequence,
-and operations that ignore which registration they name.
+outlives its registration, an end that withdraws before it holds the sequence
+or keeps a replaced wait's waker, and operations that ignore which registration
+they name.
 
 The seqlock fences in `install` and `snapshot_if_pending` and the release order
 of the published sequence are not covered: Loom explores no execution in which

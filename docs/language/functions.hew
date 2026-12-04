@@ -34,10 +34,16 @@
 //! ## Ownership parameters and receivers
 //!
 //! An ordinary parameter borrows or copies according to its type. Write
-//! `consume value: T` when a call transfers an owned value. Method receivers
-//! are `self`, `var self` when the method mutates a value receiver, or
-//! `consume self` when the method terminates ownership. These modifiers are
-//! part of the public API contract and appear in the generated reference.
+//! `consume value: T` when a call transfers an owned value. A caller passing
+//! an ordinary value keeps its own copy, so on an integer or other copyable
+//! value `consume` changes nothing the caller sees; only an affine value, such
+//! as a resource, leaves the caller. Parameters are immutable; write
+//! `var value: T` or `consume var value: T` to assign to one in the body.
+//! Method receivers are `self`, `var self` when the method mutates a value
+//! receiver, or `consume self` when the method terminates ownership. These
+//! modifiers are part of the public API contract and appear in the generated
+//! reference. They are also part of a function's type: a function taking
+//! `consume n: i64` is a `fn(consume i64) -> R`, not a `fn(i64) -> R`.
 //!
 //! Closures use `|value: T| expression` or `|value: T| { ... }`. A stored
 //! closure's callable type can also specify `var`, `once`, `clone`, and

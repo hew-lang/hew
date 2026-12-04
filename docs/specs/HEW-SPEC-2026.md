@@ -2808,6 +2808,31 @@ fn main() {
 }
 ```
 
+**`consume` on copyable values (normative).** For an integer, float, `bool`
+or `char`, and for any other value that is not affine, `consume` changes
+nothing a caller can observe: the callee receives its own value and the
+caller's binding stays usable. The mode remains part of the function's type,
+so a function taking `consume n: i64` has the callable type
+`fn(consume i64) -> R`, which is not a `fn(i64) -> R`. Like any parameter, a
+`consume` parameter is immutable; `consume var n: i64` lets the body assign
+to it.
+
+```hew
+fn doubled(consume n: i64) -> i64 { n * 2 }
+
+fn bumped(consume var n: i64) -> i64 {
+    n += 1;
+    n
+}
+
+fn main() {
+    let x = 5;
+    println(f"{doubled(x)} {bumped(x)} {x}");
+}
+// Output:
+// 10 6 5
+```
+
 **Owning access is declared, never inferred (normative).** The checker never
 changes a parameter's contract because of how its body uses it. Passing an
 affine value reached through a borrowed (non-`consume`) parameter to an owning
@@ -8972,6 +8997,104 @@ extra terminator. Supervisor child clauses such as `restart:` and
 
 Directly bound closure literals can infer generic signatures, as in `let identity = |value| value;`. Explicit type parameters use `|<T: Bound> value: T| -> R { body }`, and quantified function types use `fn[qualifiers]<T: Bound>(T) -> R` (see §3.8.6). The retired `<T>(params) => body` spelling remains invalid.
 
+### Lexical structure
+
+**Source text (normative).** A source file is UTF-8. Spaces, tabs, carriage
+returns and newlines separate tokens and are otherwise insignificant; a
+newline never ends a statement or member.
+
+**Comments.** `//` starts a comment that runs to the end of its line. `/*`
+starts a block comment that ends at its matching `*/`; block comments nest, so
+`/* a /* b */ c */` is one comment, and an unclosed `/*` is an error at the
+comment. `///` documents the item that follows it and `//!` documents the
+enclosing module; both run to the end of the line.
+
+**Identifiers.** An identifier is an ASCII letter or `_` followed by ASCII
+letters, digits and `_`. The keywords below are not identifiers. A loop label
+is `@` followed by an identifier (§12.4).
+
+**Integer literals.** An integer literal is decimal digits, or digits of
+another radix after a prefix: `0x` or `0X` for hexadecimal, `0o` or `0O` for
+octal, and `0b` or `0B` for binary. `_` may separate digits anywhere after the
+first digit: `1_000_000`, `0xFF_FF`. A sign is not part of a literal; `-5`
+applies unary minus to `5`. A digit outside the literal's radix, such as
+`0xFG` or `0b102`, is an error at the literal.
+
+**Float literals.** A float literal is digits, a `.`, at least one digit, and
+an optional exponent: `e` or `E`, an optional `+` or `-`, and decimal digits.
+`1.5`, `1_000.000_5`, `2.5E-2` and `6.02e+23` are float literals. Both sides of
+the point need a digit, so `.5` and `5.` are not literals, and an exponent
+needs the fractional part: `1e10` is an error at the literal, written
+`1.0e10`.
+
+**No suffixes.** Numeric literals take no type suffix. `1u8` and `2.0f32` are
+errors at the literal; annotate the binding (`let x: u8 = 1;`) or cast
+(`1 as u8`) instead. A literal's type comes from its context; with none, an
+integer literal is an `i64` and a float literal an `f64` (§12.1). Duration
+literals (§12.3) are the one unit-bearing numeric form.
+
+**Escapes (normative).** String, byte-string, character and `f"..."` literals
+share one escape table:
+
+| Escape | Meaning |
+| --- | --- |
+| `\n`, `\r`, `\t` | newline, carriage return, tab |
+| `\0` | NUL (U+0000), an ordinary character: `"a\0b"` holds three characters |
+| `\\`, `\"`, `\'` | backslash, double quote, single quote |
+| `\xHH` | exactly two hexadecimal digits: the byte `0xHH` in `b"..."`, the scalar U+00HH elsewhere |
+| `\u{H}` … `\u{HHHHHH}` | one to six hexadecimal digits naming a Unicode scalar value |
+| `\{`, `\}` | a literal brace, in `f"..."` only |
+
+Any other backslash sequence is an error at the escape, as is a `\u{...}` that
+names a surrogate (U+D800–U+DFFF) or a value above U+10FFFF. A backslash
+cannot continue a line; join two literals with `+` to split a long one.
+
+**Literal forms.**
+
+- `"..."` is a `string`. Its body may span lines; a newline in the body is
+  part of the value.
+- `f"..."` is an interpolated `string`: `{expr}` embeds an expression, and a
+  quoted literal inside the braces keeps its own quoting.
+- `r"..."` is a raw `string`: its body is taken verbatim with no escapes, so
+  it cannot contain `"`.
+- `b"..."` is a `bytes` value: `\xHH` is one byte, and every other character
+  or escape contributes its UTF-8 encoding.
+- `'c'` is a `char`: exactly one character or escape, on one line.
+- `re"..."` is a regex literal. Only `\"` is decoded; every other backslash
+  reaches the regex engine as written, so `re"\d+"` matches digits.
+
+**Tuple indexes.** `t.0` reads a tuple element, and `t.0.1` reads element `1`
+of element `0`, although `0.1` elsewhere is a float literal.
+
+```hew
+fn main() {
+    /* block comments /* nest */ until the matching close */
+    println(f"{0xFF} {0o17} {0b1010} {1_000_000} {-0x10}");
+    println(f"{2.5e-1} {1_000.5} {6.02E+23}");
+    let newline = '\n';
+    let nul = '\0';
+    let byte = '\x41';
+    let scalar = '\u{e9}';
+    println(f"{newline as u32} {nul as u32} {byte as u32} {scalar as u32}");
+    let bytes = b"A\xFF\0";
+    println(f"{bytes.len()}");
+    println("quote \" and backslash \\");
+    println(r"raw \n {kept}");
+    println(f"\{braces\} {1 + 1}");
+    let nested = ((1, 2), 3);
+    println(f"{nested.0.1}");
+}
+// Output:
+// 255 15 10 1000000 -16
+// 0.25 1000.5 6.02e+23
+// 10 0 65 233
+// 3
+// quote " and backslash \
+// raw \n {kept}
+// {braces} 2
+// 2
+```
+
 ### Keywords
 
 The keyword set is closed. A word in the reserved list below may not be used
@@ -9391,7 +9514,64 @@ fn main() {
 }
 ```
 
+**Loop evaluation (normative).**
 
+- `for x in a..b` evaluates `a`, then `b`, once each, before the first
+  iteration. Assigning to a variable a bound read does not change the
+  iterations. `a..b` stops before `b` and is empty when `a >= b`; `a..=b`
+  includes `b`, also when `b` is the largest value of its type.
+- `for x in values` visits the items `values` held when the loop started;
+  changing the collection in the body does not change the items visited.
+- `while condition` evaluates its condition before every iteration, the
+  first included.
+- Each iteration binds a fresh variable, so a closure that captures it keeps
+  that iteration's value.
+- `continue` ends the current iteration: a `for` loop moves to its next item
+  and a `while` loop evaluates its condition again. `break` leaves the loop.
+  `continue @label` and `break @label` do the same for the enclosing loop with
+  that label and leave every loop nested inside it. When two enclosing loops
+  carry the same label, the innermost one is the target.
+- `break` or `continue` outside a loop, or naming a label that no enclosing
+  loop carries, is a compile error. `return` leaves the function from any
+  depth.
+
+```hew
+fn bound(label: string, value: i64) -> i64 {
+    println(label);
+    value
+}
+
+fn main() {
+    var limit = 3;
+    for i in bound("start", 0)..bound("end", limit) {
+        limit = 10;
+        println(f"i={i} limit={limit}");
+    }
+
+    var values = [1, 2];
+    for value in values {
+        values.push(value * 10);
+    }
+    println(f"{values.len()}");
+
+    @rows: for row in 0..3 {
+        for column in 0..3 {
+            if column == 1 { continue @rows; }
+            if row == 2 { break @rows; }
+            println(f"{row},{column}");
+        }
+    }
+}
+// Output:
+// start
+// end
+// i=0 limit=10
+// i=1 limit=10
+// i=2 limit=10
+// 4
+// 0,0
+// 1,0
+```
 
 **Loops are statements, not expressions.**
 
@@ -9844,6 +10024,136 @@ formats them before publication. The formatter preserves marked files. The LSP
 analyses them normally and reports their provenance and stale stamps; it runs
 generation only for an explicit editor command. Browser and VM compilation
 accept supplied generated source without executing generators.
+
+### 12.11 Evaluation order
+
+**Left to right (normative).** Hew evaluates the operands of an expression
+left to right as written, each exactly once. Precedence (§12.2) groups
+operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
+`c` in that order.
+
+- A binary operator evaluates its left operand, then its right.
+- `&&` and `||` evaluate the right operand only when the left one does not
+  decide the result. `&` and `|` on `bool` always evaluate both.
+- `a ?? b` evaluates `b` only when `a` is `None`.
+- A call evaluates the receiver of a method call, then the arguments left to
+  right as written (§12.7).
+- Tuple, array and `Vec` literal elements, record literal fields and the
+  parts of an `f"..."` string are evaluated left to right as written, whatever
+  order the record type declares its fields in.
+- An assignment evaluates the target's index and field expressions, then the
+  right-hand side, then stores. A compound assignment reads its target before
+  the right-hand side, as its expansion does: `v[i] += x` evaluates `i`, reads
+  `v[i]`, evaluates `x` and stores, like `v[i] = v[i] + x` with `i` evaluated
+  once.
+- `if` evaluates its condition, then exactly one branch; `match` evaluates
+  its scrutinee once, before any arm (§12.12).
+
+**Faults stop evaluation (normative).** An operation that traps, such as an
+integer overflow, a division by zero or an index out of bounds, traps after
+its own operands are evaluated and before anything to its right. `v[i] = x`
+evaluates `i` and `x` before the bounds check of its store, while `v[i] += x`
+checks the bounds when it reads `v[i]`, before `x`. Effects that happened
+before the trap remain; the trap then ends the program as §5.8 describes,
+unless a supervisor recovers it.
+
+```hew
+type Pair { first: i64; second: i64; }
+
+fn note(label: string, value: i64) -> i64 {
+    println(label);
+    value
+}
+
+fn main() {
+    let sum = note("a", 1) + note("b", 2) * note("c", 3);
+    let pair = Pair { second: note("second", 2), first: note("first", 1) };
+    var slots = [0, 0];
+    slots[note("index", 1)] = note("value", 5);
+    let skipped = note("left", 0) > 0 && note("right", 1) > 0;
+    println(f"{sum} {pair.first} {slots[1]} {skipped}");
+}
+// Output:
+// a
+// b
+// c
+// second
+// first
+// index
+// value
+// left
+// 7 1 5 false
+```
+
+### 12.12 `match`
+
+**Selection (normative).** `match` evaluates its scrutinee exactly once, then
+tests the arms from top to bottom and runs the first arm whose pattern
+matches and whose guard, if any, is true. A guard is evaluated only when its
+arm's pattern matches, at most once, and a false guard moves on to the next
+arm. No later arm is tested once one is selected. Patterns may overlap, and a
+wildcard or binding arm may appear in any position; an arm that an earlier
+arm always takes first is never run.
+
+```hew
+fn note(value: i64) -> i64 {
+    println("scrutinee");
+    value
+}
+
+fn check(label: string, result: bool) -> bool {
+    println(f"guard {label}");
+    result
+}
+
+fn main() {
+    let text = match note(2) {
+        1 => "one",
+        2 if check("first", false) => "two, first guard",
+        2 if check("second", true) => "two, second guard",
+        2 => "two, unguarded",
+        _ => "other",
+    };
+    println(text);
+}
+// Output:
+// scrutinee
+// guard first
+// guard second
+// two, second guard
+```
+
+**Patterns.** An arm's pattern is one of:
+
+- `_`, which matches anything and binds nothing, or a name, which matches
+  anything and binds it;
+- a literal: an integer (including a negative one), float, `bool`, `char` or
+  string literal;
+- an enum variant, `.Variant`, `.Variant(p, ...)` or `.Variant { field: p, ... }`,
+  or the same qualified by its type (§3.1);
+- a tuple `(p, ...)` or a record `Type { field: p, ... }`;
+- an or-pattern `p | q`, which matches when either side does; both sides
+  bind the same names;
+- a regex literal `re"..."` against a `string`.
+
+There are no range patterns; test a range with a guard such as
+`n if n >= 1 && n <= 5`.
+
+**Exhaustiveness (normative).** Every `match` must cover every value of its
+scrutinee's type; a match that does not is a compile error naming a missing
+case. `bool` is covered by `true` and `false`, an enum by each of its
+variants, `Option` by `.Some(_)` and `.None`, and `Result` by `.Ok(_)` and
+`.Err(_)`. Integer, float, `char` and string scrutinees have too many values
+to list, so their matches need a wildcard or binding arm. Tuples, records and
+variant payloads are covered position by position. An arm with a guard
+covers nothing, because its guard may be false. Since every match is
+exhaustive, a compiled program never reaches a `match` that no arm takes.
+
+**Current implementation limitation.** Inside a variant payload, a tuple or
+record destructure may hold only bindings, wildcards and further
+destructures: `.Some((n, flag))` and `.Some(Point { x, y })` match, while
+`.Some((1, flag))` and `.Some((.Red, n))` are refused at compile time. Test
+such a part with a guard, as in `.Some((n, flag)) if n == 1 => ...`.
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"

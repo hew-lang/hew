@@ -46,8 +46,26 @@
 //! callers to handle the new case.
 //!
 //! A block's last expression is its value. A trailing semicolon makes that
-//! expression a statement returning unit. Use `if` or `match` wherever an
-//! expression is accepted.
+//! expression a statement returning unit. A function body is a block, so
+//! `fn add(a: i64, b: i64) -> i64 { a + b }` returns `a + b`. Use `if` or
+//! `match` wherever an expression is accepted.
+//!
+//! ## Literals
+//!
+//! A numeric literal takes its type from its context. An integer literal that
+//! nothing constrains is an `i64` and a float literal an `f64`; an annotation,
+//! a parameter type or another use selects a different type (language
+//! specification §12.1). Literals carry no suffix, so write
+//! `let small: u8 = 1;` rather than `1u8`. Integers may use `0x`, `0o` or `0b`
+//! for hexadecimal, octal or binary, with `_` between digits, as in
+//! `0xFF_FF`. A float has digits on both sides of its point, as in `0.5` and
+//! `1.0e-3`.
+//!
+//! String, character and byte-string literals take the escapes `\n`, `\t`, `\r`, `\0`, `\\`,
+//! `\"`, `\'`, `\xHH` and `\u{...}`; any other escape is an error. `r"..."`
+//! is a raw string with no escapes, `b"..."` is a `bytes` value, and
+//! `f"..."` interpolates `{expr}`, with `\{` and `\}` for literal braces.
+//! `/* ... */` comments nest.
 //!
 //! ## Functions, ownership, and errors
 //!

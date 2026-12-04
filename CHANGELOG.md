@@ -51,12 +51,13 @@
 
 ### Program lifetime and shutdown
 
-- `#[background]` on an actor declaration now takes effect: such an actor's
-  turns, waits, timers and restart backoffs no longer hold a program open, and
-  once everything else is done it is cancelled without its stop hooks, without
-  a report and without changing the exit status.
-- A child's graceful stop now has no limit unless its `stop:` clause sets one,
-  and `stop: none` is accepted. Unsupervised actors have no stop limit either.
+- Add `#[background]` for actors that should never hold a program open: such
+  an actor's turns, waits, timers and restart backoffs are not work, and once
+  everything else is done it is cancelled without its stop hooks, without a
+  report and without changing the exit status.
+- A child's graceful stop no longer has a five-second default: it has no limit
+  unless its `stop:` clause sets one, and `stop: none` says so explicitly.
+  Unsupervised actors have no stop limit either.
 - Stop now runs in the documented order on every engine: unsupervised actors
   in reverse spawn order, stopped together, then top-level supervisors, latest
   first. A supervisor stop already under way, such as one `main` requested,
@@ -84,9 +85,7 @@
   starts a five-second drain that abandons accepted work and skips stop hooks.
   Queued turns, sleeps, pending `mailbox(self, after: d)` timers and restart
   backoffs finish, `#[every]` handlers keep ticking meanwhile, and the actors
-  then stop in order: unsupervised actors in reverse spawn order, then
-  supervisors. Nothing has a default time limit, including a child's `stop:`;
-  `stop: none` says so explicitly.
+  then stop. Finishing that work has no default time limit.
 - Add the `shutdown` builtin beside `exit`: `shutdown()`,
   `shutdown(within: 25s)`, `shutdown(code: 2)` and
   `shutdown(within: 10s, code: 2)` request an orderly stop and return at once.
@@ -103,9 +102,8 @@
   handling. Both `exit` and `shutdown(code:)` accept an `i64` status.
 - A fault in a fork cancels its scope's parked body and drains cleanup before
   delivering the fault.
-- Add `#[background]` for actors that should never hold a program open, and
-  `hew: ... held open by` reports (SIGQUIT, SIGINFO, Ctrl-Break, stalls, cuts
-  and `hew test` timeouts) that name what keeps a program running. An actor
+- Add `hew: ... held open by` reports (SIGQUIT, SIGINFO, Ctrl-Break, stalls,
+  cuts and `hew test` timeouts) that name what keeps a program running. An actor
   with only an `#[every]` handler no longer keeps a program alive.
 - `HEW_SHUTDOWN_WITHIN=<duration>` bounds the finishing of work after a
   signal-requested shutdown. It does not bound stop hooks, which `stop:` on

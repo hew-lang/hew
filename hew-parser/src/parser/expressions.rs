@@ -1722,18 +1722,7 @@ impl Parser<'_> {
             }
             // `.5` is not a float literal: the point needs a digit before it.
             Token::Dot if self.leading_point_float().is_some() => {
-                let (digits, span) = self.leading_point_float()?;
-                self.advance();
-                self.advance();
-                self.push_error(ParseError {
-                    fixes: Vec::new(),
-                    message: format!("`.{digits}` is not a number; a float literal needs a digit before its point"),
-                    span,
-                    hint: Some(format!("write `0.{digits}`")),
-                    severity: Severity::Error,
-                    kind: ParseDiagnosticKind::InvalidLiteral,
-                });
-                Expr::Literal(Literal::Float(0.0))
+                self.refuse_leading_point_float()?
             }
             _ => {
                 let found = match self.peek() {
@@ -2001,26 +1990,48 @@ impl Parser<'_> {
         }
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "single dispatch over all postfix-dot syntactic forms; splitting fragments shared start/cursor state"
-    )]
-    /// The digits and span of `.5` written as a number: a `.` directly
-    /// followed by a decimal integer.
+    /// The digits and span of `.5` or `.5e3` written as a number: a `.`
+    /// directly followed by a decimal integer, or by one the lexer refused
+    /// for its exponent.
     fn leading_point_float(&self) -> Option<(String, Span)> {
         let (Token::Dot, dot) = self.tokens.get(self.pos)? else {
             return None;
         };
-        let (Token::Integer(digits), number) = self.tokens.get(self.pos + 1)? else {
-            return None;
+        let (token, number) = self.tokens.get(self.pos + 1)?;
+        let written = match token {
+            Token::Integer(digits) => *digits,
+            // The lexer's stand-in for `5e3`, refused for its exponent.
+            Token::Float(_) => self.source_text(number.clone()),
+            _ => return None,
         };
-        (dot.end == number.start && digits.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| ((*digits).to_string(), dot.start..number.end))
+        (dot.end == number.start && is_decimal_with_exponent(written))
+            .then(|| (written.to_string(), dot.start..number.end))
     }
 
-    /// `5.` is not a float literal: the point needs a digit after it. Reports
-    /// the refusal when the consumed `dot` directly follows a decimal integer
-    /// and no field, method or tuple index follows it.
+    /// Refuse `.5` or `.5e3` at the start of an operand with one diagnostic
+    /// that gives the literal, replacing the lexer's exponent refusal.
+    fn refuse_leading_point_float(&mut self) -> Option<Expr> {
+        let (written, span) = self.leading_point_float()?;
+        self.advance();
+        let number = self.peek_span();
+        self.advance();
+        self.errors.retain(|error| error.span != number);
+        self.push_error(ParseError {
+            fixes: Vec::new(),
+            message: format!(
+                "`.{written}` is not a number; a float literal needs a digit before its point"
+            ),
+            span,
+            hint: Some(format!("write `0.{written}`")),
+            severity: Severity::Error,
+            kind: ParseDiagnosticKind::InvalidLiteral,
+        });
+        Some(Expr::Literal(Literal::Float(0.0)))
+    }
+
+    /// `5.` and `5.e3` are not float literals: the point needs a digit after
+    /// it. Reports the refusal when the consumed `dot` directly follows a
+    /// decimal integer and no field, method or tuple index follows it.
     fn refuse_trailing_point_float(&mut self, lhs: &Spanned<Expr>, dot: &Span) -> bool {
         let Expr::Literal(Literal::Integer {
             radix: IntRadix::Decimal,
@@ -2030,25 +2041,71 @@ impl Parser<'_> {
             return false;
         };
         if lhs.1.end != dot.start
-            || self.peek().is_some_and(Self::is_ident_token)
             || matches!(self.peek(), Some(Token::Integer(_) | Token::Float(_)))
         {
             return false;
         }
+        let exponent_end = self.trailing_point_exponent(dot.end);
+        if exponent_end.is_none() && self.peek().is_some_and(Self::is_ident_token) {
+            return false;
+        }
+        let end = exponent_end.unwrap_or(dot.end);
+        while self.peek_span().start < end && !self.at_end() {
+            self.advance();
+        }
         let written = self.source_text(lhs.1.clone());
+        let exponent = self.source_text(dot.end..end);
         self.push_error(ParseError {
             fixes: Vec::new(),
             message: format!(
-                "`{written}.` is not a number; a float literal needs a digit after its point"
+                "`{written}.{exponent}` is not a number; a float literal needs a digit after its point"
             ),
-            span: lhs.1.start..dot.end,
-            hint: Some(format!("write `{written}.0`")),
+            span: lhs.1.start..end,
+            hint: Some(format!("write `{written}.0{exponent}`")),
             severity: Severity::Error,
             kind: ParseDiagnosticKind::InvalidLiteral,
         });
         true
     }
 
+    /// Where an exponent written straight after `5.` ends: `e3`, or `e` then
+    /// a sign and digits, all touching. A call such as `5.e3()` is a method.
+    fn trailing_point_exponent(&self, after_dot: usize) -> Option<usize> {
+        let (Token::Identifier(name), span) = self.tokens.get(self.pos)? else {
+            return None;
+        };
+        if span.start != after_dot {
+            return None;
+        }
+        let mut end = span.end;
+        let mut next = self.pos + 1;
+        if matches!(*name, "e" | "E") {
+            let (Token::Plus | Token::Minus, sign) = self.tokens.get(next)? else {
+                return None;
+            };
+            let (Token::Integer(digits), number) = self.tokens.get(next + 1)? else {
+                return None;
+            };
+            if sign.start != end
+                || number.start != sign.end
+                || !digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            end = number.end;
+            next += 2;
+        } else if !is_decimal_with_exponent(&format!("0{name}")) {
+            return None;
+        }
+        let call =
+            matches!(self.tokens.get(next), Some((Token::LeftParen, paren)) if paren.start == end);
+        (!call).then_some(end)
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single dispatch over all postfix-dot syntactic forms; splitting fragments shared start/cursor state"
+    )]
     pub(crate) fn parse_dot_postfix(&mut self, lhs: Spanned<Expr>) -> Option<Spanned<Expr>> {
         let start = lhs.1.start;
         let dot = self.peek_span();
@@ -2540,4 +2597,16 @@ impl Parser<'_> {
             start..end,
         ))
     }
+}
+
+/// `5`, `5e3`, `5e+3` or `5e-3`: decimal digits with an optional exponent.
+fn is_decimal_with_exponent(text: &str) -> bool {
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (text, None),
+    };
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    digits(mantissa)
+        && exponent
+            .is_none_or(|exponent| digits(exponent.strip_prefix(['+', '-']).unwrap_or(exponent)))
 }

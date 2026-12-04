@@ -300,6 +300,11 @@ fn float_literals_without_a_digit_on_one_side_get_a_hint() {
         ("fn main() { let a = f(.25); }", ".25", "write `0.25`"),
         ("fn main() { let a = 5.; }", "5.", "write `5.0`"),
         ("fn main() { let a = 12. + 1.0; }", "12.", "write `12.0`"),
+        // An exponent does not supply the missing digit.
+        ("fn main() { let a = 5.e3; }", "5.e3", "write `5.0e3`"),
+        ("fn main() { let a = 5.E-2; }", "5.E-2", "write `5.0E-2`"),
+        ("fn main() { let a = 1 + .5e3; }", ".5e3", "write `0.5e3`"),
+        ("fn main() { let a = (.5e+3); }", ".5e+3", "write `0.5e+3`"),
     ] {
         let errors = parse(source).errors;
         assert_eq!(errors.len(), 1, "{source}: {errors:?}");
@@ -311,6 +316,8 @@ fn float_literals_without_a_digit_on_one_side_get_a_hint() {
         "fn main() { let a = 5.max(3); }",
         "fn main() { let a = 1..5; }",
         "fn main() { let a = t.5; }",
+        "fn main() { let a = t.0.e3; }",
+        "fn main() { let a = 5.e3(); }",
     ] {
         assert!(parse(source).errors.is_empty(), "{source}");
     }
@@ -396,12 +403,40 @@ fn range_patterns_need_two_bounds_of_one_kind() {
             "fn f(n: i64) -> i64 { match n { 1..='z' => 0, _ => 1 } }",
             "both integers or both characters",
         ),
+        // A bound that is not an integer or character literal is named as
+        // such, whichever side it is on.
+        (
+            "fn f(x: f64) -> i64 { match x { 1.0..=2.0 => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(s: string) -> i64 { match s { \"a\"..=\"z\" => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(n: i64, lo: i64) -> i64 { match n { lo..=5 => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 0..=HI => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 1..=2.5 => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 1...5 => 0, _ => 1 } }",
+            "`...` is not a range operator",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 1..=5..=9 => 0, _ => 1 } }",
+            "one `..` or `..=`",
+        ),
     ] {
         let errors = parse(source).errors;
-        assert!(
-            errors.iter().any(|error| error.message.contains(message)),
-            "{source}: {errors:?}"
-        );
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert!(errors[0].message.contains(message), "{source}: {errors:?}");
     }
 }
 

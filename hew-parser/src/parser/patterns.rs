@@ -363,17 +363,20 @@ impl Parser<'_> {
             }
         };
 
-        if let Pattern::Literal(start_literal @ (Literal::Integer { .. } | Literal::Char(_))) =
-            &pattern
-        {
-            if let Some(inclusive) = match self.peek() {
-                Some(Token::DotDot) => Some(false),
-                Some(Token::DotDotEqual) => Some(true),
-                _ => None,
-            } {
+        if let Some(inclusive) = match self.peek() {
+            Some(Token::DotDot) => Some(false),
+            Some(Token::DotDotEqual) => Some(true),
+            _ => None,
+        } {
+            if let Pattern::Literal(start_literal @ (Literal::Integer { .. } | Literal::Char(_))) =
+                &pattern
+            {
                 let start_literal = (start_literal.clone(), start..self.last_token_end);
                 return self.parse_range_pattern_end(start, start_literal, inclusive);
             }
+            let operator = self.peek_span();
+            self.refuse_range_pattern_bound(start..operator.end);
+            return None;
         }
 
         let end = self.last_token_end;
@@ -390,32 +393,68 @@ impl Parser<'_> {
     ) -> Option<Spanned<Pattern>> {
         let operator = self.peek_span();
         self.advance();
-        let bound_starts = matches!(
-            self.peek(),
-            Some(Token::Integer(_) | Token::CharLit(_) | Token::Minus)
-        );
-        let end_bound = if bound_starts {
-            self.parse_base_pattern()?
-        } else {
-            (Pattern::Wildcard, operator.clone())
-        };
+        match self.peek() {
+            Some(Token::Integer(_) | Token::CharLit(_) | Token::Minus) => {}
+            // `1...5`: the operator ran on into a `.`.
+            Some(Token::Dot) if self.peek_span().start == operator.end => {
+                self.error_at_with_hint(
+                    "`...` is not a range operator".to_string(),
+                    start..self.peek_span().end,
+                    "write `1..=5` for an inclusive range or `1..5` for an exclusive one",
+                );
+                return None;
+            }
+            Some(
+                Token::FatArrow
+                | Token::Pipe
+                | Token::If
+                | Token::Comma
+                | Token::RightParen
+                | Token::RightBrace
+                | Token::RightBracket,
+            )
+            | None => {
+                self.error_at_with_hint(
+                    "a range pattern needs an end bound; `1..` and `..5` are not patterns"
+                        .to_string(),
+                    start..operator.end,
+                    RANGE_PATTERN_BOUND_HINT,
+                );
+                return None;
+            }
+            Some(_) => {
+                let end = self.peek_span().end;
+                self.refuse_range_pattern_bound(start..end);
+                return None;
+            }
+        }
+        let end_bound = self.parse_base_pattern()?;
         let end_literal = match end_bound.0 {
             Pattern::Literal(literal @ (Literal::Integer { .. } | Literal::Char(_)))
                 if std::mem::discriminant(&literal) == std::mem::discriminant(&start_literal.0) =>
             {
                 (literal, end_bound.1)
             }
-            _ => {
-                let message = if bound_starts {
-                    "a range pattern's bounds are both integers or both characters"
-                } else {
-                    "a range pattern needs an end bound; `1..` and `..5` are not patterns"
-                };
+            Pattern::Literal(Literal::Integer { .. } | Literal::Char(_)) => {
                 self.error_at_with_hint(
-                    message.to_string(),
-                    start..end_bound.1.end.max(operator.end),
-                    "write both bounds as integer or character literals, as in `1..=5` or `'a'..='z'`",
+                    "a range pattern's bounds are both integers or both characters".to_string(),
+                    start..end_bound.1.end,
+                    RANGE_PATTERN_BOUND_HINT,
                 );
+                return None;
+            }
+            // A literal range pattern already consumed its own `..`, so
+            // `1..=5..=9` arrives here as a nested range.
+            Pattern::Range { .. } => {
+                self.error_at_with_hint(
+                    "a range pattern has one `..` or `..=`".to_string(),
+                    start..end_bound.1.end,
+                    "write each range as its own pattern, as in `1..=5 | 6..=9`",
+                );
+                return None;
+            }
+            _ => {
+                self.refuse_range_pattern_bound(start..end_bound.1.end);
                 return None;
             }
         };
@@ -428,6 +467,16 @@ impl Parser<'_> {
             },
             start..end,
         ))
+    }
+
+    /// Refuse a range pattern whose bound is not an integer or character
+    /// literal: a float, string, name or constant.
+    fn refuse_range_pattern_bound(&mut self, span: Span) {
+        self.error_at_with_hint(
+            "a range pattern's bounds are integer or character literals".to_string(),
+            span,
+            RANGE_PATTERN_BOUND_HINT,
+        );
     }
 
     pub(crate) fn parse_match_arm(&mut self) -> Option<MatchArm> {
@@ -558,3 +607,6 @@ impl Parser<'_> {
         probe
     }
 }
+
+const RANGE_PATTERN_BOUND_HINT: &str =
+    "write both bounds as integer or character literals, as in `1..=5` or `'a'..='z'`";

@@ -1,0 +1,27 @@
+import std.net;
+import std.stream;
+
+fn retry(consume input: Stream<net.Connection>, consume output: Sink<net.Connection>) {
+    for item in input {
+        match output.send(item) {
+            .Err(.Cancelled) => { let _ = output.try_send(item); }
+            _ => {}
+        }
+    }
+}
+
+fn retry_generic<T>(consume input: Stream<T>, consume output: Sink<T>) {
+    for item in input {
+        match output.try_send(item) {
+            .Err(.Full) => { let _ = output.send(item); }
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    let (first, incoming): (Sink<net.Connection>, Stream<net.Connection>) = stream.pipe(2).expect("first pipe");
+    retry(incoming, first);
+    let (second, outgoing): (Sink<net.Connection>, Stream<net.Connection>) = stream.pipe(2).expect("second pipe");
+    retry_generic(outgoing, second);
+}

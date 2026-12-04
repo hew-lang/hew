@@ -566,13 +566,19 @@ impl Checker {
                  use a single consuming call per binding",
                 self.subst.resolve(ty).user_facing()
             ));
+        } else if self.deferred_body.is_some() {
+            err = err.with_suggestion(format!(
+                "keep `{name}` live until this defer runs, or save the value you need before the consuming use"
+            ));
         } else if is_linear {
             err = err.with_suggestion(
                 "a `#[linear]` binding has exactly one ownership path; invoke its \
                  consuming method only once"
                     .to_string(),
             );
-        } else if self.registry.implements_marker(ty, MarkerTrait::Clone) {
+        } else if self.registry.implements_marker(ty, MarkerTrait::Clone)
+            && !self.place_read_transfers_ownership(ty)
+        {
             // The value's type has a clone path, so the canonical fix is
             // to duplicate it before the consuming use and pass the copy.
             err = err.with_suggestion(format!(

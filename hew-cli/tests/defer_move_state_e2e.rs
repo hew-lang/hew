@@ -79,7 +79,7 @@ fn main() {{}}
     for name in bindings {
         assert!(
             stderr.contains(&format!(
-                "duplicate `{name}` with `clone {name}` before the consuming use"
+                "keep `{name}` live until this defer runs, or save the value you need before the consuming use"
             )),
             "missing inline-quality help for {name}:\n{stderr}"
         );

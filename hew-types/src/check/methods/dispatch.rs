@@ -1749,6 +1749,18 @@ impl Checker {
                             let (expr, sp) = arg.expr();
                             if let Some(param_ty) = sig.params.first() {
                                 self.check_against(expr, sp, &param_ty.ty);
+                                // The pipe acquires the element on every result edge.
+                                // A generic body may reuse it only when its bounds
+                                // prove a copy operation for every instantiation.
+                                if matches!(
+                                    self.element_value_facts(&param_ty.ty),
+                                    Err(crate::value_class::ClassError::TypeParam { .. })
+                                ) && !self.type_has_marker(&param_ty.ty, MarkerTrait::Clone)
+                                {
+                                    self.mark_expr_moved(expr, sp);
+                                } else {
+                                    self.record_value_transfer(expr, sp);
+                                }
                             }
                         }
                         let Some(c_symbol) = self.require_builtin_runtime_symbol(

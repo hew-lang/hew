@@ -2167,8 +2167,10 @@ impl<'a> Flow<'a> {
                 },
             });
         }
+        // A loan of a sibling seat does not overlap this one; a loan of this
+        // seat or of the whole receiver does.
         if changes {
-            self.require_no_live_borrows(block, PlaceBase::Value(owner), state, emit);
+            self.require_no_live_borrows(block, PlaceBase::Place(place), state, emit);
         }
         if initializing {
             state.places[index] = LIVE;
@@ -3451,11 +3453,27 @@ mod tests {
         )]);
         captured_field(&mut f);
         assert!(verify(&f).is_empty(), "{:?}", verify(&f));
+        let mut sibling = f.clone();
         f.blocks[0].ops.swap(1, 2);
         assert!(verify(&f)
             .iter()
             .any(|v| v.reason
                 == "value cannot be consumed or ended while a dependent borrow is live"));
+        // A loan of another field of the same receiver does not protect this one.
+        sibling.places.push(crate::PlaceDecl {
+            id: crate::PlaceId(1),
+            ty: ResolvedTy::String,
+            origin: crate::PlaceOrigin::Capture {
+                environment: ValueId(0),
+                field: 1,
+            },
+        });
+        let SemOpKind::LoadBorrow { place } = &mut sibling.blocks[0].ops[0].kind else {
+            unreachable!("the fixture begins with its loan");
+        };
+        *place = crate::PlaceId(1);
+        sibling.blocks[0].ops.swap(1, 2);
+        assert!(verify(&sibling).is_empty(), "{:?}", verify(&sibling));
     }
 
     #[test]

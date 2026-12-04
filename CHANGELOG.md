@@ -24,6 +24,12 @@
   whose `.0` then failed. There is no one-element tuple.
 - A literal index outside a fixed array's length, such as `a[3]` on
   `[i64; 3]`, is a compile error instead of a run-time fault.
+- Native `n as bool` is `true` for every non-zero integer; it kept only the
+  low byte, so `256 as bool` was `false`.
+- The two values of an `if` with no expected type no longer join an integer
+  with a float; write `as`, as an operator's operands need.
+- A range expression with `char`, float or other non-integer bounds, such as
+  `for c in 'a'..='e'`, is a type error instead of an internal compiler error.
 - Numeric conversion errors name the cast to write: "cannot implicitly convert
   `i32` to `f64`; use an explicit `as f64` cast", and "cannot mix `i32` and
   `u32` in arithmetic; convert one operand with `as`".
@@ -35,7 +41,10 @@
 - Skip a leading UTF-8 byte-order mark.
 - `////` and longer runs of slashes, and `///` inside a function body, are
   plain comments rather than misplaced documentation comments.
-- `.5` and `5.` are refused with a hint to write `0.5` or `5.0`.
+- `.5`, `5.`, `.5e3` and `5.e3` are refused with a hint that gives the
+  literal, such as `0.5` or `5.0e3`.
+- A range pattern whose bound is a float, string, name or constant, or that
+  is written `1...5` or `1..=5..=9`, gets a diagnostic naming that mistake.
 
 ## [0.11.3] - 2026-12-02
 

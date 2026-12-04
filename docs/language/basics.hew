@@ -73,19 +73,23 @@
 //! `/* ... */` comments nest. `///` documents the item, field or variant that
 //! follows it. Inside a function body, and written with four or more slashes,
 //! it is an ordinary comment; anywhere else a `///` that documents nothing is
-//! an error, so write `//` for other notes. `.5` and `5.` are not numbers:
-//! write `0.5` and `5.0`.
+//! an error, so write `//` for other notes. `.5`, `5.` and `5.e3` are not
+//! numbers: write `0.5`, `5.0` and `5.0e3`.
 //!
 //! ## Numbers, characters and bytes
 //!
 //! `isize` and `usize` are 64 bits natively and in the sandbox, and 32 bits on
-//! `wasm32-wasi`. No number changes type on its own, not even to a wider one:
-//! passing an `i32` where an `i64` is expected, or adding an `i32` to a `u32`,
-//! is an error until one side is converted with `as`. `as` sign-extends or
-//! zero-extends a widening integer conversion, keeps the low bits of a
-//! narrowing one, and truncates a float toward zero, saturating at the target's
-//! limits with `NaN` as `0`. The `try_to_*` methods, such as `n.try_to_u8()`,
-//! return `None` instead of changing the value.
+//! `wasm32-wasi`. A number keeps its type when it is bound, passed or
+//! returned, so passing an `i32` where an `i64` is expected is an error until
+//! it is converted with `as`. An operator's operands meet at the wider type
+//! when both are signed fixed-width integers, both unsigned, or both floats:
+//! an `i32` plus an `i64` is an `i64`. An `i32` with a `u32`, an integer with a
+//! float, or `isize` or `usize` with any other type needs `as` on one side.
+//! `as` sign-extends or zero-extends a widening integer conversion, keeps the
+//! low bits of a narrowing one, and truncates a float toward zero, saturating
+//! at the target's limits with `NaN` as `0`; `n as bool` is `true` for any
+//! non-zero `n`. The `try_to_*` methods, such as `n.try_to_u8()`, return
+//! `None` instead of changing the value.
 //!
 //! A `char` is one Unicode scalar value. `c as u32` gives its scalar, and
 //! `n.try_to_char()` goes the other way, because not every integer is a

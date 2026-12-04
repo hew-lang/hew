@@ -1364,8 +1364,8 @@ is, including a machine transition body (§3.11.3).
 The same dots spell the rest of a record pattern, `Point { x, .. }`: on the
 pattern side they stand for the fields the pattern does not name, as on the
 expression side they stand for the fields or elements the literal does not
-write. A record pattern names every field or ends with `..`; a struct-variant
-pattern may also leave fields out without it (§12.12).
+write. A record or struct-variant pattern names every field or ends with `..`
+(§12.12).
 
 #### Field-init shorthand (normative)
 
@@ -9102,8 +9102,10 @@ Directly bound closure literals can infer generic signatures, as in `let identit
 ### Lexical structure
 
 **Source text (normative).** A source file is UTF-8. A byte-order mark
-(U+FEFF) as its first character is ignored, and `hew fmt` removes it; anywhere
-else U+FEFF is an error. Spaces, tabs, carriage
+(U+FEFF) as its first character is ignored, and `hew fmt` removes it. Anywhere
+else between tokens U+FEFF is an error. Inside a string, character, byte-string
+or regex literal it is the character itself, and inside a comment it draws a
+warning, as other invisible characters there do. Spaces, tabs, carriage
 returns and newlines separate tokens and are otherwise insignificant; a
 newline never ends a statement or member. A line ends at a newline (LF). A
 carriage return is whitespace, so a CR LF ending reads as a newline, and a
@@ -9148,8 +9150,9 @@ a literal takes. A digit outside the literal's radix, such as `0xFG` or
 **Float literals.** A float literal is digits, a `.`, at least one digit, and
 an optional exponent: `e` or `E`, an optional `+` or `-`, and decimal digits.
 `1.5`, `1_000.000_5`, `2.5E-2` and `6.02e+23` are float literals. Both sides of
-the point need a digit, so `.5` and `5.` are not literals; each is an error
-whose hint gives the literal, `0.5` or `5.0`. An exponent
+the point need a digit, so `.5` and `5.` are not literals, nor are `.5e3` and
+`5.e3`; each is an error whose hint gives the literal, such as `0.5`, `5.0`
+or `5.0e3`. An exponent
 needs the fractional part: `1e10` is an error at the literal, written
 `1.0e10`. The digits before the point and those after it each take `_` after
 their first digit, as an integer literal's do, so `1_.5`, `1.5_` and
@@ -9374,21 +9377,32 @@ fn main() {
 }
 ```
 
-**Conversions are explicit (normative).** No value changes numeric type
-implicitly, not even to a wider type: an `i32` does not become an `i64` or an
-`f64` when passed, assigned, returned or combined with one. The conversion is
-written with `as`, or with a `try_to_*` method when it must be exact. An
-operator's operands share one type, so `a + b` with an `i32` and a `u32`
-operand, or `x < y` with an `i64` and an `f64`, is an error. Only a literal
-adapts to its context, as **Literal types** above describes; one that no use
-constrains is an `i64` or an `f64`. Example:
+**Numeric conversions (normative).** A value keeps its numeric type when it
+is bound, assigned, passed or returned, even where the target is wider: an
+`i32` is not accepted where an `i64` or `f64` is expected. The conversion is
+written with `as`, or with a `try_to_*` method when it must be exact.
+
+An operator's two operands meet at one type. Integers of the same signedness
+and different widths meet at the wider type, and an `f32` meets an `f64` at
+`f64`, so with `a: i32` and `b: i64`, `a + b` and `a << b` are `i64` and
+`a < b` compares as `i64`; the same holds for the two values of an `if` or
+`match` that has no expected type and for the two bounds of a range. The
+narrower operand is converted exactly, so no value is lost. Signed with
+unsigned integers, an integer with a float, and `isize` or `usize` with any
+other integer type do not meet: `a + b` with an `i32` and a `u32`, or `x < y`
+with an `i64` and an `f64`, is an error. A literal adapts to its context, as
+**Literal types** above describes; one that no use constrains is an `i64` or
+an `f64`. Example:
 
 ```hew
 fn main() {
     let x: i32 = 1;
-    // let y: i64 = x + 1;       // ERROR: i32 vs i64 width mismatch; use x as i64 + 1
+    let wide: i64 = 2;
+    let sum = x + wide;          // i64: the operands meet at the wider type
+    // let y: i64 = x + 1;       // ERROR: `x + 1` is an i32 and a binding does not widen
     let z: i64 = x as i64 + 1;   // OK
-    println(f"{z}");
+    // let u: u32 = 3; x + u;    // ERROR: signed and unsigned do not meet
+    println(f"{sum} {z}");
 }
 ```
 
@@ -9493,7 +9507,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
 12. Logical AND: `&&`
 13. Logical OR: `||`
-14. Range: `..`, `..=`. Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
+14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§3.3.2); a `char`, float or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
 16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` updates `x` with `op` and `v`. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float, `duration` or `instant`; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. Any other target is refused at compile time
 
@@ -10328,9 +10342,11 @@ fn main() {
   string or duration literal;
 - a range of integers or `char`s: `lo..=hi` includes both bounds and
   `lo..hi` stops before `hi`, as in `1..=5`, `-10..0` and `'a'..='z'`. Both
-  bounds are literals of the scrutinee's type and the range must hold at least
-  one value, so `5..=1` and `3..3` are errors; `1..` and `..5` are not
-  patterns. A range stands wherever a literal may;
+  bounds are integer or character literals of the scrutinee's type, not
+  floats, strings, names or constants, and the range must hold at least one
+  value: `5..=5` holds one, while `5..=1` and `3..3` are errors. `1..`, `..5`,
+  `1...5` and `1..=5..=9` are not patterns. A range stands wherever a literal
+  may;
 - an enum variant, `.Variant`, `.Variant(p, ...)` or `.Variant { field: p, ... }`,
   or the same qualified by its type (§3.1), as described below;
 - a tuple `(p, ...)` or a record `Type { field: p, ... }`, with the nesting

@@ -450,10 +450,11 @@ fn a_crash_code_is_published_before_the_terminal_state_is_visible() {
 ///
 /// Both directions are covered: an already-`Crashed` actor re-trapped with a
 /// different code, and a cleanly `Stopped` actor re-trapped with a non-zero
-/// code. Each assertion checks both the accessor `hew_actor_get_error` reads
-/// directly and the reason a link registered after the second trap receives,
-/// since a stale-but-consistent read on one path and a fresh read on the
-/// other would hide a partial fix.
+/// code. Each case checks both the accessor `hew_actor_get_error` reads
+/// directly and what a link registered after the second trap receives: the
+/// first crash's reason, or nothing for the clean stop, since a link reports
+/// only a crash. A stale-but-consistent read on one path and a fresh read on
+/// the other would hide a partial fix.
 #[test]
 fn a_trap_on_an_already_terminal_actor_leaves_its_recorded_reason_unchanged() {
     const FIRST_CRASH_REASON: i32 = 7;
@@ -524,9 +525,6 @@ fn a_trap_on_an_already_terminal_actor_leaves_its_recorded_reason_unchanged() {
     {
         let survivor = TestActor::spawn_with_sys(test_dispatch, exit_sys_dispatch);
         let target = TestActor::spawn(test_dispatch);
-        // SAFETY: target is a live actor; reading its id field through the
-        // raw pointer is the runtime's documented way to identify it.
-        let target_id = unsafe { (*target.as_ptr()).id };
 
         target.trap(0);
         assert!(
@@ -546,24 +544,42 @@ fn a_trap_on_an_already_terminal_actor_leaves_its_recorded_reason_unchanged() {
             "a trap on an already-Stopped actor must not stamp a spurious reason on a clean exit"
         );
 
+        // A link reports only a crash, so this late link sends nothing. A
+        // crashed peer linked next is the fence: its EXIT queues behind any
+        // the clean stop could have sent.
+        let crashed = TestActor::spawn(test_dispatch);
+        // SAFETY: crashed is a live actor; its id identifies it.
+        let crashed_id = unsafe { (*crashed.as_ptr()).id };
+        crashed.trap(FIRST_CRASH_REASON);
+        assert!(
+            crashed.wait_for_state(HewActorState::Crashed, Duration::from_secs(5)),
+            "fence peer should enter Crashed state"
+        );
         // SAFETY: link takes live actor pointers.
         unsafe {
             hew_actor_link(survivor.as_ptr(), target.as_ptr());
+            hew_actor_link(survivor.as_ptr(), crashed.as_ptr());
         }
         let exit_messages = EXIT_DISPATCH_SIGNAL
             .wait_for_exit_count(1, Duration::from_secs(5))
-            .expect("late link registration should deliver EXIT immediately");
+            .expect("the crashed peer's late link should deliver EXIT immediately");
         assert_eq!(
             exit_messages
-                .last()
-                .map(|exit| (exit.target.kind, exit.target.slot, exit.reason)),
-            Some((0, hew_runtime::pid::hew_pid_serial(target_id), 0)),
-            "a link registered after the second trap must still see the clean-stop reason"
+                .iter()
+                .map(|exit| (exit.target.kind, exit.target.slot, exit.reason))
+                .collect::<Vec<_>>(),
+            [(
+                0,
+                hew_runtime::pid::hew_pid_serial(crashed_id),
+                FIRST_CRASH_REASON
+            )],
+            "a link to the cleanly stopped actor reports nothing, before the crash"
         );
 
         // SAFETY: unlink takes live actor pointers.
         unsafe {
             hew_actor_unlink(survivor.as_ptr(), target.as_ptr());
+            hew_actor_unlink(survivor.as_ptr(), crashed.as_ptr());
         }
     }
 

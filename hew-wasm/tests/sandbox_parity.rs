@@ -722,6 +722,12 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "destructure_nesting",
         source_rel: "tests/core-acceptance/cases/destructure-nesting.hew",
     },
+    ParityCase {
+        // A copied record or tuple owns its value in the VM as natively: a
+        // projected store into one copy never reaches another.
+        test_name: "value_copy_independence",
+        source_rel: "tests/core-acceptance/cases/value-copy-independence.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[

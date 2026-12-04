@@ -1,0 +1,44 @@
+// A copied record or tuple is its own value: writing through one copy leaves
+// the original and every other copy unchanged, however the copy was made.
+type Point { x: i64; y: i64; }
+type Labelled { point: Point; label: string; }
+type Holder { point: Point; n: i64; }
+
+fn main() {
+    let a = Point { x: 1, y: 2 };
+    var b = a;
+    b.x = 10;
+    println(f"binding {a.x} {b.x}");
+
+    let nested = ((1, 2), (3, 4));
+    var copy = nested;
+    copy.1.0 = 30;
+    println(f"nested tuple {nested.1.0} {copy.1.0}");
+
+    var t = (a, 3);
+    t.0.x = 11;
+    println(f"tuple element {a.x} {t.0.x}");
+
+    var labelled = Labelled { point: a, label: "l" };
+    labelled.point.x = 12;
+    println(f"record field {a.x} {labelled.point.x}");
+
+    var holder = Holder { point: Point { x: 0, y: 0 }, n: 0 };
+    holder.point = a;
+    holder.point.y = 13;
+    println(f"field store {a.y} {holder.point.y}");
+
+    var assigned = Point { x: 0, y: 0 };
+    assigned = a;
+    assigned.x = 14;
+    println(f"assignment {a.x} {assigned.x}");
+
+    let read = || a.x;
+    var captured = a;
+    captured.x = 15;
+    println(f"capture {read()} {captured.x}");
+
+    var repeated = [a; 2];
+    repeated[1].x = 16;
+    println(f"repeat {a.x} {repeated[0].x} {repeated[1].x}");
+}

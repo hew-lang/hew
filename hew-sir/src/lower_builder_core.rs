@@ -1063,8 +1063,15 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             self.emit_destroy(value)?;
         }
         self.end_scopes(0)?;
-        // This path is unreachable; it hands no receiver back.
-        self.returned_receiver = None;
+        // This path is unreachable and hands no receiver back; the drain took
+        // it like any exit, so an owned one is released here.
+        if let Some(receiver) = self.returned_receiver.take() {
+            if self.callable.signature.params[0].passing == crate::SemParamPassing::Consume {
+                self.owned_live
+                    .insert(receiver, self.callable.signature.params[0].ty.clone());
+                self.emit_destroy(receiver)?;
+            }
+        }
         Ok(())
     }
 

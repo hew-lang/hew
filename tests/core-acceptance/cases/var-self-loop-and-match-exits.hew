@@ -1,0 +1,54 @@
+// A `var self` method that loops over one of its fields while calling a
+// method that can fail, or whose exhaustive `match` leaves an impossible
+// path, hands its receiver back intact on every exit.
+#[resource]
+type Wake { id: i64; }
+impl Wake {
+    fn close(consume self) { println(f"close wake {self.id}"); }
+    fn ping(self) { println(f"ping {self.id}"); }
+}
+
+type Cursor { wake: Wake; }
+
+type Hub { closed: bool; cursors: Vec<Cursor>; }
+
+impl Hub {
+    fn finish(var self) {
+        self.closed = true;
+        for cursor in self.cursors { cursor.wake.ping(); }
+    }
+}
+
+enum LimitError { Negative; }
+
+fn validate(limit: Option<i64>) fails LimitError {
+    if limit == .Some(-1) { return error .Negative; }
+}
+
+type Shelf { items: Vec<string>; ttl: Option<i64>; }
+
+impl Shelf {
+    fn set_limits(var self, capacity: Option<i64>, ttl: Option<i64>) fails LimitError {
+        validate(capacity)?;
+        let expiry = match (self.ttl, ttl) {
+            (.Some(old), .Some(new)) => .Some(if old <= new { old } else { new }),
+            (.Some(old), .None) => .Some(old),
+            (.None, new) => new,
+        };
+        if let .Some(limit) = capacity {
+            while self.items.len() > limit { let _dropped = self.items.remove(0); }
+        }
+        self.ttl = expiry;
+    }
+}
+
+fn main() {
+    var hub = Hub { closed: false, cursors: [Cursor { wake: Wake { id: 1 } }, Cursor { wake: Wake { id: 2 } }] };
+    hub.finish();
+    println(hub.closed);
+    var shelf = Shelf { items: ["a", "b", "c"], ttl: .Some(5) };
+    shelf.set_limits(.Some(1), .Some(3)) handle _ { println("refused"); };
+    println(f"{shelf.items.len()} {shelf.ttl.is_some()}");
+    shelf.set_limits(.Some(-1), .None) handle _ { println("refused"); };
+    println(shelf.items.len());
+}

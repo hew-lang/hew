@@ -235,12 +235,18 @@ impl Builder<'_, '_> {
                     Provenance::Synthesized,
                 )
             }
-            ExitStep::EndLoan(loan) => self.emit_place_operation(
-                SemOpKind::EndBorrow {
-                    borrow: crate::Operand { value: *loan },
-                },
-                Provenance::Synthesized,
-            ),
+            ExitStep::EndLoan(loan) => {
+                self.emit_place_operation(
+                    SemOpKind::EndBorrow {
+                        borrow: crate::Operand { value: *loan },
+                    },
+                    Provenance::Synthesized,
+                )?;
+                // A later take of the loan's owner on this path, such as a
+                // `var self` receiver handed back, must not end it again.
+                self.ended_loans.insert(*loan);
+                Ok(())
+            }
             ExitStep::Destroy(value) => {
                 self.emit_place_operation(
                     SemOpKind::DestroyValue {

@@ -478,6 +478,7 @@ pub(crate) fn current_actor_role_identity(
 }
 
 /// Check the owning supervisor lifetime without selecting an actor incarnation.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn actor_role_authority_live(
     root: crate::lifetime::local_handles::HewLocalPidId,
 ) -> bool {
@@ -495,6 +496,7 @@ pub(crate) fn actor_role_authority_live(
 
 /// Obtain the declared interface even while the actor role has no occupant.
 /// Only copied metadata crosses the roster guard; no worker is selected here.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn actor_role_export_metadata(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> Option<(crate::lifetime::local_handles::HewLocalPidId, usize)> {

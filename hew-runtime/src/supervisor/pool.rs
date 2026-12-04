@@ -716,18 +716,28 @@ pub extern "C" fn hew_supervisor_native_role_owner(
     )
 }
 
-/// Freeze exact child completions before closing the owner's direct route.
+/// Freeze exact child completions, and the end each vacant actor role's last
+/// occupant recorded, before closing the owner's direct route.
 ///
 /// # Safety
 /// `supervisor` is pinned or exclusively owned until this snapshot returns.
-pub(crate) unsafe fn snapshot_role_wait_targets(
+pub(crate) unsafe fn snapshot_final_roster(
     supervisor: *mut HewSupervisor,
-) -> (
-    Vec<Option<crate::actor_native::NativeWaitTarget>>,
-    Vec<Option<crate::actor_native::NativeWaitTarget>>,
-) {
+) -> crate::lifetime::local_handles::FinalRoster {
     // SAFETY: the caller's pin or teardown claim retains this supervisor.
     let roster = unsafe { &(*supervisor).roster }.lock_or_recover();
+    let ended = roster
+        .children
+        .iter()
+        .zip(&roster.child_specs)
+        .map(|(actor, spec)| {
+            actor
+                .is_null()
+                .then_some(spec.vacated)
+                .flatten()
+                .map(|vacancy| vacancy.end)
+        })
+        .collect();
     let actors = roster
         .children
         .iter()
@@ -770,7 +780,11 @@ pub(crate) unsafe fn snapshot_role_wait_targets(
                 })
         })
         .collect();
-    (actors, nested)
+    crate::lifetime::local_handles::FinalRoster {
+        actors,
+        nested,
+        ended,
+    }
 }
 
 /// Request a transition for the nested supervisor selected by a stable role.

@@ -275,14 +275,21 @@ fn role_resolve_current_child(
 
 /// Read one stable-role slot in one `roster` critical section: its occupant,
 /// or the classified reason it has none with the end its last occupant
-/// recorded. A shut-down supervisor still answers with that end while its
-/// roster can be read.
+/// recorded. A shut-down supervisor answers with that end from its roster,
+/// then from the roster it froze when its route closed.
 fn role_slot(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
 ) -> Result<ActorIncarnation, (u8, Option<Vacancy>)> {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
-        return Err((ChildSlotReason::SupervisorShutdown as u8, None));
+        let vacated =
+            crate::lifetime::local_handles::current_retired_role_end(token, key).map(|end| {
+                Vacancy {
+                    end,
+                    returns: false,
+                }
+            });
+        return Err((ChildSlotReason::SupervisorShutdown as u8, vacated));
     };
     let sup = pin.supervisor();
 

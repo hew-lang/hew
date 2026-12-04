@@ -1010,7 +1010,7 @@ pub(crate) fn stop_local_supervisor(
     // publish lock finishes first; later publications refuse cancellation.
     request_supervisor_shutdown(sup);
     // SAFETY: this operation's pin keeps the owner and its roster live.
-    control.retain_role_wait_targets(unsafe { snapshot_role_wait_targets(sup) });
+    control.retain_final_roster(unsafe { snapshot_final_roster(sup) });
     // Close the direct route while the allocation is
     // still protected by this operation's pin. Dropping the pin then permits
     // the raw destructor path to drain without self-deadlock.
@@ -4126,6 +4126,86 @@ mod tests {
                 "a declined restart is BudgetExhausted, not a shutdown"
             );
 
+            hew_supervisor_stop(sup);
+        }
+    }
+
+    /// A role answers from the ruling its supervisor will make, while its
+    /// child's end is in flight and after the slot empties before that ruling
+    /// lands: the restart policy against the end, then the crash hook, then
+    /// the root's restart budget.
+    #[test]
+    fn a_vacant_role_answers_with_the_ruling_its_supervisor_will_make() {
+        use crate::internal::types::ActorEndReason::{Crashed, Stopped, Terminated};
+        let _rt = crate::runtime_test_guard();
+        // SAFETY: the test owns this unstarted root supervisor.
+        unsafe {
+            let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 1, 60);
+            assert!(!sup.is_null());
+            for restart_policy in [RESTART_PERMANENT, RESTART_TRANSIENT, RESTART_TEMPORARY] {
+                let spec = HewChildSpec {
+                    name: ptr::null(),
+                    init_state: ptr::null_mut(),
+                    init_state_size: 0,
+                    dispatch: Some(noop_child_dispatch),
+                    sys_dispatch: None,
+                    restart_policy,
+                    mailbox_capacity: -1,
+                    overflow: OVERFLOW_DROP_NEW,
+                    coalesce_match_fn: None,
+                    coalesce_fallback: OVERFLOW_DROP_NEW,
+                    message_drop_fn: None,
+                    cycle_capable: 0,
+                    lifecycle_fn: None,
+                    init_fn: None,
+                    config: ptr::null_mut(),
+                    config_size: 0,
+                };
+                assert_eq!(hew_supervisor_add_child_spec(sup, &raw const spec), 0);
+            }
+            let returns = |slot: usize, end, action| {
+                let roster = locked_roster!(sup);
+                role::role_returns(sup, &roster, &roster.child_specs[slot], end, action)
+            };
+            let ends = [Stopped, Terminated, Crashed];
+            let policy_rows = ends.map(|end| [0, 1, 2].map(|slot| returns(slot, end, None)));
+            assert_eq!(
+                policy_rows,
+                [
+                    [true, false, false],
+                    [true, true, false],
+                    [true, true, false],
+                ],
+                "rows are Stopped, Terminated, Crashed; columns permanent, transient, temporary"
+            );
+            for action in [CRASH_ACTION_KILL, CRASH_ACTION_ESCALATE] {
+                assert!(
+                    !returns(0, Crashed, Some(action)),
+                    "a root child the hook kills or escalates stays away"
+                );
+            }
+            record_restart(&mut locked_roster!(sup).restart_times, 1);
+            assert!(
+                !returns(0, Crashed, None),
+                "a root whose restart budget is spent gives up"
+            );
+
+            for (slot, returns) in [(0, true), (2, false)] {
+                let mut roster = locked_roster!(sup);
+                roster.child_specs[slot].vacated = Some(Vacancy {
+                    end: crate::monitor::TerminalMonitorReason::new(Crashed, 1),
+                    returns,
+                });
+                let answer = classify_null_child_slot(&roster, slot);
+                assert_eq!(
+                    (answer.tag, answer.reason),
+                    if returns {
+                        (1, ChildSlotReason::Restarting as u8)
+                    } else {
+                        (2, ChildSlotReason::BudgetExhausted as u8)
+                    }
+                );
+            }
             hew_supervisor_stop(sup);
         }
     }

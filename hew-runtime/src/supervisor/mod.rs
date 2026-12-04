@@ -1689,7 +1689,7 @@ unsafe fn begin_supervisor_access_close(
     // first. Later publishers refuse it, so this observer snapshot is final.
     request_supervisor_shutdown(sup);
     // SAFETY: this teardown owner keeps the raw allocation live until close.
-    control.retain_role_wait_targets(unsafe { snapshot_role_wait_targets(sup) });
+    control.retain_final_roster(unsafe { snapshot_final_roster(sup) });
     let won_close = control.begin_close();
     handles.retire_supervisor_route(&control);
     if won_close {

@@ -512,9 +512,11 @@ impl Collection {
     }
 }
 
-/// The labelled series families the scrape renders after the scalar series,
-/// with when each is collected.
-const LABELLED_FAMILIES: [(fn(&mut String), Collection); 3] = [
+/// A labelled series family: its renderer and when it is collected.
+type LabelledFamily = (fn(&mut String), Collection);
+
+/// The labelled series families the scrape renders after the scalar series.
+const LABELLED_FAMILIES: [LabelledFamily; 3] = [
     (push_attributed_turn_series, Collection::HotTier),
     (push_restarts_by_child_series, Collection::Always),
     (push_mailbox_loss_series, Collection::HotTier),

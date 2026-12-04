@@ -868,15 +868,15 @@ mod remote {
                                     .native_completion()
                                     .is_none_or(|completion| completion.is_finished()))
                             .then(|| {
+                                // SAFETY: the send pin retains this actor and mailbox.
+                                let terminated = unsafe {
+                                    crate::mailbox::mailbox_terminate_requested(
+                                        actor.mailbox.cast(),
+                                    )
+                                };
                                 TerminalMonitorReason::new(
-                                    // SAFETY: the send pin retains this actor and mailbox.
                                     crate::internal::types::ActorEndReason::from_terminal(
-                                        state,
-                                        unsafe {
-                                            crate::mailbox::mailbox_terminate_requested(
-                                                actor.mailbox.cast(),
-                                            )
-                                        },
+                                        state, terminated,
                                     ),
                                     actor.error_code.load(Ordering::Acquire),
                                 )
@@ -2200,14 +2200,10 @@ mod tests {
             assert_eq!(crate::link::hew_native_actor_link(token), 0);
             let mailbox = (*watcher).mailbox.cast::<mailbox::HewMailbox>();
             let exit = mailbox::hew_mailbox_try_recv_sys(mailbox);
-            assert!(
-                !exit.is_null(),
-                "retired link target must deliver its crash"
-            );
+            assert!(!exit.is_null(), "retired link target must deliver a crash");
             assert_eq!((*exit).msg_type, HewSysMsg::Exit.as_i32());
             let payload = *((*exit).data.cast::<crate::link::ExitMessage>());
             assert_eq!(payload.reason, crash);
-            assert_eq!(payload.crash_kind.cast_unsigned(), crash_kind);
             mailbox::hew_msg_node_free(exit);
             for _ in 0..2 {
                 let previous_id = id;

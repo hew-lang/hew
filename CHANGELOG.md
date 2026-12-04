@@ -5,6 +5,13 @@
 - A periodic handler that runs exactly one interval late no longer runs twice
   at once: the slot the clock has reached is skipped, as the sandbox already
   did.
+- `observe.read` returns `None` for a hot-tier counter while `HEW_OBSERVE`
+  leaves that tier off, and the scrape leaves the counter out, instead of
+  reporting a zero that was never counted.
+- An actor that links to a peer which has already stopped cleanly keeps
+  running, as it does when the peer stops after the link.
+- A call to a `transient` role whose child was just terminated reports
+  `Restarting`, matching the restart its supervisor makes.
 
 ## [0.11.3] - 2026-12-02
 

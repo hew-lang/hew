@@ -1,5 +1,6 @@
 // A closure whose parameter reaches `monitor` or `link` takes its actor type
-// from its call, so it observes the actor it is called with.
+// from its call, so it observes the actor it is called with, whether called
+// where it is bound or passed inline to a generic function.
 import std.link_monitor.{DownNotification, MonitorRef};
 
 actor Peer {
@@ -8,14 +9,20 @@ actor Peer {
     }
 }
 
+fn relay<T, R>(value: T, through: fn[suspends](T) -> R) -> R {
+    through(value)
+}
+
 actor Watcher {
     var watch: Option<MonitorRef> = .None;
+    var relayed: Option<MonitorRef> = .None;
     var downs: i64 = 0;
 
     receive fn observe(peer: Peer) {
         let follow = |target| monitor(target);
         let tie = |target| link(target);
         watch = .Some(follow(peer).expect("an actor can monitor"));
+        relayed = .Some(relay(peer, |target| monitor(target)).expect("a relayed closure can monitor"));
         tie(peer).expect("an actor can link");
     }
 
@@ -35,8 +42,8 @@ fn main() {
     watcher.observe(peer).expect("the watcher runs");
     stop(peer);
     stopped(peer);
-    while watcher.downs().expect("the watcher runs") < 1 {
+    while watcher.downs().expect("the watcher runs") < 2 {
         sleep(1ms);
     }
-    println("the closure's monitor heard the stop, and its link stayed quiet");
+    println("both closures' monitors heard the stop, and the link stayed quiet");
 }

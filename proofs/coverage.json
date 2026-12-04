@@ -101,7 +101,7 @@
     "rules": [
       "A parked frame is resumed by one worker at a time and destroyed once, and a frame whose resume crashed is reclaimed once.",
       "A walk reads one wait registration whole, its targets and whether a report may fault it, or none, and a report finds that registration's waker until the wait ends.",
-      "A wait is pending only between its confirmation and its wake, claim, replacement or end, and, under one owning turn, arming, confirming or ending a replaced wait leaves its successor alone.",
+      "A wait is pending only between its confirmation and its wake, claim, replacement or end, and arming, confirming or ending a replaced wait leaves its successor alone, even an end from another continuation of the turn while the owner registers the next.",
       "A wake between a walk's read and its claim refutes the read, even after a re-pend.",
       "A cycle claim and a wake on one wait have exactly one winner.",
       "Of two actors whose waits pend on each other at once, at least one reads the other as pending."

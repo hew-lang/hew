@@ -188,10 +188,11 @@ channel's list changes no outcome either.
 The host runs two sets of Loom models against the production slot: the slot's
 own, [`actor_native_wait_graph_loom.rs`](../../hew-runtime/src/actor_native_wait_graph_loom.rs),
 which the runtime's test suite also runs, and what a walk reads,
-[`wait_slot.rs`](src/wait_slot.rs). The host supplies only the actor identity
-value the slot records. The models assume that only the actor's own turn
-registers, arms, confirms and ends its waits, so those never race each other;
-walks and wakes run on other threads.
+[`wait_slot.rs`](src/wait_slot.rs). The host supplies only the actor identity,
+an id and the token that locates it, which the slot records. The continuation
+that owns a slot registers, arms and confirms its waits. Another continuation
+of the turn, such as a task a generator moved to, can end one while the owner
+registers the next. Walks and wakes run on other threads.
 
 | Model                                                                                                          | Checked outcome                                                                                                                        |
 | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -207,26 +208,25 @@ walks and wakes run on other threads.
 | `loom_wait_pends_once_per_arming`                                                                              | One arming confirms one pending period; a woken or claimed wait is armed anew                                                          |
 | `loom_replaced_registration_cannot_touch_its_successor`                                                        | Arming, confirming or ending a replaced registration leaves the newer one's arming and waiting as they were                            |
 | `loom_ended_wait_is_never_revived`                                                                             | Ending a wait, with or without alternatives, revives no earlier wait, and the slot then takes the next wait                            |
+| `loom_end_from_another_continuation_spares_*`: an ask, a resumed ask                                           | An end from another continuation while the owner pends its next wait withdraws none of it and releases the ended wait's waker          |
 | `loom_concurrent_cycle_is_walked_by_one_member`                                                                | Two actors closing a cycle at once: at least one's walk reads the other's registration                                                 |
 
 The slot's own models run with three preemptions, the others without a bound.
 A cleanup wait is shielded: its operation finishes mandatory cleanup, which no
 report may fault. A resumed wait keeps a waker for a report to resume it. Run
 them with `python3 proofs/runtime_protocols/run.py wait_slot`. The mutation
-runner requires a counterexample for 31 slot defects, at least one for each
+runner requires a counterexample for 32 slot defects, at least one for each
 model: among them an unbumped epoch, a read that does not find its state word
-unchanged or compares only its mode, a read of the sequence before the state,
-flags stored before the old wait is withdrawn, lost alternatives, a lost or
-kept waker, a stale target token, a pending state that outlives its
-registration, and operations that ignore which registration they name.
+unchanged or compares only its mode, a read of the sequence before the state
+or of one an end holds, flags stored before the old wait is withdrawn, lost
+alternatives, a lost or kept waker, a stale target token, a pending state that
+outlives its registration, an end that withdraws before it holds the sequence,
+and operations that ignore which registration they name.
 
-The sequence counter, the state word and the second checks repeat one another,
-so removing one of some pairs changes no outcome under the rule above: the
-rechecks that follow arming and confirmation, the filter on alternatives and a
-claim's sequence check. The seqlock fences in `install` and
-`snapshot_if_pending` and the release order of the published sequence are not
-covered: Loom explores no execution in which a read takes a newer
-registration's field while its final load still finds the old state word.
+The seqlock fences in `install` and `snapshot_if_pending` and the release order
+of the published sequence are not covered: Loom explores no execution in which
+a read takes a newer registration's field while its final load still finds the
+old state word.
 
 ## Vectors
 

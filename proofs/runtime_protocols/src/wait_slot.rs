@@ -4,8 +4,9 @@
 //! end releases. The slot's own Loom models cover its wake and claim races and
 //! the cycles walks find.
 //!
-//! The continuation that owns a slot registers, arms, confirms and retires its
-//! waits, so those never race each other; walks and wakes run on other threads.
+//! The continuation that owns a slot registers, arms and confirms its waits.
+//! Another continuation of the turn can end one while the owner registers the
+//! next; walks and wakes run on other threads.
 
 mod sync {
     pub(super) use loom::hint::spin_loop;
@@ -249,6 +250,46 @@ fn loom_ended_resumed_ask_is_read_whole_or_not_at_all() {
 #[test]
 fn loom_ended_ask_is_read_whole_or_not_at_all() {
     ended_wait_is_read_whole_or_not_at_all(ASK);
+}
+
+/// Another continuation of the turn, such as a task a generator moved to, ends
+/// a woken registration while the owner pends `after`: the end withdraws
+/// nothing of `after` and releases the ended wait's waker.
+fn end_from_another_continuation_spares(after: Wait) {
+    model(move || {
+        let slot = Arc::new(WaitSlot::default());
+        let first = RESUMED.pend(&slot);
+        let ended = slot.snapshot_if_pending().expect("pending");
+        assert!(slot.disarm(), "a pending wait was not woken");
+        let other = slot.clone();
+        let end = loom::thread::spawn(move || other.retire(first));
+        // A wake that withdraws an armed wait makes its operation poll again.
+        let second = loop {
+            let seq = after.install(&slot);
+            slot.prepare(seq);
+            if slot.try_mark_pending(seq) {
+                break seq;
+            }
+        };
+        assert!(!end.join().unwrap(), "a woken wait ended as pending");
+        let node = slot
+            .snapshot_if_pending()
+            .expect("an end withdrew the next wait");
+        assert_eq!(node.seq, second);
+        after.assert_whole(&node);
+        after.assert_reachable(&slot, &node);
+        assert!(slot.waker(&ended).is_none(), "an ended wait kept its waker");
+    });
+}
+
+#[test]
+fn loom_end_from_another_continuation_spares_an_ask() {
+    end_from_another_continuation_spares(ASK);
+}
+
+#[test]
+fn loom_end_from_another_continuation_spares_a_resumed_ask() {
+    end_from_another_continuation_spares(RESUMED);
 }
 
 /// Each arming confirms at most one pending period, and a wake or a cycle

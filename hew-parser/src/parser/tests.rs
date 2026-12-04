@@ -259,6 +259,52 @@ fn parse_supervisor_without_params_has_empty_param_list() {
 }
 
 #[test]
+fn struct_variant_field_doc_comment_is_refused_once() {
+    let source = "enum E {\n    V {\n        /// doc\n        x: i64;\n    }\n    W;\n}\n";
+    let result = parse(source);
+    assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+    assert_eq!(&source[result.errors[0].span.clone()], "/// doc");
+    let Item::TypeDecl(decl) = &result.program.items[0].0 else {
+        panic!("expected enum");
+    };
+    let TypeBodyItem::Variant(variant) = &decl.body[0] else {
+        panic!("expected variant");
+    };
+    assert!(
+        matches!(&variant.kind, VariantKind::Struct(fields) if fields.len() == 1),
+        "the field after the refused doc comment still parses: {:?}",
+        variant.kind
+    );
+}
+
+#[test]
+fn body_refusals_name_the_token_found() {
+    for (source, found) in [
+        (
+            "extern \"C\" {\n    /// doc\n}\n",
+            Token::DocComment("/// doc").to_string(),
+        ),
+        ("trait T {\n    let x = 1;\n}\n", Token::Let.to_string()),
+        (
+            "type S { x: i64; }\nimpl S {\n    let x = 1;\n}\n",
+            Token::Let.to_string(),
+        ),
+    ] {
+        let errors = parse(source).errors;
+        assert!(
+            matches!(
+                &errors[..],
+                [error] if matches!(
+                    &error.kind,
+                    ParseDiagnosticKind::UnexpectedToken { got, .. } if *got == found
+                )
+            ),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn parse_item_and_member_doc_comments() {
     let mod_res = parse("//! Module docs.\n//! Line two.\nfn foo() {}");
     assert!(mod_res.errors.is_empty());
@@ -2498,52 +2544,79 @@ fn character_literals_hold_exactly_one_character() {
 
 #[test]
 fn lexer_refusals_name_their_reason() {
+    use hew_lexer::LexError;
     let literal = ParseDiagnosticKind::InvalidLiteral;
     let token = ParseDiagnosticKind::InvalidToken;
-    for (source, kind, message) in [
+    for (source, kind, reason, slice) in [
         (
             "fn main() { let s = \"open; }",
             &literal,
-            "unterminated string literal",
+            LexError::UnterminatedString,
+            "\"open; }",
         ),
         (
             "fn main() { let c = 'a;\n}",
             &literal,
-            "unterminated character literal",
+            LexError::UnterminatedChar,
+            "'a;",
         ),
         (
             "fn main() {}\n/* open",
             &token,
-            "unterminated block comment",
+            LexError::UnterminatedBlockComment,
+            "/* open",
         ),
-        ("fn main() { let s = ¤; }", &token, "unexpected character"),
+        (
+            "fn main() { let s = ¤; }",
+            &token,
+            LexError::UnexpectedCharacter,
+            "¤",
+        ),
         (
             "fn main() { let n = 1u8; }",
             &literal,
-            "numeric literal `1u8` has a suffix",
+            LexError::NumericSuffix,
+            "1u8",
         ),
         (
             "fn main() { let n = 2.0f32; }",
             &literal,
-            "numeric literal `2.0f32` has a suffix",
+            LexError::NumericSuffix,
+            "2.0f32",
         ),
         (
             "fn main() { let n = 1e10; }",
             &literal,
-            "`1e10` has an exponent but no fractional part",
+            LexError::ExponentWithoutFraction,
+            "1e10",
         ),
         (
             "fn main() { let n = 0b102; }",
             &literal,
-            "invalid digit in integer literal `0b102`",
+            LexError::InvalidRadixDigit,
+            "0b102",
         ),
     ] {
-        // A literal that runs to the end of the file also leaves its
-        // statement unfinished; every other refusal is the only diagnostic.
+        // The diagnostic carries the lexer's reason at the refused span. A
+        // literal that runs to the end of the file also leaves its statement
+        // unfinished; every other literal refusal is the only diagnostic.
         let errors = parse(source).errors;
         assert_eq!(&errors[0].kind, kind, "{source}: {errors:?}");
-        assert_eq!(errors[0].message, message, "{source}: {errors:?}");
-        if !message.starts_with("unterminated") && kind == &literal {
+        assert_eq!(
+            &source[errors[0].span.clone()],
+            slice,
+            "{source}: {errors:?}"
+        );
+        assert_eq!(
+            errors[0].message,
+            reason.describe(slice).0,
+            "{source}: {errors:?}"
+        );
+        if !matches!(
+            reason,
+            LexError::UnterminatedString | LexError::UnterminatedChar
+        ) && kind == &literal
+        {
             assert_eq!(errors.len(), 1, "{source}: {errors:?}");
         }
     }

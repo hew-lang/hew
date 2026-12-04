@@ -172,10 +172,7 @@ impl<'src> Parser<'src> {
         {
             return Some(self.last_token_end..self.last_token_end);
         }
-        let found = match self.peek() {
-            Some(tok) => format!("{tok}"),
-            None => "end of file".to_string(),
-        };
+        let found = self.found_text();
         // Add a hint when a semicolon is expected but a statement keyword follows
         if matches!(expected, Token::Semicolon) && self.peek_starts_stmt() {
             self.error_unexpected_token_with_hint(
@@ -187,6 +184,12 @@ impl<'src> Parser<'src> {
             self.error_unexpected_token(format!("{expected}"), &found);
         }
         None
+    }
+
+    /// The current token as a diagnostic names it.
+    pub(crate) fn found_text(&self) -> String {
+        self.peek()
+            .map_or_else(|| "end of file".to_string(), ToString::to_string)
     }
 
     /// Whether the parser stands where an unfinished call was reported.
@@ -1002,36 +1005,22 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Skip tokens until the next actor-body item boundary (`receive`, `fn`,
-    /// `let`, `var`, or the actor's closing `}`) or end-of-file.  Nested
-    /// brace groups (`{…}`) are consumed wholesale so we stop only at the
-    /// actor-level boundary, not inside a method body.
-    ///
-    /// Used for error recovery after a bad item name inside an actor body so
-    /// a single bad declaration does not cascade into dozens of errors.
-    pub(crate) fn skip_to_actor_item_boundary(&mut self) {
+    /// Skip a body member the parser could not read: tokens up to the next
+    /// one that `starts_member` accepts, or the body's closing `}`, at the
+    /// body's own level. Nested brace groups (`{…}`) are consumed whole, so
+    /// the skip never stops inside a method body, and one bad declaration
+    /// does not cascade into an error per token.
+    pub(crate) fn skip_to_body_member(&mut self, starts_member: impl Fn(&Token<'_>) -> bool) {
         let mut depth: usize = 0;
-        while !self.at_end() {
-            match self.peek() {
-                Some(Token::LeftBrace) => {
-                    depth += 1;
-                    self.advance();
-                }
-                Some(Token::RightBrace) => {
-                    if depth == 0 {
-                        // This is the actor-body closing brace — stop here.
-                        break;
-                    }
-                    depth -= 1;
-                    self.advance();
-                }
-                Some(Token::Receive | Token::Fn | Token::Let | Token::Var) if depth == 0 => {
-                    break;
-                }
-                _ => {
-                    self.advance();
-                }
+        while let Some(token) = self.peek() {
+            match token {
+                Token::LeftBrace => depth += 1,
+                Token::RightBrace if depth == 0 => break,
+                Token::RightBrace => depth -= 1,
+                token if depth == 0 && starts_member(token) => break,
+                _ => {}
             }
+            self.advance();
         }
     }
 

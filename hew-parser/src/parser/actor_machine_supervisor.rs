@@ -114,7 +114,9 @@ impl Parser<'_> {
                     // Name is missing or is a reserved keyword.  The diagnostic
                     // has already been emitted by `expect_ident`.  Skip tokens
                     // up to the next actor-body item so we don't cascade.
-                    self.skip_to_actor_item_boundary();
+                    self.skip_to_body_member(|token| {
+                        matches!(token, Token::Receive | Token::Fn | Token::Let | Token::Var)
+                    });
                     continue;
                 };
                 let type_params = self.parse_opt_type_params()?;
@@ -165,7 +167,9 @@ impl Parser<'_> {
                 } else {
                     // parse_function emitted its own diagnostic.  Skip to the
                     // next item boundary so one bad method name doesn't cascade.
-                    self.skip_to_actor_item_boundary();
+                    self.skip_to_body_member(|token| {
+                        matches!(token, Token::Receive | Token::Fn | Token::Let | Token::Var)
+                    });
                 }
             } else if self.peek() == Some(&Token::Let) {
                 self.validate_attributes_for(&attrs, AttrPosition::Unsupported);
@@ -1646,7 +1650,8 @@ impl Parser<'_> {
                     });
                 }
                 _ => {
-                    self.error(format!("unknown supervisor field: {:?}", self.peek()));
+                    let found = self.found_text();
+                    self.error_unexpected_token("a supervisor field", found);
                     self.advance();
                     // skip to next comma or closing brace
                     while self.peek() != Some(&Token::Comma)

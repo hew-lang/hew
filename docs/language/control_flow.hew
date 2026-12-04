@@ -115,7 +115,8 @@
 //! bounds are integers: `'a'..='e'` is a pattern but not a range to loop over.
 //! Both bounds are evaluated once, start first, before the first iteration, and a
 //! `for` loop over a collection visits the items it held when the loop
-//! started. Each iteration binds a fresh variable. `while condition` checks
+//! started. Each iteration binds a fresh variable, and `{}` is an empty body,
+//! as in `for _ in items {}`. `while condition` checks
 //! its condition before every iteration, and `loop` repeats until `break`,
 //! `return`, or failure leaves it. Loops are statements and produce no value:
 //! assign to a `var` declared before the loop to carry a result out.

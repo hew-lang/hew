@@ -4,6 +4,10 @@ intent = "The published enums example compiles, runs and prints exactly what it 
 source = "../../examples/enums_and_options.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "4"
+
 [case.expected]
 stdout_file = "../../examples/enums_and_options.expected"
 exit = 0

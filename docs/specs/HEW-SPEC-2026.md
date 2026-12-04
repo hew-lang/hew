@@ -1230,12 +1230,17 @@ compare element by element, in order.
 A fixed array `[T; N]` holds exactly `N` values of `T`; `N` is an integer
 literal and part of the type. It is written `[a, b, c]` or `[seed; N]` where
 the expected type is `[T; N]`. A bracket literal with no such expected type is
-a `Vec<T>`, so `let xs = [1, 2, 3];` is a growable vector; the bare type
-spelling `[T]` is `Vec<T>` too (§3.3.1).
+a `Vec<T>`, so `let xs = [1, 2, 3];` and `var ys = [0; 4];` are growable
+vectors; the bare type spelling `[T]` is `Vec<T>` too (§3.3.1). A fixed array
+has no `==`: compare its elements one by one. A `Vec` compares element by
+element with `==`.
 
 Indexing with `v[i]` reads element `i` of a `Vec`, fixed array, `bytes` or
-`string`. An index outside `0` to `len() - 1` faults with `IndexOutOfBounds`
-at run time; a literal index outside a fixed array's length is a compile
+`string`. An index is an `i64`; a narrower signed integer is accepted there
+and widens, as an operand does (§12.1, Numeric conversions). The same holds for each bound of a
+range selector `v[a..b]` and for the index argument of `get`, `set`, `remove`
+and `swap`. An unsigned index needs `as i64`. An index outside `0`
+to `len() - 1` faults with `IndexOutOfBounds` at run time; a literal index outside a fixed array's length is a compile
 error. On a `Vec`, `bytes` or `string`, `v.get(i)` is the non-faulting read
 and returns an `Option`; check `i < a.len()` before indexing a fixed array.
 
@@ -1417,9 +1422,10 @@ field as written.
 Where an expression is followed by a block, a lone shorthand field does not
 open a literal. In an `if`/`while` condition or a `match` scrutinee no bare
 record literal opens at all. After an `if let` or `while let` scrutinee or a
-`for` iterable, `{ name }` is the body block; a literal there with two or more
-fields, or any explicit field, still reads as a literal, and a one-field
-shorthand literal is written in parentheses: `for x in (Window { end }) { … }`.
+`for` iterable, `{}` and `{ name }` are the body block, so `for x in xs {}`
+loops with an empty body; a literal there with two or more fields, or any
+explicit field, still reads as a literal, and an empty or one-field shorthand
+literal is written in parentheses: `for x in (Window { end }) { … }`.
 A machine transition body `{ name }` is the expression body (§3.11.3); a field
 list there needs two fields or an explicit one.
 
@@ -5033,8 +5039,9 @@ such as `s[a..=b]` copies the selected scalars in O(result length) time;
 `get(range)` returns `None` for invalid bounds and `Some("")` for a valid empty
 range. Negative bounds, reversed ranges and inclusive endpoints that cannot
 name a scalar are invalid; an inclusive maximum integer is a bounds failure,
-not an arithmetic overflow. Signed narrow indices widen to `i64` through the
-ordinary parameter coercion. Unsigned indices require an explicit cast.
+not an arithmetic overflow. An index or range bound narrower than `i64` widens
+as §3.1 (Tuples, fixed arrays and vectors) describes; an unsigned index
+needs `as i64`.
 
 Strings have value semantics. `s += suffix` and `s.push(c)` update a writable
 string and preserve earlier copies and iterators as snapshots. Unique storage
@@ -9103,7 +9110,8 @@ Directly bound closure literals can infer generic signatures, as in `let identit
 
 **Source text (normative).** A source file is UTF-8. A byte-order mark
 (U+FEFF) as its first character is ignored, and `hew fmt` removes it. Anywhere
-else between tokens U+FEFF is an error. Inside a string, raw string, `f"..."`,
+else between tokens, including inside an `f"..."` interpolation, U+FEFF is an
+error. Inside a string, raw string, `f"..."`,
 character or regex literal it is the character itself, inside a byte-string
 literal it is its three UTF-8 bytes, and inside a comment it draws a warning,
 as other invisible characters there do. Spaces, tabs, carriage
@@ -9352,14 +9360,21 @@ through every binding, aggregate, call, closure, generator and task that carries
 it; the width fixed there is the width of every other use. An open integer
 literal may become any integer or float type, an open float literal any float
 type. A literal no use constrains is an `i64` or an `f64`. A value that does
-not fit the type its literal ends with is refused at the literal.
+not fit the type its literal ends with is refused at the literal; for a float
+type that means beyond its largest finite value, or non-zero and below its
+smallest normal value, so `1.0e309` and `1.0e-400` are errors for any float
+type and `1.0e39` for `f32`.
 
 Integer arithmetic and bitwise operators on open literals are integer arithmetic
 whatever their context: the result takes an integer width, and where a float is
 expected the integer result is converted, so `let half: f64 = 7 / 2;` is `3.0`.
 Selecting a method or a `dyn` conversion by the receiver's width, and inferring
 a `-> _` result, fix an open literal at its default. A constant declared `i64`
-or `f64` from a literal converts to a contextual type its value fits.
+or `f64` from a literal converts to a contextual type its value fits, as its
+literal would: with `a: i32`, `a + LIMIT` is an `i32` when `LIMIT`'s value
+fits `i32`. When it does not fit, the constant keeps its declared type and
+meets the operand beside it by the operand rule of **Numeric conversions**
+below, so with `const BIG: i64 = 5000000000;`, `a + BIG` is an `i64`.
 
 ```hew
 type Cell<T> {
@@ -9379,15 +9394,19 @@ fn main() {
 ```
 
 **Numeric conversions (normative).** A value keeps its numeric type when it
-is bound, assigned, passed or returned, even where the target is wider: an
-`i32` is not accepted where an `i64` or `f64` is expected. The conversion is
+is bound, assigned, passed as an argument or returned, even where the target
+is wider: an `i32` is not accepted where an `i64` or `f64` is expected. The conversion is
 written with `as`, or with a `try_to_*` method when it must be exact.
 
 An operator's two operands meet at one type. Integers of the same signedness
 and different widths meet at the wider type, and an `f32` meets an `f64` at
 `f64`, so with `a: i32` and `b: i64`, `a + b` and `a << b` are `i64` and
 `a < b` compares as `i64`; the two bounds of a range meet the same way. The
-narrower operand is converted exactly, so no value is lost. The values of an
+narrower operand is converted exactly, so no value is lost. The same rule
+gives the two places where a value meets a fixed type as an operand: the
+right side of a compound assignment `x op= v`, which is `x = x op v` and must
+give `x`'s type, so `wide += small` is accepted and `small += wide` is not;
+and an index, which meets `i64`. The values of an
 `if` or `match` are not operands: like a binding they keep their types, so
 two concrete numeric types must be equal there, and only a literal value
 takes the type of the others. Signed with
@@ -9405,7 +9424,11 @@ fn main() {
     // let y: i64 = x + 1;       // ERROR: `x + 1` is an i32 and a binding does not widen
     let z: i64 = x as i64 + 1;   // OK
     // let u: u32 = 3; x + u;    // ERROR: signed and unsigned do not meet
-    println(f"{sum} {z}");
+    var total: i64 = 10;
+    total += x;                  // OK: `total + x` is an i64
+    // x += wide;                // ERROR: `x + wide` is an i64, `x` an i32
+    let v = [5, 6, 7];
+    println(f"{sum} {z} {total} {v[x]}");   // an i32 index widens to i64
 }
 ```
 
@@ -9510,13 +9533,13 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
 12. Logical AND: `&&`
 13. Logical OR: `||`
-14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§3.3.2); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
+14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
-16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` updates `x` with `op` and `v`. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float, `duration` or `instant`; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. Any other target is refused at compile time
+16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float, `duration` or `instant`; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. Any other target is refused at compile time
 
 > **Prefix operators and casts:** a prefix operator applies before `as`, so `-x as i64` is `(-x) as i64`, `-1.5 as u32` is `(-1.5) as u32`, and `!flag as i32` is `(!flag) as i32`. Postfix forms still bind first: `-v.len() as i32` is `(-(v.len())) as i32`. A cast applies to the operand next to it, so `a * b as i64` is `a * (b as i64)`. Write `-(x as i64)` to negate after widening: with `x: i8 = -128`, `-x as i64` traps on the `i8` negation while `-(x as i64)` yields `128`.
 
-> **Bool bitwise operators:** `&`, `^` and `|` take two integers of one type, or two `bool`s. On `bool` they are logical operators that always evaluate both operands and yield `bool`; `&&` and `||` are the short-circuiting forms. A `bool` mixed with an integer is refused.
+> **Bool bitwise operators:** `&`, `^` and `|` take two integers that meet at one type (§12.1, Numeric conversions), or two `bool`s. On `bool` they are logical operators that always evaluate both operands and yield `bool`; `&&` and `||` are the short-circuiting forms. A `bool` mixed with an integer is refused.
 
 > **Overflow behaviour:** the plain `+`, `-`, `*` operators on integer types are checked — they lower to the `llvm.{s,u}{add,sub,mul}.with.overflow.iN` intrinsics and trap with `TrapKind::IntegerOverflow` on overflow. `&+`, `&-`, `&*` are the two's-complement **wrapping** versions of `+`, `-`, `*`: they lower directly to the plain `IntAdd`/`IntSub`/`IntMul` instructions (no overflow check; LLVM integers wrap by default) and exist as explicit source forms for opting into wraparound. All three wrapping operators have the same precedence as their plain counterparts. `.checked_*`/`.saturating_*`/`.wrapping_*` methods (see the language guide) provide the same three overflow policies as callable methods.
 
@@ -10256,7 +10279,8 @@ operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
   right-hand side, then stores. A compound assignment reads its target before
   the right-hand side, as its expansion does: `v[i] += x` evaluates `i`, reads
   `v[i]`, evaluates `x` and stores, like `v[i] = v[i] + x` with `i` evaluated
-  once.
+  once. Its operands meet as the expansion's do (§12.1, Numeric conversions), and the result must
+  have the target's type.
 - `if` evaluates its condition, then exactly one branch; `match` evaluates
   its scrutinee once, before any arm (§12.12).
 
@@ -10348,7 +10372,8 @@ fn main() {
   bounds are integer or character literals of the scrutinee's type, not
   floats, strings, names or constants, and the range must hold at least one
   value: `5..=5` holds one, while `5..=1` and `3..3` are errors. `1..`, `..5`,
-  `1...5` and `1..=5..=9` are not patterns. A range stands wherever a literal
+  `1...5` and `1..=5..=9` are not patterns, and `...` is no operator in an
+  expression either. A range stands wherever a literal
   may;
 - an enum variant, `.Variant`, `.Variant(p, ...)` or `.Variant { field: p, ... }`,
   or the same qualified by its type (§3.1), as described below;

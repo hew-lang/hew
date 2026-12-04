@@ -59,7 +59,8 @@
 //! `let small: u8 = 1;` rather than `1u8`. Integers may use `0x`, `0o` or `0b`
 //! for hexadecimal, octal or binary, with `_` between digits, as in
 //! `0xFF_FF`. A float has digits on both sides of its point, as in `0.5` and
-//! `1.0e-3`. A float prints with at most six significant digits:
+//! `1.0e-3`, and a float literal beyond its type's range, or too small to be
+//! anything but zero, is an error. A float prints with at most six significant digits:
 //! `println(0.1 + 0.2)` prints `0.3`, and `1000000.0` prints `1e+06`.
 //! Integer division by zero stops the program; float division gives `inf`,
 //! `-inf` or `nan`.
@@ -83,7 +84,12 @@
 //! returned, so passing an `i32` where an `i64` is expected is an error until
 //! it is converted with `as`. An operator's operands meet at the wider type
 //! when both are signed fixed-width integers, both unsigned, or both floats:
-//! an `i32` plus an `i64` is an `i64`. The values of an `if` or `match` keep
+//! an `i32` plus an `i64` is an `i64`. A compound assignment meets the same
+//! way, so `wide += small` is accepted while `small += wide` is not, and an
+//! index is an `i64` that a narrower signed integer widens to; an unsigned
+//! index needs `as i64`. A constant declared from a literal behaves like the
+//! literal beside a value whose type holds it, and otherwise keeps its own
+//! type. The values of an `if` or `match` keep
 //! their types as a binding does. An `i32` with a `u32`, an integer with a
 //! float, or `isize` or `usize` with any other type needs `as` on one side.
 //! `as` sign-extends or zero-extends a widening integer conversion, keeps the
@@ -99,9 +105,11 @@
 //!
 //! A tuple is written `(a, b)` with type `(A, B)` and read by position, as in
 //! `pair.0`; there is no one-element tuple. A fixed array has type `[T; N]`.
-//! A bracket literal is a `Vec` unless the expected type is a fixed array or
-//! `bytes`. `v[i]` past the end stops the program with `IndexOutOfBounds`;
-//! on a `Vec`, `bytes` or `string`, `v.get(i)` returns an `Option` instead.
+//! A bracket literal, `[seed; N]` included, is a `Vec` unless the expected
+//! type is a fixed array or `bytes`. Tuples and vectors compare element by
+//! element with `==`; a fixed array has no `==`. `v[i]` past the end stops the
+//! program with `IndexOutOfBounds`; on a `Vec`, `bytes` or `string`,
+//! `v.get(i)` returns an `Option` instead.
 //!
 //! ```hew
 //! fn main() {
@@ -110,7 +118,10 @@
 //!     let ratio: f64 = 7.9;
 //!     let pair: (string, char) = ("e-acute", 'é');
 //!     let cells: [u8; 3] = [1, 2, 3];
-//!     println(f"{total} {ratio as i64} {small as u8} {pair.1 as u32} {cells.len()}");
+//!     var sum: i64 = 0;
+//!     sum += small;                  // the i32 widens to i64
+//!     let at: i32 = 1;
+//!     println(f"{total} {ratio as i64} {small as u8} {pair.1 as u32} {cells[at]} {sum}");
 //! }
 //! ```
 //!

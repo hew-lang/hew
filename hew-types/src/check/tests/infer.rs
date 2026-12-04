@@ -32,13 +32,18 @@ fn conflicting_calls_cannot_specialize_a_monomorphic_literal_result() {
     ] {
         let source = format!("fn main() {{ {uses} }} fn count() -> _ {{ 5 }}");
         let output = check_source(&source);
-        assert!(
-            output
-                .errors
-                .iter()
-                .any(|error| error.message.contains("explicit") && error.message.contains("cast")),
-            "{:?}",
-            output.errors
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:?}", output.errors)
+        };
+        let wide = source.find("i64 = count()").unwrap() + "i64 = ".len();
+        assert_eq!(error.span, wide..wide + "count()".len(), "{source}");
+        assert_eq!(
+            error.kind,
+            TypeErrorKind::Mismatch {
+                expected: "i64".into(),
+                actual: "i32".into()
+            },
+            "{source}"
         );
     }
 }
@@ -53,24 +58,25 @@ fn num_literal_binding_fits_every_instance() {
         let source = format!("fn cost<T: Num>() -> T {{ let fee = {value}; fee / 2 }}");
         let output = check_source(&source);
         let start = source.find(value).unwrap();
-        assert!(
-            output
-                .errors
-                .iter()
-                .any(|error| error.span == (start..start + value.len())
-                    && error.message.contains("0..=127")),
-            "{:?}",
-            output.errors
-        );
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::InvalidOperation, "{source}");
+        assert_eq!(error.span, start..start + value.len(), "{source}");
     }
-    let mixed = check_source("fn cost<T: Num>() -> T { let fee = 4; let fixed: i32 = fee; fee }");
-    assert!(
-        mixed
-            .errors
-            .iter()
-            .any(|error| error.message.contains("explicit") && error.message.contains("cast")),
-        "{:?}",
-        mixed.errors
+    let source = "fn cost<T: Num>() -> T { let fee = 4; let fixed: i32 = fee; fee }";
+    let mixed = check_source(source);
+    let [error] = mixed.errors.as_slice() else {
+        panic!("{:?}", mixed.errors)
+    };
+    let result = source.rfind("fee").unwrap();
+    assert_eq!(error.span, result..result + "fee".len());
+    assert_eq!(
+        error.kind,
+        TypeErrorKind::Mismatch {
+            expected: "T".into(),
+            actual: "i32".into()
+        }
     );
 }
 
@@ -85,15 +91,11 @@ fn numeric_binders_stay_with_their_declaring_function() {
                   fn cost<T: Num>(price: T) -> T { let n = 1; let sum = n + amount(); let fee: T = n; fee + price }";
     let monomorphic = check_source(source);
     let start = source.find('4').unwrap();
-    assert!(
-        monomorphic
-            .errors
-            .iter()
-            .any(|error| error.span == (start..start + 1)
-                && error.message.contains("caller's type parameter")),
-        "{:?}",
-        monomorphic.errors
-    );
+    let [error] = monomorphic.errors.as_slice() else {
+        panic!("{:?}", monomorphic.errors)
+    };
+    assert_eq!(error.kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(error.span, start..start + 1);
 }
 
 #[test]
@@ -1087,13 +1089,12 @@ fn literal_use_permutations_preserve_verdict_and_settled_types() {
                     if accepted {
                         assert_eq!(types[0].to_string(), expected_binding, "{source}");
                     } else {
+                        let [error] = output.errors.as_slice() else {
+                            panic!("{source}: {:?}", output.errors)
+                        };
                         assert!(
-                            output
-                                .errors
-                                .iter()
-                                .any(|error| error.message.contains("cast")),
-                            "{source}: {:?}",
-                            output.errors
+                            matches!(error.kind, TypeErrorKind::Mismatch { .. }),
+                            "{source}: {error:?}"
                         );
                     }
                     for statement in &uses {
@@ -1213,7 +1214,8 @@ fn main() {
         .iter()
         .filter(|error| error.kind == TypeErrorKind::UndefinedMethod)
     {
-        assert!(error.message.contains("`i8`"), "{}", error.message);
+        let receiver = error.span.start..error.span.start + 1;
+        assert_eq!(output.expr_types[&SpanKey::from(&receiver)], Ty::I8);
     }
 }
 

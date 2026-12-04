@@ -921,11 +921,25 @@ fn main() -> i64 {
             op.kind = SemOpKind::LoadTake { place: receiver };
         }
     }
-    assert!(verify_module(&taken).iter().any(|diagnostic| matches!(
-        &diagnostic.kind,
-        hew_sir::SirDiagnosticKind::PlaceLifetime { reason, .. } | hew_sir::SirDiagnosticKind::OwnershipLifetime { reason, .. }
-            if reason.contains("aggregate field is not initialized")
-    )));
+    let diagnostics = verify_module(&taken);
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}")
+    };
+    let hew_sir::SirDiagnosticKind::PlaceLifetime { place, .. } = diagnostic.kind else {
+        panic!("{diagnostic:#?}")
+    };
+    let field = taken.functions[method]
+        .places
+        .iter()
+        .find(|decl| decl.id == place)
+        .unwrap();
+    assert!(matches!(
+        field.origin,
+        hew_sir::PlaceOrigin::Aggregate {
+            base: hew_sir::PlaceBase::Place(base),
+            ..
+        } if base == receiver
+    ));
 }
 
 #[test]

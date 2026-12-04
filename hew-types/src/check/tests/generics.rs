@@ -2125,9 +2125,15 @@ fn lookup_can_select_an_impl_missing_at_the_default_width() {
         .values()
         .any(|c| c.concrete_type == Ty::I16));
     let absent = check_source(&source.replace("impl Label for i16", "impl Label for i64"));
-    assert!(absent.errors.iter().any(|e| matches!(&e.kind,
-        TypeErrorKind::Mismatch { actual, expected } if actual == "i16" && expected.contains("Label")
-    )), "{:?}", absent.errors);
+    assert!(
+        absent.errors.iter().any(|e| e.kind
+            == TypeErrorKind::Mismatch {
+                expected: "dyn Label".into(),
+                actual: "i16".into()
+            }),
+        "{:?}",
+        absent.errors
+    );
 }
 
 #[test]
@@ -2213,24 +2219,33 @@ fn a_wider_enclosing_operation_preserves_its_narrow_prefix() {
 
 #[test]
 fn incompatible_open_operands_require_a_cast() {
-    let mixed = check_source("fn half(x: i32) -> f64 { let fraction = 0.5; x * fraction }");
-    assert!(
-        mixed.errors.iter().any(|e| e.message.contains("cast")),
-        "{:?}",
-        mixed.errors
+    let source = "fn half(x: i32) -> f64 { let fraction = 0.5; x * fraction }";
+    let mixed = check_source(source);
+    let [error] = mixed.errors.as_slice() else {
+        panic!("{:?}", mixed.errors)
+    };
+    assert_eq!(&source[error.span.clone()], "x * fraction");
+    assert_eq!(
+        error.kind,
+        TypeErrorKind::Mismatch {
+            expected: "f64".into(),
+            actual: "i32".into()
+        }
     );
-    for use_width in ["u32", "f64"] {
+    for (use_width, expected, actual) in [("u32", "i32", "u32"), ("f64", "f64", "i32")] {
         let source = format!("fn main() {{ let k = 1; let j = 2; let _ = k + j; let a: i32 = k; let b: {use_width} = j; }}");
         let output = check_source(&source);
-        assert!(
-            output
-                .errors
-                .iter()
-                .any(|error| matches!(error.kind, TypeErrorKind::Mismatch { .. })
-                    && &source[error.span.clone()] == "k + j"
-                    && error.message.contains("cast")),
-            "{source}: {:?}",
-            output.errors
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:?}", output.errors)
+        };
+        assert_eq!(&source[error.span.clone()], "k + j", "{source}");
+        assert_eq!(
+            error.kind,
+            TypeErrorKind::Mismatch {
+                expected: expected.into(),
+                actual: actual.into()
+            },
+            "{source}"
         );
     }
 }

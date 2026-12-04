@@ -972,22 +972,14 @@ fn int_literal_locals_unify_to_concrete_integer_binary_width() {
 
 #[test]
 fn concrete_integer_float_comparison_stays_rejected() {
-    let output = check_source(
-        r"
-        fn bad(x: i32, y: f64) -> bool {
-            return x == y;
-        }
-        ",
-    );
-
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.kind == TypeErrorKind::BinaryOperandTypes && e.message.contains("cast")),
-        "expected i32 vs f64 comparison to require an explicit cast: {:#?}",
-        output.errors
-    );
+    let source = "fn bad(x: i32, y: f64) -> bool { return x == y; }";
+    let output = check_source(source);
+    let [error] = output.errors.as_slice() else {
+        panic!("{:#?}", output.errors)
+    };
+    assert_eq!(error.kind, TypeErrorKind::BinaryOperandTypes);
+    let left = source.find("x == y").unwrap();
+    assert_eq!(error.span, left..left + 1);
 }
 
 #[test]
@@ -1696,11 +1688,12 @@ fn typecheck_rejects_implicit_integer_to_float_in_call() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let output = checker.check_program(&result.program);
     assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::Mismatch { .. })
-                && e.message.contains("as f64")),
+        output.errors.iter().any(|e| e.kind
+            == TypeErrorKind::Mismatch {
+                expected: "f64".into(),
+                actual: "i64".into()
+            }
+            && &source[e.span.clone()] == "n"),
         "expected explicit coercion diagnostic, got: {:?}",
         output.errors
     );

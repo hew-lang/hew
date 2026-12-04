@@ -35,7 +35,7 @@ fn nonblocking_sends_in_defer_check_the_instantiated_payload_release() {
         panic!("{:?}", output.errors)
     };
     assert_eq!(&source[error.span.clone()], "output.try_send(value)");
-    assert!(error.message.contains("deferred body cannot suspend"));
+    assert_eq!(error.kind, TypeErrorKind::InvalidOperation);
 }
 
 #[test]

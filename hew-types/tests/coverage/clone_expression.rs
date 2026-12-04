@@ -87,7 +87,13 @@ fn clone_of_an_open_scalar_copies_at_the_settled_width() {
             .iter()
             .find(|warning| warning.kind == TypeErrorKind::Lint(hew_types::LintId::CloneOnCopy))
             .expect("copy lint");
-        assert!(warning.message.contains("i16"), "{warning:?}");
+        let source = source.replace("CLONE", clone);
+        let literal = source.find('5').unwrap();
+        assert_eq!(
+            output.expr_types[&hew_types::check::SpanKey::from(&(literal..literal + 1))],
+            hew_types::Ty::I16,
+            "{warning:?}"
+        );
         assert!(output
             .method_call_rewrites
             .values()

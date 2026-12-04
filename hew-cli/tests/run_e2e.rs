@@ -2495,14 +2495,29 @@ fn clone_on_unsupported_type_fails_closed() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        combined.contains("clone") && combined.contains("Handle"),
-        "expected a fail-closed `clone`-on-`Handle` diagnostic; got: {combined}"
+    assert!(output.stdout.is_empty());
+    let check = Command::new(hew_binary())
+        .args(["check", "--format", "json"])
+        .arg(&path)
+        .output()
+        .expect("hew check must run");
+    let diagnostics: serde_json::Value =
+        serde_json::from_slice(&check.stdout).expect("hew check --format json emits JSON");
+    let [diagnostic] = diagnostics
+        .as_array()
+        .expect("a diagnostic array")
+        .as_slice()
+    else {
+        panic!("{diagnostics:#}")
+    };
+    assert_eq!(diagnostic["code"], "InvalidOperation", "{diagnostic:#}");
+    assert_eq!(
+        (
+            &diagnostic["span"]["start_line"],
+            &diagnostic["span"]["start_col"]
+        ),
+        (&serde_json::json!(10), &serde_json::json!(16)),
+        "the refusal points at `clone handle`: {diagnostic:#}"
     );
 }
 

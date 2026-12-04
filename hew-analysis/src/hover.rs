@@ -2486,26 +2486,24 @@ trait Neat { /// Trait tidy.
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let checked = type_check(&parsed);
         assert!(checked.errors.is_empty(), "{:?}", checked.errors);
-        for (needle, expected) in [
-            ("count =", "count: i32"),
-            ("5;", "5: i32"),
-            (
-                "count); narrow",
-                "count: i32\n```\n\nWidened to `i64` here.",
-            ),
-            ("count); let", "count: i32"),
-            ("7 /", "7: f64"),
-            ("9;", "9: i64"),
-            ("n = 300", "n: i64"),
-            ("300;", "300: i64"),
-            ("small <", "small: i16\n```\n\nWidened to `i64` here."),
+        let widened = "\n\nWidened to `i64` here.";
+        for (needle, shown, note) in [
+            ("count =", "count: i32", ""),
+            ("5;", "5: i32", ""),
+            ("count); narrow", "count: i32", widened),
+            ("count); let", "count: i32", ""),
+            ("7 /", "7: f64", ""),
+            ("9;", "9: i64", ""),
+            ("n = 300", "n: i64", ""),
+            ("300;", "300: i64", ""),
+            ("small <", "small: i16", widened),
         ] {
             let offset = source.find(needle).unwrap();
             let result = hover(source, &parsed, Some(&checked), offset).unwrap();
-            assert!(
-                result.contents.contains(expected),
-                "{needle}: {}",
-                result.contents
+            assert_eq!(
+                result.contents,
+                format!("```hew\n{shown}\n```{note}"),
+                "{needle}"
             );
         }
     }

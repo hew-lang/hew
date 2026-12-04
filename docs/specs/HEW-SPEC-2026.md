@@ -6916,9 +6916,10 @@ nothing. A supervised role with no current child answers for the child that
 last held it.
 
 Their operand is an actor. A supervisor handle, a tree or a nested supervisor
-role, is refused at compile time, directly or through a function value: link
-to or monitor one of its actor child roles, or wait for the tree with
-`stopped`.
+role, is refused at compile time, directly, through a function value or
+through a closure parameter: link to or monitor one of its actor child roles,
+or wait for the tree with `stopped`. A closure parameter passed to `link` or
+`monitor` takes its actor type from the closure's call.
 
 Both are actor-context operations, because only an actor can receive the `DOWN`
 record or the linked exit the call subscribes to. A `link` or `monitor` written

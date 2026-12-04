@@ -30,7 +30,9 @@
   instead of faulting because the pool is gone.
 - `HEW_OBSERVE=hot` takes effect in a program that starts no actor.
 - `link`, `unlink` and `monitor` on a supervisor handle are refused at compile
-  time; before, they compiled and faulted when they ran.
+  time; before, they compiled and faulted when they ran. A closure that passes
+  its parameter to one of them is checked at its call, so a non-actor argument
+  is refused instead of stopping the compiler.
 
 ## [0.11.3] - 2026-12-02
 

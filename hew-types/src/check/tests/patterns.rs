@@ -107,7 +107,7 @@ fn inspect(value: Outer<bool>) -> i64 {
 }
 
 #[test]
-fn same_leaf_qualified_unit_variant_cannot_cover_foreign_enum() {
+fn same_leaf_qualified_unit_variant_from_foreign_enum_is_one_error() {
     let (errors, _) = parse_and_check(
         r"enum Left {
     Same;
@@ -127,23 +127,17 @@ fn inspect(value: Left) -> i64 {
 }
 ",
     );
+    // The refused arm covers nothing and carries the only error.
     assert!(
-        errors
-            .iter()
-            .any(|error| matches!(error.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "the foreign same-leaf unit variant must not cover Left.Same: {errors:#?}"
-    );
-    assert!(
-        errors.iter().any(|error| {
-            matches!(error.kind, TypeErrorKind::Mismatch { .. })
-                && error.message.contains("Right.Same")
-        }),
-        "the foreign unit variant must be rejected by exact owner: {errors:#?}"
+        matches!(errors.as_slice(), [error]
+            if matches!(error.kind, TypeErrorKind::Mismatch { .. })
+                && error.message.contains("Right.Same")),
+        "the foreign unit variant must be rejected by exact owner, once: {errors:#?}"
     );
 }
 
 #[test]
-fn same_leaf_qualified_tuple_variant_cannot_cover_foreign_enum() {
+fn same_leaf_qualified_tuple_variant_from_foreign_enum_is_one_error() {
     let (errors, _) = parse_and_check(
         r"enum Left {
     Same(i64);
@@ -163,23 +157,17 @@ fn inspect(value: Left) -> i64 {
 }
 ",
     );
+    // The refused arm covers nothing and carries the only error.
     assert!(
-        errors
-            .iter()
-            .any(|error| matches!(error.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "the foreign same-leaf tuple variant must not cover Left.Same: {errors:#?}"
-    );
-    assert!(
-        errors.iter().any(|error| {
-            matches!(error.kind, TypeErrorKind::Mismatch { .. })
-                && error.message.contains("Right.Same")
-        }),
-        "the foreign tuple variant must be rejected by exact owner: {errors:#?}"
+        matches!(errors.as_slice(), [error]
+            if matches!(error.kind, TypeErrorKind::Mismatch { .. })
+                && error.message.contains("Right.Same")),
+        "the foreign tuple variant must be rejected by exact owner, once: {errors:#?}"
     );
 }
 
 #[test]
-fn same_leaf_qualified_struct_variant_cannot_cover_or_construct_foreign_enum() {
+fn same_leaf_qualified_struct_variant_from_foreign_enum_is_refused() {
     let (pattern_errors, _) = parse_and_check(
         r"enum Left {
     Same { value: i64;  }
@@ -199,18 +187,12 @@ fn inspect(value: Left) -> i64 {
 }
 ",
     );
+    // The refused arm covers nothing and carries the only error.
     assert!(
-        pattern_errors
-            .iter()
-            .any(|error| matches!(error.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "the foreign same-leaf struct variant must not cover Left.Same: {pattern_errors:#?}"
-    );
-    assert!(
-        pattern_errors.iter().any(|error| {
-            matches!(error.kind, TypeErrorKind::Mismatch { .. })
-                && error.message.contains("Right.Same")
-        }),
-        "the foreign struct pattern must be rejected by exact owner: {pattern_errors:#?}"
+        matches!(pattern_errors.as_slice(), [error]
+            if matches!(error.kind, TypeErrorKind::Mismatch { .. })
+                && error.message.contains("Right.Same")),
+        "the foreign struct pattern must be rejected by exact owner, once: {pattern_errors:#?}"
     );
 
     let (init_errors, _) = parse_and_check(
@@ -1210,8 +1192,9 @@ fn f(p: Packet) -> i64 {{
 
     #[test]
     fn struct_variant_field_qualified_binder_rejected() {
-        // A path-qualified identifier like `Packet::Empty` in struct field position
-        // is always a constructor path regardless of resolution.
+        // A qualified path in a struct field position is always a constructor
+        // path regardless of resolution, so one naming another type's variant
+        // is a membership error, reported once.
         let output = check_source(
             r"enum Packet {
     Data { value: i64;  }
@@ -1226,15 +1209,12 @@ fn f(p: Packet) -> i64 {
 }
 ",
         );
-        let has_unsupported = output.errors.iter().any(|e| {
-            matches!(
-                &e.kind,
-                crate::error::TypeErrorKind::UnsupportedPayloadSubpattern { .. }
-            )
-        });
         assert!(
-            has_unsupported,
-            "qualified identifier in struct-variant field position must be UnsupportedPayloadSubpattern; \
+            matches!(output.errors.as_slice(), [error]
+                if matches!(&error.kind, crate::error::TypeErrorKind::Mismatch { expected, .. }
+                    if expected == "i64")
+                    && error.message.contains("Packet.Empty")),
+            "a qualified constructor in a struct-variant field must be one membership error; \
              got: {:#?}",
             output.errors
         );

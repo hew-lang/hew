@@ -301,7 +301,18 @@ impl Checker {
         };
         let definition = self.ty_type_def(&ty)?;
         if !matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct) {
-            return Some("enum variant pattern");
+            // A braced path over an enum names one of its struct variants,
+            // which can fail to match. Any other braced pattern over an enum
+            // is refused for its shape when it is bound.
+            return match pattern {
+                Pattern::NominalPath { path, .. }
+                    if nominal_path_leaf(path)
+                        .is_some_and(|leaf| self.names_struct_variant_of(leaf, &ty)) =>
+                {
+                    Some("enum variant pattern")
+                }
+                _ => None,
+            };
         }
         let args = match &ty {
             Ty::Named { args, .. } => args.as_slice(),
@@ -367,6 +378,109 @@ impl Checker {
         self.type_def_view().of(head).is_some_and(|definition| {
             matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
         })
+    }
+
+    /// Refuse a braced pattern on an enum, `Option`, `Result` or machine
+    /// scrutinee that names none of its struct variants: a unit or tuple
+    /// variant, a variant the type does not declare, the type's own name
+    /// written as a record pattern, or record shorthand. Returns whether the
+    /// pattern was refused, after its one diagnostic. A bare `Name { .. }`
+    /// that names some other type is left to the record-pattern checks, which
+    /// name both types.
+    fn refuse_braced_variant_shape(
+        &mut self,
+        pattern: &Pattern,
+        variant: &str,
+        ty: &Ty,
+        span: &Span,
+    ) -> bool {
+        let Some(variants) = self.enum_variant_payloads(ty) else {
+            return false;
+        };
+        let scrutinee = ty.user_facing().to_string();
+        if matches!(pattern, Pattern::RecordShorthand { .. }) {
+            self.report_error_with_suggestions(
+                TypeErrorKind::Mismatch {
+                    expected: "record type".to_string(),
+                    actual: scrutinee.clone(),
+                },
+                span,
+                format!(
+                    "record shorthand pattern cannot match `{scrutinee}`, which is not a \
+                     record type"
+                ),
+                vec![format!(
+                    "match the variants of `{scrutinee}`, such as `.Variant {{ .. }}` for a \
+                     variant with named fields"
+                )],
+            );
+            return true;
+        }
+        let shape = variants
+            .into_iter()
+            .find_map(|(name, shape)| (name == variant).then_some(shape));
+        match shape {
+            Some(VariantPayloadShape::Struct(_)) => false,
+            Some(VariantPayloadShape::Unit) => {
+                self.report_error_with_suggestions(
+                    TypeErrorKind::InvalidOperation,
+                    span,
+                    format!("variant `{variant}` of `{scrutinee}` has no fields to match"),
+                    vec![format!("write `.{variant}` without braces")],
+                );
+                true
+            }
+            Some(VariantPayloadShape::Tuple(values)) => {
+                let blanks = vec!["_"; values.len()].join(", ");
+                self.report_error_with_suggestions(
+                    TypeErrorKind::InvalidOperation,
+                    span,
+                    format!(
+                        "variant `{variant}` of `{scrutinee}` carries positional values, \
+                         not named fields"
+                    ),
+                    vec![format!(
+                        "match its values by position, as in `.{variant}({blanks})`"
+                    )],
+                );
+                true
+            }
+            None => {
+                let names_scrutinee = match pattern {
+                    Pattern::NominalPath { path, .. } if path.segments.len() == 1 => {
+                        if self.resolve_type_path_head(path) != ty.head() {
+                            return false;
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if names_scrutinee {
+                    self.report_error_with_suggestions(
+                        TypeErrorKind::Mismatch {
+                            expected: "record type".to_string(),
+                            actual: scrutinee.clone(),
+                        },
+                        span,
+                        format!("record pattern names `{scrutinee}`, which is not a record type"),
+                        vec![format!(
+                            "match the variants of `{scrutinee}`, such as `.Variant {{ .. }}` \
+                             for a variant with named fields"
+                        )],
+                    );
+                } else {
+                    self.report_error(
+                        TypeErrorKind::PathMemberNotFound,
+                        span,
+                        format!(
+                            "E_PATH_MEMBER_NOT_FOUND: expected type `{scrutinee}` has no \
+                             variant `{variant}`"
+                        ),
+                    );
+                }
+                true
+            }
+        }
     }
 
     /// Enumerate `(variant_name, payload_shape)` for an enum-like scrutinee
@@ -551,11 +665,18 @@ impl Checker {
         left_names.iter().all(|name| {
             let left = left_env.lookup_ref(Ident::new(name));
             let right = right_env.lookup_ref(Ident::new(name));
+            // A branch refused for its own shape binds its names at the error
+            // type, which agrees with any type the other branch gives them.
             matches!(
                 (left, right),
                 (Some(left_binding), Some(right_binding))
                     if left_binding.is_mutable == right_binding.is_mutable
-                        && self.same_type_joining_literals(&left_binding.ty, &right_binding.ty)
+                        && (matches!(self.subst.resolve(&left_binding.ty), Ty::Error)
+                            || matches!(self.subst.resolve(&right_binding.ty), Ty::Error)
+                            || self.same_type_joining_literals(
+                                &left_binding.ty,
+                                &right_binding.ty,
+                            ))
             )
         })
     }
@@ -575,6 +696,92 @@ impl Checker {
                 self.env
                     .define_with_span(pf.name, ty.clone(), is_mutable, span.clone());
             }
+        }
+    }
+
+    /// Bind a written positional payload `(p, ...)` against the values its
+    /// variant declares. The pattern lists one subpattern per declared value;
+    /// any other count is one error, after which every written subpattern
+    /// binds at the error type so its names stay defined and no later stage
+    /// reads a pattern that disagrees with its declaration.
+    fn bind_variant_payload(
+        &mut self,
+        variant: &str,
+        declared: &[Ty],
+        patterns: &[Spanned<Pattern>],
+        is_mutable: bool,
+        span: &Span,
+    ) {
+        if declared.len() == patterns.len() {
+            for ((pattern, pattern_span), ty) in patterns.iter().zip(declared) {
+                self.bind_pattern(pattern, ty, is_mutable, pattern_span);
+            }
+            return;
+        }
+        let plural = |count: usize, noun: &str| {
+            if count == 1 {
+                format!("1 {noun}")
+            } else {
+                format!("{count} {noun}s")
+            }
+        };
+        let (message, suggestion) = if declared.is_empty() {
+            (
+                format!(
+                    "variant `{variant}` carries no payload, but the pattern lists {}",
+                    plural(patterns.len(), "subpattern")
+                ),
+                format!("write `.{variant}` without parentheses"),
+            )
+        } else {
+            (
+                format!(
+                    "variant `{variant}` carries {}, but the pattern lists {}",
+                    plural(declared.len(), "value"),
+                    plural(patterns.len(), "subpattern")
+                ),
+                format!(
+                    "list one subpattern for each value, `_` for any you do not need, or write \
+                     `.{variant}` alone to match it whatever it carries"
+                ),
+            )
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::ArityMismatch,
+            span,
+            message,
+            vec![suggestion],
+        );
+        self.bind_payload_at_error(patterns, is_mutable);
+    }
+
+    /// Report a struct variant written with a positional payload, as in
+    /// `.Slide(x, y)`, naming the braces it takes. Returns whether `variant`
+    /// is a struct variant of `ty`.
+    fn report_parenthesized_struct_variant(&mut self, variant: &str, ty: &Ty, span: &Span) -> bool {
+        if !self.names_struct_variant_of(variant, ty) {
+            return false;
+        }
+        let scrutinee = ty.user_facing().to_string();
+        self.report_error_with_suggestions(
+            TypeErrorKind::InvalidOperation,
+            span,
+            format!(
+                "variant `{variant}` of `{scrutinee}` has named fields, not positional \
+                 values"
+            ),
+            vec![format!(
+                "match its fields by name, as in `.{variant} {{ .. }}`"
+            )],
+        );
+        true
+    }
+
+    /// Bind the subpatterns of a payload that names no declared value, so
+    /// their names stay defined after the payload's own error.
+    fn bind_payload_at_error(&mut self, patterns: &[Spanned<Pattern>], is_mutable: bool) {
+        for (pattern, pattern_span) in patterns {
+            self.bind_pattern(pattern, &Ty::Error, is_mutable, pattern_span);
         }
     }
 
@@ -637,11 +844,12 @@ impl Checker {
         let Ty::Named { head, .. } = &resolved else {
             return;
         };
-        let Some(td) = self.ty_type_def(&resolved).cloned() else {
-            return;
-        };
+        let td = self.ty_type_def(&resolved).cloned();
+        let scrutinee_is_record = td.as_ref().is_some_and(|definition| {
+            matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
+        });
         if let Pattern::NominalPath { path, .. } = pattern {
-            let owner_matches = if matches!(td.kind, TypeDefKind::Record | TypeDefKind::Struct) {
+            let owner_matches = if scrutinee_is_record {
                 self.record_pattern_names_scrutinee(path, &resolved, span)
             } else if path.segments.len() > 1 {
                 self.variant_path_owner_matches(path, &resolved)
@@ -653,6 +861,15 @@ impl Checker {
                 return;
             }
         }
+        if !scrutinee_is_record
+            && self.refuse_braced_variant_shape(pattern, pattern_name, &resolved, span)
+        {
+            self.invalid_pattern_plan_spans.insert(key);
+            return;
+        }
+        let Some(td) = td else {
+            return;
+        };
         let type_args = if let Ty::Named { args, .. } = &resolved {
             args.clone()
         } else {
@@ -734,7 +951,7 @@ impl Checker {
                         true,
                     )
                 }
-                _ => unreachable!(),
+                _ => unreachable!("only record-shaped patterns reach the field plan"),
             };
 
         if canonical_fields.is_empty() && !fields.is_empty() {
@@ -1069,20 +1286,33 @@ impl Checker {
                     if let Some(payload_tys) =
                         self.lookup_variant_path_types(path, ty, patterns.len())
                     {
-                        for (pattern, payload_ty) in patterns.iter().zip(payload_tys.iter()) {
-                            self.bind_pattern(&pattern.0, payload_ty, is_mutable, &pattern.1);
-                        }
-                    } else if !matches!(ty, Ty::Var(_) | Ty::Error) {
-                        let expected = ty.user_facing().to_string();
-                        let actual = path.to_string();
-                        self.report_error(
-                            TypeErrorKind::Mismatch {
-                                expected: expected.clone(),
-                                actual: actual.clone(),
-                            },
+                        self.bind_variant_payload(
+                            nominal_path_leaf(path).unwrap_or_default(),
+                            &payload_tys,
+                            patterns,
+                            is_mutable,
                             span,
-                            format!("constructor pattern `{actual}` cannot match `{expected}`"),
                         );
+                    } else {
+                        let struct_variant = self.variant_path_owner_matches(path, ty)
+                            && self.report_parenthesized_struct_variant(
+                                nominal_path_leaf(path).unwrap_or_default(),
+                                ty,
+                                span,
+                            );
+                        if !struct_variant && !matches!(ty, Ty::Var(_) | Ty::Error) {
+                            let expected = ty.user_facing().to_string();
+                            let actual = path.to_string();
+                            self.report_error(
+                                TypeErrorKind::Mismatch {
+                                    expected: expected.clone(),
+                                    actual: actual.clone(),
+                                },
+                                span,
+                                format!("constructor pattern `{actual}` cannot match `{expected}`"),
+                            );
+                        }
+                        self.bind_payload_at_error(patterns, is_mutable);
                     }
                 }
                 Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
@@ -1122,12 +1352,14 @@ impl Checker {
 
         if let Pattern::ContextVariant(context) = pattern {
             if self.context_variant_expected_owner(ty, span).is_none() {
-                if let Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) =
-                    context.payload.as_ref()
-                {
-                    for pattern in patterns {
-                        self.bind_pattern(&pattern.0, &Ty::Error, is_mutable, &pattern.1);
+                match context.payload.as_ref() {
+                    Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) => {
+                        self.bind_payload_at_error(patterns, is_mutable);
                     }
+                    Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
+                        self.bind_struct_field_placeholders(fields, &Ty::Error, is_mutable, span);
+                    }
+                    None => {}
                 }
                 return;
             }
@@ -1153,18 +1385,31 @@ impl Checker {
                     if let Some(payload_tys) =
                         self.lookup_variant_types(context.name.name.as_str(), ty, patterns.len())
                     {
-                        for (pattern, payload_ty) in patterns.iter().zip(payload_tys.iter()) {
-                            self.bind_pattern(&pattern.0, payload_ty, is_mutable, &pattern.1);
-                        }
-                    } else if !matches!(ty, Ty::Var(_) | Ty::Error) {
-                        self.report_error(
-                            TypeErrorKind::PathMemberNotFound,
+                        self.bind_variant_payload(
+                            context.name.name.as_str(),
+                            &payload_tys,
+                            patterns,
+                            is_mutable,
                             span,
-                            format!(
-                                "E_PATH_MEMBER_NOT_FOUND: expected type `{}` has no tuple variant `{}`",
-                                ty.user_facing(), context.name
-                            ),
                         );
+                    } else {
+                        if !matches!(ty, Ty::Var(_) | Ty::Error)
+                            && !self.report_parenthesized_struct_variant(
+                                context.name.name.as_str(),
+                                ty,
+                                span,
+                            )
+                        {
+                            self.report_error(
+                                TypeErrorKind::PathMemberNotFound,
+                                span,
+                                format!(
+                                    "E_PATH_MEMBER_NOT_FOUND: expected type `{}` has no tuple variant `{}`",
+                                    ty.user_facing(), context.name
+                                ),
+                            );
+                        }
+                        self.bind_payload_at_error(patterns, is_mutable);
                     }
                 }
                 Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
@@ -1317,11 +1562,10 @@ impl Checker {
                     if !name.contains("::") {
                         self.report_bare_variant_pattern(name, span);
                     }
-                    for (p, pty) in patterns.iter().zip(payload_tys.iter()) {
-                        self.bind_pattern(&p.0, pty, is_mutable, &p.1);
-                    }
+                    self.bind_variant_payload(name, &payload_tys, patterns, is_mutable, span);
                 } else {
                     match ty {
+                        _ if self.report_parenthesized_struct_variant(name, ty, span) => {}
                         Ty::Named { head, .. } => {
                             let type_name = head.registry_key();
                             let container_kind = self.head_type_def(*head).map_or("enum", |td| {
@@ -1357,6 +1601,7 @@ impl Checker {
                             );
                         }
                     }
+                    self.bind_payload_at_error(patterns, is_mutable);
                 }
             }
             Pattern::NominalPath {
@@ -1874,6 +2119,11 @@ impl Checker {
         // Resolve inference variables before pattern classification so that
         // Option<T>, Result<T,E>, and user-enum scrutinees are identifiable
         // even when the type was supplied as an in-flight inference var.
+        // A pattern refused while binding has had its diagnostic; it
+        // publishes no resolution and is not classified a second time.
+        if self.pattern_has_error(pattern_span) {
+            return;
+        }
         let scrutinee_ty = &self.project_assoc_types(&self.subst.resolve(scrutinee_ty));
         let key = super::types::SpanKey::in_module(pattern_span, self.current_module_idx);
 
@@ -2673,7 +2923,11 @@ impl Checker {
         }
         // If the scrutinee is still unknown, keep constructor payloads flexible.
         if let Ty::Var(_) = enum_ty {
-            return Some(vec![Ty::Var(TypeVar::fresh())]);
+            return Some(
+                (0..fallback_arity)
+                    .map(|_| Ty::Var(TypeVar::fresh()))
+                    .collect(),
+            );
         }
         // Preserve payload bindings for recovery, but fail closed: an already
         // errored scrutinee must not seed fresh inference variables.

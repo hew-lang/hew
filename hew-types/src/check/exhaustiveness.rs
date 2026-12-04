@@ -410,7 +410,6 @@ impl Checker {
                     return open();
                 }
                 let matched = variant_name == Some(short_name(name.name.as_str()))
-                    && (info.slots.is_empty() || info.source_unit)
                     && self.variant_surface_owner_matches(name.name.as_str(), ty);
                 if matched {
                     open()
@@ -480,10 +479,8 @@ impl Checker {
         info: &CtorInfo,
     ) -> Vec<Row<'pattern>> {
         match payload {
-            None if info.slots.is_empty() || info.source_unit => {
-                vec![vec![&WILDCARD; info.slots.len()]]
-            }
-            None => Vec::new(),
+            // A variant named without a payload matches it whatever it carries.
+            None => vec![vec![&WILDCARD; info.slots.len()]],
             Some(NominalPatternPayload::Tuple(patterns)) => Self::positional_row(patterns, info),
             Some(NominalPatternPayload::Record { fields, .. }) => Self::named_row(fields, info),
         }

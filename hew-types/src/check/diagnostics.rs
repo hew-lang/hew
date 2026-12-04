@@ -797,7 +797,13 @@ impl Checker {
         arms: &[MatchArm],
         span: &Span,
     ) {
-        if self.has_unsupported_payload_subpattern_error_for_arms(arms) {
+        // An arm whose pattern was refused covers nothing anyone can name;
+        // its own diagnostic says what to fix, and coverage over it would
+        // only add a follow-on error.
+        if arms
+            .iter()
+            .any(|arm| self.pattern_has_error(&arm.pattern.1))
+        {
             return;
         }
         let scrutinee_ty = self.project_assoc_types(&self.subst.resolve(scrutinee_ty));
@@ -816,16 +822,12 @@ impl Checker {
         }
     }
 
-    fn has_unsupported_payload_subpattern_error_for_arms(&self, arms: &[MatchArm]) -> bool {
+    /// Whether checking the pattern at `span` reported an error inside it.
+    pub(super) fn pattern_has_error(&self, span: &Span) -> bool {
         self.errors.iter().any(|error| {
             error.source_module == self.current_module
-                && matches!(
-                    error.kind,
-                    crate::error::TypeErrorKind::UnsupportedPayloadSubpattern { .. }
-                )
-                && arms.iter().any(|arm| {
-                    error.span.start >= arm.pattern.1.start && error.span.end <= arm.pattern.1.end
-                })
+                && error.span.start >= span.start
+                && error.span.end <= span.end
         })
     }
 

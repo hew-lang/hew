@@ -17,7 +17,7 @@ fn typecheck_match_statement_exhaustive_enum_ok() {
 fn typecheck_match_statement_missing_variant_errors() {
     let (errors, warnings) = parse_and_check(concat!(
         "enum Light {\n    Red;\n    Green;\n}\n",
-        "fn main() { let v: Light = .Red; match v { Red => 1, } let _done = 0; }\n",
+        "fn main() { let v: Light = .Red; match v { .Red => 1, } let _done = 0; }\n",
     ));
     assert!(
         warnings
@@ -1138,16 +1138,12 @@ fn typecheck_int_scrutinee_struct_pattern_errors_without_binding_cascade() {
         "    };\n",
         "}\n",
     ));
+    // The mismatched arm carries the one error; coverage over a refused
+    // arm would only add a follow-on.
     assert_eq!(
         errors.len(),
-        2,
-        "expected the type-pattern mismatch and the uncovered scrutinee, got: {errors:?}"
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "a mismatched arm covers nothing, so the match stays non-exhaustive: {errors:?}"
+        1,
+        "expected only the type-pattern mismatch, got: {errors:?}"
     );
     assert!(
         errors.iter().any(|e| matches!(
@@ -1656,7 +1652,7 @@ fn main() {
 /// does not compensate by wrongly crediting the arm, which would otherwise
 /// suppress the `NonExhaustiveMatch` alongside it.
 #[test]
-fn typecheck_tuple_payload_arity_mismatch_still_non_exhaustive() {
+fn typecheck_tuple_payload_arity_mismatch_is_one_error() {
     let (errors, _) = parse_and_check(
         r"
 fn main() {
@@ -1677,8 +1673,8 @@ fn main() {
     assert!(
         errors
             .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "arity-mismatched tuple payload must not be credited as covering Some: {errors:?}"
+            .all(|e| !matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
+        "a refused payload arm carries the only error, with no coverage follow-on: {errors:?}"
     );
 }
 

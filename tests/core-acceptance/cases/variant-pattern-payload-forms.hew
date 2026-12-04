@@ -1,0 +1,84 @@
+// A variant written without its payload matches that variant whatever it
+// carries and covers it; a written payload follows the declaration, and a
+// struct variant's braces name only the fields an arm needs.
+
+enum Move {
+    Hop(i64, i64);
+    Slide { dx: i64; dy: i64; }
+    Stay;
+}
+
+enum Note {
+    Text(string);
+    Tagged { name: string; count: i64; }
+    Blank;
+}
+
+fn kind(m: Move) -> string {
+    match m {
+        .Hop => "hop",
+        Move.Slide => "slide",
+        .Stay => "stay",
+    }
+}
+
+fn reach(m: Move) -> i64 {
+    match m {
+        .Hop(a, _) => a,
+        .Slide { dy } => dy,
+        Move.Stay => 0,
+    }
+}
+
+fn present(o: Option<i64>) -> bool {
+    match o {
+        .Some => true,
+        .None => false,
+    }
+}
+
+fn describe(n: Note) -> string {
+    match n {
+        .Text => "text",
+        .Tagged => "tagged",
+        .Blank => "blank",
+    }
+}
+
+fn label(n: Note) -> string {
+    match n {
+        .Text(body) => body,
+        .Tagged { name } => name,
+        .Blank => "-",
+    }
+}
+
+fn filled(o: Option<string>) -> bool {
+    match o {
+        .Some => true,
+        .None => false,
+    }
+}
+
+fn arrival(m: Move) -> i64 {
+    if let .Slide { dx, .. } = m {
+        return dx;
+    }
+    let .Hop(_, b) = m else {
+        return -1;
+    };
+    b
+}
+
+fn main() {
+    let moves = [Move.Hop(1, 2), Move.Slide { dx: 3, dy: 4 }, Move.Stay];
+    for m in moves {
+        println(f"{kind(m)} {reach(m)} {arrival(m)}");
+    }
+    println(f"{present(.Some(5))} {present(.None)}");
+    let notes = [Note.Text("memo"), Note.Tagged { name: "todo", count: 2 }, Note.Blank];
+    for n in notes {
+        println(f"{describe(n)} {label(n)}");
+    }
+    println(f"{filled(.Some("x"))} {filled(.None)}");
+}

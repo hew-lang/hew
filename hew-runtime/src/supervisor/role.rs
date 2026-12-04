@@ -36,6 +36,7 @@ fn fire_role_ask_pinned_submit_hook() {
 /// Name a [`ChildSlotReason`] discriminant for the role-ask refusal
 /// diagnostic. Fail-closed: an out-of-range discriminant (ABI drift) names
 /// itself as such rather than borrowing a real reason's name.
+#[cfg(not(target_arch = "wasm32"))]
 const fn child_slot_reason_name(reason: u8) -> &'static str {
     match reason {
         r if r == ChildSlotReason::Ok as u8 => "Ok",
@@ -62,6 +63,7 @@ pub(crate) const fn child_slot_reason_is_restarting(reason: u8) -> bool {
 /// diagnostic surface (the tag semantics of the classified lookup ABIs —
 /// contrast the tag-unchecked handle extraction the retired token path
 /// performed, which collapsed every non-Live state into a token-0 send).
+#[cfg(not(target_arch = "wasm32"))]
 fn role_refuse(reason: u8, key: u32, record_ask_error: bool) -> i32 {
     set_last_error(format!(
         "stable-role ask refused: child slot {key} is {}",
@@ -265,6 +267,7 @@ pub(crate) fn actor_role_is_restarting(
 /// phases gives the replacement a different id, so phase two refuses closed
 /// rather than delivering to it. It is copied out under `roster`; no pointer
 /// crosses the lock boundary.
+#[cfg(not(target_arch = "wasm32"))]
 fn role_resolve_current_child(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,

@@ -13,13 +13,5 @@
 # design decision or is a real defect; ledger-cleanup PRs carry `Fixes #N`.
 acceptance	linux,macos,windows,freebsd	link-cleanly-stopped-peer	failure	-	a link to a peer that already stopped cleanly crashes the linker
 acceptance	linux,macos,windows,freebsd	link-cleanly-stopped-peer-driver	failure	-	a link to a peer that already stopped cleanly crashes the linker
-acceptance	linux,macos,windows,freebsd	sched-starved-victim	timeout	-	a worker serves its own queue newest first, so with one worker an evicted actor never runs
 acceptance	linux,macos,windows,freebsd	supervisor-transient-terminate-answer	failure	-	a terminated transient child answers Dead while its supervisor is restarting it
 acceptance	linux,macos,windows,freebsd	supervisor-transient-terminate-answer-driver	failure	-	a terminated transient child answers Dead while its supervisor is restarting it
-acceptance	linux,macos,windows,freebsd	wait-cycle-fork-handler-wake	timeout	-	waking a handler disarms its forked calls' wait edges, so a cycle through one is never reported
-acceptance	linux,macos,windows,freebsd	wait-cycle-fork-handler-wake-driver	failure	-	waking a handler disarms its forked calls' wait edges, so a cycle through one is never reported
-acceptance	linux,macos,windows,freebsd	wait-cycle-fork-lost-edge-driver	failure	-	a wait slot holds only the latest forked call, so a cycle through an earlier one is never reported
-acceptance	linux,macos,windows,freebsd	wait-cycle-fork-lost-edge-one-worker	timeout	-	a wait slot holds only the latest forked call, so a cycle through an earlier one is never reported
-acceptance	linux,macos,windows,freebsd	wait-cycle-fork-lost-edge-two-workers	timeout	-	a wait slot holds only the latest forked call, so a cycle through an earlier one is never reported
-acceptance	linux,macos,windows,freebsd	wait-cycle-fork-stale-edge	failure	-	a task wake leaves its forked call's wait edge armed, so a call back faults as a false cycle
-acceptance	linux,macos,windows,freebsd	wait-cycle-fork-stale-edge-driver	failure	-	a task wake leaves its forked call's wait edge armed, so a call back faults as a false cycle

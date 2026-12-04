@@ -3259,6 +3259,12 @@ fallible operation locally, but a result that must reach the caller belongs in
 an explicit completion operation before cleanup. A secondary cleanup fault
 must not replace the primary fault.
 
+A fault can exit the scope at any point after a value moves, before the body
+assigns it again, so a deferred action that reads a value requires it to be
+live from the move onward, not only at the scope's normal exits. A deferred
+action that assigns the value restores it whether the exit came before or
+after the move: it fills a moved place and replaces a live one.
+
 `defer err { body }` shares that LIFO stack but runs only when its scope exits
 through a declared `fails` edge, a fault or cancellation. Ordinary returned
 `Result.Err` and `Option.None` values do not trigger it. Neither normal scope

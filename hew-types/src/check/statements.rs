@@ -60,6 +60,38 @@ impl Checker {
         }
     }
 
+    /// Mark `root` moved. A failure can leave the callable at any point after
+    /// the move, so the pending defers must accept the moved state too, even
+    /// when the place is assigned again before every normal exit.
+    pub(in crate::check) fn move_binding(&mut self, root: Ident, span: &Span) {
+        self.env.mark_moved(root, span.clone());
+        self.recheck_defers_on_failure_exit();
+    }
+
+    /// Mark the strict sub-place `root.path` moved; see [`Self::move_binding`].
+    pub(in crate::check) fn move_place(
+        &mut self,
+        root: Ident,
+        path: crate::env::PlacePath,
+        span: &Span,
+    ) {
+        self.env.mark_place_moved(root, path, span.clone());
+        self.recheck_defers_on_failure_exit();
+    }
+
+    fn recheck_defers_on_failure_exit(&mut self) {
+        if self.deferred_body.is_some() {
+            return;
+        }
+        let defers = self.env.return_edge_defers();
+        if defers.is_empty() {
+            return;
+        }
+        let ownership = self.env.ownership_snapshot();
+        self.recheck_materialized_defers(defers);
+        self.env.restore_ownership(&ownership);
+    }
+
     fn recheck_current_scope_defers(&mut self) {
         self.recheck_materialized_defers(self.env.current_scope_defers());
     }

@@ -71,11 +71,21 @@ fn defer_dependencies_keep_their_storage_until_the_last_action_finishes() {
     fixture::normalize(&mut restored);
     assert!(verify_module(&restored).is_empty());
 
+    // A take the action does not see restored leaves its read of the place
+    // without a value.
     let mut stolen = fixture::module(false);
     fixture::probe(&mut stolen).blocks[4].ops[0].kind = SemOpKind::LoadTake { place: PlaceId(0) };
-    rejects(
-        stolen,
-        "aggregate field is not initialized on every incoming path",
+    fixture::normalize(&mut stolen);
+    let diagnostics = verify_module(&stolen);
+    assert!(
+        diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic.kind,
+            SirDiagnosticKind::PlaceLifetime {
+                place: PlaceId(0),
+                ..
+            }
+        )),
+        "{diagnostics:?}"
     );
 
     let mut ended = fixture::module(false);

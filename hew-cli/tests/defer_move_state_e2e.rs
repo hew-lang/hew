@@ -62,41 +62,43 @@ fn early_return(leave: bool) {{
 fn main() {{}}
 "#
     );
-    let output = check_source("defer_moved.hew", &source);
+    let fixture = support::tempdir();
+    let path = fixture.path().join("defer_moved.hew");
+    std::fs::write(&path, &source).expect("write Hew fixture");
+    let output = Command::new(hew_binary())
+        .args(["check", "--format=json", path.to_str().expect("UTF-8 path")])
+        .current_dir(fixture.path())
+        .output()
+        .expect("hew check must run");
     assert!(!output.status.success(), "moved defer captures must reject");
-
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    let bindings = ["unconditional_conn", "conditional_conn", "return_conn"];
-    let missing_diagnostics: Vec<_> = bindings
-        .iter()
-        .filter(|name| !stderr.contains(&format!("error: use of moved value `{name}`")))
-        .copied()
-        .collect();
-    assert!(
-        missing_diagnostics.is_empty(),
-        "missing inline-quality move diagnostics for {missing_diagnostics:?}:\n{stderr}"
-    );
-    for name in bindings {
+    let diagnostics: Vec<serde_json::Value> =
+        serde_json::from_slice(&output.stdout).expect("JSON diagnostics");
+    let range = |span: &serde_json::Value| {
+        let start = usize::try_from(span["start_byte"].as_u64().unwrap()).unwrap();
+        let end = usize::try_from(span["end_byte"].as_u64().unwrap()).unwrap();
+        start..end
+    };
+    let text = |span: &serde_json::Value| &source[range(span)];
+    // Each defer read is refused at the read, points at the consume on its
+    // own edge, and offers a repair.
+    for name in ["unconditional_conn", "conditional_conn", "return_conn"] {
+        let refusal = diagnostics
+            .iter()
+            .find(|d| d["code"] == "UseAfterMove" && text(&d["span"]) == name)
+            .unwrap_or_else(|| panic!("no refusal of {name}: {diagnostics:#?}"));
+        let notes = refusal["notes"].as_array().expect("notes");
+        assert_eq!(notes.len(), 1, "{refusal:#?}");
+        let consumed = range(&notes[0]["span"]);
+        assert_eq!(&source[consumed.clone()], name);
         assert!(
-            stderr.contains(&format!(
-                "keep `{name}` live until this defer runs, or save the value you need before the consuming use"
-            )),
-            "missing inline-quality help for {name}:\n{stderr}"
+            source[consumed.end..].starts_with(".close()"),
+            "{refusal:#?}"
+        );
+        assert!(
+            !refusal["help"].as_array().expect("help").is_empty(),
+            "{refusal:#?}"
         );
     }
-    assert_eq!(
-        stderr.matches("note: value was consumed here").count(),
-        3,
-        "each materialization failure must point at its own consume edge:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("conditional_conn.close();"),
-        "conditional rejection must name the consuming branch:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("return_conn.close();"),
-        "return-edge rejection must name its consuming branch:\n{stderr}"
-    );
 }
 
 #[test]

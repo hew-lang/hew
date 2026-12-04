@@ -26,6 +26,10 @@
   same inferred type. When only arithmetic or comparisons constrain the
   width, the binding takes the widest peer width.
 - `math.fmod(x, y)` returns the float remainder of `x / y`.
+- A deferred action that reads a resource moved later in its scope is
+  refused: a fault after the move runs the action before the value is
+  assigned again. A deferred action that assigns an actor field restores it
+  whether the exit came before or after the field moved.
 - Synchronous callbacks can call an actor's read-only, non-suspending
   methods and assign the result to an actor field. A lazy iterator can use
   the same methods when it finishes on the turn before state changes or

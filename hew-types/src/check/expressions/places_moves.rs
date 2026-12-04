@@ -217,7 +217,7 @@ impl Checker {
             {
                 return;
             }
-            self.env.mark_place_moved(root, path, span.clone());
+            self.move_place(root, path, span);
             return;
         }
         let released_at = self
@@ -238,7 +238,7 @@ impl Checker {
             }
             self.errors.push(error);
         }
-        self.env.mark_moved(root, span.clone());
+        self.move_binding(root, span);
     }
 
     /// A selected field may move only when every enclosing value supports

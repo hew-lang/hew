@@ -258,7 +258,7 @@ impl Checker {
                     // derivation. In particular, a lambda-actor handle is an
                     // opaque wrapper, but release still consumes its sole runtime
                     // handle and any later receiver use is invalid.
-                    self.env.mark_moved(*name, receiver.1.clone());
+                    self.move_binding(*name, &receiver.1);
                 }
             } else if newly_recorded {
                 self.record_value_transfer(&receiver.0, &receiver.1);
@@ -2213,7 +2213,7 @@ impl Checker {
                                             MarkerTrait::Copy,
                                         ) =>
                                     {
-                                        self.env.mark_moved(*receiver_name, receiver.1.clone());
+                                        self.move_binding(*receiver_name, &receiver.1);
                                     }
                                     Some(None) | None => {}
                                 }

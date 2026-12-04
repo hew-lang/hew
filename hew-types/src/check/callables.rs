@@ -402,9 +402,9 @@ impl Checker {
         // A binder over the whole scrutinee (`whole => ...`) takes the root
         // itself, not a strict sub-place of it.
         if path.is_empty() {
-            self.env.mark_moved(root, span.clone());
+            self.move_binding(root, span);
         } else {
-            self.env.mark_place_moved(root, path, span.clone());
+            self.move_place(root, path, span);
         }
     }
 
@@ -594,7 +594,7 @@ impl Checker {
                     // environment, outside the enclosing loops.
                     self.env
                         .note_loop_use(Ident::new(&fact.name), &[], span, false);
-                    self.env.mark_moved(Ident::new(&fact.name), span.clone());
+                    self.move_binding(Ident::new(&fact.name), span);
                 }
             } else if fact.ty.has_inference_var() || snapshot == SnapshotSupport::CheckInstance {
                 self.record_owned_generic_requirement(

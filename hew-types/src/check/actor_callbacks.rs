@@ -144,6 +144,23 @@ impl Checker {
 
     pub(super) fn check_direct_actor_state_inputs(&mut self, method: DefId, site: &Span) {
         for hole in self.actor_state_holes() {
+            // Each exit that replays a deferred call checks it again.
+            if self
+                .actor_callbacks
+                .state_holes
+                .iter()
+                .any(|(m, f, error)| {
+                    *m == method
+                        && *f == hole.field
+                        && error.span == *site
+                        && error
+                            .notes
+                            .first()
+                            .is_some_and(|(at, ..)| *at == hole.moved_at)
+                })
+            {
+                continue;
+            }
             let leaf = self.defs.name(method);
             let mut error = crate::TypeError::new(
                 crate::error::TypeErrorKind::UseAfterConsume,

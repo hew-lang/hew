@@ -1,0 +1,107 @@
+// A defer that assigns an actor field runs on exits where the field is
+// still held and on exits after it was moved out; it replaces the held seat
+// in the first case and fills the empty one in the second. Every seat closes
+// exactly once, including when the handler fails before or after the move.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn apply(f: fn(i64) -> i64, n: i64) -> i64 { f(n) }
+
+actor Counter {
+    var seat: Seat;
+    var count: i64 = 0;
+    receive fn turn() -> i64 {
+        defer { seat = Seat { number: 30 + count }; }
+        count += 1;
+        take(seat)
+    }
+}
+
+actor FailsBefore {
+    var seat: Seat;
+    var next: i64 = 20;
+    receive fn run(items: Vec<i64>) -> i64 {
+        defer {
+            seat = Seat { number: next };
+            next += 1;
+        }
+        let w = items[0];
+        let v = apply(move |x| x + seat.number, 1);
+        v + w
+    }
+}
+
+actor FailsAfter {
+    var seat: Seat;
+    receive fn run(items: Vec<i64>) -> i64 {
+        defer { seat = Seat { number: 40 }; }
+        let v = apply(move |x| x + seat.number, 1);
+        let w = items[0];
+        v + w
+    }
+}
+
+actor Restocks {
+    var seat: Seat;
+    var next: i64 = 100;
+    receive fn on_error(ok: bool) -> i64 fails string {
+        defer err {
+            seat = Seat { number: next };
+            next += 1;
+        }
+        let n = take(seat);
+        let w = check(ok)?;
+        seat = Seat { number: 0 - n };
+        n + w
+    }
+    receive fn looped(items: Vec<i64>) -> i64 {
+        var total = 0;
+        for i in 0..2 {
+            defer {
+                seat = Seat { number: next };
+                next += 1;
+            }
+            total += take(seat) + items[i];
+        }
+        total
+    }
+}
+
+fn check(ok: bool) -> i64 fails string {
+    if !ok {
+        return error "refused";
+    }
+    1
+}
+
+fn main() {
+    let c = spawn Counter { seat: Seat { number: 1 } };
+    println(c.turn().expect("turn"));
+    println(c.turn().expect("turn"));
+    stop(c);
+    stopped(c);
+
+    let held = spawn FailsBefore { seat: Seat { number: 10 } };
+    println(held.run([5]).expect("run"));
+    let before = held.run([]);
+    stop(held);
+    stopped(held);
+    println(f"failed before the move {before.is_err()}");
+
+    let moved = spawn FailsAfter { seat: Seat { number: 50 } };
+    let after = moved.run([]);
+    stop(moved);
+    stopped(moved);
+    println(f"failed after the move {after.is_err()}");
+
+    let r = spawn Restocks { seat: Seat { number: 7 } };
+    println(r.on_error(true).expect("on_error"));
+    println(r.on_error(false).is_err());
+    println(r.looped([1, 2]).expect("looped"));
+    let looped = r.looped([5]);
+    stop(r);
+    stopped(r);
+    println(f"failed inside the loop {looped.is_err()}");
+}

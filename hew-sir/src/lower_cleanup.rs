@@ -32,9 +32,16 @@ pub(super) enum ExitStep {
     /// Run a pending defer. `view` is the binding environment its body is
     /// lowered against: a scalar `var` rebinds to a new value on assignment,
     /// so the body reads whatever its bindings name at this exit.
+    ///
+    /// A body that assigns a consumed actor-state or receiver place
+    /// initializes it, and one that assigns a present place replaces it, so
+    /// the body is lowered per entry state: `taken` is what the exit had
+    /// consumed when it began and `after` the defers it ran before this one.
     Defer {
         id: DeferId,
         view: Vec<(BindingId, BindingTarget)>,
+        taken: Vec<PlaceId>,
+        after: Vec<DeferId>,
     },
     /// End a local binding's storage, or a deferred actor-state seat (D447).
     EndLifetime(PlaceId),
@@ -122,12 +129,14 @@ impl Builder<'_, '_> {
         let mut steps = Vec::new();
         let mut ran_defer = false;
         let mut may_fault = false;
+        let mut ran = Vec::new();
         let mut defers = self.defers.len();
         let mut loans = self.scope_loans.len();
         for index in (floor..self.scopes.len()).rev() {
             while defers > 0 && self.defers[defers - 1].floor == index {
                 defers -= 1;
-                steps.push(self.defer_step(&self.defers[defers]));
+                steps.push(self.defer_step(&self.defers[defers], &ran));
+                ran.push(self.defers[defers].id);
                 ran_defer = true;
             }
             let loan_floor = self
@@ -162,7 +171,7 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn defer_step(&self, action: &super::deferred::PendingDefer) -> ExitStep {
+    fn defer_step(&self, action: &super::deferred::PendingDefer, after: &[DeferId]) -> ExitStep {
         ExitStep::Defer {
             id: action.id,
             view: action
@@ -170,6 +179,8 @@ impl Builder<'_, '_> {
                 .iter()
                 .filter_map(|binding| self.bindings.get(binding).map(|target| (*binding, *target)))
                 .collect(),
+            taken: self.state_taken.iter().copied().collect(),
+            after: after.to_vec(),
         }
     }
 

@@ -1,9 +1,10 @@
-// One restart table (spec 5.2) decides both what a terminated child's role
-// does and what its callers are told: permanent and transient children come
-// back after `Terminated`, so a call made while the role is away reports
-// `Restarting`; a temporary child does not, so it reports `Dead`. The caller
-// asks in the turn that terminated the child, before its supervisor, on the
-// same thread, can run.
+// One restart table (spec 5.2) decides both what an ended child's role does
+// and what its callers are told: permanent and transient children come back
+// after `Terminated`, so a call made while the role is away reports
+// `Restarting`; a temporary child does not, and a transient child does not
+// come back after `Stopped`, so both report `Dead`. The caller asks in the
+// turn that ended the child, before its supervisor, on the same thread, can
+// run.
 actor Worker {
     receive fn ping() -> i64 {
         1
@@ -16,6 +17,7 @@ supervisor Tree {
     child kept: Worker restart: permanent;
     child returning: Worker restart: transient;
     child once: Worker restart: temporary;
+    child ending: Worker restart: transient;
 }
 
 fn answer(result: Result<i64, ActorError>) -> string {
@@ -34,6 +36,12 @@ actor Caller {
         answer(role.ping())
     }
 
+    receive fn after_stop(role: Worker) -> string {
+        assert(role.ping().expect("live") == 1);
+        stop(role);
+        answer(role.ping())
+    }
+
     receive fn after_restarted(role: Worker) -> string {
         restarted(role);
         answer(role.ping())
@@ -48,6 +56,9 @@ fn main() {
         let back = caller.after_restarted(role).expect("caller answers");
         println(f"{away}, then {back}");
     }
+    let away = caller.after_stop(tree.ending).expect("caller answers");
+    let back = caller.after_restarted(tree.ending).expect("caller answers");
+    println(f"stopped: {away}, then {back}");
     stop(caller);
     stopped(caller);
     stop(tree);

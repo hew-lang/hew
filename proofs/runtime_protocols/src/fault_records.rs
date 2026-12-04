@@ -54,7 +54,7 @@ fn fault_rulings_preserve_pending_and_terminal_ownership() {
             2 => FaultRuling::ArmedForRestart,
             _ => FaultRuling::Unrecovered,
         };
-        terminal |= action == 3;
+        terminal |= action == 3 && which < 2;
         let settles = action == 0 || action == 3;
         let expected = which < 2 && pending[which as usize] && settles;
         assert_eq!(

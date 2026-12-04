@@ -1064,6 +1064,40 @@ mod tests {
         }
     }
 
+    /// A child's graceful stop carries no fault: a supervisor that is stopping
+    /// and never restarts it leaves the run successful.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn cancelling_a_graceful_restart_is_no_fault() {
+        use crate::supervisor::{
+            admit_child_event, publish_supervisor_cancellation, ConstructionEvent,
+        };
+        let _runtime = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: this test exclusively owns the supervisor until stop.
+        unsafe {
+            let sup = hew_supervisor_new(0, 3, 5);
+            (*sup).constructing.store(true, Ordering::Release);
+            assert!(admit_child_event(
+                sup,
+                ConstructionEvent::Actor(ChildEvent {
+                    child_index: 0,
+                    child_id: 123,
+                    exit_state: HewActorState::Stopped as i32,
+                    end_reason: crate::internal::types::ActorEndReason::from_terminal(
+                        HewActorState::Stopped as i32,
+                        false
+                    ),
+                    crash_code: 0,
+                    fault_record: FaultRecord::NONE.as_raw(),
+                })
+            ));
+            publish_supervisor_cancellation(sup);
+            assert_eq!(crate::exit_status::final_exit_code(0), 0);
+            hew_supervisor_stop(sup);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     mod native_wiring_fixture {
         use super::*;

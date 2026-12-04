@@ -79,6 +79,11 @@
   program exits 1, as under the deterministic driver, instead of running until
   it is killed.
 
+### Supervision
+
+- A child that stops itself gracefully no longer fails the run when its
+  supervisor stops before restarting it: a graceful stop carries no fault.
+
 ## [0.11.3] - 2026-12-02
 
 ### Program lifetime and shutdown

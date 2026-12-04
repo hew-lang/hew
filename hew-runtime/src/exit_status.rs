@@ -627,13 +627,13 @@ mod tests {
         assert!(authority.faulted());
     }
 
-    /// A fault with no record and no authority — an unsupervised crash reported
-    /// through the ruling path — is terminal, not silently dropped.
+    /// A graceful stop carries no record, so a supervisor that declines to
+    /// restart it rules on no fault and the run stays successful.
     #[test]
-    fn an_unrecovered_ruling_without_a_record_still_raises_the_flag() {
+    fn an_unrecovered_ruling_without_a_record_is_no_fault() {
         let authority = ExitStatusAuthority::new();
-        authority.settle(FaultRecord::NONE, FaultRuling::Unrecovered);
-        assert!(authority.faulted());
+        assert!(!authority.settle(FaultRecord::NONE, FaultRuling::Unrecovered));
+        assert!(!authority.faulted());
     }
 
     /// The shipped rule: a deliberate non-zero user code always wins, a zero

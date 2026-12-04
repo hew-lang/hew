@@ -58,6 +58,7 @@ pub(crate) mod close;
 #[path = "channel_core/item.rs"]
 mod item;
 #[cfg(not(hew_protocol_host))]
+#[path = "channel_core/typed.rs"]
 pub(crate) mod typed;
 #[cfg(hew_protocol_host)]
 #[path = "../../proofs/runtime_protocols/src/channel_typed_boundary.rs"]

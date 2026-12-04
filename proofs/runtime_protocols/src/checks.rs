@@ -301,7 +301,14 @@ fn core_timer_removal_and_collection_have_one_payload_owner() {
         None
     };
     let mut collected = Vec::new();
-    collect_expired_entries_at(&raw mut head, crate::timer_deadline::Deadline { millis: now, fraction_ns: now_fraction }, &mut collected);
+    collect_expired_entries_at(
+        &raw mut head,
+        crate::timer_deadline::Deadline {
+            millis: now,
+            fraction_ns: now_fraction,
+        },
+        &mut collected,
+    );
     let after_collection = remove_entry_from_list(&mut head, node, generation);
     if removed.is_none() {
         removed = after_collection;
@@ -314,7 +321,9 @@ fn core_timer_removal_and_collection_have_one_payload_owner() {
     let fired = fire_expired_entries(collected);
     assert_eq!(
         fired,
-        i32::from(!remove_first && (deadline < now || (deadline == now && fraction <= now_fraction))),
+        i32::from(
+            !remove_first && (deadline < now || (deadline == now && fraction <= now_fraction))
+        ),
         "protocol: timer fired early or after removal"
     );
     assert_eq!(

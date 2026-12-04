@@ -58,7 +58,9 @@ pub mod actor {
     pub struct HewPanic {
         pub code: i32,
     }
-    pub fn hew_actor_current_id_silent() -> i64 { -1 }
+    pub fn hew_actor_current_id_silent() -> i64 {
+        -1
+    }
     pub struct HewActor {
         pub id: usize,
         #[cfg(feature = "vector")]

@@ -34,32 +34,7 @@ impl Checker {
         {
             super::collect_unresolved_inference_vars(ty, &mut variables);
         }
-        for binding in self.env.visible_bindings() {
-            let mut free = super::HashSet::new();
-            super::collect_unresolved_inference_vars(&self.subst.resolve(&binding.ty), &mut free);
-            variables.retain(|variable| !free.contains(variable));
-        }
-        // Identity admission and a link or monitor operand need a concrete
-        // handle type, not an unrestricted universal binder. Keep those
-        // operands shared with later call-site inference; the deferred
-        // identity and actor-operand checks remain their authority.
-        let constrained_operands = self
-            .deferred_is_checks
-            .values()
-            .flat_map(|check| [&check.lhs_ty, &check.rhs_ty])
-            .chain(
-                self.deferred_actor_operands
-                    .iter()
-                    .map(|check| &check.operand),
-            );
-        let mut constrained = super::HashSet::new();
-        for operand in constrained_operands {
-            super::collect_unresolved_inference_vars(
-                &self.subst.resolve(operand),
-                &mut constrained,
-            );
-        }
-        variables.retain(|variable| !constrained.contains(variable));
+        self.retain_closure_binders(&mut variables);
         if variables.is_empty() {
             return ty;
         }
@@ -124,6 +99,38 @@ impl Checker {
         };
         self.record_type(span, &scheme);
         scheme
+    }
+
+    /// Keep only the variables a closure literal may quantify: none free in
+    /// its environment, and none an identity check or a link or monitor
+    /// operand still constrains. Those need a concrete handle type, not an
+    /// unrestricted universal binder, so they stay shared with later
+    /// call-site inference; the deferred identity and actor-operand checks
+    /// remain their authority.
+    fn retain_closure_binders(&self, variables: &mut super::HashSet<super::TypeVar>) {
+        let mut constrained = super::HashSet::new();
+        for binding in self.env.visible_bindings() {
+            super::collect_unresolved_inference_vars(
+                &self.subst.resolve(&binding.ty),
+                &mut constrained,
+            );
+        }
+        let operands = self
+            .deferred_is_checks
+            .values()
+            .flat_map(|check| [&check.lhs_ty, &check.rhs_ty])
+            .chain(
+                self.deferred_actor_operands
+                    .iter()
+                    .map(|check| &check.operand),
+            );
+        for operand in operands {
+            super::collect_unresolved_inference_vars(
+                &self.subst.resolve(operand),
+                &mut constrained,
+            );
+        }
+        variables.retain(|variable| !constrained.contains(variable));
     }
 
     fn inferred_callable_bounds(&self, owner: crate::DefId) -> ParamBounds {

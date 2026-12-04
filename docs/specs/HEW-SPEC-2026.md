@@ -6906,8 +6906,13 @@ The `panic()` builtin triggers the recoverable language-panic path for testing.
 actor's exit, for local and remote pids alike. Both share one error type with
 one inhabitant, `NoContext`. A dead, retired or unreachable target is not a
 failure: `monitor` delivers its `DOWN` at once, and `link` delivers the
-target's exit at once (for a remote pid, its `PartitionPolicy` fires), exactly
-as if the target had exited or the route had dropped after the call.
+target's crash at once (for a remote pid, its `PartitionPolicy` fires), exactly
+as if the target had ended or the route had dropped after the call.
+
+A `DOWN` reports every end. A local link reports only a crash: a target that
+stops or is terminated, before or after the `link`, sends its linked actors
+nothing. A supervised role with no current child answers for the child that
+last held it.
 
 Both are actor-context operations, because only an actor can receive the `DOWN`
 record or the linked exit the call subscribes to. A `link` or `monitor` written

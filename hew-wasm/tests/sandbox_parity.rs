@@ -1380,6 +1380,16 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         ProgramEndReport::Quiet,
     ),
     (
+        "program-end-background-backoff-is-not-work",
+        "tests/core-acceptance/cases/program-end-background-backoff-is-not-work.hew",
+        ProgramEndReport::Unchecked,
+    ),
+    (
+        "program-end-background-pool-and-hook-spawn",
+        "tests/core-acceptance/cases/program-end-background-pool-and-hook-spawn.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
         "program-end-stuck-stop-while-main-waits",
         "tests/core-acceptance/cases/program-end-stuck-stop-while-main-waits.hew",
         ProgramEndReport::Report {

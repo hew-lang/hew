@@ -293,9 +293,7 @@ pub(crate) fn work_remains() -> bool {
         !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
             || crate::timer_periodic::has_pending_one_shots()
             || crate::exit_status::has_armed_restarts();
-    any && (!crate::actor_names::has_background()
-        || !external_work_is_idle()
-        || crate::program_end::foreground_work_remains())
+    any && (!crate::actor_names::has_background() || crate::program_end::foreground_work_remains())
 }
 
 /// Library threads that deliver to the program's actors.

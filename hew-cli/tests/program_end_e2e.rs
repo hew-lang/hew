@@ -653,6 +653,33 @@ fn background_actors_end_quietly_before_the_stop_order() {
 }
 
 #[test]
+fn a_background_childs_backoff_does_not_hold_the_program() {
+    check(&Case {
+        intent: "a crashed #[background] child's hour-long backoff is not work; the crash \
+                 is never recovered and fails the run",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-background-backoff-is-not-work.hew"
+        ),
+        stdout: "main done\nstore stop\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+#[test]
+fn background_pool_members_and_hook_spawns_end_quietly() {
+    check(&Case {
+        intent: "#[background] pool members never hold the program, and a background actor \
+                 a stop hook starts is terminated too",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-background-pool-and-hook-spawn.hew"
+        ),
+        stdout: "main done\ncloser stop\n",
+        ..QUIET
+    });
+}
+
+#[test]
 fn stop_runs_clients_before_the_services_they_call() {
     check(&Case {
         intent: "unsupervised clients stop first and their hooks call supervised services",

@@ -1254,7 +1254,8 @@ pub(crate) fn count_foreground_move(actor: &crate::actor::HewActor) {
 
 /// Whether work remains outside `#[background]` actors, in a program that
 /// declares one (HEW-SPEC-2026 §5.9.1): an actor that holds work as the
-/// census counts it, or an armed restart of such a child.
+/// census counts it, an armed restart of such a child, or a producer between
+/// admission and its handoff.
 ///
 /// Actors are read one at a time while turns move between them. Every wake
 /// of a foreground actor counts a move before it can leave its waker idle, so
@@ -1269,6 +1270,10 @@ pub(crate) fn foreground_work_remains() -> bool {
                 crate::lifetime::live_actors::pin_incarnation(live)
                     .is_some_and(|pin| describe(pin.actor(), &[]).is_some())
             });
+    // A producer hands its message over before its admission ends, so a read
+    // after the scan sees either the admission or the move it made.
+    #[cfg(not(target_arch = "wasm32"))]
+    let held = held || !crate::shutdown::external_work_is_idle();
     std::sync::atomic::fence(Ordering::SeqCst);
     held || FOREGROUND_MOVES.load(Ordering::Acquire) != opening
 }

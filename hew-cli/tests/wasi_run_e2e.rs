@@ -490,6 +490,8 @@ mod program_end {
         assert_native_wasi_cases(&[
             "program-end-background-sleeper",
             "program-end-background-actors-end-quietly",
+            "program-end-background-backoff-is-not-work",
+            "program-end-background-pool-and-hook-spawn",
         ]);
     }
 

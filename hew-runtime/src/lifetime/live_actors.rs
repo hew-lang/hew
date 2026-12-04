@@ -653,6 +653,7 @@ impl LiveActors {
         slot.refs.store(0, Ordering::Release);
         self.recycle(id_serial(actor_id), address);
         crate::monitor::forget_actor_terminal(actor_id);
+        crate::link::forget_terminal_exit(actor_id);
         actor_id
     }
 

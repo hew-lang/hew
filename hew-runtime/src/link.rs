@@ -34,7 +34,8 @@ struct LinkedActorEntry {
 struct LinkShard {
     /// Maps `actor_id` to Vec of actors linked to that actor.
     links: HashMap<u64, Vec<LinkedActorEntry>>,
-    /// Tracks actors whose terminal EXIT propagation has already completed.
+    /// The reason each ended actor's EXIT propagation carried, kept while its
+    /// identity can still be named so a later link answers with it.
     terminal_exits: HashMap<u64, i32>,
 }
 
@@ -182,9 +183,12 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
                 return (0, None);
             }
             let Some(target) = pin_incarnation(target) else {
-                // A clean free retires an incarnation without a terminal
-                // sweep; its identity still answers with a normal exit.
-                send_exit_signal(current.id, target_id, 0);
+                // A retired incarnation answers with the exit it propagated,
+                // or with a normal exit when a clean free retired it without
+                // a terminal sweep.
+                let reason = LINK_TABLE[get_shard_index(target_id)]
+                    .read_access(|shard| shard.terminal_exits.get(&target_id).copied());
+                send_exit_signal(current.id, target_id, reason.unwrap_or(0));
                 return (0, None);
             };
             let (_, terminal, inserted) = register_link(current, target.actor());
@@ -615,16 +619,23 @@ fn remove_link_by_target(from_id: u64, target_id: u64) {
     });
 }
 
+/// Drop the terminal exit of an identity that has just been reclaimed.
+pub(crate) fn forget_terminal_exit(actor_id: u64) {
+    LINK_TABLE[get_shard_index(actor_id)].access(|shard| {
+        shard.terminal_exits.remove(&actor_id);
+    });
+}
+
 /// Remove all link entries for a given actor (by ID) and purge its identity
 /// from every other actor's link list across all shards.
 ///
 /// Called from `hew_actor_free` before deallocation to remove stale semantic
 /// relationships without retaining allocation addresses.
 pub(crate) fn remove_all_links_for_actor(actor_id: u64, _actor_addr: *mut HewActor) {
-    // Remove the actor's own link-list entry from its shard.
+    // Remove the actor's own link-list entry from its shard. Its terminal exit
+    // stays until its identity is reclaimed.
     let own_shard = get_shard_index(actor_id);
     LINK_TABLE[own_shard].access(|shard| {
-        shard.terminal_exits.remove(&actor_id);
         shard.links.remove(&actor_id);
     });
 
@@ -1114,9 +1125,19 @@ mod tests {
         remove_all_links_for_actor(terminal_id, terminal_ptr);
 
         LINK_TABLE[terminal_shard].read_access(|shard| {
+            assert_eq!(
+                shard.terminal_exits.get(&terminal_id),
+                Some(&77),
+                "a freed actor's identity still answers with its exit"
+            );
+        });
+
+        forget_terminal_exit(terminal_id);
+
+        LINK_TABLE[terminal_shard].read_access(|shard| {
             assert!(
                 !shard.terminal_exits.contains_key(&terminal_id),
-                "actor cleanup must clear terminal EXIT tombstones"
+                "a reclaimed identity must clear its terminal EXIT tombstone"
             );
         });
     }

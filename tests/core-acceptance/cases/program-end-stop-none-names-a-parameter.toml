@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stop-none-names-a-parameter"
+intent = "`stop: none` is a bound when `none` names a supervisor parameter, as it was before the word existed, and no limit otherwise."
+source = "cases/program-end-stop-none-names-a-parameter.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main done\nopen flushed at 32000ms\n"
+exit = 0

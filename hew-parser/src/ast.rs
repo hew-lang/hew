@@ -2246,25 +2246,26 @@ pub enum StopBound {
     /// `stop: <duration>`: a stop still running when the bound passes is
     /// terminated.
     Within(Spanned<Expr>),
-    /// `stop: none`: the stop hook may take as long as it needs.
-    Unbounded,
+    /// `stop: none`: the stop hook may take as long as it needs. The word is
+    /// contextual and kept as the identifier it is: where `none` names a value
+    /// in scope, such as a supervisor parameter, that value is the bound, as
+    /// with `Within`.
+    Unbounded(Spanned<Expr>),
 }
 
 impl StopBound {
-    /// The bound's duration expression, when it has one.
+    /// The clause's expression: the duration, or the word `none`.
     #[must_use]
-    pub fn duration(&self) -> Option<&Spanned<Expr>> {
+    pub fn expr(&self) -> &Spanned<Expr> {
         match self {
-            Self::Within(duration) => Some(duration),
-            Self::Unbounded => None,
+            Self::Within(expr) | Self::Unbounded(expr) => expr,
         }
     }
 
-    /// The bound's duration expression, mutably, when it has one.
-    pub fn duration_mut(&mut self) -> Option<&mut Spanned<Expr>> {
+    /// The clause's expression, mutably.
+    pub fn expr_mut(&mut self) -> &mut Spanned<Expr> {
         match self {
-            Self::Within(duration) => Some(duration),
-            Self::Unbounded => None,
+            Self::Within(expr) | Self::Unbounded(expr) => expr,
         }
     }
 }

@@ -1520,10 +1520,20 @@ impl Parser<'_> {
                                         None
                                     }
                                     // `none` is contextual here: the stop hook
-                                    // may take as long as it needs.
+                                    // may take as long as it needs. It stays an
+                                    // identifier, so a value of that name in
+                                    // scope is still the bound.
                                     Some(Token::Identifier("none")) => {
-                                        self.advance();
-                                        Some(StopBound::Unbounded)
+                                        let word_end = self.peek_span().end;
+                                        self.parse_expr().map(|expr| {
+                                            if matches!(expr.0, Expr::Ident(_))
+                                                && expr.1.end == word_end
+                                            {
+                                                StopBound::Unbounded(expr)
+                                            } else {
+                                                StopBound::Within(expr)
+                                            }
+                                        })
                                     }
                                     _ => self.parse_expr().map(StopBound::Within),
                                 };

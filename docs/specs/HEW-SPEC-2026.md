@@ -6791,6 +6791,8 @@ fn main() {
     limit: its `#[on(stop)]` hook may take as long as it needs. `stop: 0s`
     terminates immediately and `stop: 10s` allows ten seconds. A child still
     running when its bound passes is terminated and its hook does not finish.
+    `none` is contextual here: where it names a value in scope, such as a
+    supervisor parameter named `none`, that value is the bound.
     The order in which children stop is given by §5.9.4.
   - `count: <N>` — pool arity. Required on a `pool` child, rejected on a
     `child` declaration; it has no default, because a pool with a guessed size

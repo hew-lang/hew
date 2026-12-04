@@ -3210,7 +3210,10 @@ impl<'a> Formatter<'a> {
                         self.format_expr(stop);
                     }
                 }
-                Some(StopBound::Unbounded) => self.write(" stop: none"),
+                Some(StopBound::Unbounded(word)) => {
+                    self.write(" stop: ");
+                    self.format_expr(word);
+                }
                 None => {}
             },
             ChildClause::WiredTo => {

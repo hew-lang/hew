@@ -484,11 +484,23 @@ impl Checker {
             self.check_supervisor_backoff(backoff);
         }
         for child in &sd.children {
-            if let Some(duration) = child
-                .stop
-                .as_ref()
-                .and_then(hew_parser::ast::StopBound::duration)
-            {
+            let bound = match &child.stop {
+                Some(hew_parser::ast::StopBound::Within(duration)) => Some(duration),
+                // `stop: none` is a bound only where `none` names a value in
+                // scope, such as a supervisor parameter. Checking it records
+                // that resolution, which lowering reads back.
+                Some(hew_parser::ast::StopBound::Unbounded(word)) => match word.0 {
+                    Expr::Ident(name)
+                        if self.env.lookup_ref(name).is_none()
+                            && self.constant_type(name).is_none() =>
+                    {
+                        None
+                    }
+                    _ => Some(word),
+                },
+                None => None,
+            };
+            if let Some(duration) = bound {
                 self.check_against(&duration.0, &duration.1, &Ty::Duration);
             }
             if let Some(backoff) = &child.backoff {

@@ -506,7 +506,7 @@ impl TemplateNames<'_> {
                     for (_, value) in &mut child.args {
                         self.expr(value)?;
                     }
-                    if let Some(value) = child.stop.as_mut().and_then(StopBound::duration_mut) {
+                    if let Some(value) = child.stop.as_mut().map(StopBound::expr_mut) {
                         self.expr(value)?;
                     }
                     if let Some(value) = &mut child.backoff {

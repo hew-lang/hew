@@ -146,7 +146,10 @@ fn supervisor_stop_none_is_an_unbounded_stop() {
     let Item::Supervisor(supervisor) = &result.program.items[1].0 else {
         panic!("expected supervisor");
     };
-    assert_eq!(supervisor.children[0].stop, Some(StopBound::Unbounded));
+    assert!(matches!(
+        supervisor.children[0].stop,
+        Some(StopBound::Unbounded((Expr::Ident(_), _)))
+    ));
     assert_eq!(supervisor.children[1].stop, None);
 }
 

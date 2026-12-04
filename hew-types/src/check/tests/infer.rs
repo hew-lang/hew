@@ -1245,6 +1245,26 @@ fn float_remainder_is_refused_with_its_library_replacement() {
 }
 
 #[test]
+fn integer_only_operators_offer_a_hint_only_for_numeric_operands() {
+    for (source, needle, hints) in [
+        ("fn f(x: f64, y: f64) -> f64 { x &+ y }", "x &+ y", 1),
+        ("fn f<T: Num>(x: T, y: T) -> T { x &* y }", "x &* y", 1),
+        ("fn f(x: i64, y: string) -> i64 { x &- y }", "x &- y", 0),
+        ("fn f(x: f32) { for i in (0.0..x) {} }", "0.0..x", 1),
+        ("fn f<T: Num>(n: T) { for i in (0..n) {} }", "0..n", 1),
+    ] {
+        let output = check_source(source);
+        let start = source.find(needle).unwrap();
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:#?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::BinaryOperandTypes, "{source}");
+        assert_eq!(error.span.start, start, "{source}");
+        assert_eq!(error.suggestions.len(), hints, "{source}: {error:#?}");
+    }
+}
+
+#[test]
 fn uninferable_expressions_report_in_source_order() {
     let source = r#"fn pick<T>() -> T { pick() }
 fn main() {

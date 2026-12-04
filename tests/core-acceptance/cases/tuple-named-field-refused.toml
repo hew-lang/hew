@@ -1,0 +1,25 @@
+[[case]]
+id = "tuple-named-field-refused"
+intent = "A named field or an out-of-range index on a tuple is one undefined-field error at the access, never an internal error."
+source = "cases/tuple-named-field-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UndefinedField"
+line = 5
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UndefinedField"
+line = 6
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UndefinedField"
+line = 7
+column = 13

@@ -1,0 +1,15 @@
+// A quoted literal inside an interpolation keeps its own quoting: a brace or
+// a quote in a character, string or raw string literal belongs to that
+// literal, not to the interpolation around it.
+fn wrap(open: char, text: string, close: char) -> string {
+    f"{open}{text}{close}"
+}
+
+fn main() {
+    println(f"{'}'} {'{'} {'"'} {'\''}");
+    println(f"{"}"} {"{"} {"\"}"} {r"}"} {r"\"}");
+    println(f"[{wrap('{', "body", '}')}]");
+    let depth = 2;
+    println(f"{if depth > 1 { "}}" } else { "{" }} depth {depth}");
+    println(f"\{literal\} {'}'}\{");
+}

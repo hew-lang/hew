@@ -728,6 +728,10 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "value_copy_independence",
         source_rel: "tests/core-acceptance/cases/value-copy-independence.hew",
     },
+    ParityCase {
+        test_name: "interpolation_quoted_literals",
+        source_rel: "tests/core-acceptance/cases/interpolation-quoted-literals.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[

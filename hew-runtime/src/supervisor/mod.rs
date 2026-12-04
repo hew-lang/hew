@@ -664,6 +664,9 @@ struct StoppedIncarnation {
     /// supervisor, whose own teardown frees it.
     actor: *mut HewActor,
     completion: Arc<crate::actor_native::NativeActorCompletion>,
+    /// The child's `stop:` bound, armed against the group's waker; an actor
+    /// still stopping when it passes is terminated.
+    deadline: Option<Box<crate::coro_sleep::HewCoroSleep>>,
 }
 
 /// A group restart waiting for the incarnations it stopped to finish their
@@ -698,6 +701,24 @@ impl PendingGroupRestart {
         self.stopping
             .iter()
             .all(|stopped| stopped.completion.is_finished())
+    }
+
+    /// Terminate every stopped actor still stopping when its `stop:` bound
+    /// has passed.
+    fn terminate_overdue(&mut self) {
+        for stopped in &mut self.stopping {
+            let overdue = stopped.deadline.as_deref().is_some_and(|sleep| {
+                // SAFETY: the group owns this live sleep operation.
+                let status = unsafe { crate::coro_sleep::hew_coro_sleep_status(sleep) };
+                status != crate::coro_state::CoroStatus::Pending as i32
+            });
+            if overdue && !stopped.completion.is_finished() {
+                stopped.deadline = None;
+                // SAFETY: the group owns this detached incarnation until it
+                // finishes, and an unfinished one has not been freed.
+                unsafe { actor::hew_actor_terminate(stopped.actor) };
+            }
+        }
     }
 
     /// Free every stopped actor that has finished and keep only the ones
@@ -2668,9 +2689,10 @@ fn take_child_slot(sup: *mut HewSupervisor, index: usize) -> *mut HewActor {
     child
 }
 
-/// Detach the current slot for one stable spec identity. The identity lookup
-/// and null publication are indivisible with dynamic swap-remove.
-fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> *mut HewActor {
+/// Detach the current slot for one stable spec identity, with the child's
+/// stop bound. The identity lookup and null publication are indivisible with
+/// dynamic swap-remove.
+fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> (*mut HewActor, i64) {
     // SAFETY: every caller keeps the supervisor live for this synchronous
     // operation; `roster` is the roster authority.
     let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -2679,7 +2701,7 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> *mut H
         .iter()
         .position(|candidate| candidate.identity == identity)
     else {
-        return ptr::null_mut();
+        return (ptr::null_mut(), 0);
     };
     let child = roster.children[index];
     if !child.is_null() {
@@ -2692,7 +2714,7 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> *mut H
         });
     }
     roster.children[index] = ptr::null_mut();
-    child
+    (child, roster.child_specs[index].stop_ns)
 }
 
 /// Detach the incarnation an end event names, with the native hook's ruling,

@@ -51,6 +51,11 @@
 - A call queued on a child that crashes reports `Restarting` when the child
   will come back, so the caller can await `restarted` and repeat it; before, it
   reported `Dead`. The sandbox reports the same.
+- A group restart stops each sibling as its supervisor's own stop does: the
+  running turn and the calls queued behind it finish first, within the child's
+  `stop:` bound, and `stop: 0s` terminates at once; before, the running turn
+  was cancelled and the queued calls dropped. The sandbox applies the bound the
+  same way.
 
 ## [0.11.3] - 2026-12-02
 

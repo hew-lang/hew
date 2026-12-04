@@ -213,7 +213,10 @@ unsafe fn advance_native_construction(
 }
 
 /// Stop the incarnation occupying one role of a group restart and hand it to
-/// the group, so no replacement starts beside it.
+/// the group, so no replacement starts beside it. The stop is the one a
+/// supervisor's own stop makes: graceful, so the active turn and the queued
+/// requests finish first, within the child's `stop:` bound, and `stop: 0s`
+/// terminates at once.
 ///
 /// # Safety
 /// `sup` remains live throughout the stop.
@@ -225,26 +228,39 @@ unsafe fn stop_group_role(
 ) {
     match role {
         RestartChildRole::Actor(identity) => {
-            let child = take_child_slot_by_identity(sup, identity);
+            let (child, stop_ns) = take_child_slot_by_identity(sup, identity);
             if child.is_null() {
                 return;
             }
             // SAFETY: the extracted slot transfers this live incarnation here.
-            match unsafe { (*child).native_completion().cloned() } {
+            let completion = unsafe { (*child).native_completion().cloned() };
+            if let Some(completion) = &completion {
+                retain_child_completion(sup, Arc::clone(completion));
+                completion.wake_on_finish(&group.waker);
+            }
+            // SAFETY: the extracted slot transferred this live incarnation.
+            let graceful = unsafe { begin_sibling_stop(child, stop_ns) };
+            match completion {
                 Some(completion) => {
-                    retain_child_completion(sup, Arc::clone(&completion));
-                    completion.wake_on_finish(&group.waker);
+                    let deadline = (graceful && stop_ns > 0).then(|| {
+                        // SAFETY: the group's waker outlives the sleep, which
+                        // retains its own reference to it.
+                        let sleep = unsafe {
+                            crate::coro_sleep::hew_coro_sleep_new(stop_ns, group.waker.descriptor())
+                        };
+                        // SAFETY: a non-null descriptor yields an owned sleep.
+                        unsafe { Box::from_raw(sleep) }
+                    });
                     group.stopping.push(StoppedIncarnation {
                         actor: child,
                         completion,
+                        deadline,
                     });
                 }
                 // Nothing reports when this actor finishes; free it off the
                 // supervisor's turn.
                 None => deferred.push(DeferredFree(child)),
             }
-            // SAFETY: the extracted slot transferred this live incarnation.
-            unsafe { actor::hew_actor_stop(child) };
         }
         RestartChildRole::Supervisor { index, identity } => {
             // The roster's nested pointer is a cached address, not a lifetime:
@@ -283,10 +299,36 @@ unsafe fn stop_group_role(
                 group.stopping.push(StoppedIncarnation {
                     actor: ptr::null_mut(),
                     completion,
+                    deadline: None,
                 });
             }
             stop_detached_nested_supervisor(sup, child, token, stop_ns);
         }
+    }
+}
+
+/// Begin stopping a detached sibling as the supervisor's own teardown stops a
+/// child (§5.1): `stop: 0s` terminates it at once, and otherwise its running
+/// turn and queued requests finish first. Returns whether the stop is
+/// graceful, so the caller bounds it by `stop_ns`.
+///
+/// # Safety
+/// The caller owns the live detached child.
+unsafe fn begin_sibling_stop(child: *mut HewActor, stop_ns: i64) -> bool {
+    if !crate::platform::executor::actor_progress_available() {
+        // A worker-less runtime keeps the synchronous terminal contract; no
+        // queued request could run there.
+        // SAFETY: the caller owns the live child.
+        unsafe { actor::hew_actor_stop(child) };
+        false
+    } else if stop_ns == 0 {
+        // SAFETY: the caller owns the live child.
+        unsafe { actor::hew_actor_terminate(child) };
+        false
+    } else {
+        // SAFETY: the caller owns the live child.
+        unsafe { actor::hew_actor_request_stop(child) };
+        true
     }
 }
 
@@ -930,21 +972,22 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
 ///
 /// `sup` must be the live supervisor backing this dispatch.
 pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
-    let group = {
-        // SAFETY: the dispatch keeps `sup` live; the guard ends in this block.
-        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-        if !roster
-            .pending_group_restart
-            .as_ref()
-            .is_some_and(PendingGroupRestart::finished)
-        {
-            return;
-        }
-        roster.pending_group_restart.take()
-    };
-    let Some(group) = group else {
+    // SAFETY: the dispatch keeps `sup` live; the guard ends with this statement.
+    let pending = unsafe { &(*sup).roster }
+        .lock_or_recover()
+        .pending_group_restart
+        .take();
+    let Some(mut group) = pending else {
         return;
     };
+    group.terminate_overdue();
+    if !group.finished() {
+        // SAFETY: the dispatch keeps `sup` live for this roster update.
+        unsafe { &(*sup).roster }
+            .lock_or_recover()
+            .pending_group_restart = Some(group);
+        return;
+    }
     crate::tracing::ensure_supervisor_trace_root();
     // SAFETY: the dispatch keeps `sup` live through the stops and spawns; the
     // strategy is immutable after construction.

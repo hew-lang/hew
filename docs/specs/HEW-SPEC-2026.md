@@ -6704,7 +6704,11 @@ Then:
 A group restart stops the siblings it restarts one at a time, the last
 declared first, as a supervisor's own stop takes them (§5.1): each one's stop
 hooks and cleanup finish before the next is stopped, and all of them before any
-replacement starts.
+replacement starts. Each stop is graceful, as there: the sibling's running turn
+and the requests queued behind it finish first, within its `stop:` bound. Under
+`stop: 0s` the sibling is terminated at once, and one still running when its
+bound passes is terminated then; a request that termination leaves unrun
+reports `Restarting` (§5.6).
 
 ### 5.4 Restart Budget and Escalation
 

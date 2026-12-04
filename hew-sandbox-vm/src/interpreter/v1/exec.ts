@@ -7929,6 +7929,8 @@ class ExecutorV1 {
       supervisor_id: owner.id,
       child,
     });
+    // Each sibling stops as the supervisor's own stop takes it: gracefully,
+    // within its `stop:` bound, and at once under `stop: 0s`.
     const stopping = [...affected].reverse();
     const stop = () => {
       const index = stopping.shift();
@@ -7936,10 +7938,23 @@ class ExecutorV1 {
         start();
         return;
       }
-      this.stopChild(owner.children[index]!, () => {
-        owner.children[index] = null;
-        stop();
-      });
+      const child = owner.children[index] ?? null;
+      const stopNs = this.childStopBudget(owner, index);
+      const cancel =
+        stopNs !== null && stopNs > 0
+          ? this.scheduler.after(BigInt(stopNs), () =>
+              this.terminateChild(child),
+            )
+          : null;
+      this.stopChild(
+        child,
+        () => {
+          cancel?.();
+          owner.children[index] = null;
+          stop();
+        },
+        stopNs === 0,
+      );
     };
     const starting = this.supervisorStartupOrder(owner).filter((index) =>
       affected.includes(index),

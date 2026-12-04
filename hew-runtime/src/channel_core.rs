@@ -1327,33 +1327,56 @@ mod tests {
     }
 
     #[test]
-    fn actor_stream_close_races_invocation_unbind_without_retaining_state_pointer() {
-        for _ in 0..32 {
-            let core = Arc::new(ChannelCore::new(1));
-            let (_ready, waker) = crate::wake::blocking::Readiness::new();
-            // SAFETY: the invocation retains the live descriptor during creation.
-            let state = unsafe {
-                crate::coro_state::hew_coro_state_new(waker.descriptor(), std::ptr::null_mut())
-            };
-            assert!(!state.is_null());
-            // SAFETY: this thread exclusively owns the new state until the
-            // destroyer thread receives it below.
-            assert!(unsafe { (&mut *state).bind_actor_stream(Arc::clone(&core)) });
-            let state_address = state as usize;
-            let close_core = Arc::clone(&core);
-            let closer = std::thread::spawn(move || close_core.close_stream());
-            let destroyer = std::thread::spawn(move || {
-                // SAFETY: ownership of the unique state pointer moved to this
-                // thread; the close registration contains no state pointer.
-                unsafe {
-                    crate::coro_state::hew_coro_state_free(
-                        state_address as *mut crate::coro_state::HewCoroState,
-                    );
-                }
-            });
-            closer.join().expect("reader close thread");
-            destroyer.join().expect("invocation teardown thread");
+    fn actor_stream_close_can_finish_waking_after_invocation_teardown() {
+        use std::ffi::c_void;
+        use std::sync::mpsc;
+
+        // Pause the first wake after close has taken the registration. The
+        // executor can now destroy the invocation while close owns the registration.
+        struct PauseWake(Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>);
+        unsafe extern "C" fn retain(context: *mut c_void) {
+            unsafe { Arc::increment_strong_count(context.cast::<PauseWake>()) };
         }
+        unsafe extern "C" fn release(context: *mut c_void) {
+            unsafe { Arc::decrement_strong_count(context.cast::<PauseWake>()) };
+        }
+        unsafe extern "C" fn wake(context: *mut c_void) {
+            let target = unsafe { &*context.cast::<PauseWake>() };
+            let pause = target.0.lock().unwrap().take();
+            if let Some((entered, resume)) = pause {
+                let _ = entered.send(());
+                let _ = resume.recv_timeout(Duration::from_secs(5));
+            }
+        }
+
+        let (enter, entered) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let target = Arc::new(PauseWake(Mutex::new(Some((enter, paused)))));
+        let descriptor = HewWaker {
+            context: Arc::as_ptr(&target).cast_mut().cast(),
+            wake,
+            retain,
+            release,
+        };
+        let core = Arc::new(ChannelCore::new(1));
+        let state = unsafe {
+            crate::coro_state::hew_coro_state_new(&raw const descriptor, std::ptr::null_mut())
+        };
+        assert!(!state.is_null());
+        assert!(unsafe { (&mut *state).bind_actor_stream(core.clone()) });
+
+        let close = std::thread::spawn(move || core.close_stream());
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reader close must wake the invocation");
+        // SAFETY: this thread owns the invocation. The in-flight close only
+        // holds the cancellation registration and its retained wake target.
+        unsafe { crate::coro_state::hew_coro_state_free(state) };
+        resume
+            .send(())
+            .expect("teardown must finish during the wake");
+        close.join().unwrap();
+        assert_eq!(Arc::strong_count(&target), 1);
     }
 
     #[test]

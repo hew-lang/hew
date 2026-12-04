@@ -8,6 +8,9 @@ use std::sync::atomic::Ordering;
 
 pub mod actor {
     use super::*;
+    #[cfg(feature = "channel")]
+    pub use crate::environment::actor::hew_actor_current_id_silent;
+
     pub struct HewActor {
         pub id: usize,
         pub cont_tag: AtomicI32,
@@ -404,6 +407,48 @@ mod symbolic {
     }
 }
 
+#[cfg(feature = "runtime_loom")]
+pub fn park_wake() {
+    use loom::{sync::Arc, thread};
+
+    crate::loom_model(Some(2)).check(|| {
+        let actor = Arc::new(actor::HewActor::new());
+        let frame = Frame::new(false);
+        let readiness = Arc::new(AtomicBool::new(false));
+        let waker = {
+            let actor = actor.clone();
+            let readiness = readiness.clone();
+            thread::spawn(move || {
+                // A readiness source deposits its result before marking the wake.
+                readiness.store(true, Ordering::Relaxed);
+                coro_exec::mark_pending_wake(&actor);
+                !actor.suspended_cont.load(Ordering::Acquire).is_null()
+            })
+        };
+
+        park(&actor, &frame);
+        let drained = coro_exec::take_pending_wake(&actor);
+        if drained {
+            assert!(
+                readiness.load(Ordering::Relaxed),
+                "executor: drained wake did not publish readiness"
+            );
+        }
+        let saw_frame = waker.join().unwrap();
+        assert!(
+            drained || saw_frame,
+            "executor: park missed the wake and waker missed the published frame"
+        );
+        assert_ne!(
+            drained,
+            coro_exec::take_pending_wake(&actor),
+            "executor: one wake must be drained exactly once"
+        );
+        // SAFETY: the actor owns this frame and the waker has joined.
+        assert!(unsafe { coro_exec::destroy_parked(&actor) }.is_ok());
+    });
+}
+
 #[cfg(feature = "executor_loom")]
 pub fn verify(selection: Option<&str>) {
     use loom::sync::Arc;
@@ -414,13 +459,7 @@ pub fn verify(selection: Option<&str>) {
         }
         for ready in [false, true] {
             println!("Checking executor {scenario}: ready_on_resume={ready}");
-            let mut model = loom::model::Builder::new();
-            model.preemption_bound = None;
-            model.max_permutations = None;
-            model.max_duration = None;
-            model.checkpoint_file = None;
-            model.expect_explicit_explore = false;
-            model.check(move || {
+            crate::loom_model(None).check(move || {
                 let frame = Arc::new(Frame::new(ready));
                 let actor = Arc::new(actor::HewActor::new());
                 park(&actor, &frame);

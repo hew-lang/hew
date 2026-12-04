@@ -1310,53 +1310,6 @@ mod forced_ordering_probe {
         assert!(actor.suspended_cont.load(Ordering::Acquire).is_null());
     }
 
-    /// FG3 lost-wake window: a wake fires on another thread in the gap between
-    /// `begin_park` and `finish_park`. The two-phase park records it via
-    /// `mark_pending_wake`, and the parking thread drains it via
-    /// `take_pending_wake` after publishing — the wake is observed, never lost.
-    #[test]
-    fn lost_wake_window_is_observed_under_race() {
-        const ROUNDS: usize = 500;
-        let mut observed = 0usize;
-        for _ in 0..ROUNDS {
-            let actor = probe_actor();
-            let frame = ScratchFrameOwner::new(2);
-            let handle = frame.handle();
-
-            // Phase 1.
-            assert!(begin_park(&actor).is_ok());
-
-            // A waker fires concurrently in the park window.
-            let ap = ActorPtr(&raw const *actor);
-            let wake_h = std::thread::spawn(move || {
-                let ap = ap;
-                // SAFETY: actor outlives the join.
-                let a = unsafe { &*ap.0 };
-                mark_pending_wake(a);
-            });
-
-            // Phase 2 (may run before or after the wake — that is the race).
-            // SAFETY: scratch frame outlives the join.
-            unsafe { finish_park(&actor, handle) };
-            wake_h.join().expect("wake thread panicked");
-
-            // After the park completes, the suspend edge drains the wake. Since
-            // the waker definitely fired (the thread joined), the drain MUST
-            // observe it — a lost wake here is the bug this guards against.
-            if take_pending_wake(&actor) {
-                observed += 1;
-            }
-
-            // Clean up the parked frame.
-            // SAFETY: Parked handle, single owner.
-            assert!(unsafe { destroy_parked(&actor) }.is_ok());
-        }
-        assert_eq!(
-            observed, ROUNDS,
-            "every wake that fired in the park window must be observed (FG3)"
-        );
-    }
-
     /// FG2 forced-ordering: destroy is deterministically REFUSED while the tag
     /// is `Resuming`.
     ///

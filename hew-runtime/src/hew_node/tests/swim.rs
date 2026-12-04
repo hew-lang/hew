@@ -1,5 +1,6 @@
 //! Driven SWIM failure-detection tests.
 
+use super::inbound::{connect_started_nodes, wait_for};
 use super::*;
 
 /// Stop `node` the way a crash ends it: peer IO dies before the node can
@@ -37,34 +38,53 @@ fn graceful_stop_reaches_peer_as_left_using(
     use crate::cluster::{hew_cluster_member_state, MEMBER_DEAD, MEMBER_LEFT, MEMBER_SUSPECT};
     const NODE_A: u16 = 344;
     const NODE_B: u16 = 345;
+    // Both transport variants hold the runtime test guard for the callback's
+    // lifetime. Each run installs its own receiver before stopping A.
+    static DEPARTURE: Mutex<Option<std::sync::mpsc::Sender<i32>>> = Mutex::new(None);
+    unsafe extern "C" fn record_departure(node: u16, state: i32, _incarnation: u64) {
+        if node == NODE_A && matches!(state, MEMBER_LEFT | MEMBER_SUSPECT | MEMBER_DEAD) {
+            if let Some(sender) = DEPARTURE.lock_or_recover().as_ref() {
+                let _ = sender.send(state);
+            }
+        }
+    }
     let _guard = crate::runtime_test_guard();
     let _swim_env = SwimTimingEnv::fast();
     crate::registry::hew_registry_clear();
 
     let (node_a, _node_a_port, node_b, node_b_port) = start_pair(NODE_A, NODE_B);
     let connect_addr = CString::new(format!("127.0.0.1:{node_b_port}")).unwrap();
-    // SAFETY: node_a and the connect addr are valid for this call.
-    unsafe { connect_with_retry(node_a.as_ptr(), &connect_addr) };
-    // SAFETY: both nodes are valid here.
-    unsafe { wait_for_handshake(node_a.as_ptr(), node_b.as_ptr()) };
+    connect_started_nodes(&node_a, &node_b, &connect_addr);
 
+    let (departure_tx, departure_rx) = std::sync::mpsc::channel();
+    *DEPARTURE.lock_or_recover() = Some(departure_tx);
+    // SAFETY: B owns this cluster and the callback has static lifetime.
+    unsafe {
+        crate::cluster::hew_cluster_set_callback(
+            (*node_b.as_ptr()).cluster,
+            Some(record_departure),
+        );
+    };
     // SAFETY: node_a is valid.
     unsafe { assert_eq!(hew_node_stop(node_a.as_ptr()), 0) };
     // B then loses the connection; that loss must not demote the departed
     // member to SUSPECT.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    poll_until(|_| {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "B must observe A's closed connection"
-        );
-        thread::yield_now();
+    wait_for("B to observe A's closed connection", || {
         // SAFETY: B's manager is live.
         let conn = unsafe {
             connection::first_active_connection_for_test((*node_b.as_ptr()).conn_mgr, NODE_A)
         };
         conn < 0
     });
+    // Removing the connection precedes its membership notification. A peer
+    // that loses the departure reports SUSPECT and fails at this assertion.
+    assert_eq!(
+        departure_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("B must report A's departure"),
+        MEMBER_LEFT,
+        "B's first departure event for A must be LEFT"
+    );
     // SAFETY: B's cluster is live until B stops below.
     let cluster_b = unsafe { &*(*node_b.as_ptr()).cluster };
     // SAFETY: B's cluster is live.
@@ -84,6 +104,11 @@ fn graceful_stop_reaches_peer_as_left_using(
 
     // SAFETY: node_b is valid.
     unsafe { assert_eq!(hew_node_stop(node_b.as_ptr()), 0) };
+    DEPARTURE.lock_or_recover().take();
+    assert!(
+        departure_rx.try_iter().all(|state| state == MEMBER_LEFT),
+        "A must stay departed through B's connection teardown"
+    );
     crate::registry::hew_registry_clear();
 }
 
@@ -120,53 +145,36 @@ fn dead_node_is_detected_by_survivor_via_driven_swim() {
 
     // Connect A → B and wait for the handshake so A knows B is ALIVE.
     let connect_addr = CString::new(format!("127.0.0.1:{node_b_port}")).unwrap();
-    // SAFETY: node_a and the connect addr are valid for this call.
-    unsafe { connect_with_retry(node_a.as_ptr(), &connect_addr) };
-    // SAFETY: both nodes are valid here.
-    unsafe { wait_for_handshake(node_a.as_ptr(), node_b.as_ptr()) };
+    connect_started_nodes(&node_a, &node_b, &connect_addr);
 
     // Crash node B: its connections die before it can announce LEFT, so A's
     // view of B is no longer refreshed. The driver must escalate it to DEAD.
     // SAFETY: node_b is valid.
     unsafe { crash_node(node_b.as_ptr()) };
 
-    // Drive the failure detector deterministically through its TWO state
-    // transitions.  `compute_tick_transitions` applies at most one
-    // transition per member per tick (ALIVE→SUSPECT, then SUSPECT→DEAD),
-    // and one simulated-time advance lets the driver fire exactly one tick
-    // before the virtual clock freezes again — so ALIVE→DEAD cannot happen
-    // on a single advance.  B must already be SUSPECT before the advance
-    // that crosses the suspect timeout.
-    //
-    // Phase 1 — reach SUSPECT.  Crashing B drops the mesh connection, which
-    // moves A's view of B to SUSPECT via the connection-event path; that
-    // detection is asynchronous, so we WAIT for it rather than racing the
-    // driver's tick.  Advancing two protocol periods first also lets a
-    // driver tick perform ALIVE→SUSPECT (elapsed > ping_timeout) should the
-    // connection event not have landed yet, so SUSPECT is reached regardless
-    // of ordering — but B cannot yet reach DEAD (elapsed < suspect_timeout).
-    //
-    // Racing this — advancing straight past the suspect timeout while B was
-    // still ALIVE — is what hung this test on Linux under load: the single
-    // tick spent itself on ALIVE→SUSPECT, then the frozen sim clock starved
-    // the SUSPECT→DEAD tick (the driver waits in `sim_sleep_ms` without
-    // advancing time), so SUSPECT→DEAD never ran before the harness deadline.
+    // A publishes suspicion before the suspect timeout can expire.
+    // SAFETY: node A owns its live cluster through both advances.
+    let cluster = unsafe { &*(*node_a.as_ptr()).cluster };
     crate::deterministic::hew_simtime_advance_ms((2 * SWIM_TEST_PERIOD_MS).cast_signed());
-    // SAFETY: A's cluster is live (node still running).
+    wait_for("A to gossip that B is SUSPECT", || {
+        cluster
+            .take_swim_gossip(NODE_B, usize::MAX)
+            .iter()
+            .any(|&(slot, _, state, _)| slot == NODE_B && state == crate::cluster::MEMBER_SUSPECT)
+    });
+    // The published event follows the committed state. Check the exported
+    // membership view at this boundary before allowing the next tick.
+    // SAFETY: node A is running and its clock is frozen below the dead timeout.
     unsafe {
         wait_for_member_state_at_least(node_a.as_ptr(), NODE_B, crate::cluster::MEMBER_SUSPECT);
     }
 
-    // Phase 2 — escalate SUSPECT→DEAD.  Advance past the suspect timeout so
-    // the next tick observes elapsed (= now − last_seen) > suspect_timeout,
-    // declares B DEAD. No real-time deadline is needed: the driver fires as
-    // soon as it gets a scheduling turn after the advance.
     crate::deterministic::hew_simtime_advance_ms(
         (SWIM_TEST_SUSPECT_TIMEOUT_MS + 2 * SWIM_TEST_PERIOD_MS).cast_signed(),
     );
-    // And A's membership view must record B as DEAD.
-    // SAFETY: A's cluster is still live.
-    unsafe { wait_for_member_state_at_least(node_a.as_ptr(), NODE_B, crate::cluster::MEMBER_DEAD) };
+    wait_for("A to declare B dead", || {
+        cluster.member_state(NODE_B) == crate::cluster::MEMBER_DEAD
+    });
     // SAFETY: node A still owns its live cluster until the stop below.
     let state = unsafe { hew_cluster_member_state((*node_a.as_ptr()).cluster, NODE_B) };
     assert_eq!(
@@ -197,17 +205,8 @@ fn dead_node_is_detected_by_survivor_via_driven_swim() {
 #[cfg(feature = "quic")]
 #[test]
 fn alive_node_is_not_falsely_killed_by_driven_swim() {
-    use crate::cluster::hew_cluster_member_state;
     const NODE_A: u16 = 342;
     const NODE_B: u16 = 343;
-    // After advancing each simulated period we wait for the real loopback
-    // PING-ACK round-trip to refresh last_seen_ms before advancing the next
-    // period (see the observation loop): a short poll cadence and a generous
-    // deadline that only trips if the round-trip never lands. This replaces a
-    // fixed sleep bet against loopback/VM latency, so a loaded CI host can no
-    // longer stale last_seen into a false DEAD.
-    const SWIM_ALIVE_POLL_MS: u64 = 2;
-    const SWIM_ALIVE_DEADLINE_MS: u64 = 5_000;
     // Number of simulated protocol periods to observe.  3 periods span
     // suspect_timeout (120 ms sim) so this exercises the "don't kill a live
     // peer" invariant across the full timeout window.
@@ -225,105 +224,21 @@ fn alive_node_is_not_falsely_killed_by_driven_swim() {
         start_authorized_quic_mesh_pair(NODE_A, NODE_B);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node_b_port}")).unwrap();
-    // SAFETY: node_a and the connect addr are valid for this call.
-    unsafe { connect_with_retry(node_a.as_ptr(), &connect_addr) };
-    // SAFETY: both nodes are valid here.
-    unsafe { wait_for_handshake(node_a.as_ptr(), node_b.as_ptr()) };
+    connect_started_nodes(&node_a, &node_b, &connect_addr);
 
-    // Baseline last_seen_ms readings from immediately after the handshake,
-    // before any simulated period has been advanced. Each period below
-    // must observe last_seen_ms strictly *newer* than the value recorded
-    // at the end of the previous period. Polling the coarse MEMBER_ALIVE
-    // state alone is not sufficient here: update_last_seen only flips
-    // SUSPECT -> ALIVE and otherwise leaves an already-ALIVE state
-    // unchanged, so once both peers reach ALIVE on period 0, a state-only
-    // poll is trivially already satisfied at the very first check of every
-    // subsequent period -- it would break immediately without ever
-    // observing that period's own PING-ACK round-trip actually landed.
-    // last_seen_ms is refreshed on every round-trip regardless of state,
-    // so requiring a fresh value each period genuinely confirms each tick
-    // re-synchronized rather than re-observing stale state from an earlier
-    // period.
-    // SAFETY: node_a's cluster is live (node still running).
-    let mut prev_a_view_of_b = unsafe { &*(*node_a.as_ptr()).cluster }
-        .member_last_seen_ms(NODE_B)
-        .unwrap_or(0);
-    // SAFETY: node_b's cluster is live (node still running).
-    let mut prev_b_view_of_a = unsafe { &*(*node_b.as_ptr()).cluster }
-        .member_last_seen_ms(NODE_A)
-        .unwrap_or(0);
-
-    // Step sim time forward one protocol period at a time. After each
-    // advance the driver fires a tick (its next_period_ms has been crossed)
-    // and sends a PING; the peer's ACK lets the connection-reader refresh
-    // last_seen_ms = hew_now_ms(). We then wait for that round-trip to land
-    // before advancing the next period, so each tick sees elapsed = one
-    // period (< suspect_timeout) and neither node is declared DEAD.
-    #[expect(
-        clippy::cast_possible_wrap,
-        reason = "SWIM_TEST_PERIOD_MS is 40; always fits in i64"
-    )]
+    // SAFETY: both nodes keep their clusters live through the observation.
+    let (a, b) = unsafe { (&*(*node_a.as_ptr()).cluster, &*(*node_b.as_ptr()).cluster) };
     for _ in 0..OBSERVATION_PERIODS {
-        crate::deterministic::hew_simtime_advance_ms(SWIM_TEST_PERIOD_MS as i64);
-        // Wait for this period's PING-ACK round-trip to land and refresh
-        // last_seen_ms before advancing the next sim period. Sim time is
-        // frozen during this real wait, so no new staleness accrues; a
-        // landing ACK revives a transient SUSPECT straight back to ALIVE
-        // (cluster::update_last_seen), and the SUSPECT -> DEAD step cannot
-        // fire without another sim advance. We proceed only once both
-        // peers report a last_seen_ms strictly newer than the value
-        // recorded at the end of the previous period — confirming this
-        // period's own round-trip actually landed, not just that state is
-        // still ALIVE from an earlier one. A transient DEAD can be
-        // self-healing when the driver races the connection-reader refresh,
-        // so the invariant is enforced when the deadline expires.
-        let alive_deadline =
-            std::time::Instant::now() + Duration::from_millis(SWIM_ALIVE_DEADLINE_MS);
-        let (a_view_of_b, b_view_of_a) = loop {
-            // SAFETY: A's cluster is live (node still running).
-            let a_state = unsafe { hew_cluster_member_state((*node_a.as_ptr()).cluster, NODE_B) };
-            // SAFETY: B's cluster is live (node still running).
-            let b_state = unsafe { hew_cluster_member_state((*node_b.as_ptr()).cluster, NODE_A) };
-            if std::time::Instant::now() >= alive_deadline {
-                assert_ne!(
-                    a_state,
-                    crate::cluster::MEMBER_DEAD,
-                    "A persistently declared a still-alive B as DEAD after \
-                     the period deadline (state={a_state})"
-                );
-                assert_ne!(
-                    b_state,
-                    crate::cluster::MEMBER_DEAD,
-                    "B persistently declared a still-alive A as DEAD after \
-                     the period deadline (state={b_state})"
-                );
-            }
-            // SAFETY: A's cluster is live (node still running).
-            let a_last_seen = unsafe { &*(*node_a.as_ptr()).cluster }
-                .member_last_seen_ms(NODE_B)
-                .unwrap_or(0);
-            // SAFETY: B's cluster is live (node still running).
-            let b_last_seen = unsafe { &*(*node_b.as_ptr()).cluster }
-                .member_last_seen_ms(NODE_A)
-                .unwrap_or(0);
-            if a_state == crate::cluster::MEMBER_ALIVE
-                && b_state == crate::cluster::MEMBER_ALIVE
-                && a_last_seen > prev_a_view_of_b
-                && b_last_seen > prev_b_view_of_a
-            {
-                break (a_last_seen, b_last_seen);
-            }
-            assert!(
-                std::time::Instant::now() < alive_deadline,
-                "PING-ACK round-trip did not refresh last_seen within the \
-                 deadline (a_state={a_state}, b_state={b_state}, \
-                 a_last_seen={a_last_seen}, prev_a_view_of_b={prev_a_view_of_b}, \
-                 b_last_seen={b_last_seen}, prev_b_view_of_a={prev_b_view_of_a})"
-            );
-            thread::sleep(Duration::from_millis(SWIM_ALIVE_POLL_MS));
-        };
-        prev_a_view_of_b = a_view_of_b;
-        prev_b_view_of_a = b_view_of_a;
+        let now = crate::deterministic::hew_simtime_advance_ms(SWIM_TEST_PERIOD_MS.cast_signed())
+            .cast_unsigned();
+        // Time stays frozen until both readers record contact in this period.
+        // An ALIVE state alone could still describe a previous round-trip.
+        wait_for("both peers to refresh this period's PING-ACK", || {
+            a.member_state(NODE_B) == crate::cluster::MEMBER_ALIVE
+                && b.member_state(NODE_A) == crate::cluster::MEMBER_ALIVE
+                && a.member_last_seen_ms(NODE_B) == Some(now)
+                && b.member_last_seen_ms(NODE_A) == Some(now)
+        });
     }
 
     // SAFETY: nodes were allocated in this test and remain valid.
@@ -332,23 +247,6 @@ fn alive_node_is_not_falsely_killed_by_driven_swim() {
         assert_eq!(hew_node_stop(node_b.as_ptr()), 0);
     }
     crate::registry::hew_registry_clear();
-}
-
-/// Advance simulated time one protocol period at a time until `done` holds,
-/// failing after far more simulated periods than any retention window needs.
-fn advance_periods_until(mut done: impl FnMut() -> bool) {
-    poll_until(|period| {
-        if done() {
-            return true;
-        }
-        assert!(
-            period < 1_000,
-            "condition not reached in 1000 protocol periods"
-        );
-        crate::deterministic::hew_simtime_advance_ms(SWIM_TEST_PERIOD_MS.cast_signed());
-        thread::sleep(Duration::from_millis(2));
-        false
-    });
 }
 
 /// The SWIM driver thread applies a node's membership effects in the runtime
@@ -370,14 +268,18 @@ fn swim_driver_quarantines_and_retires_in_its_nodes_runtime() {
     // SAFETY: `runtime` outlives the entered scope, which ends after the node
     // and its driver are stopped and freed.
     let entered = unsafe { crate::runtime::enter(&runtime) };
+    // The driver runs on its normal cadence while membership reads the frozen
+    // test clock. A late-starting driver still processes the advanced time.
+    crate::deterministic::hew_simtime_disable();
     let bind = CString::new("127.0.0.1:0").expect("bind address");
-    // SAFETY: the test owns this node until the free below.
+    // SAFETY: the test owns this freshly allocated node.
     let node = unsafe { hew_node_new(NODE, bind.as_ptr()) };
-    // SAFETY: the node is new and stopped.
+    // SAFETY: install the test identity before starting the node.
     unsafe {
         install_test_auth(node, NODE);
         assert_eq!(hew_node_start(node), 0);
     }
+    crate::deterministic::hew_simtime_enable(0);
     // SAFETY: the running node owns its cluster.
     let cluster = unsafe { &*(*node).cluster };
 
@@ -403,17 +305,23 @@ fn swim_driver_quarantines_and_retires_in_its_nodes_runtime() {
     cluster.apply_swim_gossip(&[(RETIRED, 2, crate::cluster::MEMBER_DEAD, 3)]);
     quarantine_insert(RETIRED, Some(2), 3);
 
-    advance_periods_until(|| quarantine_is_blocked(BURIED, Some(4), 1));
+    // Start the disconnected member's retention window at the known clock
+    // value. Only the node's driver may apply its retirement in this runtime.
+    assert!(cluster.retire_buried(0).is_empty());
+    crate::deterministic::hew_simtime_advance_ms((1_000 * SWIM_TEST_PERIOD_MS).cast_signed());
+    wait_for(
+        "the node's runtime to quarantine the published peer",
+        || quarantine_is_blocked(BURIED, Some(4), 1),
+    );
     assert_eq!(
         cluster.member_state(BURIED),
         crate::cluster::MEMBER_DEAD,
         "a buried peer whose connection is published is retained"
     );
-    // Retirement removes the member before it drops the quarantine entry, so
-    // wait for both rather than reading the second the moment the first lands.
-    advance_periods_until(|| {
-        cluster.member_state(RETIRED) == -1 && !quarantine_is_blocked(RETIRED, Some(2), 1)
-    });
+    wait_for(
+        "the driver to retire both membership and quarantine",
+        || cluster.member_state(RETIRED) == -1 && !quarantine_is_blocked(RETIRED, Some(2), 1),
+    );
 
     // SAFETY: the node was started above and is freed exactly once.
     unsafe {
@@ -434,14 +342,14 @@ fn reconnect_after_retirement_is_admitted_end_to_end() {
     let _guard = crate::runtime_test_guard();
     let _swim_env = SwimTimingEnv::fast();
     crate::registry::hew_registry_clear();
+    // A real ticker processes the two explicit membership deadlines even
+    // if its first scheduling turn follows the simulated clock advance.
+    crate::deterministic::hew_simtime_disable();
     let (node_a, _, node_b, port_b) = start_authorized_tcp_pair(NODE_A, NODE_B);
+    crate::deterministic::hew_simtime_enable(0);
     let addr_b = format!("127.0.0.1:{port_b}");
     let connect_addr = CString::new(addr_b.as_str()).unwrap();
-    // SAFETY: both nodes run until the stops below.
-    unsafe {
-        connect_with_retry(node_a.as_ptr(), &connect_addr);
-        wait_for_handshake(node_a.as_ptr(), node_b.as_ptr());
-    }
+    connect_started_nodes(&node_a, &node_b, &connect_addr);
     // SAFETY: the running nodes own their managers and clusters.
     let (mgr_a, cluster_a, cluster_b) = unsafe {
         (
@@ -474,8 +382,7 @@ fn reconnect_after_retirement_is_admitted_end_to_end() {
     let conn = unsafe { connection::first_active_connection_for_test(mgr_a, NODE_B) };
     // SAFETY: A owns this connection.
     assert_eq!(unsafe { connection::hew_connmgr_remove(mgr_a, conn) }, 0);
-    poll_until(|_| {
-        thread::sleep(Duration::from_millis(2));
+    wait_for("A to retire B's claim", || {
         owner().is_some_and(|(state, ..)| state == crate::peer_binding::ClaimState::Retired)
     });
     let incarnation = cluster_a.member_incarnation(NODE_B).expect("B");
@@ -487,11 +394,33 @@ fn reconnect_after_retirement_is_admitted_end_to_end() {
     )]);
     assert_eq!(cluster_a.member_state(NODE_B), crate::cluster::MEMBER_DEAD);
 
-    advance_periods_until(|| {
-        owner().is_none()
-            && cluster_a.member_state(NODE_B) == -1
-            && cluster_b.member_state(NODE_A) == -1
+    wait_for("B to suspect A after disconnect", || {
+        cluster_b.member_state(NODE_A) == crate::cluster::MEMBER_SUSPECT
     });
+    let after_timeout = crate::deterministic::hew_simtime_advance_ms(
+        (SWIM_TEST_SUSPECT_TIMEOUT_MS + SWIM_TEST_PERIOD_MS).cast_signed(),
+    );
+    wait_for("B's detector to bury A", || {
+        cluster_b.member_state(NODE_A) == crate::cluster::MEMBER_DEAD
+    });
+    // The first sweep timestamps a burial. Establish both timestamps before
+    // advancing the clock through the retention window.
+    for cluster in [cluster_a, cluster_b] {
+        assert!(cluster
+            .retire_buried(after_timeout.cast_unsigned())
+            .is_empty());
+    }
+    crate::deterministic::hew_simtime_advance_ms(
+        (1_000 * SWIM_TEST_PERIOD_MS).cast_signed() - after_timeout,
+    );
+    wait_for(
+        "both drivers to retire the memberships and A's claim",
+        || {
+            owner().is_none()
+                && cluster_a.member_state(NODE_B) == -1
+                && cluster_b.member_state(NODE_A) == -1
+        },
+    );
     assert!(connection::reconnect_successor_for_test(
         mgr_a, identity_b, session, token, &addr_b
     ));
@@ -547,9 +476,9 @@ fn freeing_a_runtime_joins_its_running_nodes_ticker() {
     // SAFETY: the entered scope ends before the runtime is dropped.
     let entered = unsafe { crate::runtime::enter(&runtime) };
     let bind = CString::new("127.0.0.1:0").expect("bind address");
-    // SAFETY: the node is new; it is deliberately left running.
+    // SAFETY: the test owns this freshly allocated node.
     let node = unsafe { hew_node_new(NODE, bind.as_ptr()) };
-    // SAFETY: the node is new and stopped.
+    // SAFETY: install the test identity before starting the node.
     unsafe {
         install_test_auth(node, NODE);
         assert_eq!(hew_node_start(node), 0);
@@ -565,7 +494,7 @@ fn freeing_a_runtime_joins_its_running_nodes_ticker() {
     for _ in 0..100 {
         crate::deterministic::hew_simtime_advance_ms(SWIM_TEST_PERIOD_MS.cast_signed());
     }
-    thread::sleep(Duration::from_millis(20));
+    // Runtime drop joins the driver before it returns.
     assert_eq!(
         cluster.member_state(RETIRED),
         crate::cluster::MEMBER_DEAD,
@@ -612,17 +541,13 @@ fn reconnect_buried_peer(id_a: u16, id_b: u16, mutual: bool) {
     // SAFETY: both nodes run until the stops below.
     unsafe {
         assert_eq!(hew_node_register(b, name.as_ptr(), actor_id), 0);
-        connect_with_retry(a, &addr_b);
-        wait_for_handshake(a, b);
     }
+    connect_started_nodes(&node_a, &node_b, &addr_b);
     let named_at_a = || {
         // SAFETY: node A and the name are live.
         unsafe { lookup_exact(a, name.as_ptr()) }.is_some()
     };
-    poll_until(|_| {
-        thread::sleep(Duration::from_millis(2));
-        named_at_a()
-    });
+    wait_for("A to learn B's registered name", named_at_a);
 
     // SAFETY: the running nodes own their managers and clusters.
     let (mgr_a, cluster_a, cluster_b) = unsafe { ((*a).conn_mgr, &*(*a).cluster, &*(*b).cluster) };
@@ -653,8 +578,7 @@ fn reconnect_buried_peer(id_a: u16, id_b: u16, mutual: bool) {
         let conn = connection::first_active_connection_for_test(mgr_a, id_b);
         assert_eq!(connection::hew_connmgr_remove(mgr_a, conn), 0);
     }
-    poll_until(|_| {
-        thread::sleep(Duration::from_millis(2));
+    wait_for("both claims to retire", || {
         claim(a, b) == Some(ClaimState::Retired) && claim(b, a) == Some(ClaimState::Retired)
     });
     let buried_at = bury(cluster_a, b, id_b);
@@ -664,10 +588,10 @@ fn reconnect_buried_peer(id_a: u16, id_b: u16, mutual: bool) {
 
     // B reconnects at the same session.
     let addr_a = CString::new(format!("127.0.0.1:{port_a}")).expect("address");
-    // SAFETY: both nodes run until the stops below.
-    unsafe { connect_with_retry(b, &addr_a) };
-    poll_until(|_| {
-        thread::sleep(Duration::from_millis(2));
+    // This dial may return while both claims are still refuting their burials.
+    // SAFETY: node B and A's bound address are live.
+    unsafe { assert_eq!(hew_node_connect(b, addr_a.as_ptr()), 0) };
+    wait_for("both peers to refute and republish", || {
         claim(a, b) == Some(ClaimState::Published)
             && claim(b, a) == Some(ClaimState::Published)
             && cluster_a.member_state(id_b) == crate::cluster::MEMBER_ALIVE
@@ -677,12 +601,20 @@ fn reconnect_buried_peer(id_a: u16, id_b: u16, mutual: bool) {
         cluster_a.member_incarnation(id_b).expect("member") > buried_at,
         "B returned by refuting its burial"
     );
-    // SAFETY: both nodes are live.
-    unsafe { wait_for_handshake(a, b) };
-    poll_until(|_| {
-        thread::sleep(Duration::from_millis(2));
-        named_at_a()
-    });
+    // Both republished claims must also have a Strict active carrier.
+    for (node, peer) in [(a, id_b), (b, id_a)] {
+        // SAFETY: both nodes and their managers are live.
+        unsafe {
+            let manager = (*node).conn_mgr;
+            let conn = connection::first_active_connection_for_test(manager, peer);
+            assert!(conn >= 0);
+            assert_eq!(
+                connection::authenticated_peer_node_id_for_conn(&*manager, conn),
+                peer
+            );
+        }
+    }
+    wait_for("A to learn B's registered name", named_at_a);
 
     // SAFETY: the actor and nodes were created in this test.
     unsafe {

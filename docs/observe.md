@@ -234,7 +234,8 @@ exists:
 | `mailbox_dropped_on_stop_total` | counter | `actor` | Queued user messages retired at terminal stop, termination or fault. |
 | `mailbox_dropped_on_stop_by_type_total` | counter | `dispatch`, `actor_type` | The same retired messages, summed over every incarnation of an actor type. |
 
-Mailbox loss counters require the hot tier. The per-incarnation series belong
+Mailbox loss counters require the hot tier; without it the scrape leaves their
+series out. The per-incarnation series belong
 to one actor and disappear when its allocation is freed, which for an
 unreferenced actor follows its terminal cleanup at once. The by-type series
 lasts the whole run, so the requests a terminated pool discarded stay readable
@@ -293,8 +294,8 @@ println(observe.scrape());
 ```
 
 Then look for handler-labelled lines in the scrape text. Without
-`HEW_OBSERVE=hot`, attribution counters remain zero and labelled series may be
-absent.
+`HEW_OBSERVE=hot`, the attribution counters read `None` and their labelled
+series are absent from the scrape.
 
 ## `HEW_OBSERVE=hot`
 
@@ -311,8 +312,9 @@ Use `HEW_OBSERVE=hot` when you need:
 - Actor turn totals and duration totals.
 - Per-handler actor attribution in scrape output.
 
-Cheap gauges and many runtime-hook counters are readable without the hot tier,
-but hot-tier counters stay at zero until enabled. Hew code cannot enable the hot
+Cheap gauges and many runtime-hook counters are readable without the hot tier.
+A hot-tier counter reads `None` and is absent from the scrape until the tier is
+enabled, so a missing series never reads as a zero count. Hew code cannot enable the hot
 tier at runtime today; set the environment before launching the program.
 
 ## Profiler HTTP endpoints and `hew-observe`

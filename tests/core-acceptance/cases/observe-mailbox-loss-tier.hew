@@ -1,0 +1,52 @@
+// Mailbox loss counters are collected only while the hot observe tier is on.
+// With the tier off the scrape leaves their series out, rather than reporting
+// a zero that nothing recorded; with it on, each loss is counted. One worker
+// keeps Cache's queue full while Driver runs, so the second update coalesces
+// and the third is discarded by the drop_new fallback.
+import std.observe;
+
+actor Cache {
+    mailbox 1 overflow coalesce(channel) fallback drop_new;
+    receive fn update(channel: i64, reading: i64) {}
+}
+
+actor Driver {
+    receive fn run(cache: Cache) -> string {
+        let intake = mailbox(cache);
+        let _ = intake.update(1, 10);
+        let _ = intake.update(1, 11);
+        let dropped = match intake.update(2, 20) {
+            .Ok(Delivery.Discarded) => "dropped",
+            _ => "not dropped",
+        };
+        var families = 0;
+        var counts = "";
+        for line in observe.scrape().split("\n") {
+            if line.starts_with("# TYPE mailbox_") && line.ends_with(" counter") {
+                families += 1;
+            } else if line.starts_with("mailbox_") {
+                // Keep the family and the count, not the actor label.
+                let sample = line.split("} ");
+                if sample.len() == 2 && sample[1] != "0" {
+                    counts = f"{counts}{sample[0].split("{")[0]} {sample[1]}\n";
+                }
+            }
+        }
+        f"{dropped}\nloss families: {families}\n{counts}"
+    }
+}
+
+fn main() {
+    let cache = spawn Cache;
+    let driver = spawn Driver;
+    print(driver.run(cache).expect("driver answers"));
+    let hot = match observe.read("observe.hot_enabled") {
+        .Some(v) => f"{v}",
+        .None => "None",
+    };
+    println(f"hot_enabled={hot}");
+    stop(driver);
+    stopped(driver);
+    stop(cache);
+    stopped(cache);
+}

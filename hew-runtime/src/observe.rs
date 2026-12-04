@@ -457,10 +457,9 @@ fn heap_counter_sum(field: impl Fn(&HeapCounters) -> &AtomicU64) -> u64 {
 /// not being collected.
 #[must_use]
 pub fn read_u64(name: &str) -> Option<u64> {
-    let uncollected = !observe_hot_tier_enabled()
-        && observe_series()
-            .iter()
-            .any(|&(series, _, collection)| series == name && collection == Collection::HotTier);
+    let uncollected = observe_series()
+        .iter()
+        .any(|&(series, _, collection)| series == name && !collection.collected());
     if uncollected {
         return None;
     }
@@ -503,6 +502,23 @@ enum Collection {
     Always,
     HotTier,
 }
+
+impl Collection {
+    /// Whether series of this collection are being recorded now. An
+    /// uncollected series is absent: `read` answers `None` and the scrape
+    /// leaves it out, rather than reporting a count nothing recorded.
+    fn collected(self) -> bool {
+        self == Self::Always || observe_hot_tier_enabled()
+    }
+}
+
+/// The labelled series families the scrape renders after the scalar series,
+/// with when each is collected.
+const LABELLED_FAMILIES: [(fn(&mut String), Collection); 3] = [
+    (push_attributed_turn_series, Collection::HotTier),
+    (push_restarts_by_child_series, Collection::Always),
+    (push_mailbox_loss_series, Collection::HotTier),
+];
 
 /// The canonical scalar series: name, scrape kind and when it is collected.
 fn observe_series() -> &'static [(&'static str, &'static str, Collection)] {
@@ -907,9 +923,11 @@ pub fn scrape_text() -> String {
             out.push('\n');
         }
     }
-    push_attributed_turn_series(&mut out);
-    push_restarts_by_child_series(&mut out);
-    push_mailbox_loss_series(&mut out);
+    for (push, collection) in LABELLED_FAMILIES {
+        if collection.collected() {
+            push(&mut out);
+        }
+    }
     push_user_metric_series(&mut out);
     out
 }
@@ -1367,11 +1385,24 @@ mod tests {
         assert_eq!(read_u64("actors.turns_total"), None);
         assert_eq!(read_u64("observe.hot_enabled"), Some(0));
         assert!(read_u64("heap.live_bytes").is_some());
-        assert!(!scrape_text().contains("heap_allocated_total"));
+        let hot_families = [
+            "heap_allocated_total",
+            ATTRIBUTED_TURN_SERIES_NAMES[0],
+            "mailbox_dropped_on_stop_by_type_total",
+        ];
+        let scrape = scrape_text();
+        for family in hot_families {
+            assert!(!scrape.contains(family), "{family} is not collected");
+        }
         set_hot_tier_enabled(true);
+        hew_observe_probe_turn(fake_dispatch as *const c_void, 7, 11);
         assert!(read_u64("heap.allocated_total").is_some());
-        assert!(scrape_text().contains("heap_allocated_total"));
+        let scrape = scrape_text();
+        for family in hot_families {
+            assert!(scrape.contains(family), "{family} is collected");
+        }
         set_hot_tier_enabled(false);
+        reset_all();
     }
 
     #[test]

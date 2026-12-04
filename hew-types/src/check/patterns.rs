@@ -256,10 +256,10 @@ impl Checker {
             Pattern::Identifier(name) => {
                 return self
                     .let_identifier_is_unit_variant(name.name.as_str())
-                    .then_some("enum variant")
+                    .then_some("enum variant pattern")
             }
-            Pattern::Literal(_) => return Some("literal"),
-            Pattern::Regex { .. } => return Some("regex"),
+            Pattern::Literal(_) => return Some("literal pattern"),
+            Pattern::Regex { .. } => return Some("regex pattern"),
             Pattern::Or(_) => return Some("or-pattern"),
             Pattern::Tuple(elements) => {
                 if let Ty::Tuple(types) = &ty {
@@ -276,12 +276,12 @@ impl Checker {
             }
             | Pattern::RecordShorthand { fields, .. } => fields,
             Pattern::ContextVariant(_) | Pattern::NominalPath { .. } => {
-                return Some("enum variant")
+                return Some("enum variant pattern")
             }
         };
         let definition = self.ty_type_def(&ty)?;
         if !matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct) {
-            return Some("enum variant");
+            return Some("enum variant pattern");
         }
         let args = match &ty {
             Ty::Named { args, .. } => args.as_slice(),
@@ -303,7 +303,7 @@ impl Checker {
     ) {
         if let Some(kind) = self.binding_refutable_kind(&pattern.0, ty) {
             self.report_error_with_suggestions(TypeErrorKind::InvalidOperation, &pattern.1,
-                format!("`{context}` requires an irrefutable binding; this {kind} pattern can fail to match"),
+                format!("`{context}` requires an irrefutable binding; this {kind} can fail to match"),
                 vec![format!("bind the complete value, then use `if let` or `match` inside the `{context}` body to select variants or values")]);
         }
     }

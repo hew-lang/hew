@@ -1415,7 +1415,7 @@ impl Checker {
                                     },
                                     &pattern.1,
                                     format!(
-                                        "refutable {kind_label} pattern is not allowed in a \
+                                        "refutable {kind_label} is not allowed in a \
                                          plain `let`; add an `else {{ … }}` clause (it \
                                          must diverge), or use `if let`/`match`"
                                     ),

@@ -1351,8 +1351,8 @@ pub enum TypeErrorKind {
     ///
     /// Envelope code: `E_REFUTABLE_LET`.
     RefutableLetPattern {
-        /// Human-readable label for the rejected pattern kind,
-        /// e.g. `"enum variant"`, `"literal"`, or `"or-pattern"`.
+        /// Human-readable name of the rejected pattern kind,
+        /// e.g. `"enum variant pattern"`, `"literal pattern"`, or `"or-pattern"`.
         kind_label: String,
     },
     /// A `let … else { … }` clause whose else block does not diverge.

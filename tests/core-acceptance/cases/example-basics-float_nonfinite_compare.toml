@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "nan==nan false\nnan==inf false\ninf==inf true\nneg_inf==inf false\nneg_zero==zero true\nnan!=nan true\nnan!=inf true\ninf!=neg_inf true\n"
+stdout_file = "../../examples/playground/basics/float_nonfinite_compare.expected"
 exit = 0

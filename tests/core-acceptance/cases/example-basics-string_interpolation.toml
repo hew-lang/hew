@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "Hello, Alice! You are 30 years old.\nThe answer is 42\nDouble: 84\n"
+stdout_file = "../../examples/playground/basics/string_interpolation.expected"
 exit = 0

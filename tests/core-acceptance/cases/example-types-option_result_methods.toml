@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "true\nfalse\nfalse\ntrue\n77\n55\n99\ntrue\nfalse\nfalse\ntrue\n13\n5\n0\n"
+stdout_file = "../../examples/playground/types/option_result_methods.expected"
 exit = 0

@@ -86,6 +86,30 @@ The learning paths here are mostly language-focused. When you want shipped libra
 - [Sandbox execution cases](sandbox-graduation/) and [historical examples](v05/surfaces/) preserve particular behaviours. Their names sometimes describe an earlier implementation.
 - [Networking](net/) includes a [local HTTP service](net/http_await_service.hew) and a [TLS client](net/tls_client.hew) that requires internet access.
 
+### Expected Output
+
+A program with a sibling `.expected` file prints exactly that file. Every such
+pair except [`net/tls_client.hew`](net/tls_client.hew), which needs internet
+access, is a core-acceptance case named `example-*` in
+[`tests/core-acceptance/cases`](../tests/core-acceptance/cases), and the
+`.expected` file is the one record of the program's output. For each pair the
+runner:
+
+- compiles the program with `hew tool compile` at `-O0` and again at `-O2`,
+  from the repository root, allowing 120 seconds per compilation;
+- runs each binary from the repository root with empty standard input and
+  `HEW_WORKERS=4`, allowing 30 seconds per run;
+- compares standard output with the `.expected` file byte for byte, final
+  newline included, and requires exit status 0;
+- leaves standard error out of the comparison.
+
+Run one pair with
+`make core-acceptance CORE_ACCEPTANCE_ARGS='--case example-ux-01_hello'`.
+The curated [playground](playground/) entries also run in the sandbox VM under
+`make sandbox-parity`, which compares their output with the same files. To add
+a pair, copy an `example-*.toml` case, point its `source` and `stdout_file` at
+the new files and name it after its `id`.
+
 ### Cross-Language Comparisons
 
 - **benchmarks/** -- Cross-language benchmark fixtures: paired `bench_*` implementations under `hew/`, `go/`, and `rust/`, plus the HTTP server comparison files at the directory root ([README](benchmarks/README.md))

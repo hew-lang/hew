@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "length: 5\nfirst:  10\nthird:  30\nsum:    150\n"
+stdout_file = "../../examples/playground/types/collections.expected"
 exit = 0

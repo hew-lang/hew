@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "int product 21\nint square 49\nfloat product 10\nfloat square 6.25\nint compare true\nfloat compare true\n"
+stdout_file = "../../examples/playground/basics/mixed_numeric.expected"
 exit = 0

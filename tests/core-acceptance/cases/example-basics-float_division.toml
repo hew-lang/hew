@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "quotient 2.5\nremainder 2\nhalf of nine 4.5\nscaled 7.5\n"
+stdout_file = "../../examples/playground/basics/float_division.expected"
 exit = 0

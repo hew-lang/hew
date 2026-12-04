@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "len: 4\nxs[0]: 10\nxs[3]: 40\ntotal: 100\n"
+stdout_file = "../../examples/playground/language/array_indexing.expected"
 exit = 0

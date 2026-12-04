@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::OnceLock;
 
-use assert_cmd::Command;
 use hew_wasm::sandbox::{compile_to_sandbox_bytecode, Diagnostic};
 use serde::Deserialize;
 
@@ -40,13 +39,16 @@ struct Capabilities {
     sandbox: String,
 }
 
+// Each runnable entry must print its paired `.expected` file in the sandbox
+// VM. Core acceptance compares the same file against the native build, so the
+// file is the one authority both engines answer to.
+//
 // Windows runners do not provision the hew-sandbox-vm npm toolchain for
 // this harness. `make sandbox-parity` runs it directly on a provisioned
 // Linux CI runner.
 #[test]
-fn playground_manifest_sources_run_at_native_sandbox_parity() {
+fn playground_manifest_sources_print_their_expected_output_in_the_sandbox() {
     set_test_hewpath();
-    ensure_native_toolchain();
     let playground_dir = playground_dir();
     let entries = load_manifest(&playground_dir);
     let mut seen_ids = BTreeSet::new();
@@ -98,7 +100,6 @@ fn assert_manifest_entry(entry: &ManifestEntry, playground_dir: &Path) {
                     diagnostics_dump(&output.diagnostics)
                 )
             });
-            let native = run_native(&source_path);
             let sandbox = run_sandbox(&bytecode, &entry.id);
             let expected_path = playground_dir.join(&entry.expected_path);
             let expected = std::fs::read_to_string(&expected_path).unwrap_or_else(|err| {
@@ -111,26 +112,18 @@ fn assert_manifest_entry(entry: &ManifestEntry, playground_dir: &Path) {
 
             assert_eq!(
                 sandbox.status.code(),
-                native.status.code(),
-                "{} exit-code mismatch\nnative:\n{}\nsandbox:\n{}",
+                Some(0),
+                "{} did not exit cleanly in the sandbox\n{}",
                 entry.id,
-                describe_output(&native),
-                describe_output(&sandbox)
-            );
-            assert_eq!(
-                String::from_utf8_lossy(&sandbox.stdout),
-                String::from_utf8_lossy(&native.stdout),
-                "{} stdout mismatch\nnative:\n{}\nsandbox:\n{}",
-                entry.id,
-                describe_output(&native),
                 describe_output(&sandbox)
             );
             assert_eq!(
                 String::from_utf8_lossy(&sandbox.stdout),
                 expected,
-                "{} sandbox stdout did not match {}",
+                "{} sandbox stdout did not match {}\n{}",
                 entry.id,
-                expected_path.display()
+                expected_path.display(),
+                describe_output(&sandbox)
             );
         }
         UNSUPPORTED_NATIVE_ONLY => {
@@ -191,18 +184,6 @@ fn diagnostics_dump(diagnostics: &[Diagnostic]) -> String {
     serde_json::to_string_pretty(diagnostics).expect("diagnostics should serialize")
 }
 
-fn run_native(source_path: &Path) -> Output {
-    Command::new(hew_binary())
-        .arg("run")
-        .arg(source_path)
-        .current_dir(repo_root())
-        .env("HEW_STD", repo_root().join("std"))
-        .env("HEW_SEED", HEW_SEED)
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap_or_else(|err| panic!("failed to spawn native `hew run`: {err}"))
-}
-
 fn run_sandbox(bytecode: &hew_wasm::sandbox::SandboxPackage, id: &str) -> Output {
     let bytecode_json = serde_json::to_string_pretty(bytecode)
         .unwrap_or_else(|err| panic!("failed to serialize bytecode for {id}: {err}"));
@@ -220,30 +201,6 @@ fn run_sandbox(bytecode: &hew_wasm::sandbox::SandboxPackage, id: &str) -> Output
         .env("NO_COLOR", "1")
         .output()
         .unwrap_or_else(|err| panic!("failed to spawn sandbox parity runner for {id}: {err}"))
-}
-
-fn ensure_native_toolchain() {
-    static NATIVE_TOOLCHAIN: OnceLock<()> = OnceLock::new();
-    NATIVE_TOOLCHAIN.get_or_init(|| {
-        // A `OnceLock` serializes nothing across nextest's per-test processes;
-        // both artifacts must go through the cross-process build authority.
-        hew_testutil::ensure_hew_bin_built().expect("build the hew binary");
-        hew_testutil::ensure_hew_lib_built().expect("build libhew.a");
-    });
-}
-
-fn hew_binary() -> PathBuf {
-    if let Ok(path) = std::env::var("CARGO_BIN_EXE_hew") {
-        return PathBuf::from(path);
-    }
-    target_debug_dir().join(format!("hew{}", std::env::consts::EXE_SUFFIX))
-}
-
-fn target_debug_dir() -> PathBuf {
-    if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-        return PathBuf::from(target_dir).join("debug");
-    }
-    repo_root().join("target").join("debug")
 }
 
 fn repo_root() -> &'static Path {

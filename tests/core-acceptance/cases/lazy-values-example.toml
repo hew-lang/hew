@@ -5,5 +5,5 @@ source = "../../examples/lazy_values.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 [case.expected]
-stdout = "configuration is still deferred\nloading configuration\nhttps://example.com: 3 retries\n"
+stdout_file = "../../examples/lazy_values.expected"
 exit = 0

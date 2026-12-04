@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "true\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\n"
+stdout_file = "../../examples/playground/types/record_equality.expected"
 exit = 0

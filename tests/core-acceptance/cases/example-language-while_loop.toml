@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "sum 0..5 = 10\n"
+stdout_file = "../../examples/playground/language/while_loop.expected"
 exit = 0

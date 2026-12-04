@@ -400,6 +400,10 @@ fn range_patterns_need_two_bounds_of_one_kind() {
             "needs an end bound",
         ),
         (
+            "fn f(n: i64) -> i64 { if let 1.. = n { 0 } else { 1 } }",
+            "needs an end bound",
+        ),
+        (
             "fn f(n: i64) -> i64 { match n { 1..='z' => 0, _ => 1 } }",
             "both integers or both characters",
         ),

@@ -406,6 +406,8 @@ impl Parser<'_> {
             }
             Some(
                 Token::FatArrow
+                | Token::Equal
+                | Token::In
                 | Token::Pipe
                 | Token::If
                 | Token::Comma
@@ -420,7 +422,8 @@ impl Parser<'_> {
                     start..operator.end,
                     RANGE_PATTERN_BOUND_HINT,
                 );
-                return None;
+                // Nothing past the operator was read, so the arm goes on.
+                return Some((Pattern::Literal(start_literal.0), start..operator.end));
             }
             Some(_) => {
                 let end = self.peek_span().end;

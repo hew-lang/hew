@@ -87,6 +87,7 @@ fn a_range_expression_holds_integers() {
         "fn main() { let c = 'a'..'z'; for x in c { println(x); } }\n",
         "fn main() { for x in 0.0..3.0 { println(x); } }\n",
         "fn main() { let s = \"a\"; let r = s..s; for x in r { println(x); } }\n",
+        "fn span<T>(a: T, b: T) -> Range<T> { a..b }\nfn main() { for c in span('a', 'c') { println(c); } }\n",
     ] {
         let (errors, _) = check(source);
         assert_eq!(errors.len(), 1, "{source}: {errors:#?}");

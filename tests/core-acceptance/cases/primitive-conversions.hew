@@ -66,6 +66,20 @@ fn operand_widening() {
     // A binding does not widen: the sum is already an `i64`.
     let total: i64 = narrow as i64 + wide;
     println(total);
+    // A negative narrow operand keeps its sign, whichever side it is on.
+    let below: i32 = -5;
+    let shift_by: i64 = 40;
+    let one: i32 = 1;
+    println(f"{below + wide} {wide * below} {below < wide} {one << shift_by}");
+    var range_total: i64 = 0;
+    for i in below..wide {
+        range_total = range_total + i;
+    }
+    for i in below..=wide {
+        range_total = range_total + i;
+    }
+    let tiny: f32 = -1.5;
+    println(f"{range_total} {tiny + double}");
 }
 
 fn exact_conversions() {

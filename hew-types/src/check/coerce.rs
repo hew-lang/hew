@@ -369,7 +369,23 @@ impl Checker {
                 _ => Ty::generator(yields, returns),
             };
         }
-        if then_resolved.is_numeric() && else_resolved.is_numeric() {
+        // A literal branch takes the other branch's type, and two concrete
+        // numeric types join only when equal, as `match` arms and bindings do.
+        match (
+            then_resolved.is_numeric_literal(),
+            else_resolved.is_numeric_literal(),
+        ) {
+            (true, false) if else_resolved.is_numeric() => {
+                self.expect_type(&else_resolved, &then_resolved, span);
+                return self.subst.resolve(&else_resolved);
+            }
+            (false, true) if then_resolved.is_numeric() => {
+                self.expect_type(&then_resolved, &else_resolved, span);
+                return self.subst.resolve(&then_resolved);
+            }
+            _ => {}
+        }
+        if then_resolved.is_numeric_literal() && else_resolved.is_numeric_literal() {
             if let Some(common_ty) =
                 common_numeric_type(&then_resolved, &else_resolved, self.pointer_width())
             {

@@ -174,6 +174,9 @@ impl Checker {
                 let elem_ty = args[0].clone();
                 self.check_against(&first.0, &first.1, &elem_ty);
                 self.check_against(&last.right.0, &last.right.1, &elem_ty);
+                if self.refuse_non_integer_range_bound(&elem_ty, &first.1) {
+                    return Ty::Error;
+                }
                 let range_ty = Ty::range(elem_ty);
                 self.record_type(span, &range_ty);
                 range_ty

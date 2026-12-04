@@ -979,7 +979,8 @@ fn supervisor_wiring_matches_native() {
 }
 
 // A group restart stops its siblings one at a time in reverse declaration
-// order, and a sibling's wait follows the group's restart in both executors.
+// order, a sibling's wait follows the group's restart, and a call queued behind
+// a crash answers by its role's ruling in both executors.
 #[cfg(unix)]
 #[test]
 fn supervisor_group_restart_matches_native() {
@@ -993,6 +994,10 @@ fn supervisor_group_restart_matches_native() {
         ParityCase {
             test_name: "supervisor-group-restart-stop-order",
             source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-order.hew",
+        },
+        ParityCase {
+            test_name: "actor-call-queued-behind-crash",
+            source_rel: "tests/core-acceptance/cases/actor-call-queued-behind-crash.hew",
         },
     ] {
         assert_case(&case, "");

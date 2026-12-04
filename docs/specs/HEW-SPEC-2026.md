@@ -168,7 +168,7 @@ to a compatible handler. Both return the handler completion result. The
 checker requires the same handler name, parameter types and reply contract.
 Dropping the request releases its payload. Rejection is the only outcome
 that returns an unaccepted request for direct resubmission; `ActorError.Restarting`
-also guarantees nothing was accepted, so a caller may await `restarted(role)`
+also guarantees the handler did not run, so a caller may await `restarted(role)`
 and repeat the call. Other variants do not return the request or establish
 whether its handler ran; repeating a call may duplicate work. One view type per
 kind — `policy` completes, `mailbox` submits — and both are immutable.
@@ -6848,13 +6848,18 @@ for a child its policy and restart budget would bring back — calls and submiss
 fail fast instead of silently parking the caller:
 
 - A bare completion call (or `policy(role, on_full: .Wait)`) reports `ActorError.Restarting`.
-  Nothing was accepted; the caller may await `restarted(role)` and repeat the call.
+  The handler did not run; the caller may await `restarted(role)` and repeat the call.
 - A `policy(role, on_full: .Reject)` completion call reports
   `ActorError.Rejected(SendFailure { reason: SendError.Restarting, message })`,
   retaining the sealed request so the caller may await `restarted(role)` and call
   `failure.message.retry()`.
 - A `mailbox(role, ...)` one-way submission reports
   `ActorError.Rejected(SendFailure { reason: SendError.Restarting, message })`.
+
+A completion call already queued on the incarnation that crashes is discarded
+unrun. It reports `ActorError.Restarting` on either view when the role will come
+back: its handler did not run, but its request was admitted and is not returned,
+so a `.Reject` caller repeats the call rather than retrying a sealed request.
 
 Once the role is permanently unavailable, such as when its restart budget is spent
 or its supervisor has stopped, a completion call reports `ActorError.Dead`.

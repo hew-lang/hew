@@ -234,6 +234,24 @@ pub(crate) fn actor_role_is_restarting(
     !owner_path.is_empty() && restart_wait_owner_ending(sup)
 }
 
+/// Whether the role `token` names comes back after `ended`, the incarnation
+/// that held it, ended: the role is restarting, or a later incarnation already
+/// holds it. An actor's own token names no role and never comes back.
+pub(crate) fn role_returns_after(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    ended: ActorIncarnation,
+) -> bool {
+    use crate::lifetime::local_handles::{current_actor_role_owner_slot, SupervisorRoleKind};
+    if actor_role_is_restarting(token) {
+        return true;
+    }
+    let Some((owner, slot, kind)) = current_actor_role_owner_slot(token) else {
+        return false;
+    };
+    kind == SupervisorRoleKind::Actor
+        && role_slot(owner, slot).is_ok_and(|current| current != ended)
+}
+
 /// Resolve the CURRENT incarnation of a stable-role slot under ONE `roster`
 /// critical section, with every refusal classified by slot state (see
 /// [`role_ask_refuse`]).

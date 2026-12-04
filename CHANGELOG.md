@@ -48,6 +48,9 @@
 - The sandbox reports a supervisor giving up on a child with the line native
   writes, and native names a `simple_one_for_one` supervisor's strategy instead
   of `unknown` in that line.
+- A call queued on a child that crashes reports `Restarting` when the child
+  will come back, so the caller can await `restarted` and repeat it; before, it
+  reported `Dead`. The sandbox reports the same.
 
 ## [0.11.3] - 2026-12-02
 

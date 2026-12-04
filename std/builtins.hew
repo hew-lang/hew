@@ -397,7 +397,7 @@ impl Error for Never {}
 /// Omitted parameters default to `Never`.
 ///
 /// Only `Rejected` returns the sealed request for direct resubmission;
-/// `Restarting` also guarantees nothing was accepted, so callers may await
+/// `Restarting` also guarantees the handler did not run, so callers may await
 /// `restarted(role)` and repeat the call (or use `policy(role, on_full: .Reject)`
 /// to receive `Rejected` with `SendError.Restarting` and retry the sealed
 /// request). Other variants do not establish whether the handler ran; repeating
@@ -432,10 +432,12 @@ pub enum ActorError<E, Req> {
     /// The complete encoded request or reply exceeds the route's capacity.
     /// A reply refusal may follow handler execution; it is not safe to retry.
     MessageTooLarge;
-    /// The supervised destination role is restarting; nothing was accepted.
-    /// Callers may await `restarted(role)` and retry. A
-    /// `policy(role, on_full: .Reject)` call reports `Rejected` with
-    /// `SendError.Restarting` instead and returns its sealed request.
+    /// The supervised destination role is restarting and the handler did not
+    /// run: the call arrived during the restart, or was queued on the
+    /// incarnation that crashed. Callers may await `restarted(role)` and retry.
+    /// A `policy(role, on_full: .Reject)` call refused before admission reports
+    /// `Rejected` with `SendError.Restarting` instead and returns its sealed
+    /// request.
     Restarting;
 }
 

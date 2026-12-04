@@ -387,7 +387,7 @@ impl AskError {
     /// each folds to the variant with the same consequence for the caller.
     /// Every fold that is not an exact rename lands on a non-retryable variant:
     /// only `Rejected` (built at the call site) and `Restarting` guarantee
-    /// nothing was accepted.
+    /// the handler did not run.
     #[must_use]
     pub const fn public_role(self) -> Option<ActorErrorRole> {
         Some(match self {

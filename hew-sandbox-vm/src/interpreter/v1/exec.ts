@@ -238,6 +238,8 @@ interface ActorMessage {
   payload: VmValue[];
   reply: boolean;
   obligated: boolean;
+  /// Set when its receiver's mailbox drops it unrun as that incarnation ends.
+  unrun?: boolean;
   complete(
     value: VmValue | null,
     error: string | null,
@@ -6836,9 +6838,13 @@ class ExecutorV1 {
         envelope && message
           ? { value: envelope, handler: message.handler }
           : undefined;
+      const answer =
+        error === "Dead" && message?.unrun
+          ? this.unrunAnswer(target, receiver)
+          : error;
       if (
         alreadySettled ||
-        complete(value, error, undefined, reply, actorFault) === false
+        complete(value, answer, undefined, reply, actorFault) === false
       ) {
         // The finishing receiver still owns a reply that its caller no
         // longer accepts. Its next turn must wait for this release.
@@ -7780,6 +7786,20 @@ class ExecutorV1 {
     return true;
   }
 
+  /// A request its receiver's mailbox dropped unrun as that incarnation ended
+  /// answers `Restarting` when the role it was called through comes back: the
+  /// role is restarting, or a later incarnation already holds it. Through an
+  /// actor's own handle, or a role that does not come back, it answers `Dead`.
+  private unrunAnswer(target: VmValue, queuedOn: ActorInstance | null): string {
+    const role = "id" in target ? this.roles.get(target.id) : undefined;
+    if (!role) return "Dead";
+    if (this.roleRestarting(role)) return "Restarting";
+    const current = this.roleValue(role);
+    return current?.kind === "actor" && this.actorFor(current) !== queuedOn
+      ? "Restarting"
+      : "Dead";
+  }
+
   /// The roles a restart of `child` takes with it under the supervisor's
   /// strategy: every unspent sibling under `one_for_all`, the later ones
   /// under `rest_for_one`, and the child itself.
@@ -8160,7 +8180,10 @@ class ExecutorV1 {
       (closeFault) => {
         leases.forEach((lease) => lease.release());
         actor.drainingMailbox = false;
-        for (const message of messages) message.complete(null, "Dead");
+        for (const message of messages) {
+          message.unrun = true;
+          message.complete(null, "Dead");
+        }
         done(closeFault);
         for (const wake of actor.mailboxDrained.splice(0)) wake();
       },

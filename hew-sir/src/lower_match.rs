@@ -358,7 +358,6 @@ impl Builder<'_, '_> {
         // A variant with an uninhabited payload has no values, so its branch is
         // unreachable and the source needs no arm for it.
         if group.arms.is_empty() {
-            self.destroy_all_live()?;
             return self.set_terminator(SemTerminator::Unreachable);
         }
 
@@ -490,7 +489,6 @@ impl Builder<'_, '_> {
         }
 
         if fallthrough && self.is_open() {
-            self.destroy_all_live()?;
             self.set_terminator(SemTerminator::Unreachable)?;
         }
         Ok(())

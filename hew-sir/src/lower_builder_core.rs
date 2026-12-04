@@ -1054,27 +1054,6 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         Ok(())
     }
 
-    pub(super) fn destroy_all_live(&mut self) -> Result<(), SirLoweringError> {
-        // Keep the lexical stack: another generated continuation can still
-        // finish the enclosing call's argument evaluation normally.
-        self.end_call_loans(&self.argument_receiver_loans.clone())?;
-        let values: Vec<_> = self.owned_live.keys().copied().collect();
-        for value in values.into_iter().rev() {
-            self.emit_destroy(value)?;
-        }
-        self.end_scopes(0)?;
-        // This path is unreachable and hands no receiver back; the drain took
-        // it like any exit, so an owned one is released here.
-        if let Some(receiver) = self.returned_receiver.take() {
-            if self.callable.signature.params[0].passing == crate::SemParamPassing::Consume {
-                self.owned_live
-                    .insert(receiver, self.callable.signature.params[0].ty.clone());
-                self.emit_destroy(receiver)?;
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn control_state(&self) -> ControlState {
         ControlState {
             block: self.current,

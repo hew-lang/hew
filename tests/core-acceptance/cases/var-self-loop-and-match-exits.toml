@@ -1,10 +1,10 @@
 [[case]]
 id = "var-self-loop-and-match-exits"
-intent = "A `var self` method that loops over its own field while calling a method that can fail, or whose exhaustive `match` leaves an impossible path, hands its receiver back intact on every exit."
+intent = "A `var self` method that loops over its own field while calling a method that can fail, or whose exhaustive `match` leaves an impossible path, hands its receiver back intact on every exit; an impossible path, including a variant with an uninhabited payload, owes no cleanup even for a receiver or local whose release can fail."
 source = "cases/var-self-loop-and-match-exits.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "ping 1\nping 2\ntrue\n1 true\nrefused\n1\nclose wake 1\nclose wake 2\n"
+stdout = "ping 1\nping 2\ntrue\n1 true\nrefused\n1\n3\n3\ntrue\nclose wake 30\n33\ntrue\nclose wake 3\nclose wake 1\nclose wake 2\n"
 exit = 0

@@ -1526,20 +1526,6 @@ impl<'a> Flow<'a> {
         state: &State,
         emit: &mut impl FnMut(Violation),
     ) {
-        if !state.defers.pending.is_empty() || !state.defers.active.is_empty() {
-            Self::defer_error(id, "exit leaves pending actions or live fault parks", emit);
-        }
-        for (&place, &index) in &self.local_indices {
-            if state.locals[index] & LIVE != 0 {
-                emit(Violation {
-                    linear_obligation: false,
-                    block: id,
-                    value: None,
-                    place: Some(place),
-                    reason: "local storage remains active at exit",
-                });
-            }
-        }
         if state.exit & TRAP != 0
             && !matches!(
                 terminator,
@@ -1560,6 +1546,24 @@ impl<'a> Flow<'a> {
             DEAD
         };
         Self::require_fault(id, expected, state, emit);
+        // Control never reaches `unreachable`, so that path owes no cleanup.
+        if matches!(terminator, SemTerminator::Unreachable) {
+            return;
+        }
+        if !state.defers.pending.is_empty() || !state.defers.active.is_empty() {
+            Self::defer_error(id, "exit leaves pending actions or live fault parks", emit);
+        }
+        for (&place, &index) in &self.local_indices {
+            if state.locals[index] & LIVE != 0 {
+                emit(Violation {
+                    linear_obligation: false,
+                    block: id,
+                    value: None,
+                    place: Some(place),
+                    reason: "local storage remains active at exit",
+                });
+            }
+        }
         if matches!(
             terminator,
             SemTerminator::Return { .. } | SemTerminator::ResumeUnwind { .. }

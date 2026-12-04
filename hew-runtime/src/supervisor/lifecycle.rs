@@ -1722,20 +1722,20 @@ mod tests {
     }
 
     #[test]
-    fn supervisor_stop_detaches_timed_out_child_before_cleanup_handoff() {
+    fn supervisor_stop_detaches_a_stalled_nested_child_before_cleanup_handoff() {
         let _rt = crate::runtime_test_guard();
-        // SAFETY: the test owns both fresh supervisors. A deliberately retained
-        // production timer lease forces the nested stop through its bounded
-        // fail-closed handoff; releasing it then lets canonical cleanup reclaim
-        // both independent roots.
+        // SAFETY: the test owns both fresh supervisors. The pin it holds on the
+        // nested one is a use nothing else can end while this thread stops the
+        // parent, so the nested stop stalls and hands its subtree to cleanup;
+        // dropping the pin then lets cleanup reclaim both roots.
         unsafe {
             let (parent, _parent_child, _parent_self) = make_supervisor_with_child();
             let (nested, _nested_child, _nested_self) = make_supervisor_with_child();
             assert_eq!(hew_supervisor_add_child_supervisor(parent, nested), 0);
-            let timer = (*nested)
-                .restart_timers
-                .begin(FaultRecord::NONE)
-                .expect("fresh nested supervisor accepts a timer lease");
+            let pin = crate::lifetime::local_handles::pin_current_supervisor(
+                hew_supervisor_direct_id(nested),
+            )
+            .expect("live nested supervisor pin");
 
             supervisor_sys_dispatch_impl(
                 ptr::null_mut(),
@@ -1747,18 +1747,18 @@ mod tests {
 
             assert!(
                 (*nested).parent.is_null(),
-                "child must detach before a bounded stop can return it to cleanup"
+                "child must detach before a stalled stop can return it to cleanup"
             );
             assert!(
                 crate::shutdown::is_supervisor_registered_for_test(nested),
-                "timed-out detached child must become an independent cleanup root"
+                "stalled detached child must become an independent cleanup root"
             );
             assert!(
                 locked_roster!(parent).child_supervisors.is_empty(),
                 "parent must not retain a second ownership edge"
             );
 
-            drop(timer);
+            drop(pin);
             crate::scheduler::hew_runtime_cleanup();
             assert!(crate::runtime::default_runtime_ptr(Ordering::Acquire).is_null());
         }
@@ -2404,6 +2404,9 @@ mod tests {
             entered_hook.wait();
             release_hook.wait();
         }));
+        // The resolver stands in for a running thread that holds the pin: the
+        // stop waits for it rather than finding the program stalled.
+        let resolving = crate::shutdown::HostSource::register();
         let resolver = std::thread::spawn(move || hew_local_pid_supervisor_is_running(token));
         entered.wait();
 
@@ -2422,6 +2425,7 @@ mod tests {
 
         release.wait();
         assert_eq!(resolver.join().expect("resolver thread"), 0);
+        drop(resolving);
         stop.join().expect("stop thread");
         assert_eq!(done_rx.recv().expect("stop result"), 0);
         assert_eq!(hew_local_pid_supervisor_stop(token), 1);
@@ -2485,6 +2489,9 @@ mod tests {
             entered_hook.wait();
             release_hook.wait();
         }));
+        // The resolver stands in for a running thread that holds the pin:
+        // cleanup waits for it rather than finding the program stalled.
+        let resolving = crate::shutdown::HostSource::register();
         let resolver = std::thread::spawn(move || hew_local_pid_supervisor_is_running(token));
         entered.wait();
 
@@ -2502,6 +2509,7 @@ mod tests {
 
         release.wait();
         assert_eq!(resolver.join().expect("resolver thread"), 0);
+        drop(resolving);
         cleanup.join().expect("cleanup thread");
         done_rx.recv().expect("cleanup completion");
     }

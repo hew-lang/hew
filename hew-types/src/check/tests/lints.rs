@@ -4589,3 +4589,40 @@ fn semaphore_progress_limits_proofs_to_local_straight_line_code() {
         assert_eq!(warned, expected, "{source}: {warnings:?}");
     }
 }
+
+#[test]
+fn deferred_body_warnings_are_reported_once() {
+    // Each move checks the pending defers as a fault exit would. Those checks
+    // apply the deferred body's recorded effects; they never check its
+    // source again, so its lints do not repeat per move or per exit.
+    let source = r#"#[resource]
+type Conn { id: i64; }
+impl Conn { fn close(consume self) {} }
+fn take(consume c: Conn) -> i64 { c.id }
+fn main() {
+    let label = "outer";
+    println(label);
+    defer { let label = 1; let dead = 2; println(label); }
+    let a = Conn { id: 1 };
+    println(take(a));
+    let b = Conn { id: 2 };
+    println(take(b));
+    if true { return; }
+    println("end");
+}
+"#;
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "errors: {:?}", output.errors);
+    let spans = |kind: TypeErrorKind| -> Vec<std::ops::Range<usize>> {
+        output
+            .warnings
+            .iter()
+            .filter(|warning| warning.kind == kind)
+            .map(|warning| warning.span.clone())
+            .collect()
+    };
+    let dead = source.find("dead").expect("dead binding");
+    assert_eq!(spans(TypeErrorKind::UnusedVariable), vec![dead..dead + 4]);
+    let inner = source.find("let label = 1").expect("inner label") + 4;
+    assert_eq!(spans(TypeErrorKind::Shadowing), vec![inner..inner + 5]);
+}

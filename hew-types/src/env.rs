@@ -4,8 +4,9 @@
 //! supporting let/var declarations and shadowing.
 
 use crate::ty::Ty;
-use hew_parser::ast::{Expr, Ident, Span, Spanned, Symbol};
+use hew_parser::ast::{Ident, Span, Symbol};
 use indexmap::IndexMap;
+use std::sync::Arc;
 
 /// Checker-local identity for a lexical binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,19 +31,19 @@ pub struct MovedPlace {
     pub moved_at: Span,
 }
 
-/// A place definitely re-initialized, on the current path, since the head of
-/// each of the outermost `loops` active loops.
+/// A place definitely re-initialized, on the current path, since the start of
+/// each of the outermost `regions` active flow regions.
 ///
-/// A use of a place that no entry covers may observe the state the previous
-/// iteration left behind: [`TypeEnv::exit_loop`] checks those uses against
-/// the loop's back edges.
+/// A use of a place that no entry covers observes the state the region began
+/// with: [`TypeEnv::exit_loop`] checks those uses against the loop's back
+/// edges, and an exit checks a deferred body's uses against its own state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FreshPlace {
     /// Projection steps from the binding root; empty for the whole binding.
     pub path: PlacePath,
-    /// Number of enclosing loops, outermost first, whose head precedes the
-    /// re-initialization on this path.
-    pub loops: usize,
+    /// Number of enclosing flow regions, outermost first, whose start
+    /// precedes the re-initialization on this path.
+    pub regions: usize,
 }
 
 /// How a use of one place collides with an already-consumed place.
@@ -103,12 +104,12 @@ fn common_fresh_places(left: &[FreshPlace], right: &[FreshPlace]) -> Vec<FreshPl
             } else {
                 continue;
             };
-            let loops = a.loops.min(b.loops);
+            let regions = a.regions.min(b.regions);
             match common.iter_mut().find(|fresh| fresh.path == *path) {
-                Some(fresh) => fresh.loops = fresh.loops.max(loops),
+                Some(fresh) => fresh.regions = fresh.regions.max(regions),
                 None => common.push(FreshPlace {
                     path: path.clone(),
-                    loops,
+                    regions,
                 }),
             }
         }
@@ -118,19 +119,25 @@ fn common_fresh_places(left: &[FreshPlace], right: &[FreshPlace]) -> Vec<FreshPl
 
 /// Uses a later iteration makes of places an earlier iteration left consumed
 /// on some back edge, first per binding.
-fn loop_carried_moves(scope: &LoopScope) -> Vec<LoopCarriedMove> {
+fn loop_carried_moves(
+    region: &FlowRegion,
+    back_edges: &[OwnershipSnapshot],
+) -> Vec<LoopCarriedMove> {
     let mut carried: Vec<LoopCarriedMove> = Vec::new();
-    for exposed in &scope.exposed_uses {
+    for exposed in &region.exposed_uses {
+        let PlaceUse::Read { projection_base } = exposed.kind else {
+            continue;
+        };
         if carried.iter().any(|known| known.binding == exposed.binding) {
             continue;
         }
-        let Some(entry) = scope.entry.get(exposed.binding) else {
+        let Some(entry) = region.entry.get(exposed.binding) else {
             continue;
         };
         if entry.is_moved {
             continue;
         }
-        let found = scope.back_edges.iter().find_map(|edge| {
+        let found = back_edges.iter().find_map(|edge| {
             let state = edge.get(exposed.binding)?;
             if state.is_moved {
                 let conflict = if exposed.path.is_empty() {
@@ -148,7 +155,7 @@ fn loop_carried_moves(scope: &LoopScope) -> Vec<LoopCarriedMove> {
                     PlaceConflict::Exact
                 } else if path_extends(&exposed.path, &moved.path) {
                     PlaceConflict::UnderMoved
-                } else if path_extends(&moved.path, &exposed.path) && !exposed.projection_base {
+                } else if path_extends(&moved.path, &exposed.path) && !projection_base {
                     PlaceConflict::WholeOfPartial
                 } else {
                     return None;
@@ -168,6 +175,142 @@ fn loop_carried_moves(scope: &LoopScope) -> Vec<LoopCarriedMove> {
         }
     }
     carried
+}
+
+/// Re-initialize `binding` at `path`: the place gets a fresh owner, which
+/// discharges every consumed place at or under it. The empty `path` also
+/// clears the whole-binding move and its close obligation.
+fn reinit_binding(binding: &mut Binding, path: &[String], regions: usize) {
+    if regions > 0 {
+        binding
+            .loop_fresh
+            .retain(|fresh| !path_extends(&fresh.path, path));
+        binding.loop_fresh.push(FreshPlace {
+            path: path.to_vec(),
+            regions,
+        });
+    }
+    if binding.is_param()
+        && binding.parameter_ownership == ParameterOwnership::Borrow
+        && !binding
+            .parameter_replacements
+            .iter()
+            .any(|replacement| path_extends(path, replacement))
+    {
+        binding
+            .parameter_replacements
+            .retain(|replacement| !path_extends(replacement, path));
+        binding.parameter_replacements.push(path.to_vec());
+    }
+    binding
+        .moved_places
+        .retain(|moved| !path_extends(&moved.path, path));
+    if path.is_empty() {
+        binding.collection_borrow = None;
+        binding.is_moved = false;
+        binding.init_state = InitState::Assigned;
+        binding.moved_at = None;
+        // A fresh value carries a fresh close obligation.
+        binding.released_at = None;
+    }
+}
+
+/// Apply one deferred body's effect: its definite stores first, then the
+/// moves and releases any path through it makes.
+fn apply_binding_effect(binding: &mut Binding, effect: &BindingEffect, regions: usize) {
+    for path in &effect.reinit {
+        reinit_binding(binding, path, regions);
+    }
+    if effect.moved {
+        binding.is_moved = true;
+        binding.moved_at.clone_from(&effect.moved_at);
+    }
+    for place in &effect.moved_places {
+        if !binding
+            .moved_places
+            .iter()
+            .any(|old| old.path == place.path)
+        {
+            binding.moved_places.push(place.clone());
+        }
+    }
+    if let Some(released_at) = &effect.released_at {
+        binding.released_at = Some(released_at.clone());
+    }
+    if let Some(candidates) = &effect.value_candidates {
+        if effect.reinit.iter().any(Vec::is_empty) {
+            binding.value_candidates = candidates.clone();
+        } else {
+            binding.value_candidates.join(candidates.clone());
+        }
+    }
+    if let Some(collection_borrow) = &effect.collection_borrow {
+        binding.collection_borrow.clone_from(collection_borrow);
+    }
+}
+
+/// What keeps the state `binding` holds at an exit from satisfying a deferred
+/// body's use of it, if anything.
+fn deferred_use_conflict(binding: &Binding, exposed: &ExposedUse) -> Option<DeferredConflictKind> {
+    match exposed.kind {
+        PlaceUse::Read { projection_base } => {
+            if binding.is_moved {
+                // The root's own read reports a whole-value move once.
+                return exposed
+                    .path
+                    .is_empty()
+                    .then(|| DeferredConflictKind::Moved {
+                        moved_at: binding.moved_at.clone(),
+                    });
+            }
+            binding.moved_places.iter().find_map(|moved| {
+                let conflict = if moved.path == exposed.path {
+                    PlaceConflict::Exact
+                } else if path_extends(&exposed.path, &moved.path) {
+                    PlaceConflict::UnderMoved
+                } else if path_extends(&moved.path, &exposed.path) && !projection_base {
+                    PlaceConflict::WholeOfPartial
+                } else {
+                    return None;
+                };
+                Some(DeferredConflictKind::Place {
+                    path: exposed.path.clone(),
+                    conflict,
+                    moved_path: moved.path.clone(),
+                    moved_at: moved.moved_at.clone(),
+                })
+            })
+        }
+        PlaceUse::Consume | PlaceUse::Release => {
+            binding
+                .released_at
+                .clone()
+                .map(|released_at| DeferredConflictKind::Released {
+                    by: exposed.kind,
+                    released_at,
+                })
+        }
+        PlaceUse::ActorInput(method) => {
+            if binding.is_moved {
+                return binding
+                    .moved_at
+                    .clone()
+                    .map(|moved_at| DeferredConflictKind::ActorInput {
+                        method,
+                        moved_path: Vec::new(),
+                        moved_at,
+                    });
+            }
+            binding
+                .moved_places
+                .first()
+                .map(|moved| DeferredConflictKind::ActorInput {
+                    method,
+                    moved_path: moved.path.clone(),
+                    moved_at: moved.moved_at.clone(),
+                })
+        }
+    }
 }
 
 /// Written declaration sites retained by the lexical binding that owns them.
@@ -382,15 +525,28 @@ pub enum LoopEdge {
     Continue,
 }
 
-/// A use of a binding that may run on a later iteration before anything in
-/// that iteration re-initializes it.
+/// What a use needs from the place it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaceUse {
+    /// Reads the place's value. `projection_base` marks a use that only
+    /// projects through the place (`r` in `r.a`).
+    Read { projection_base: bool },
+    /// Moves the whole binding out; a closed resource cannot move.
+    Consume,
+    /// Discharges the resource's close obligation.
+    Release,
+    /// Calls an actor method that reads this state field.
+    ActorInput(crate::DefId),
+}
+
+/// A use of a binding that observes the state its flow region began with:
+/// nothing since the region's start re-initialized the place on this path.
 #[derive(Debug, Clone)]
-struct LoopExposedUse {
+struct ExposedUse {
     binding: TypeBindingId,
     path: PlacePath,
     span: Span,
-    /// The use only projects through the place (`r` in `r.a`).
-    projection_base: bool,
+    kind: PlaceUse,
 }
 
 /// A value an iteration consumes that a later iteration uses again.
@@ -425,23 +581,123 @@ pub struct LoopExit {
     )>,
 }
 
+/// A region whose starting state later control flow observes again: a loop
+/// body, which the next iteration enters with its back-edge state, or a
+/// deferred body, which every exit of its scope runs with that exit's state.
 #[derive(Debug, Clone)]
-struct LoopScope {
-    candidate_site: crate::check::SpanKey,
-    label: Option<String>,
+struct FlowRegion {
+    /// The lexical depth when the region began.
     floor: usize,
     entry: OwnershipSnapshot,
+    /// Uses of entry bindings not covered by a re-initialization since the
+    /// region began, first per place and use.
+    exposed_uses: Vec<ExposedUse>,
+    kind: RegionKind,
+}
+
+#[derive(Debug, Clone)]
+enum RegionKind {
+    Loop(LoopFrame),
+    Defer,
+}
+
+#[derive(Debug, Clone)]
+struct LoopFrame {
+    candidate_site: crate::check::SpanKey,
+    label: Option<String>,
     /// `break` edges.
     exits: Vec<OwnershipSnapshot>,
     /// `continue` edges.
     back_edges: Vec<OwnershipSnapshot>,
-    /// Uses of entry bindings not covered by a re-initialization since the
-    /// loop head, first per place.
-    exposed_uses: Vec<LoopExposedUse>,
     /// Each visible binding's `observing_reads` when the body opened, so
     /// [`TypeEnv::exit_loop`] can tell a body that observed the binding from
     /// one that only mutated it.
     observing_reads: IndexMap<TypeBindingId, u32>,
+}
+
+impl FlowRegion {
+    fn loop_frame(&self) -> Option<&LoopFrame> {
+        match &self.kind {
+            RegionKind::Loop(frame) => Some(frame),
+            RegionKind::Defer => None,
+        }
+    }
+
+    /// Whether a `break` or `continue` naming `label` targets this region.
+    fn is_loop_target(&self, label: Option<&str>) -> bool {
+        self.loop_frame()
+            .is_some_and(|frame| label.is_none() || frame.label.as_deref() == label)
+    }
+}
+
+/// What a deferred body does to the bindings it can see, recorded once when
+/// the defer is registered and applied at every exit that runs it.
+///
+/// The body is checked once, from a state where every visible binding holds
+/// its value, so its uses and effects name binding identities: an exit never
+/// resolves the body's spellings again against the bindings in scope there.
+#[derive(Debug, Default)]
+pub struct DeferredAction {
+    /// Uses of outer bindings that observe the state the exit hands over.
+    uses: Vec<ExposedUse>,
+    /// The body's effect on each outer binding it changes.
+    effects: Vec<(TypeBindingId, BindingEffect)>,
+}
+
+/// One deferred body's effect on one outer binding. A place is re-initialized
+/// only when every path through the body stores it; a move or a release on
+/// any path leaves the place unavailable.
+#[derive(Debug, Default)]
+struct BindingEffect {
+    reinit: Vec<PlacePath>,
+    moved: bool,
+    moved_at: Option<Span>,
+    moved_places: Vec<MovedPlace>,
+    released_at: Option<Span>,
+    value_candidates: Option<crate::check::IndirectCallCandidates>,
+    collection_borrow: Option<Option<Span>>,
+}
+
+/// A deferred body's use that the state at an exit cannot satisfy.
+#[derive(Debug)]
+pub(crate) struct DeferredConflict {
+    pub binding: TypeBindingId,
+    pub name: Ident,
+    pub ty: Ty,
+    /// The deferred body's use.
+    pub span: Span,
+    pub kind: DeferredConflictKind,
+}
+
+#[derive(Debug)]
+pub(crate) enum DeferredConflictKind {
+    /// The whole binding moved out.
+    Moved { moved_at: Option<Span> },
+    /// The used place collides with a consumed place.
+    Place {
+        path: PlacePath,
+        conflict: PlaceConflict,
+        moved_path: PlacePath,
+        moved_at: Span,
+    },
+    /// The resource was already closed.
+    Released { by: PlaceUse, released_at: Span },
+    /// An actor method reads a state field that is not whole.
+    ActorInput {
+        method: crate::DefId,
+        moved_path: PlacePath,
+        moved_at: Span,
+    },
+}
+
+/// The deferred actions one lexical scope has registered, and the bindings a
+/// same-scope redeclaration hid from them. A hidden binding keeps its storage
+/// until the scope ends, and the actions registered before it was hidden
+/// still name it.
+#[derive(Debug, Default, Clone)]
+struct DeferFrame {
+    actions: Vec<Arc<DeferredAction>>,
+    hidden: Vec<(Ident, Binding)>,
 }
 
 /// Ownership state of every visible binding at one point in the control flow.
@@ -520,10 +776,10 @@ pub enum ScopeWarningKind {
 #[derive(Debug, Clone, Default)]
 pub struct TypeEnv {
     scopes: Vec<IndexMap<Ident, Binding>>,
-    /// Deferred bodies registered in each lexical scope, parallel to `scopes`.
-    deferred_scopes: Vec<Vec<Spanned<Expr>>>,
-    /// Active loop labels, lexical floors and entry ownership snapshots.
-    loop_scope_floors: Vec<LoopScope>,
+    /// Deferred actions registered in each lexical scope, parallel to `scopes`.
+    deferred_scopes: Vec<DeferFrame>,
+    /// Active loop bodies and deferred bodies, outermost first.
+    regions: Vec<FlowRegion>,
     initialization_floors: Vec<usize>,
     /// The lexical floor of each active `scope within` body, outermost first.
     /// A task defined at or above a floor is cancelled by that deadline.
@@ -539,7 +795,7 @@ pub struct TypeEnv {
 #[derive(Debug)]
 pub struct SuspendedScope {
     bindings: IndexMap<Ident, Binding>,
-    defers: Vec<Spanned<Expr>>,
+    defers: DeferFrame,
 }
 
 impl TypeEnv {
@@ -548,8 +804,8 @@ impl TypeEnv {
     pub fn new() -> Self {
         Self {
             scopes: vec![IndexMap::new()],
-            deferred_scopes: vec![Vec::new()],
-            loop_scope_floors: Vec::new(),
+            deferred_scopes: vec![DeferFrame::default()],
+            regions: Vec::new(),
             initialization_floors: Vec::new(),
             deadline_scope_floors: Vec::new(),
             mutation_root: None,
@@ -569,7 +825,7 @@ impl TypeEnv {
     /// Push a new scope onto the stack.
     pub fn push_scope(&mut self) {
         self.scopes.push(IndexMap::new());
-        self.deferred_scopes.push(Vec::new());
+        self.deferred_scopes.push(DeferFrame::default());
     }
 
     /// Pop the current scope from the stack.
@@ -605,37 +861,45 @@ impl TypeEnv {
         self.deferred_scopes.push(scope.defers);
     }
 
-    /// Register a deferred body in the current lexical scope.
+    /// Register a deferred action in the current lexical scope.
     ///
     /// Returns `false` only if the environment's scope stacks are inconsistent;
     /// callers turn that invariant failure into a fail-closed diagnostic.
-    pub fn register_defer(&mut self, body: Spanned<Expr>) -> bool {
-        let Some(scope) = self.deferred_scopes.last_mut() else {
+    pub fn register_defer(&mut self, action: Arc<DeferredAction>) -> bool {
+        let Some(frame) = self.deferred_scopes.last_mut() else {
             return false;
         };
-        scope.push(body);
+        frame.actions.push(action);
         true
     }
 
-    /// Deferred bodies materialized by the current scope's normal exit, in
-    /// runtime order (innermost registration first).
+    /// Whether any deferred action is pending in an enclosing scope.
     #[must_use]
-    pub fn current_scope_defers(&self) -> Vec<Spanned<Expr>> {
+    pub fn has_pending_defers(&self) -> bool {
+        self.deferred_scopes
+            .iter()
+            .any(|frame| !frame.actions.is_empty())
+    }
+
+    /// Deferred actions run by the current scope's normal exit, in runtime
+    /// order (innermost registration first).
+    #[must_use]
+    pub fn current_scope_defers(&self) -> Vec<Arc<DeferredAction>> {
         self.deferred_scopes
             .last()
             .into_iter()
-            .flat_map(|scope| scope.iter().rev().cloned())
+            .flat_map(|frame| frame.actions.iter().rev().cloned())
             .collect()
     }
 
-    /// Deferred bodies materialized by a function-return edge, in runtime
-    /// order: innermost scope first, LIFO within each scope.
+    /// Deferred actions run by a function-return edge, in runtime order:
+    /// innermost scope first, LIFO within each scope.
     #[must_use]
-    pub fn return_edge_defers(&self) -> Vec<Spanned<Expr>> {
+    pub fn return_edge_defers(&self) -> Vec<Arc<DeferredAction>> {
         self.deferred_scopes
             .iter()
             .rev()
-            .flat_map(|scope| scope.iter().rev().cloned())
+            .flat_map(|frame| frame.actions.iter().rev().cloned())
             .collect()
     }
 
@@ -647,15 +911,17 @@ impl TypeEnv {
             .flat_map(IndexMap::values)
             .map(|binding| (binding.id, binding.observing_reads))
             .collect();
-        self.loop_scope_floors.push(LoopScope {
-            candidate_site: site.clone(),
-            label: label.map(str::to_string),
+        self.regions.push(FlowRegion {
             floor: self.deferred_scopes.len(),
             entry: self.ownership_snapshot(),
-            exits: Vec::new(),
-            back_edges: Vec::new(),
             exposed_uses: Vec::new(),
-            observing_reads,
+            kind: RegionKind::Loop(LoopFrame {
+                candidate_site: site.clone(),
+                label: label.map(str::to_string),
+                exits: Vec::new(),
+                back_edges: Vec::new(),
+                observing_reads,
+            }),
         });
         // Calls checked before a write must also see replacements from later
         // iterations. Exit joins the entry with the actual checked back edges.
@@ -672,45 +938,69 @@ impl TypeEnv {
         }
     }
 
-    /// Note a use of `name` at `path` for every enclosing loop whose head the
-    /// use may observe: the binding existed when that loop began and nothing
-    /// on this path has re-initialized the place since.
-    pub fn note_loop_use(
+    /// Note a read of `name` at `path` for every enclosing flow region whose
+    /// starting state the read may observe: the binding existed when that
+    /// region began and nothing on this path has re-initialized the place
+    /// since.
+    pub fn note_place_use(
         &mut self,
         name: hew_parser::ast::Ident,
         path: &[String],
         span: &Span,
         projection_base: bool,
     ) {
-        if self.loop_scope_floors.is_empty() {
+        self.note_use(name, path, span, PlaceUse::Read { projection_base });
+    }
+
+    /// Note a use of `name` at `path` for the enclosing flow regions. Only a
+    /// deferred body checks uses other than reads against its exit states.
+    pub(crate) fn note_use(
+        &mut self,
+        name: hew_parser::ast::Ident,
+        path: &[String],
+        span: &Span,
+        kind: PlaceUse,
+    ) {
+        if let Some(id) = self.lookup_ref(name).map(|binding| binding.id) {
+            self.note_use_by_id(id, path, span, kind);
+        }
+    }
+
+    pub(crate) fn note_use_by_id(
+        &mut self,
+        id: TypeBindingId,
+        path: &[String],
+        span: &Span,
+        kind: PlaceUse,
+    ) {
+        if self.regions.is_empty() {
             return;
         }
-        let Some(binding) = self.lookup_ref(name) else {
+        let Some(binding) = self.binding_by_id(id) else {
             return;
         };
-        let id = binding.id;
-        let fresh_loops = binding
+        let fresh_regions = binding
             .loop_fresh
             .iter()
             .filter(|fresh| path_extends(path, &fresh.path))
-            .map(|fresh| fresh.loops)
+            .map(|fresh| fresh.regions)
             .max()
             .unwrap_or(0);
-        for scope in self.loop_scope_floors.iter_mut().skip(fresh_loops) {
-            if scope.entry.get(id).is_none()
-                || scope.exposed_uses.iter().any(|exposed| {
-                    exposed.binding == id
-                        && exposed.path == path
-                        && exposed.projection_base == projection_base
+        for region in self.regions.iter_mut().skip(fresh_regions) {
+            if region.entry.get(id).is_none()
+                || (matches!(region.kind, RegionKind::Loop(_))
+                    && !matches!(kind, PlaceUse::Read { .. }))
+                || region.exposed_uses.iter().any(|exposed| {
+                    exposed.binding == id && exposed.path == path && exposed.kind == kind
                 })
             {
                 continue;
             }
-            scope.exposed_uses.push(LoopExposedUse {
+            region.exposed_uses.push(ExposedUse {
                 binding: id,
                 path: path.to_vec(),
                 span: span.clone(),
-                projection_base,
+                kind,
             });
         }
     }
@@ -719,15 +1009,16 @@ impl TypeEnv {
     /// traversal can reinitialize places on a different path.
     pub fn record_loop_exit(&mut self, label: Option<&str>, edge: LoopEdge) {
         let state = self.ownership_snapshot();
-        if let Some(scope) = self
-            .loop_scope_floors
+        if let Some(RegionKind::Loop(frame)) = self
+            .regions
             .iter_mut()
             .rev()
-            .find(|scope| label.is_none() || scope.label.as_deref() == label)
+            .find(|region| region.is_loop_target(label))
+            .map(|region| &mut region.kind)
         {
             match edge {
-                LoopEdge::Break => scope.exits.push(state),
-                LoopEdge::Continue => scope.back_edges.push(state),
+                LoopEdge::Break => frame.exits.push(state),
+                LoopEdge::Continue => frame.back_edges.push(state),
             }
         }
     }
@@ -742,18 +1033,21 @@ impl TypeEnv {
     /// `body_completes` says whether the end of the body is reachable; when it
     /// is, its state is a back edge alongside every `continue`.
     pub fn exit_loop(&mut self, body_completes: bool) -> LoopExit {
-        let mut scope = self
-            .loop_scope_floors
+        let region = self
+            .regions
             .pop()
             .expect("cannot exit loop with no active loop boundary");
+        let RegionKind::Loop(mut frame) = region.kind.clone() else {
+            panic!("innermost flow region is not a loop");
+        };
         let completion = self.ownership_snapshot();
         if body_completes {
-            scope.back_edges.push(completion.clone());
+            frame.back_edges.push(completion.clone());
         }
-        let site = &scope.candidate_site;
-        let value_candidates = scope.entry.states.iter().map(|(id, entry)| {
+        let site = &frame.candidate_site;
+        let value_candidates = region.entry.states.iter().map(|(id, entry)| {
                 let mut candidates = entry.value_candidates.clone();
-                for edge in &scope.back_edges {
+                for edge in &frame.back_edges {
                     if let Some(state) = edge.states.get(id) {
                         candidates.join(state.value_candidates.clone());
                     }
@@ -762,33 +1056,33 @@ impl TypeEnv {
                     crate::check::CallableCandidate::LoopInput { site: other, binding } if other == site && binding == id));
                 ((site.clone(), *id), candidates)
             }).collect();
-        let carried_moves = loop_carried_moves(&scope);
+        let carried_moves = loop_carried_moves(&region, &frame.back_edges);
         // Conservatively include zero iterations, normal body completion and
         // early edges. They all use the same ownership join as branch arms.
-        scope.exits.push(scope.entry.clone());
-        scope.exits.push(completion);
-        scope.exits.append(&mut scope.back_edges);
+        frame.exits.push(region.entry.clone());
+        frame.exits.push(completion);
+        frame.exits.append(&mut frame.back_edges);
         // A loop body that both observed and mutated the binding observes its
         // own writes on the next iteration, even when the source reads before
         // it writes. Traversal sees the body once, so credit the observation
         // here rather than leaving the write looking lost.
         for binding in self.scopes.iter_mut().flat_map(IndexMap::values_mut) {
-            let floor = scope.observing_reads.get(&binding.id).copied();
+            let floor = frame.observing_reads.get(&binding.id).copied();
             if binding.mutation == MutationState::Unobserved
                 && floor.is_some_and(|floor| binding.observing_reads > floor)
             {
                 binding.mutation = MutationState::Observed;
             }
         }
-        let join = self.merge_ownership(&scope.entry, &scope.exits);
+        let join = self.merge_ownership(&region.entry, &frame.exits);
         // A re-initialization inside this loop's body is not one since the
         // head of a loop that is no longer active.
-        let depth = self.loop_scope_floors.len();
+        let depth = self.regions.len();
         for binding in self.scopes.iter_mut().flat_map(IndexMap::values_mut) {
             for fresh in &mut binding.loop_fresh {
-                fresh.loops = fresh.loops.min(depth);
+                fresh.regions = fresh.regions.min(depth);
             }
-            binding.loop_fresh.retain(|fresh| fresh.loops > 0);
+            binding.loop_fresh.retain(|fresh| fresh.regions > 0);
         }
         LoopExit {
             deferred_init_conflicts: join.conflicts,
@@ -798,69 +1092,215 @@ impl TypeEnv {
         }
     }
 
-    /// Deferred bodies materialized by a `break` or `continue` edge.
+    /// Deferred actions run by a `break` or `continue` edge.
     ///
     /// An unlabeled edge targets the innermost loop. A labeled edge targets the
     /// nearest active loop carrying that label. `None` fails closed when the
     /// source checker cannot identify the loop boundary.
     #[must_use]
-    pub fn loop_edge_defers(&self, label: Option<&str>) -> Option<Vec<Spanned<Expr>>> {
-        let scope = self
-            .loop_scope_floors
+    pub fn loop_edge_defers(&self, label: Option<&str>) -> Option<Vec<Arc<DeferredAction>>> {
+        let region = self
+            .regions
             .iter()
             .rev()
-            .find(|scope| label.is_none() || scope.label.as_deref() == label)?;
+            .find(|region| region.is_loop_target(label))?;
         Some(
-            self.deferred_scopes[scope.floor..]
+            self.deferred_scopes[region.floor..]
                 .iter()
                 .rev()
-                .flat_map(|scope| scope.iter().rev().cloned())
+                .flat_map(|frame| frame.actions.iter().rev().cloned())
                 .collect(),
         )
     }
 
-    /// Bind `name` after every binding already in `scope`, so a same-scope
-    /// redefinition sits at its own declaration's position for the
-    /// scope-exit lints.
-    fn bind(scope: &mut IndexMap<Ident, Binding>, name: Ident, binding: Binding) {
-        scope.shift_remove(&name);
+    /// Open a deferred body. The body is checked once, from a state in which
+    /// every visible binding holds its value, so what it records holds for
+    /// any exit: [`Self::exit_defer_body`] returns its uses and effects.
+    pub(crate) fn enter_defer_body(&mut self) {
+        for binding in self.scopes.iter_mut().flat_map(IndexMap::values_mut) {
+            binding.is_moved = false;
+            binding.moved_at = None;
+            binding.moved_places.clear();
+            binding.released_at = None;
+        }
+        self.regions.push(FlowRegion {
+            floor: self.deferred_scopes.len(),
+            entry: self.ownership_snapshot(),
+            exposed_uses: Vec::new(),
+            kind: RegionKind::Defer,
+        });
+    }
+
+    /// Close the deferred body opened by [`Self::enter_defer_body`] and
+    /// return what it does to the bindings outside it. The caller restores
+    /// the ownership state the defer was registered in.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the innermost flow region is not a deferred body, which
+    /// indicates an unbalanced checker traversal.
+    pub(crate) fn exit_defer_body(&mut self) -> DeferredAction {
+        let region = self.regions.pop().expect("active deferred body");
+        assert!(
+            matches!(region.kind, RegionKind::Defer),
+            "innermost flow region is not a deferred body"
+        );
+        let depth = self.regions.len();
+        let mut effects = Vec::new();
+        for binding in self.scopes.iter().flat_map(IndexMap::values) {
+            let Some(entry) = region.entry.get(binding.id) else {
+                continue;
+            };
+            let effect = BindingEffect {
+                reinit: binding
+                    .loop_fresh
+                    .iter()
+                    .filter(|fresh| fresh.regions > depth)
+                    .map(|fresh| fresh.path.clone())
+                    .collect(),
+                moved: binding.is_moved,
+                moved_at: binding.moved_at.clone(),
+                moved_places: binding.moved_places.clone(),
+                released_at: binding.released_at.clone(),
+                value_candidates: (binding.value_candidates != entry.value_candidates)
+                    .then(|| binding.value_candidates.clone()),
+                collection_borrow: (binding.collection_borrow != entry.collection_borrow)
+                    .then(|| binding.collection_borrow.clone()),
+            };
+            if !effect.reinit.is_empty()
+                || effect.moved
+                || !effect.moved_places.is_empty()
+                || effect.released_at.is_some()
+                || effect.value_candidates.is_some()
+                || effect.collection_borrow.is_some()
+            {
+                effects.push((binding.id, effect));
+            }
+        }
+        DeferredAction {
+            uses: region.exposed_uses,
+            effects,
+        }
+    }
+
+    /// Run `actions`, in order, against the current ownership state: report
+    /// each use the state cannot satisfy, then apply the action's effects.
+    /// Enclosing flow regions note the uses as they would the body's own.
+    ///
+    /// A binding a same-scope redeclaration hid keeps the state it was hidden
+    /// with; the actions run against a copy of it, since no later statement
+    /// can change it and each exit starts from that state again.
+    pub(crate) fn run_deferred_actions(
+        &mut self,
+        actions: &[Arc<DeferredAction>],
+    ) -> Vec<DeferredConflict> {
+        let mut hidden: IndexMap<TypeBindingId, (Ident, Binding)> = IndexMap::new();
+        let mut conflicts = Vec::new();
+        for action in actions {
+            for exposed in &action.uses {
+                self.note_use_by_id(exposed.binding, &exposed.path, &exposed.span, exposed.kind);
+                let Some((name, binding)) = self.action_binding(exposed.binding, &mut hidden)
+                else {
+                    continue;
+                };
+                if let Some(kind) = deferred_use_conflict(binding, exposed) {
+                    conflicts.push(DeferredConflict {
+                        binding: binding.id,
+                        name,
+                        ty: binding.ty.clone(),
+                        span: exposed.span.clone(),
+                        kind,
+                    });
+                }
+            }
+            let regions = self.regions.len();
+            for (id, effect) in &action.effects {
+                if let Some((_, binding)) = self.action_binding(*id, &mut hidden) {
+                    apply_binding_effect(binding, effect, regions);
+                }
+            }
+        }
+        conflicts
+    }
+
+    /// The binding an action names: visible, or hidden by a redeclaration in
+    /// one of the scopes still open.
+    fn action_binding<'a>(
+        &'a mut self,
+        id: TypeBindingId,
+        hidden: &'a mut IndexMap<TypeBindingId, (Ident, Binding)>,
+    ) -> Option<(Ident, &'a mut Binding)> {
+        if let Some((name, binding)) = self
+            .scopes
+            .iter_mut()
+            .flat_map(IndexMap::iter_mut)
+            .find(|(_, binding)| binding.id == id)
+        {
+            return Some((*name, binding));
+        }
+        if !hidden.contains_key(&id) {
+            let found = self
+                .deferred_scopes
+                .iter()
+                .flat_map(|frame| frame.hidden.iter())
+                .find(|(_, binding)| binding.id == id)?
+                .clone();
+            hidden.insert(id, found);
+        }
+        hidden.get_mut(&id).map(|(name, binding)| (*name, binding))
+    }
+
+    /// Bind `name` after every binding already in the current scope, so a
+    /// same-scope redefinition sits at its own declaration's position for
+    /// the scope-exit lints. A binding the redefinition hides stays reachable
+    /// to the deferred actions registered while it was visible.
+    fn bind(&mut self, name: Ident, binding: Binding) {
+        let Some(scope) = self.scopes.last_mut() else {
+            return;
+        };
+        if let Some(previous) = scope.shift_remove(&name) {
+            if let Some(frame) = self
+                .deferred_scopes
+                .last_mut()
+                .filter(|frame| !frame.actions.is_empty())
+            {
+                frame.hidden.push((name, previous));
+            }
+        }
         scope.insert(name, binding);
     }
 
     /// Define a variable in the current scope (synthetic, no source span — not warned about).
     pub fn define(&mut self, name: hew_parser::ast::Ident, ty: Ty, is_mutable: bool) {
         let id = self.next_binding_id();
-        if let Some(scope) = self.scopes.last_mut() {
-            Self::bind(
-                scope,
-                name,
-                Binding {
-                    id,
-                    value_candidates: crate::check::IndirectCallCandidates::unknown(),
-                    ty,
-                    is_mutable,
-                    parameter_ownership: ParameterOwnership::Borrow,
-                    parameter_replacements: Vec::new(),
-                    collection_borrow: None,
-                    is_moved: false,
-                    init_state: InitState::Assigned,
-                    moved_at: None,
-                    moved_places: Vec::new(),
-                    consumed_at: None,
-                    released_at: None,
-                    loop_fresh: Vec::new(),
-                    read_count: 1, // synthetic bindings are always "used"
-                    observing_reads: 0,
-                    mutation: MutationState::Unwritten,
-                    capture_consumption: crate::ClosureCaptureConsumption::Retained,
-                    declaration: None,
-                    def_span: None,
-                    shadow_span: None,
-                    origin: BindingOrigin::Synthetic,
-                    timed_select_arm: None,
-                },
-            );
-        }
+        self.bind(
+            name,
+            Binding {
+                id,
+                value_candidates: crate::check::IndirectCallCandidates::unknown(),
+                ty,
+                is_mutable,
+                parameter_ownership: ParameterOwnership::Borrow,
+                parameter_replacements: Vec::new(),
+                collection_borrow: None,
+                is_moved: false,
+                init_state: InitState::Assigned,
+                moved_at: None,
+                moved_places: Vec::new(),
+                consumed_at: None,
+                released_at: None,
+                loop_fresh: Vec::new(),
+                read_count: 1, // synthetic bindings are always "used"
+                observing_reads: 0,
+                mutation: MutationState::Unwritten,
+                capture_consumption: crate::ClosureCaptureConsumption::Retained,
+                declaration: None,
+                def_span: None,
+                shadow_span: None,
+                origin: BindingOrigin::Synthetic,
+                timed_select_arm: None,
+            },
+        );
     }
 
     /// Bind an actor state field that `init` must initialize (D447). It is
@@ -899,10 +1339,7 @@ impl TypeEnv {
         self.initialization_floors
             .iter()
             .all(|floor| depth >= *floor)
-            && self
-                .loop_scope_floors
-                .iter()
-                .all(|scope| depth >= scope.floor)
+            && self.regions.iter().all(|region| depth >= region.floor)
     }
 
     pub(crate) fn enter_initialization_boundary(&mut self) {
@@ -965,37 +1402,34 @@ impl TypeEnv {
         span: Span,
     ) {
         let id = self.next_binding_id();
-        if let Some(scope) = self.scopes.last_mut() {
-            Self::bind(
-                scope,
-                name,
-                Binding {
-                    id,
-                    value_candidates: crate::check::IndirectCallCandidates::unknown(),
-                    ty,
-                    is_mutable,
-                    parameter_ownership: ParameterOwnership::Borrow,
-                    parameter_replacements: Vec::new(),
-                    collection_borrow: None,
-                    is_moved: false,
-                    init_state: InitState::Assigned,
-                    moved_at: None,
-                    moved_places: Vec::new(),
-                    consumed_at: None,
-                    released_at: None,
-                    loop_fresh: Vec::new(),
-                    read_count: 0,
-                    observing_reads: 0,
-                    mutation: MutationState::Unwritten,
-                    capture_consumption: crate::ClosureCaptureConsumption::Retained,
-                    declaration: None,
-                    def_span: Some(span.clone()),
-                    shadow_span: Some(span),
-                    origin: BindingOrigin::Local,
-                    timed_select_arm: None,
-                },
-            );
-        }
+        self.bind(
+            name,
+            Binding {
+                id,
+                value_candidates: crate::check::IndirectCallCandidates::unknown(),
+                ty,
+                is_mutable,
+                parameter_ownership: ParameterOwnership::Borrow,
+                parameter_replacements: Vec::new(),
+                collection_borrow: None,
+                is_moved: false,
+                init_state: InitState::Assigned,
+                moved_at: None,
+                moved_places: Vec::new(),
+                consumed_at: None,
+                released_at: None,
+                loop_fresh: Vec::new(),
+                read_count: 0,
+                observing_reads: 0,
+                mutation: MutationState::Unwritten,
+                capture_consumption: crate::ClosureCaptureConsumption::Retained,
+                declaration: None,
+                def_span: Some(span.clone()),
+                shadow_span: Some(span),
+                origin: BindingOrigin::Local,
+                timed_select_arm: None,
+            },
+        );
     }
 
     /// Define a user-visible function/method/init/hook **parameter** with a
@@ -1063,50 +1497,47 @@ impl TypeEnv {
         origin: BindingOrigin,
     ) {
         let id = self.next_binding_id();
-        if let Some(scope) = self.scopes.last_mut() {
-            Self::bind(
-                scope,
-                name,
-                Binding {
-                    id,
-                    value_candidates: crate::check::IndirectCallCandidates::unknown(),
-                    ty,
-                    is_mutable,
-                    parameter_ownership: ParameterOwnership::Borrow,
-                    parameter_replacements: Vec::new(),
-                    collection_borrow: None,
-                    is_moved: false,
-                    init_state: InitState::Assigned,
-                    moved_at: None,
-                    moved_places: Vec::new(),
-                    consumed_at: None,
-                    released_at: None,
-                    loop_fresh: Vec::new(),
-                    read_count: 1, // exempt from unused-variable lint, like `define`
-                    observing_reads: 0,
-                    mutation: MutationState::Unwritten,
-                    capture_consumption: crate::ClosureCaptureConsumption::Retained,
-                    declaration: None,
-                    def_span: None,
-                    shadow_span: Some(span),
-                    origin,
-                    timed_select_arm: None,
-                },
-            );
-        }
+        self.bind(
+            name,
+            Binding {
+                id,
+                value_candidates: crate::check::IndirectCallCandidates::unknown(),
+                ty,
+                is_mutable,
+                parameter_ownership: ParameterOwnership::Borrow,
+                parameter_replacements: Vec::new(),
+                collection_borrow: None,
+                is_moved: false,
+                init_state: InitState::Assigned,
+                moved_at: None,
+                moved_places: Vec::new(),
+                consumed_at: None,
+                released_at: None,
+                loop_fresh: Vec::new(),
+                read_count: 1, // exempt from unused-variable lint, like `define`
+                observing_reads: 0,
+                mutation: MutationState::Unwritten,
+                capture_consumption: crate::ClosureCaptureConsumption::Retained,
+                declaration: None,
+                def_span: None,
+                shadow_span: Some(span),
+                origin,
+                timed_select_arm: None,
+            },
+        );
     }
 
     /// Check a closure against independent environment fields while retaining
     /// lexical binding identities for the checker-to-HIR capture contract.
     pub(crate) fn closure_environment(&self) -> Self {
         let mut environment = self.clone();
-        environment.loop_scope_floors.clear();
+        environment.regions.clear();
         environment.enter_initialization_boundary();
         // A closure body may run after the enclosing deadline scope has ended.
         environment.deadline_scope_floors.clear();
         environment.mutation_root = None;
-        for scope in &mut environment.deferred_scopes {
-            scope.clear();
+        for frame in &mut environment.deferred_scopes {
+            *frame = DeferFrame::default();
         }
         for binding in environment.scopes.iter_mut().flat_map(IndexMap::values_mut) {
             // Captures are independent fields. Their access mode is inferred
@@ -1257,41 +1688,10 @@ impl TypeEnv {
     /// The empty `path` is a whole-binding re-initialization and additionally
     /// clears `is_moved`.
     pub fn reinit_place(&mut self, name: hew_parser::ast::Ident, path: &[String]) {
-        let loops = self.loop_scope_floors.len();
+        let regions = self.regions.len();
         for scope in self.scopes.iter_mut().rev() {
             if let Some(binding) = scope.get_mut(&name) {
-                if loops > 0 {
-                    binding
-                        .loop_fresh
-                        .retain(|fresh| !path_extends(&fresh.path, path));
-                    binding.loop_fresh.push(FreshPlace {
-                        path: path.to_vec(),
-                        loops,
-                    });
-                }
-                if binding.is_param()
-                    && binding.parameter_ownership == ParameterOwnership::Borrow
-                    && !binding
-                        .parameter_replacements
-                        .iter()
-                        .any(|replacement| path_extends(path, replacement))
-                {
-                    binding
-                        .parameter_replacements
-                        .retain(|replacement| !path_extends(replacement, path));
-                    binding.parameter_replacements.push(path.to_vec());
-                }
-                binding
-                    .moved_places
-                    .retain(|moved| !path_extends(&moved.path, path));
-                if path.is_empty() {
-                    binding.collection_borrow = None;
-                    binding.is_moved = false;
-                    binding.init_state = InitState::Assigned;
-                    binding.moved_at = None;
-                    // A fresh value carries a fresh close obligation.
-                    binding.released_at = None;
-                }
+                reinit_binding(binding, path, regions);
                 return;
             }
         }
@@ -1660,7 +2060,12 @@ impl TypeEnv {
     /// re-waits on an outer task each iteration joins it eventually. A task
     /// defined inside a `scope within` body is bounded by that deadline.
     pub fn note_timed_select_task(&mut self, name: hew_parser::ast::Ident, arm: &Span) {
-        let floor = self.loop_scope_floors.last().map_or(0, |scope| scope.floor);
+        let floor = self
+            .regions
+            .iter()
+            .rev()
+            .find(|region| region.loop_frame().is_some())
+            .map_or(0, |region| region.floor);
         let deadline = self.deadline_scope_floors.first().copied();
         let Some((depth, binding)) = self
             .scopes

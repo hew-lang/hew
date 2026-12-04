@@ -2185,19 +2185,19 @@ impl Checker {
                             self.method_call_discharges_receiver
                                 .insert(SpanKey::in_module(span, self.current_module_idx));
                             if let Expr::Ident(receiver_name) = &receiver.0 {
+                                self.env.note_use(
+                                    *receiver_name,
+                                    &[],
+                                    &receiver.1,
+                                    crate::env::PlaceUse::Release,
+                                );
                                 match self.env.mark_released(*receiver_name, receiver.1.clone()) {
                                     Some(Some(prior)) => {
-                                        let mut error = TypeError::new(
-                                            TypeErrorKind::UseAfterConsume,
-                                            receiver.1.clone(),
-                                            format!(
-                                                "resource `{receiver_name}` cannot be closed more than once"
-                                            ),
-                                        )
-                                        .with_note(prior, "resource was first closed here");
-                                        if let Some(source_module) = &self.current_module {
-                                            error = error.with_source_module(source_module.clone());
-                                        }
+                                        let error = self.closed_twice_error(
+                                            *receiver_name,
+                                            &receiver.1,
+                                            prior,
+                                        );
                                         self.errors.push(error);
                                     }
                                     // First discharge: the close consumes its

@@ -143,45 +143,85 @@ impl Checker {
     }
 
     pub(super) fn check_direct_actor_state_inputs(&mut self, method: DefId, site: &Span) {
-        for hole in self.actor_state_holes() {
-            // Each exit that replays a deferred call checks it again.
-            if self
-                .actor_callbacks
-                .state_holes
-                .iter()
-                .any(|(m, f, error)| {
-                    *m == method
-                        && *f == hole.field
-                        && error.span == *site
-                        && error
-                            .notes
-                            .first()
-                            .is_some_and(|(at, ..)| *at == hole.moved_at)
-                })
-            {
-                continue;
-            }
-            let leaf = self.defs.name(method);
-            let mut error = crate::TypeError::new(
-                crate::error::TypeErrorKind::UseAfterConsume,
-                site.clone(),
-                format!(
-                    "actor method `{leaf}` accesses field `{}` after it was consumed",
-                    hole.place
-                ),
-            );
-            error.source_module = self.current_diagnostic_source_module();
-            self.actor_callbacks.state_holes.push((
-                method,
-                hole.field,
-                error
-                    .with_note(hole.moved_at, "field consumed here")
-                    .with_suggestion(format!(
-                        "re-initialize `{}` before calling `{leaf}`",
-                        hole.place
-                    )),
-            ));
+        // A deferred call reads the fields as the exit that runs it leaves them.
+        let fields: Vec<_> = self
+            .env
+            .visible_bindings()
+            .filter(|binding| self.actor_field_binding_ids.contains_key(&binding.id))
+            .map(|binding| binding.id)
+            .collect();
+        for field in fields {
+            self.env
+                .note_use_by_id(field, &[], site, crate::env::PlaceUse::ActorInput(method));
         }
+        for hole in self.actor_state_holes() {
+            self.push_actor_input_hole(method, hole.field, hole.place, hole.moved_at, site);
+        }
+    }
+
+    /// Report a deferred call of `method` at `site` that reads the state
+    /// field bound by `binding` while `moved_path` of it is out.
+    pub(super) fn report_actor_input_hole(
+        &mut self,
+        method: DefId,
+        binding: crate::env::TypeBindingId,
+        moved_path: &[String],
+        moved_at: Span,
+        site: &Span,
+    ) {
+        let Some(&(owner, field)) = self.actor_field_binding_ids.get(&binding) else {
+            return;
+        };
+        let current = self
+            .current_actor_type
+            .as_ref()
+            .and_then(|ty| ty.head())
+            .and_then(|head| head.nominal());
+        if current != Some(owner) {
+            return;
+        }
+        let Some(info) = self.current_actor_fields.get(field as usize) else {
+            return;
+        };
+        let place = std::iter::once(info.name.as_str())
+            .chain(moved_path.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(".");
+        self.push_actor_input_hole(method, field, place, moved_at, site);
+    }
+
+    /// Record one refused read of a state field by an actor method call,
+    /// reported once the callee's inputs are known.
+    fn push_actor_input_hole(
+        &mut self,
+        method: DefId,
+        field: u32,
+        place: String,
+        moved_at: Span,
+        site: &Span,
+    ) {
+        if self
+            .actor_callbacks
+            .state_holes
+            .iter()
+            .any(|(m, f, error)| *m == method && *f == field && error.span == *site)
+        {
+            return;
+        }
+        let leaf = self.defs.name(method);
+        let mut error = crate::TypeError::new(
+            crate::error::TypeErrorKind::UseAfterConsume,
+            site.clone(),
+            format!("actor method `{leaf}` accesses field `{place}` after it was consumed"),
+        );
+        error.source_module = self.current_diagnostic_source_module();
+        self.actor_callbacks.state_holes.push((
+            method,
+            field,
+            error
+                .with_note(moved_at, "field consumed here")
+                .with_suggestion(format!("re-initialize `{place}` before calling `{leaf}`")),
+        ));
     }
 
     pub(super) fn check_callback_method_call(&mut self, method: DefId, span: &Span) {

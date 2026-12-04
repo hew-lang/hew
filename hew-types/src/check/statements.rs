@@ -4,7 +4,9 @@ use super::branch_join::{BranchArmExit, BranchBody};
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::env::{DeferredAction, DeferredConflict, DeferredConflictKind, PlaceUse};
 use crate::BuiltinType;
+use std::sync::Arc;
 
 impl Checker {
     fn reject_deferred_loop_exit(&mut self, label: Option<&str>, span: &Span) -> bool {
@@ -26,37 +28,70 @@ impl Checker {
         escapes
     }
 
-    /// Re-synthesize deferred bodies at one materialization edge while keeping
-    /// only move-state diagnostics. Registration already owns ordinary typing
-    /// and lexical-resolution errors; replay exists solely to apply the edge's
-    /// current ownership state and to thread effects through LIFO bodies.
-    fn recheck_materialized_defers(&mut self, defers: Vec<Spanned<Expr>>) {
-        for (body, span) in defers {
-            let error_mark = self.errors.len();
-            let previous = self
-                .deferred_body
-                .replace((self.loop_depth, self.loop_labels.len()));
-            self.synthesize(&body, &span);
-            self.deferred_body = previous;
-            let replay_errors = self.errors.split_off(error_mark);
-            for error in replay_errors.into_iter().filter(|error| {
-                matches!(
-                    error.kind,
-                    TypeErrorKind::UseAfterMove | TypeErrorKind::UseAfterConsume
-                )
-            }) {
-                let duplicate = self.errors.iter().any(|existing| {
-                    existing.kind == error.kind
-                        && existing.span == error.span
-                        && existing.message == error.message
-                        && existing.notes == error.notes
-                        && existing.suggestions == error.suggestions
-                        && existing.source_module == error.source_module
-                });
-                if !duplicate {
-                    self.errors.push(error);
+    /// Run deferred actions at one exit, in runtime order, against the
+    /// exit's ownership state. Each action applies its effects for the
+    /// actions after it and for whatever the exit does next.
+    fn run_deferred_actions(&mut self, actions: &[Arc<DeferredAction>]) {
+        if actions.is_empty() {
+            return;
+        }
+        for conflict in self.env.run_deferred_actions(actions) {
+            self.report_deferred_conflict(conflict);
+        }
+    }
+
+    /// Report a deferred body's use that an exit cannot satisfy, once per use.
+    fn report_deferred_conflict(&mut self, conflict: DeferredConflict) {
+        let DeferredConflict {
+            binding,
+            name,
+            ty,
+            span,
+            kind,
+        } = conflict;
+        let error = match kind {
+            DeferredConflictKind::Moved { moved_at } => {
+                // The deferred body's own help applies, as inside the body.
+                let previous = self
+                    .deferred_body
+                    .replace((self.loop_depth, self.loop_labels.len()));
+                let mut error = self.use_after_move_error(name.name.as_str(), &ty, &span);
+                self.deferred_body = previous;
+                if let Some(moved_at) = moved_at {
+                    error = error.with_note(moved_at, "value was consumed here");
                 }
+                error
             }
+            DeferredConflictKind::Place {
+                path,
+                conflict,
+                moved_path,
+                moved_at,
+            } => self
+                .place_use_after_move_error(name, &path, conflict, &moved_path, &span)
+                .with_note(moved_at, "value was consumed here"),
+            DeferredConflictKind::Released {
+                by: PlaceUse::Release,
+                released_at,
+            } => self.closed_twice_error(name, &span, released_at),
+            DeferredConflictKind::Released { released_at, .. } => {
+                self.consume_released_error(name, &span, released_at)
+            }
+            DeferredConflictKind::ActorInput {
+                method,
+                moved_path,
+                moved_at,
+            } => {
+                self.report_actor_input_hole(method, binding, &moved_path, moved_at, &span);
+                return;
+            }
+        };
+        if !self
+            .errors
+            .iter()
+            .any(|existing| existing.kind == error.kind && existing.span == error.span)
+        {
+            self.errors.push(error);
         }
     }
 
@@ -65,7 +100,7 @@ impl Checker {
     /// when the place is assigned again before every normal exit.
     pub(in crate::check) fn move_binding(&mut self, root: Ident, span: &Span) {
         self.env.mark_moved(root, span.clone());
-        self.recheck_defers_on_failure_exit();
+        self.check_failure_exit();
     }
 
     /// Mark the strict sub-place `root.path` moved; see [`Self::move_binding`].
@@ -76,10 +111,12 @@ impl Checker {
         span: &Span,
     ) {
         self.env.mark_place_moved(root, path, span.clone());
-        self.recheck_defers_on_failure_exit();
+        self.check_failure_exit();
     }
 
-    fn recheck_defers_on_failure_exit(&mut self) {
+    /// Run the pending defers as a failure here would, without changing the
+    /// state the statements after this point see.
+    fn check_failure_exit(&mut self) {
         if self.deferred_body.is_some() {
             return;
         }
@@ -88,16 +125,16 @@ impl Checker {
             return;
         }
         let ownership = self.env.ownership_snapshot();
-        self.recheck_materialized_defers(defers);
+        self.run_deferred_actions(&defers);
         self.env.restore_ownership(&ownership);
     }
 
-    fn recheck_current_scope_defers(&mut self) {
-        self.recheck_materialized_defers(self.env.current_scope_defers());
+    fn run_current_scope_defers(&mut self) {
+        self.run_deferred_actions(&self.env.current_scope_defers());
     }
 
-    pub(super) fn recheck_return_edge_defers(&mut self) {
-        self.recheck_materialized_defers(self.env.return_edge_defers());
+    pub(super) fn run_return_edge_defers(&mut self) {
+        self.run_deferred_actions(&self.env.return_edge_defers());
     }
 
     /// An unsuccessful `?` leaves this callable after running its defers.
@@ -106,18 +143,13 @@ impl Checker {
         if !self.reports_actor_state_at_exit() {
             return;
         }
-        let defers = self.env.return_edge_defers();
-        if defers.is_empty() {
-            self.report_actor_state_holes(Some(span));
-        } else {
-            let ownership = self.env.ownership_snapshot();
-            self.recheck_materialized_defers(defers);
-            self.report_actor_state_holes(Some(span));
-            self.env.restore_ownership(&ownership);
-        }
+        let ownership = self.env.ownership_snapshot();
+        self.run_return_edge_defers();
+        self.report_actor_state_holes(Some(span));
+        self.env.restore_ownership(&ownership);
     }
 
-    fn recheck_loop_edge_defers(&mut self, label: Option<&str>, span: &Span) {
+    fn run_loop_edge_defers(&mut self, label: Option<&str>, span: &Span) {
         let Some(defers) = self.env.loop_edge_defers(label) else {
             self.errors.push(
                 TypeError::new(
@@ -131,7 +163,7 @@ impl Checker {
             );
             return;
         };
-        self.recheck_materialized_defers(defers);
+        self.run_deferred_actions(&defers);
     }
 
     /// The declared type of an annotated `let`/`var`, given the annotation and
@@ -787,7 +819,7 @@ impl Checker {
             if is_last {
                 let ty = self.check_last_stmt_type(stmt, span, expected);
                 if !matches!(ty, Ty::Never) {
-                    self.recheck_current_scope_defers();
+                    self.run_current_scope_defers();
                 }
                 self.emit_scope_warnings();
                 return ty;
@@ -846,7 +878,7 @@ impl Checker {
             Ty::Unit
         };
         if !terminated && !matches!(ty, Ty::Never) {
-            self.recheck_current_scope_defers();
+            self.run_current_scope_defers();
         }
         self.emit_scope_warnings();
         ty
@@ -960,7 +992,7 @@ impl Checker {
             if let Some((expr, span)) = value {
                 self.record_value_transfer(expr, span);
             }
-            self.recheck_return_edge_defers();
+            self.run_return_edge_defers();
             return;
         }
         if self.checking_actor_init {
@@ -1018,7 +1050,7 @@ impl Checker {
         if let Some((value, span)) = value {
             self.record_value_transfer(value, span);
         }
-        self.recheck_return_edge_defers();
+        self.run_return_edge_defers();
         // M-4: a `return CrashAction::…;` inside a `#[on(crash)]` hook is now
         // fully wired (the MIR return boundary extracts the variant tag; the
         // supervisor honours it). The former fail-closed reject is removed; the
@@ -2333,7 +2365,7 @@ impl Checker {
                     }
                 }
                 if self.loop_depth > 0 {
-                    self.recheck_loop_edge_defers(label.map(|ident| ident.name.as_str()), span);
+                    self.run_loop_edge_defers(label.map(|ident| ident.name.as_str()), span);
                     self.env.record_loop_exit(
                         label.map(|ident| ident.name.as_str()),
                         crate::env::LoopEdge::Break,
@@ -2364,7 +2396,7 @@ impl Checker {
                     }
                 }
                 if self.loop_depth > 0 {
-                    self.recheck_loop_edge_defers(label.map(|ident| ident.name.as_str()), span);
+                    self.run_loop_edge_defers(label.map(|ident| ident.name.as_str()), span);
                     self.env.record_loop_exit(
                         label.map(|ident| ident.name.as_str()),
                         crate::env::LoopEdge::Continue,
@@ -2381,11 +2413,16 @@ impl Checker {
                     .deferred_body
                     .replace((self.loop_depth, self.loop_labels.len()));
                 self.env.enter_initialization_boundary();
+                self.env.enter_defer_body();
                 self.synthesize(&expr.0, &expr.1);
+                let action = Arc::new(self.env.exit_defer_body());
                 self.env.exit_initialization_boundary();
                 self.deferred_body = previous;
                 self.env.restore_ownership(&ownership);
-                if !self.env.register_defer(*expr.clone()) {
+                if self.env.register_defer(action) {
+                    // A fault right after registration runs the action too.
+                    self.check_failure_exit();
+                } else {
                     self.errors.push(
                         TypeError::new(
                             TypeErrorKind::InvalidOperation,

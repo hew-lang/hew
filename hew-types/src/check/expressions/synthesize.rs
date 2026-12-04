@@ -604,7 +604,7 @@ impl Checker {
             // PostfixTry: expr? → unwrap Result/Option
             Expr::PostfixTry(inner) => {
                 let ty = self.synthesize(&inner.0, &inner.1);
-                self.record_receiver_output(!self.env.return_edge_defers().is_empty());
+                self.record_receiver_output(self.env.has_pending_defers());
                 let ty = self.subst.resolve(&ty);
                 if ty.as_option().is_some() || ty.as_result().is_some() {
                     self.check_propagating_actor_exit(span);
@@ -782,7 +782,7 @@ impl Checker {
                         span,
                     );
                 }
-                self.recheck_return_edge_defers();
+                self.run_return_edge_defers();
                 if self.reports_actor_state_at_exit() {
                     self.report_actor_state_holes(Some(span));
                 }

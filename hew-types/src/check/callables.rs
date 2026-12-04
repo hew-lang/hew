@@ -587,13 +587,19 @@ impl Checker {
             fact.is_send = self.registry.implements_marker(&fact.ty, MarkerTrait::Send);
             fact.is_sync = self.registry.is_sync(&fact.ty);
             let snapshot = self.capture_snapshot_support(&fact.ty);
+            // Acquiring the capture, by move or by snapshot, is its use in the
+            // enclosing body; the body's own reads ran in the closure's
+            // environment, outside the enclosing loops and deferred bodies.
+            self.env.note_use_by_id(
+                fact.binding_id,
+                &[],
+                span,
+                crate::env::PlaceUse::Read {
+                    projection_base: false,
+                },
+            );
             if moving {
                 if !self.reject_borrowed_consumption(&Expr::Ident(Ident::new(&fact.name)), span) {
-                    // The move into the closure is this capture's use in the
-                    // enclosing body; the body's own reads ran in the closure's
-                    // environment, outside the enclosing loops.
-                    self.env
-                        .note_loop_use(Ident::new(&fact.name), &[], span, false);
                     self.move_binding(Ident::new(&fact.name), span);
                 }
             } else if fact.ty.has_inference_var() || snapshot == SnapshotSupport::CheckInstance {

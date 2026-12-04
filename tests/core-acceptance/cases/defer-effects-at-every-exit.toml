@@ -1,0 +1,22 @@
+[[case]]
+id = "defer-effects-at-every-exit"
+intent = "Each exit runs pending deferred bodies in LIFO order from its own state: a move or a conditional store in one body leaves the binding unavailable to the bodies after it and to the code after the scope."
+source = "cases/defer-effects-at-every-exit.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "UseAfterMove"
+line = 12
+column = 28
+
+[[case.expected.diagnostics]]
+code = "UseAfterMove"
+line = 20
+column = 28
+
+[[case.expected.diagnostics]]
+code = "UseAfterMove"
+line = 32
+column = 13

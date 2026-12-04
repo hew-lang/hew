@@ -220,25 +220,59 @@ impl Checker {
             self.move_place(root, path, span);
             return;
         }
+        self.env
+            .note_use(root, &[], span, crate::env::PlaceUse::Consume);
         let released_at = self
             .env
             .lookup_ref(root)
             .and_then(|binding| binding.released_at.clone());
         if let Some(released_at) = released_at {
-            let mut error = TypeError::new(
-                TypeErrorKind::UseAfterConsume,
-                span.clone(),
-                format!(
-                    "cannot consume released resource `{root}`; its close obligation was already discharged"
-                ),
-            )
-            .with_note(released_at, "resource was closed here");
-            if let Some(source_module) = &self.current_module {
-                error = error.with_source_module(source_module.clone());
-            }
+            let error = self.consume_released_error(root, span, released_at);
             self.errors.push(error);
         }
         self.move_binding(root, span);
+    }
+
+    /// The error for consuming `root` after its close obligation was
+    /// discharged at `released_at`.
+    pub(in crate::check) fn consume_released_error(
+        &self,
+        root: hew_parser::ast::Ident,
+        span: &Span,
+        released_at: Span,
+    ) -> TypeError {
+        let mut error = TypeError::new(
+            TypeErrorKind::UseAfterConsume,
+            span.clone(),
+            format!(
+                "cannot consume released resource `{root}`; its close obligation was already discharged"
+            ),
+        )
+        .with_note(released_at, "resource was closed here");
+        if let Some(source_module) = &self.current_module {
+            error = error.with_source_module(source_module.clone());
+        }
+        error
+    }
+
+    /// The error for closing `root` again after it was first closed at
+    /// `prior`.
+    pub(in crate::check) fn closed_twice_error(
+        &self,
+        root: hew_parser::ast::Ident,
+        span: &Span,
+        prior: Span,
+    ) -> TypeError {
+        let mut error = TypeError::new(
+            TypeErrorKind::UseAfterConsume,
+            span.clone(),
+            format!("resource `{root}` cannot be closed more than once"),
+        )
+        .with_note(prior, "resource was first closed here");
+        if let Some(source_module) = &self.current_module {
+            error = error.with_source_module(source_module.clone());
+        }
+        error
     }
 
     /// A selected field may move only when every enclosing value supports
@@ -610,7 +644,7 @@ impl Checker {
             );
         }
         self.env
-            .note_loop_use(root, path, span, self.place_base_depth > 0);
+            .note_place_use(root, path, span, self.place_base_depth > 0);
         let Some((conflict, moved_path, moved_at)) = self.env.place_move_conflict(root, path)
         else {
             return;
@@ -632,7 +666,7 @@ impl Checker {
     /// The error for a use of `root`'s place at `path` that collides with the
     /// consumed place at `moved_path`. Callers attach the note naming where it
     /// moved.
-    fn place_use_after_move_error(
+    pub(in crate::check) fn place_use_after_move_error(
         &self,
         root: hew_parser::ast::Ident,
         path: &[String],

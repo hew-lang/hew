@@ -363,22 +363,7 @@ impl Checker {
         match parent {
             Ty::Tuple(items) => items.get(field.parse::<usize>().ok()?).cloned(),
             Ty::Named { head, args } => {
-                let declaration = crate::value_class::ClassDeclarations::declared_type(
-                    &self.class_declarations(),
-                    head.declaration(&self.defs)?,
-                )
-                .map(std::borrow::Cow::into_owned)?;
-                if declaration.marker != crate::value_class::DeclarationMarker::None
-                    || declaration.is_opaque
-                {
-                    return None;
-                }
-                let definition = self.type_def_view().of(*head)?;
-                if !matches!(definition.kind, TypeDefKind::Struct | TypeDefKind::Record)
-                    || definition.type_params.len() != args.len()
-                {
-                    return None;
-                }
+                let definition = self.independent_record(*head, args)?;
                 let substitutions = definition
                     .type_params
                     .iter()
@@ -394,6 +379,35 @@ impl Checker {
             }
             _ => None,
         }
+    }
+
+    /// Whether each field of a `ty` value is a place of its own: a tuple, or a
+    /// record that no marker or opaque layout keeps whole.
+    pub(in crate::check) fn has_independent_fields(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Tuple(_) => true,
+            Ty::Named { head, args } => self.independent_record(*head, args).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The definition of the record `head` names, when its fields are places
+    /// of their own.
+    fn independent_record(&self, head: crate::TypeHead, args: &[Ty]) -> Option<&TypeDef> {
+        let declaration = crate::value_class::ClassDeclarations::declared_type(
+            &self.class_declarations(),
+            head.declaration(&self.defs)?,
+        )
+        .map(std::borrow::Cow::into_owned)?;
+        if declaration.marker != crate::value_class::DeclarationMarker::None
+            || declaration.is_opaque
+        {
+            return None;
+        }
+        let definition = self.type_def_view().of(head)?;
+        (matches!(definition.kind, TypeDefKind::Struct | TypeDefKind::Record)
+            && definition.type_params.len() == args.len())
+        .then_some(definition)
     }
 
     /// Resolve an expression to a checker PLACE: the root binding name plus the

@@ -1437,6 +1437,17 @@ impl Checker {
                     // skip the gate when the value type is unresolved — the root
                     // error has already fired and cascades would obscure it.
                     let resolved_val_ty = self.subst.resolve(&val_ty);
+                    // A wildcard took the whole initializer above.
+                    if let Some(value) = value
+                        .as_ref()
+                        .filter(|_| !matches!(pattern.0, Pattern::Wildcard))
+                    {
+                        self.record_scrutinee_take(
+                            value,
+                            &resolved_val_ty,
+                            collection_borrow.as_ref(),
+                        );
+                    }
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
                     match (maybe_refutable_kind, else_block) {
@@ -2317,6 +2328,7 @@ impl Checker {
                     &SpanKey::in_module(span, self.current_module_idx),
                 );
                 self.check_against(&condition.0, &condition.1, &Ty::Bool);
+                self.env.note_loop_condition();
                 if let Some(lbl) = label {
                     self.loop_labels.push(lbl.to_string());
                 }
@@ -2339,6 +2351,7 @@ impl Checker {
                     &SpanKey::in_module(span, self.current_module_idx),
                 );
                 self.check_condition(conditions);
+                self.env.note_loop_condition();
                 if let Some(lbl) = label {
                     self.loop_labels.push(lbl.to_string());
                 }
@@ -2460,6 +2473,7 @@ impl Checker {
     ) {
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.collection_borrow_origin(&scrutinee.0, &scrutinee.1);
+        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan.as_ref());
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());

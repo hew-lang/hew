@@ -382,6 +382,59 @@ impl Checker {
         }
     }
 
+    /// A pattern that cannot read its scrutinee's fields where they live - an
+    /// enum, a resource or another value kept whole - takes the value out of
+    /// the place it names once, before any arm, whatever the arms bind. A
+    /// tuple or plain record is read in place and gives up only the fields its
+    /// binders take. A scrutinee read through a loan gives up nothing: a
+    /// collection element, a borrowed parameter or receiver, an actor state
+    /// field or a closure capture.
+    pub(super) fn record_scrutinee_take(
+        &mut self,
+        scrutinee: &Spanned<Expr>,
+        ty: &Ty,
+        loan: Option<&Span>,
+    ) {
+        if loan.is_some() {
+            return;
+        }
+        let Some((root, path)) = self.expr_place(&scrutinee.0) else {
+            return;
+        };
+        let ty = self.subst.resolve(ty);
+        // A machine with no copy is refused where a step stages it, naming
+        // the payload at fault; its generated step matches the staged copy.
+        if !self.place_read_transfers_ownership(&ty)
+            || self.has_independent_fields(&ty)
+            || ty
+                .head()
+                .and_then(crate::TypeHead::nominal)
+                .is_some_and(|nominal| {
+                    self.defs.kind(nominal.declaration()) == crate::DeclarationKind::Machine
+                })
+        {
+            return;
+        }
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return;
+        };
+        let borrowed_receiver = binding.is_receiver()
+            && !binding.is_mutable
+            && binding.parameter_ownership == crate::env::ParameterOwnership::Borrow;
+        if borrowed_receiver
+            || self.actor_field_binding_ids.contains_key(&binding.id)
+            || self.is_current_closure_capture(root)
+            || self.env.place_borrows_parameter(root, &path)
+        {
+            return;
+        }
+        if path.is_empty() {
+            self.move_binding(root, &scrutinee.1);
+        } else {
+            self.move_place(root, path, &scrutinee.1);
+        }
+    }
+
     /// A pattern binder takes one field out of the place it destructures.
     /// Same class facts and same refusals as the projected `let` that spells
     /// the transfer out (`let t = booking.ticket`), so the two agree on what

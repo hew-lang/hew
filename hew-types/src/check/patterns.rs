@@ -1786,6 +1786,7 @@ impl Checker {
                     let scrutinee_ty = self.synthesize(&expr.0, &expr.1);
                     let place = self.expr_place(&expr.0);
                     let loan = self.collection_borrow_origin(&expr.0, &expr.1);
+                    self.record_scrutinee_take(expr, &scrutinee_ty, loan.as_ref());
                     self.bind_scrutinee_pattern(pattern, &scrutinee_ty, false, place, loan);
                     // Record the pattern resolution so HIR lowering consumes the
                     // same `pattern_resolutions` side-table that powers `match`.

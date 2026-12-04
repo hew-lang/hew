@@ -639,6 +639,10 @@ struct LoopFrame {
     exits: Vec<OwnershipSnapshot>,
     /// `continue` edges.
     back_edges: Vec<OwnershipSnapshot>,
+    /// The state a `while` condition leaves on the first iteration. The loop
+    /// leaves normally only where that condition fails, so its moves apply to
+    /// every normal exit.
+    condition: Option<OwnershipSnapshot>,
     /// Each visible binding's `observing_reads` when the body opened, so
     /// [`TypeEnv::exit_loop`] can tell a body that observed the binding from
     /// one that only mutated it.
@@ -978,6 +982,7 @@ impl TypeEnv {
                 label: label.map(str::to_string),
                 exits: Vec::new(),
                 back_edges: Vec::new(),
+                condition: None,
                 observing_reads,
             }),
         });
@@ -1063,6 +1068,16 @@ impl TypeEnv {
         }
     }
 
+    /// Record the state the innermost loop's `while` condition leaves.
+    pub fn note_loop_condition(&mut self) {
+        let state = self.ownership_snapshot();
+        if let Some(RegionKind::Loop(frame)) =
+            self.regions.last_mut().map(|region| &mut region.kind)
+        {
+            frame.condition = Some(state);
+        }
+    }
+
     /// Retain the ownership state of an early loop edge before later source
     /// traversal can reinitialize places on a different path.
     pub fn record_loop_exit(&mut self, label: Option<&str>, edge: LoopEdge) {
@@ -1117,9 +1132,21 @@ impl TypeEnv {
         let carried_moves = loop_carried_moves(&region, &frame.back_edges);
         // Conservatively include zero iterations, normal body completion and
         // early edges. They all use the same ownership join as branch arms.
-        frame.exits.push(region.entry.clone());
-        frame.exits.push(completion);
-        frame.exits.append(&mut frame.back_edges);
+        if let Some(condition) = frame.condition.take() {
+            // Each normal exit runs the condition once more and leaves where
+            // it fails, with whatever the condition took.
+            frame.exits.push(condition.clone());
+            for edge in std::iter::once(completion.clone()).chain(frame.back_edges.drain(..)) {
+                self.restore_ownership(&edge);
+                self.apply_pattern_moves(&region.entry, &condition);
+                frame.exits.push(self.ownership_snapshot());
+            }
+            self.restore_ownership(&completion);
+        } else {
+            frame.exits.push(region.entry.clone());
+            frame.exits.push(completion);
+            frame.exits.append(&mut frame.back_edges);
+        }
         // A loop body that both observed and mutated the binding observes its
         // own writes on the next iteration, even when the source reads before
         // it writes. Traversal sees the body once, so credit the observation

@@ -1,0 +1,54 @@
+// A closure whose parameter reaches `monitor` or `link` takes one actor type,
+// fixed by its call. An uncalled one leaves that type unknown, a second actor
+// type is a mismatch, and a defer body checked again at each exit judges its
+// operand once, including one whose type settles after the `defer`.
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Other {
+    receive fn ping() -> i64 {
+        2
+    }
+}
+
+actor Watcher {
+    receive fn idle() {
+        let _follow = |target| monitor(target);
+    }
+
+    receive fn both(peer: Peer, other: Other) {
+        let watch = |target| monitor(target);
+        let _ = watch(peer);
+        let _ = watch(other);
+    }
+
+    receive fn cleanup(early: bool) {
+        defer {
+            let tie = |target| link(target);
+            let _ = tie(5);
+        }
+        if early {
+            return;
+        }
+        println("late");
+    }
+
+    receive fn release() {
+        var targets = Vec.new();
+        defer {
+            unlink(targets[0]);
+        }
+        targets.push(5);
+    }
+}
+
+fn main() {
+    let watcher = spawn Watcher;
+    let _ = watcher.idle();
+    let _ = watcher.both(spawn Peer, spawn Other);
+    let _ = watcher.cleanup(true);
+    let _ = watcher.release();
+}

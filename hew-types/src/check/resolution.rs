@@ -1503,7 +1503,7 @@ impl Checker {
     /// that the operand has settled, so an operand that is no actor, or is a
     /// supervisor, never reaches lowering.
     fn report_deferred_actor_operands(&mut self) {
-        for check in std::mem::take(&mut self.deferred_actor_operands) {
+        for check in std::mem::take(&mut self.deferred_actor_operands).into_values() {
             let operand = self
                 .subst
                 .resolve(&check.operand)

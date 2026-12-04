@@ -1,0 +1,37 @@
+[[case]]
+id = "link-monitor-closure-refusals"
+intent = "A closure whose parameter reaches monitor or link is refused once per site: uncalled it leaves its operand type unknown, called with a second actor type it is a mismatch, and inside a defer body checked again at each exit a non-actor operand is reported once, even when its type settles after the defer."
+source = "cases/link-monitor-closure-refusals.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InferenceFailed"
+line = 19
+column = 40
+
+[[case.expected.diagnostics]]
+code = "InferenceFailed"
+line = 19
+column = 13
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 25
+column = 23
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 30
+column = 37
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 31
+column = 21
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 42
+column = 20

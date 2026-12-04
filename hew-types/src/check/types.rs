@@ -3810,7 +3810,9 @@ pub struct Checker {
     pub(super) deferred_call_returns: Vec<super::return_inference::CallReturn>,
     pub(super) deferred_cast_checks: Vec<DeferredCastCheck>,
     pub(super) deferred_negate_checks: Vec<DeferredNegateCheck>,
-    pub(super) deferred_actor_operands: Vec<DeferredActorOperand>,
+    /// Actor builtin operands still unresolved when checked, keyed by the
+    /// operand so a body checked more than once records one obligation.
+    pub(super) deferred_actor_operands: BTreeMap<SpanKey, DeferredActorOperand>,
     /// `is` obligations recorded while an operand type was still an
     /// inference variable, keyed by the `is` expression so a body checked more
     /// than once records one obligation.
@@ -4758,7 +4760,7 @@ impl Checker {
             deferred_call_returns: Vec::new(),
             deferred_cast_checks: Vec::new(),
             deferred_negate_checks: Vec::new(),
-            deferred_actor_operands: Vec::new(),
+            deferred_actor_operands: BTreeMap::new(),
             deferred_is_checks: BTreeMap::new(),
             deferred_monomorphic_sites: Vec::new(),
             fn_def_spans: HashMap::new(),

@@ -3139,14 +3139,19 @@ impl Checker {
         ) {
             self.record_submission_suspension(span, true);
         }
+        // A defer body is checked again at each exit. A later check that
+        // still sees a variable replaces this operand's obligation; one that
+        // sees a settled type leaves it, since replay keeps only move errors.
         if matches!(resolved, Ty::Var(_)) {
-            self.deferred_actor_operands
-                .push(super::types::DeferredActorOperand {
+            self.deferred_actor_operands.insert(
+                key,
+                super::types::DeferredActorOperand {
                     span: span.clone(),
                     operand: resolved,
                     actor: operand,
                     source_module: self.current_diagnostic_source_module(),
-                });
+                },
+            );
         } else if let Some(mut error) = self.actor_operand_error(&resolved, operand, span.clone()) {
             error.source_module.clone_from(&self.current_module);
             self.errors.push(error);

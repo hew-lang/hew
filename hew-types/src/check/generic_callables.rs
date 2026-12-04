@@ -121,7 +121,7 @@ impl Checker {
             .flat_map(|check| [&check.lhs_ty, &check.rhs_ty])
             .chain(
                 self.deferred_actor_operands
-                    .iter()
+                    .values()
                     .map(|check| &check.operand),
             );
         for operand in operands {

@@ -2,7 +2,7 @@
 id = "link-crashed-peer"
 intent = "An actor that links to a peer which already crashed and was reclaimed fails with that crash, as it would had the peer crashed after the link."
 source = "cases/link-crashed-peer.hew"
-suites = ["acceptance"]
+suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.env]

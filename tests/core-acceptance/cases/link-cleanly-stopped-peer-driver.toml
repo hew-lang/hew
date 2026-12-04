@@ -2,7 +2,7 @@
 id = "link-cleanly-stopped-peer-driver"
 intent = "On the deterministic driver an actor that links to a peer before or after its clean stop survives the peer's end."
 source = "cases/link-cleanly-stopped-peer.hew"
-suites = ["acceptance"]
+suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.env]

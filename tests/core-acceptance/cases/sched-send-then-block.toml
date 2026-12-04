@@ -2,7 +2,7 @@
 id = "sched-send-then-block"
 intent = "With two workers, an actor woken by a turn that then blocks inside foreign calls without yielding takes a turn while its sender is still blocked."
 source = "cases/sched-send-then-block.hew"
-suites = ["acceptance"]
+suites = ["acceptance", "safety"]
 platforms = ["linux", "macos", "freebsd"]
 timeout_seconds = 30
 

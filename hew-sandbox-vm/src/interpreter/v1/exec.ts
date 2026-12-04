@@ -325,6 +325,9 @@ interface SupervisorInstance {
     incarnation: VmValue | null;
   }>;
   spent: Set<number>;
+  /// The last incarnation seen crashing in each slot, which a later crash in
+  /// that slot reports it was restarted from.
+  crashedIncarnations: Map<number, bigint>;
   completed: boolean;
   supervisor?: { owner: SupervisorInstance; child: number };
   closed: Array<() => void>;
@@ -6573,6 +6576,7 @@ class ExecutorV1 {
           constructor: null,
           pendingRestarts: [],
           spent: new Set(),
+          crashedIncarnations: new Map(),
           completed: false,
           alive: true,
           terminating: false,
@@ -7489,6 +7493,16 @@ class ExecutorV1 {
         `hew: actor crash in ${context} (actor ${actor.identity}): ${faultInfo(fault)[1]}\n`,
         null,
       );
+    }
+    if (actor.supervisor) {
+      const { owner, child } = actor.supervisor;
+      const previous = owner.crashedIncarnations.get(child);
+      if (previous !== undefined && previous !== actor.identity)
+        this.trace.writeStderr(
+          `hew:   restarted from actor #${previous}\n`,
+          null,
+        );
+      owner.crashedIncarnations.set(child, actor.identity);
     }
     const debt = this.openFaultDebt(actor.supervisor);
     if (actor.supervisor)

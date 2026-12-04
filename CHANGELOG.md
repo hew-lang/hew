@@ -37,6 +37,9 @@
   a non-actor is refused at that call instead of faulting or stopping the
   compiler.
 - A `defer` body's warnings are reported once, not once per exit.
+- A crash report names the incarnation it was restarted from only within its
+  own supervisor; a new supervisor's first crash no longer names a child of an
+  ended one. The sandbox reports the same line.
 
 ## [0.11.3] - 2026-12-02
 

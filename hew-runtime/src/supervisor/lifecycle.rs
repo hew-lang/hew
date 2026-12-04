@@ -5891,6 +5891,17 @@ fn supervisor_label(sup: *mut HewSupervisor) -> String {
     format!("{name}#{}", crate::pid::hew_pid_serial(id))
 }
 
+/// A supervisor's identity, which no later supervisor takes, unlike its
+/// address.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn supervisor_identity(
+    sup: *mut HewSupervisor,
+) -> crate::lifetime::local_handles::HewLocalPidId {
+    // SAFETY: the running child's supervisor is live while it runs, and the
+    // identity is fixed at construction.
+    unsafe { (*sup).local_pid_id }
+}
+
 /// The role path of a supervised child, outermost supervisor first:
 /// `App#1/Workers#3/worker`.
 pub(crate) fn role_path(sup: *mut HewSupervisor, child_index: i32) -> String {

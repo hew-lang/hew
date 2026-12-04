@@ -2,7 +2,9 @@
 
 /// Read one canonical metric by name.
 ///
-/// Returns `None` when the metric name is unknown.
+/// Returns `None` when the metric name is unknown or the metric is not being
+/// collected: a hot-tier counter reads `None` unless `HEW_OBSERVE` enables
+/// that tier.
 pub fn read(name: string) -> Option<i64> {
     let value = unsafe {
         hew_observe_read_u64(name)

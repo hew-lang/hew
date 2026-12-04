@@ -39,8 +39,10 @@ match observe.read("does.not.exist") {
 }
 ```
 
-Unknown names return `None`. Runtime `u64` values are converted to `i64`; values
-larger than `i64::MAX` saturate at `i64::MAX`.
+Unknown names return `None`, and so does a hot-tier counter while that tier is
+off: an uncollected counter has no value, never a misleading zero. Runtime
+`u64` values are converted to `i64`; values larger than `i64::MAX` saturate at
+`i64::MAX`.
 
 `read` only addresses scalar metrics. Labelled actor-attribution series are
 visible in `scrape()` output, not by a labelled `read` call.
@@ -141,12 +143,13 @@ attribution probe path.
 
 ## Metrics surface
 
-`Kind` is the scrape type; `Hot?` means the
-value only increments when `HEW_OBSERVE` enables the hot tier.
+`Kind` is the scrape type; `Hot?` means the series is collected only while
+`HEW_OBSERVE` enables the hot tier. Otherwise `read` returns `None` for it and
+the scrape leaves it out.
 
 | Metric | Kind | Hot? | What it measures |
 | --- | --- | --- | --- |
-| `observe.hot_enabled` | gauge | no | `1` when hot counters are enabled, otherwise `0`; zero hot counters alone do not establish that no events occurred. |
+| `observe.hot_enabled` | gauge | no | `1` when hot counters are enabled, otherwise `0`. |
 | `heap.live_bytes` | gauge | no | Live bytes held by every allocation Hew owns. On WASM this currently reads `0`. |
 | `heap.allocated_total` | counter | yes | Total bytes recorded by hot-tier heap allocation probes. |
 | `heap.freed_total` | counter | yes | Total bytes recorded by hot-tier heap free probes. |

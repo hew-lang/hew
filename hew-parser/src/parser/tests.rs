@@ -473,6 +473,86 @@ fn there_is_no_one_element_tuple() {
 }
 
 #[test]
+fn triple_dot_in_an_expression_is_not_a_range_operator() {
+    for source in [
+        "fn main() { let a = 1...5; }",
+        "fn main() { let a = x...y; }",
+        "fn main() { let a = 1...n; }",
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert!(
+            errors[0].message.contains("`...` is not a range operator"),
+            "{source}: {errors:?}"
+        );
+        assert_eq!(&source[errors[0].span.clone()], "...", "{source}");
+    }
+}
+
+#[test]
+fn an_empty_body_after_a_bare_name_is_the_body() {
+    for source in [
+        "fn main() { let xs = [1]; for x in xs { } println(0); }",
+        "fn main() { let xs = [1]; for x in xs {} println(0); }",
+        "fn main() { let xs = [1]; for x in xs { // nothing\n } println(0); }",
+        "fn main() { let n = 3; if let 1..=5 = n { } println(0); }",
+        "fn main() { let o = Option.Some(1); while let .Some(v) = o { } println(0); }",
+    ] {
+        let result = parse(source);
+        assert!(result.errors.is_empty(), "{source}: {:?}", result.errors);
+    }
+    // In an ordinary expression `Name {}` is still an empty record literal.
+    assert!(parse("fn main() { let e = Empty {}; }").errors.is_empty());
+}
+
+#[test]
+fn a_float_literal_outside_f64_is_refused() {
+    for (source, written) in [
+        ("fn main() { let a = 1.0e309; }", "1.0e309"),
+        ("fn main() { let a = 1.5e400; }", "1.5e400"),
+        ("fn main() { let a = 1.0e-400; }", "1.0e-400"),
+        ("fn main() { let a = 1.0e-310; }", "1.0e-310"),
+        (
+            "fn f(x: f64) -> i64 { match x { -1.0e309 => 0, _ => 1 } }",
+            "-1.0e309",
+        ),
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert!(
+            errors[0].message.contains("does not fit in `f64`"),
+            "{source}: {errors:?}"
+        );
+        assert_eq!(&source[errors[0].span.clone()], written, "{source}");
+    }
+    for source in [
+        "fn main() { let a = 1.7976931348623157e308; }",
+        "fn main() { let a = 2.2250738585072014e-308; }",
+        "fn main() { let a = 0.0e-400; }",
+    ] {
+        assert!(parse(source).errors.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_byte_order_mark_in_an_interpolation_is_refused() {
+    for source in [
+        "fn main() { let n = 3; println(f\"{\u{FEFF}n}\"); }",
+        "fn main() { let n = 3; println(f\"{n \u{FEFF}+ 1}\"); }",
+    ] {
+        let errors = parse(source).errors;
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("unexpected character")),
+            "{source}: {errors:?}"
+        );
+    }
+    // As a file's first character it is skipped.
+    assert!(parse("\u{FEFF}fn main() {}").errors.is_empty());
+}
+
+#[test]
 fn body_refusals_name_the_token_found() {
     for (source, found) in [
         (

@@ -71,7 +71,7 @@ pub(crate) use attributes::AttrPosition;
 /// can be imported.
 #[must_use]
 pub fn is_import_path_segment(text: &str) -> bool {
-    match hew_lexer::lex(text).as_slice() {
+    match hew_lexer::lex_fragment(text).as_slice() {
         [(token, span)] => {
             span.start == 0 && span.end == text.len() && Parser::is_import_path_segment_token(token)
         }
@@ -873,8 +873,8 @@ impl Drop for RecursionGuard {
 pub(crate) enum StructLiteralRule {
     /// Every record literal form, shorthand fields included.
     Allowed,
-    /// A record literal, except one whose body is a single shorthand field
-    /// (`{ name }`), which reads as the following block.
+    /// A record literal, except one whose body is empty (`{}`) or a single
+    /// shorthand field (`{ name }`), which reads as the following block.
     ExplicitFieldsOnly,
     /// No bare record literal: the `{` opens the following block.
     Forbidden,

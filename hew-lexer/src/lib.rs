@@ -29,24 +29,35 @@ fn source_lexer(source: &str) -> logos::Lexer<'_, Token<'_>> {
     lexer
 }
 
-/// Lex `source` into a vector of (token, span) pairs, skipping whitespace,
-/// comments and a leading byte-order mark. A span the lexer refuses produces
-/// [`Token::Error`] with the reason.
+/// Lex a whole source file into a vector of (token, span) pairs, skipping
+/// whitespace, comments and a leading byte-order mark. A span the lexer
+/// refuses produces [`Token::Error`] with the reason.
 #[must_use]
 pub fn lex(source: &str) -> Vec<(Token<'_>, Span)> {
-    let lexer = source_lexer(source);
-    let mut out = Vec::new();
-    for (result, span) in lexer.spanned() {
-        let tok = result.unwrap_or_else(Token::Error);
-        out.push((
-            tok,
-            Span {
-                start: span.start,
-                end: span.end,
-            },
-        ));
-    }
-    out
+    collect_tokens(source_lexer(source))
+}
+
+/// Lex text taken from inside a file, such as an f-string interpolation. A
+/// byte-order mark marks only the start of a file, so here it is refused like
+/// any other stray character.
+#[must_use]
+pub fn lex_fragment(source: &str) -> Vec<(Token<'_>, Span)> {
+    collect_tokens(Token::lexer(source))
+}
+
+fn collect_tokens<'src>(lexer: logos::Lexer<'src, Token<'src>>) -> Vec<(Token<'src>, Span)> {
+    lexer
+        .spanned()
+        .map(|(result, span)| {
+            (
+                result.unwrap_or_else(Token::Error),
+                Span {
+                    start: span.start,
+                    end: span.end,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Wrapper around the logos lexer iterator with span tracking.
@@ -1492,6 +1503,12 @@ mod tests {
             tokens("///\na"),
             vec![Token::DocComment("///"), Token::Identifier("a")]
         );
+    }
+
+    #[test]
+    fn a_fragment_does_not_skip_a_byte_order_mark() {
+        assert!(matches!(lex_fragment("\u{FEFF}n")[0].0, Token::Error(_)));
+        assert!(matches!(lex("\u{FEFF}n")[0].0, Token::Identifier("n")));
     }
 
     #[test]

@@ -13,24 +13,26 @@ const LEGACY_QUOTE_MAX: usize = 160;
 impl<'src> Parser<'src> {
     #[must_use]
     pub fn new(source: &'src str) -> Self {
-        Self::new_with_offset(source, 0)
+        Self::from_tokens(source, 0, Arc::default(), &hew_lexer::lex(source))
     }
 
-    /// Build a parser whose every token span is shifted by `offset` bytes.
-    ///
-    /// Used when parsing a sub-expression extracted from an interpolated string:
-    /// the lexer produces 0-based spans over the extracted text, but all spans
-    /// must refer to the original source.  Shifting at construction time means
-    /// that every AST node span — including deeply nested sub-nodes — and every
-    /// parse error emitted by this parser is already absolute on return.
-    pub(crate) fn new_with_offset(source: &'src str, offset: usize) -> Self {
-        Self::with_contexts(source, offset, Arc::default())
-    }
-
-    /// Parse generated source with the contexts assigned by its expander.
+    /// Parse text from inside a file (generated source, a macro fragment or
+    /// an f-string interpolation) with the contexts assigned by its expander.
+    /// Every token span is shifted by `offset`, so spans and errors refer to
+    /// the original source.
     #[must_use]
     pub fn with_contexts(source: &'src str, offset: usize, contexts: Arc<TokenContexts>) -> Self {
-        let raw_tokens = hew_lexer::lex(source);
+        Self::from_tokens(source, offset, contexts, &hew_lexer::lex_fragment(source))
+    }
+
+    /// A parser over `raw_tokens`, lexed from `source`: a whole file for
+    /// [`Parser::new`], text from inside one otherwise.
+    fn from_tokens(
+        source: &'src str,
+        offset: usize,
+        contexts: Arc<TokenContexts>,
+        raw_tokens: &[(Token<'src>, hew_lexer::Span)],
+    ) -> Self {
         let mut errors = Vec::new();
         let mut tokens = Vec::new();
         let mut line_bounds = (0usize, 0usize);
@@ -711,6 +713,32 @@ impl<'src> Parser<'src> {
             severity: Severity::Error,
             kind: ParseDiagnosticKind::InvalidLiteral,
         });
+    }
+
+    /// The value of the float literal `written` at `span`. A value beyond
+    /// `f64`, or one too small to be a normal `f64` (it would round towards
+    /// zero), is refused here but still returned, so parsing goes on.
+    pub(crate) fn float_literal_value(&mut self, written: &str, span: Span) -> Option<f64> {
+        let cleaned: String = written.chars().filter(|c| *c != '_').collect();
+        let parsed = cleaned.parse::<f64>();
+        let mantissa = cleaned.split(['e', 'E']).next().unwrap_or_default();
+        let nonzero = mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'));
+        let message = match parsed {
+            Err(_) => format!("invalid float literal '{written}'"),
+            Ok(value) if value.is_infinite() || (nonzero && value.abs() < f64::MIN_POSITIVE) => {
+                format!("float literal `{written}` does not fit in `f64`")
+            }
+            Ok(value) => return Some(value),
+        };
+        self.push_error(ParseError {
+            fixes: Vec::new(),
+            message,
+            span,
+            hint: None,
+            severity: Severity::Error,
+            kind: ParseDiagnosticKind::InvalidLiteral,
+        });
+        parsed.ok()
     }
 
     pub(crate) fn error_missing_expression(&mut self, got: impl Into<String>) {

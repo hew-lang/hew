@@ -143,7 +143,7 @@ impl Parser<'_> {
                 ) =>
             {
                 self.advance(); // consume '-'
-                let (next, _) = self.advance()?;
+                let (next, next_span) = self.advance()?;
                 match next {
                     Token::Integer(s) => {
                         if let Ok((value, radix)) = parse_int_literal(s) {
@@ -160,13 +160,9 @@ impl Parser<'_> {
                         }
                     }
                     Token::Float(s) => {
-                        let cleaned: String = s.chars().filter(|c| *c != '_').collect();
-                        if let Ok(val) = cleaned.parse::<f64>() {
-                            Pattern::Literal(Literal::Float(-val))
-                        } else {
-                            self.error_invalid_literal(format!("invalid float literal '-{s}'"));
-                            return None;
-                        }
+                        let val =
+                            self.float_literal_value(&format!("-{s}"), start..next_span.end)?;
+                        Pattern::Literal(Literal::Float(val))
                     }
                     Token::Duration(s) => {
                         let Some(nanos) = parse_duration_literal(&format!("-{s}")) else {
@@ -301,14 +297,9 @@ impl Parser<'_> {
                 }
             }
             Some(Token::Float(s)) => {
-                let cleaned: String = s.chars().filter(|c| *c != '_').collect();
-                if let Ok(val) = cleaned.parse::<f64>() {
-                    self.advance();
-                    Pattern::Literal(Literal::Float(val))
-                } else {
-                    self.error_invalid_literal(format!("invalid float literal '{s}'"));
-                    return None;
-                }
+                let val = self.float_literal_value(s, self.peek_span())?;
+                self.advance();
+                Pattern::Literal(Literal::Float(val))
             }
             Some(Token::StringLit(s)) => {
                 let value =
@@ -400,7 +391,7 @@ impl Parser<'_> {
                 self.error_at_with_hint(
                     "`...` is not a range operator".to_string(),
                     start..self.peek_span().end,
-                    "write `1..=5` for an inclusive range or `1..5` for an exclusive one",
+                    "write `..=` for an inclusive range or `..` for an exclusive one",
                 );
                 return None;
             }
@@ -592,8 +583,11 @@ impl Parser<'_> {
         let saved_pos = self.save_pos();
         self.advance(); // consume {
         let probe = match self.peek() {
-            // Empty struct literal `Foo {}`, or functional-update-only `Foo { ..base }`.
-            Some(Token::RightBrace | Token::DotDot) => true,
+            // Functional-update-only `Foo { ..base }`.
+            Some(Token::DotDot) => true,
+            // Empty struct literal `Foo {}`; where a body may follow, as in
+            // `for x in xs {}`, the braces are the empty body.
+            Some(Token::RightBrace) => self.struct_literal_rule.get() == StructLiteralRule::Allowed,
             Some(tok) if Self::is_ident_token(tok) => {
                 self.advance();
                 match self.peek() {

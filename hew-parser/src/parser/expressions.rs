@@ -779,6 +779,18 @@ impl Parser<'_> {
                     inclusive,
                 }
             }
+            // `a...b`: a range operator ran on into a `.`. Refuse the
+            // spelling and read the operand after it.
+            Token::Dot if self.dot_extends_range_operator() => {
+                let operator = self.tokens[self.pos - 1].1.clone();
+                self.error_at_with_hint(
+                    "`...` is not a range operator".to_string(),
+                    operator.start..token_span.end,
+                    "write `..=` for an inclusive range or `..` for an exclusive one",
+                );
+                self.advance();
+                return self.parse_primary();
+            }
             Token::Dot if self.peek_at(self.pos + 1).is_some_and(Self::is_ident_token) => {
                 self.advance();
                 Expr::ContextVariant(ContextVariantExpr {
@@ -814,14 +826,9 @@ impl Parser<'_> {
                 }
             }
             Token::Float(s) => {
-                let cleaned: String = s.chars().filter(|c| *c != '_').collect();
-                if let Ok(val) = cleaned.parse::<f64>() {
-                    self.advance();
-                    Expr::Literal(Literal::Float(val))
-                } else {
-                    self.error_invalid_literal(format!("invalid float literal '{s}'"));
-                    return None;
-                }
+                let val = self.float_literal_value(s, self.peek_span())?;
+                self.advance();
+                Expr::Literal(Literal::Float(val))
             }
             Token::StringLit(s) => {
                 let value = decode_text(unquote_str(s), start + 1, &mut self.errors);
@@ -2006,6 +2013,17 @@ impl Parser<'_> {
         };
         (dot.end == number.start && is_decimal_with_exponent(written))
             .then(|| (written.to_string(), dot.start..number.end))
+    }
+
+    /// Whether the `.` at the cursor directly follows a `..`, as in `1...5`.
+    fn dot_extends_range_operator(&self) -> bool {
+        let Some((Token::Dot, dot)) = self.tokens.get(self.pos) else {
+            return false;
+        };
+        self.pos
+            .checked_sub(1)
+            .and_then(|i| self.tokens.get(i))
+            .is_some_and(|(token, operator)| *token == Token::DotDot && operator.end == dot.start)
     }
 
     /// Refuse `.5` or `.5e3` at the start of an operand with one diagnostic

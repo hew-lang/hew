@@ -320,7 +320,7 @@ fn fstring_backslash_brace_is_valid() {
 /// - `x` is at inner byte 2 → absolute byte **24**.
 /// - `base` = `inner_offset` + `expr_start_byte` = 22 + 1 = **23**.
 ///
-/// The sub-parser is built with `Parser::new_with_offset("&x", 23)`, so the
+/// The sub-parser is built with `Parser::with_contexts("&x", 23, ..)`, so the
 /// `&` token carries span `23..24` (not the local `0..1`). The
 /// `` `&` is not a prefix operator `` diagnostic is emitted at `peek_span()`
 /// before the `&` is consumed, so its span is `23..24` — absolute.

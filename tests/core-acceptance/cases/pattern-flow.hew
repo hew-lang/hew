@@ -49,4 +49,13 @@ fn main() {
     } else {
         println("no inner");
     }
+
+    // An empty body after a bare name is the body, not a record literal.
+    for _item in queue {}
+    for _item in queue {
+        // nothing to do
+    }
+    if let .Some(_inner) = found {}
+    while let .Some(_item) = next(queue, 9) {}
+    println("empty bodies");
 }

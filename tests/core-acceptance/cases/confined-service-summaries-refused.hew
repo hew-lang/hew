@@ -68,7 +68,7 @@ fn ambient_action() -> i64 {
 }
 
 impl ActionFactory for AmbientFactory {
-    fn action(self) -> fn() -> i64 {
+    fn action(self) -> fn[suspends]() -> i64 {
         ambient_action
     }
 }

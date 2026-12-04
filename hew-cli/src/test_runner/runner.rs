@@ -1468,16 +1468,21 @@ fn judge_run(
                 (TestOutcome::failed(kind, msg), stdout)
             }
         }
-        Ok(crate::process::BinaryRunOutcome::Timeout) => (
-            TestOutcome::failed(
-                TestFailureKind::Timeout,
-                format!(
-                    "test timed out after {}",
-                    crate::process::format_timeout(timeout)
-                ),
-            ),
-            String::new(),
-        ),
+        Ok(crate::process::BinaryRunOutcome::Timeout { stdout, stderr }) => {
+            // What the test wrote on stderr ends with its report of what held
+            // it open; with merged output the report is in `stdout`.
+            let mut message = format!(
+                "test timed out after {}",
+                crate::process::format_timeout(timeout)
+            );
+            if !stderr.trim().is_empty() {
+                let _ = write!(message, "\n{}", stderr.trim_end());
+            }
+            (
+                TestOutcome::failed(TestFailureKind::Timeout, message),
+                stdout,
+            )
+        }
         Err(e) => (
             TestOutcome::failed(
                 TestFailureKind::Launch,
@@ -2021,6 +2026,48 @@ fn test_timeout() {
             }
             outcome => panic!("expected timeout failure, got {outcome:?}"),
         }
+    }
+
+    #[test]
+    fn timeout_failure_carries_the_report_of_what_held_the_test_open() {
+        if !require_codegen() {
+            return;
+        }
+        let summary = run_inline_with_timeout(
+            r"
+actor Sleeper {
+    receive fn nap() {
+        sleep(1h);
+    }
+}
+
+#[test]
+#[real_time]
+fn held_open() {
+    let sleeper = spawn Sleeper;
+    let _ = mailbox(sleeper).nap();
+    loop {
+        sleep(10ms);
+    }
+}
+",
+            Duration::from_millis(100),
+        );
+        let result = &summary.results[0];
+        assert!(
+            matches!(&result.outcome, TestOutcome::Failed(failure) if failure.kind == TestFailureKind::Timeout),
+            "{}",
+            describe(&summary)
+        );
+        // The report's wording is the runtime's; it names the actor type.
+        assert!(
+            result
+                .output
+                .lines()
+                .any(|line| line.starts_with("hew: ") && line.contains("Sleeper")),
+            "timeout output lacks the runtime's report: {:?}",
+            result.output
+        );
     }
 
     #[test]

@@ -147,11 +147,13 @@ fn name_of(
         CallableInstance::Monomorphic if entry_declaration == Some(callable.declaration) => {
             source(ENTRY_DISPLAY_NAME.to_owned())
         }
-        CallableInstance::Monomorphic | CallableInstance::ActorMember => source(declared()),
-        CallableInstance::Generic(key) => {
+        CallableInstance::Monomorphic => source(declared()),
+        CallableInstance::ActorMember { type_args } if type_args.is_empty() => source(declared()),
+        CallableInstance::ActorMember { type_args }
+        | CallableInstance::Generic(hew_sir::SirInstanceKey { type_args, .. }) => {
             let mut text = declared();
             text.push('<');
-            for (index, ty) in key.type_args.iter().enumerate() {
+            for (index, ty) in type_args.iter().enumerate() {
                 if index > 0 {
                     text.push_str(", ");
                 }

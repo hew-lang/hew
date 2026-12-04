@@ -279,6 +279,11 @@ impl NodeSlot {
             .store(local_route_slot, Ordering::Release);
     }
 
+    /// Whether a node runs: a peer can still deliver to this runtime's actors.
+    pub(crate) fn is_active(&self) -> bool {
+        self.current.read_access(|node| *node != 0)
+    }
+
     pub(crate) fn local_route_slot(&self) -> u16 {
         self.local_route_slot.load(Ordering::Acquire)
     }
@@ -2362,7 +2367,7 @@ unsafe fn register_location(
     // Checking liveness under it prevents a completed actor/control from
     // acquiring a name after its exact retirement pass.
     let live = match location.target() {
-        crate::node_identity::Target::Direct(_) => crate::lifetime::local_handles::with_current_target_actor(location.target(), node.route_slot, |actor| {
+        crate::node_identity::Target::Direct(_) => crate::lifetime::local_handles::with_current_target_actor(location.target(), |actor| {
             // SAFETY: the target helper pins the exact actor allocation.
             let state = unsafe { (*actor).actor_state.load(Ordering::Acquire) };
             !matches!(state, value if value == crate::internal::types::HewActorState::Stopping as i32

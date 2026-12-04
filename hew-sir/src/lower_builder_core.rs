@@ -312,7 +312,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 true,
             ) => {}
             (
-                CallableInstance::ActorMember
+                CallableInstance::ActorMember { .. }
                 | CallableInstance::ActorInterceptEntry { .. }
                 | CallableInstance::ActorSupervisorIntercept { .. },
                 true,
@@ -739,6 +739,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                                 return Err("capture extraction lacks consuming access".into());
                             }
                         }
+                        self.note_taken_seat(place);
                     }
                     self.emit_typed(
                         provenance,

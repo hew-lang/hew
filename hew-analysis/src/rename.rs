@@ -489,7 +489,19 @@ pub fn plan_rename_with_output(
     spans.extend(&shorthand);
     spans.sort_by_key(|span| (span.start, span.end));
     spans.dedup();
-    let conflicts = detect_conflicts(source, parse_result, &spans, new_name, is_local);
+    let mut conflicts = if is_bare_name(output, resolution) {
+        actor_method_conflicts(source, parse_result, &spans, new_name)
+    } else {
+        Vec::new()
+    };
+    detect_conflicts(
+        source,
+        parse_result,
+        &spans,
+        new_name,
+        is_local,
+        &mut conflicts,
+    );
     if !conflicts.is_empty() {
         return Err(RenameError::Conflicts { conflicts });
     }
@@ -523,16 +535,15 @@ fn detect_conflicts(
     sites: &[OffsetSpan],
     new_name: &str,
     is_local: bool,
-) -> Vec<RenameConflict> {
-    let mut conflicts = Vec::new();
-
+    conflicts: &mut Vec<RenameConflict>,
+) {
     if is_local {
         for site in sites {
             if let Some(existing) =
                 find_local_binding_definition(source, parse_result, new_name, site.start)
             {
                 push_conflict(
-                    &mut conflicts,
+                    conflicts,
                     RenameConflictKind::ShadowsLocal,
                     existing,
                     *site,
@@ -542,7 +553,7 @@ fn detect_conflicts(
             }
             if let Some(existing) = find_param_definition(parse_result, new_name, site.start) {
                 push_conflict(
-                    &mut conflicts,
+                    conflicts,
                     RenameConflictKind::ShadowsLocal,
                     existing,
                     *site,
@@ -556,7 +567,7 @@ fn detect_conflicts(
         if let Some(existing) = find_definition(source, parse_result, new_name) {
             let offending = sites.first().copied().unwrap_or(existing);
             push_conflict(
-                &mut conflicts,
+                conflicts,
                 RenameConflictKind::ShadowsTopLevel,
                 existing,
                 offending,
@@ -566,7 +577,7 @@ fn detect_conflicts(
     } else if let Some(existing) = find_matching_import(parse_result, new_name) {
         let offending = sites.first().copied().unwrap_or(existing);
         push_conflict(
-            &mut conflicts,
+            conflicts,
             RenameConflictKind::ShadowsImport,
             existing,
             offending,
@@ -586,7 +597,7 @@ fn detect_conflicts(
                 find_local_binding_definition(source, parse_result, new_name, site.start)
             {
                 push_conflict(
-                    &mut conflicts,
+                    conflicts,
                     RenameConflictKind::ShadowsLocal,
                     existing,
                     *site,
@@ -596,7 +607,7 @@ fn detect_conflicts(
             }
             if let Some(existing) = find_param_definition(parse_result, new_name, site.start) {
                 push_conflict(
-                    &mut conflicts,
+                    conflicts,
                     RenameConflictKind::ShadowsLocal,
                     existing,
                     *site,
@@ -605,8 +616,76 @@ fn detect_conflicts(
             }
         }
     }
+}
 
+/// Whether uses of a resolution are bare names a method of the actor around
+/// them would capture, or be captured by.
+fn is_bare_name(
+    output: &hew_types::TypeCheckOutput,
+    resolution: hew_types::check::scope::Resolution,
+) -> bool {
+    use hew_types::check::scope::Resolution;
+    match resolution {
+        Resolution::Local(_) | Resolution::Def(_) => true,
+        Resolution::Member(_) => crate::identity::is_actor_method(output, resolution),
+        Resolution::Field(owner, _) => {
+            output.defs.kind(owner.declaration()) == hew_types::DeclarationKind::Actor
+        }
+        _ => false,
+    }
+}
+
+/// Rename sites inside an actor that declares a method named `new_name`. A bare
+/// name there is the method before any module item, and a local hides it.
+fn actor_method_conflicts(
+    source: &str,
+    parse_result: &ParseResult,
+    sites: &[OffsetSpan],
+    new_name: &str,
+) -> Vec<RenameConflict> {
+    let mut conflicts = Vec::new();
+    for site in sites {
+        let qualified = source
+            .get(..site.start)
+            .is_some_and(|before| before.trim_end().ends_with('.'));
+        if qualified {
+            continue;
+        }
+        if let Some(existing) = actor_method_around(parse_result, new_name, *site) {
+            push_conflict(
+                &mut conflicts,
+                RenameConflictKind::ShadowsMethod,
+                existing,
+                *site,
+                format!("renaming would clash with method '{new_name}' of the actor around it"),
+            );
+        }
+    }
     conflicts
+}
+
+/// The name of the method `name` in the actor whose declaration holds `site`.
+fn actor_method_around(
+    parse_result: &ParseResult,
+    name: &str,
+    site: OffsetSpan,
+) -> Option<OffsetSpan> {
+    let actor = parse_result
+        .program
+        .items
+        .iter()
+        .find_map(|(item, span)| match item {
+            Item::Actor(actor) if span.contains(&site.start) => Some(actor),
+            _ => None,
+        })?;
+    let method = actor
+        .methods
+        .iter()
+        .find(|method| method.name.name.as_str() == name)?;
+    Some(OffsetSpan {
+        start: method.decl_span.start,
+        end: method.decl_span.end,
+    })
 }
 
 fn push_conflict(
@@ -680,6 +759,78 @@ mod tests {
         for edit in &edits {
             assert_eq!(edit.new_text, "z");
         }
+    }
+
+    const ACTOR_WITH_HIDDEN_FUNCTION: &str = "fn tidy(x: i64) -> i64 { x }
+fn sweep(x: i64) -> i64 { tidy(x) }
+actor Svc {
+    var held: i64 = 0;
+    fn tidy(x: i64) -> i64 { x + held }
+    fn twice(x: i64) -> i64 { tidy(tidy(x)) }
+    receive fn go() -> i64 { let kept = sweep(1); tidy(kept) }
+}
+fn main() { println(tidy(1)); }
+";
+
+    /// Each start of `needle`, in order.
+    fn starts(source: &str, needle: &str) -> Vec<usize> {
+        source.match_indices(needle).map(|(at, _)| at).collect()
+    }
+
+    #[test]
+    fn an_actor_method_renames_alike_from_its_declaration_and_its_calls() {
+        let source = ACTOR_WITH_HIDDEN_FUNCTION;
+        let parsed = parse(source);
+        // Of the spellings in order: the function, its call in `sweep`, the
+        // method, its three calls, and the function's call in `main`.
+        let tidy = starts(source, "tidy");
+        let [function, in_sweep, method, outer, inner, in_go, in_main] = tidy[..] else {
+            panic!("{tidy:?}");
+        };
+        let edited = |offset| {
+            plan_rename(source, &parsed, offset, "neaten")
+                .expect("a free name")
+                .into_iter()
+                .map(|edit| edit.span.start)
+                .collect::<Vec<_>>()
+        };
+        for offset in [method, outer, inner, in_go] {
+            assert_eq!(edited(offset), [method, outer, inner, in_go], "{offset}");
+        }
+        for offset in [function, in_sweep, in_main] {
+            assert_eq!(edited(offset), [function, in_sweep, in_main], "{offset}");
+        }
+    }
+
+    #[test]
+    fn a_rename_refuses_a_name_an_actor_method_would_capture() {
+        let source = ACTOR_WITH_HIDDEN_FUNCTION;
+        let parsed = parse(source);
+        for (needle, new_name) in [
+            // A function called in the actor, the other method, a local whose
+            // scope calls the method, and a field.
+            ("sweep(x", "tidy"),
+            ("sweep(x", "twice"),
+            ("twice(x", "tidy"),
+            ("kept =", "tidy"),
+            ("held: i64", "tidy"),
+        ] {
+            let offset = source.find(needle).expect("a rename site");
+            let error = plan_rename(source, &parsed, offset, new_name).expect_err(needle);
+            let RenameError::Conflicts { conflicts } = error else {
+                panic!("{needle}: {error:?}");
+            };
+            assert!(
+                conflicts
+                    .iter()
+                    .any(|conflict| conflict.kind == RenameConflictKind::ShadowsMethod),
+                "{needle}: {conflicts:?}"
+            );
+        }
+        let offset = source
+            .find("tidy(x: i64) -> i64 { x }")
+            .expect("the function");
+        assert!(plan_rename(source, &parsed, offset, "twice").is_ok());
     }
 
     #[test]

@@ -19,17 +19,6 @@ const DEFAULT_EVAL_TIMEOUT: Duration = Duration::from_mins(5);
 const TYPE_QUERY_NO_INFO: &str = "could not determine type: no type information for expression";
 const TYPE_QUERY_MARKER: &str = "__repl_type_query = ";
 
-/// Result of evaluating a single input in the REPL.
-#[derive(Debug)]
-pub struct EvalResult {
-    /// Output produced by the program.
-    pub output: String,
-    /// Whether any errors occurred.
-    pub had_errors: bool,
-    /// Error messages, if any.
-    pub errors: Vec<String>,
-}
-
 /// A non-interactive REPL session for programmatic use.
 #[derive(Debug)]
 pub struct ReplSession {
@@ -383,19 +372,6 @@ pub(super) fn render_eval_type_diagnostics(
     }
 }
 
-fn type_query_failure_messages(error: TypeQueryFailure) -> Vec<String> {
-    match error {
-        TypeQueryFailure::Check(EvalCheckFailure::Parse { errors, .. }) => {
-            errors.into_iter().map(|error| error.message).collect()
-        }
-        TypeQueryFailure::Check(EvalCheckFailure::Type { errors, .. }) => {
-            errors.into_iter().map(|error| error.message).collect()
-        }
-        TypeQueryFailure::Frontend(failure) => vec![failure.message],
-        TypeQueryFailure::NoTypeInfo => vec![TYPE_QUERY_NO_INFO.to_string()],
-    }
-}
-
 fn render_type_query_failure(input_name: &str, error: TypeQueryFailure) -> CliEvalError {
     match error {
         TypeQueryFailure::Check(EvalCheckFailure::Parse {
@@ -623,129 +599,8 @@ impl ReplSession {
         })
     }
 
-    /// Evaluate a line of input and return the result.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "CLI entry points currently route through eval_cli"
-        )
-    )]
-    pub fn eval(&mut self, input: &str) -> EvalResult {
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return EvalResult {
-                output: String::new(),
-                had_errors: false,
-                errors: Vec::new(),
-            };
-        }
-
-        let kind = classify::classify(trimmed);
-
-        // Handle commands.
-        if let InputKind::Command(cmd) = &kind {
-            return self.handle_command(cmd);
-        }
-
-        let auto_print_expressions = if matches!(kind, InputKind::Expression) {
-            match self.expression_eval_plan(trimmed, "<repl>") {
-                Ok(ExpressionEvalPlan::Display(output)) => {
-                    return EvalResult {
-                        output,
-                        had_errors: false,
-                        errors: Vec::new(),
-                    };
-                }
-                Ok(ExpressionEvalPlan::Compile { auto_print }) => auto_print,
-                Err(error) => {
-                    return EvalResult {
-                        output: String::new(),
-                        had_errors: true,
-                        errors: type_query_failure_messages(error),
-                    };
-                }
-            }
-        } else {
-            true
-        };
-
-        // Build the synthetic program.
-        let checked_program =
-            match self.prepare_program(trimmed, "<repl>", kind, auto_print_expressions) {
-                Ok(program) => program,
-                Err(EvalCheckFailure::Parse { errors, .. }) => {
-                    return EvalResult {
-                        output: String::new(),
-                        had_errors: true,
-                        errors: errors.into_iter().map(|error| error.message).collect(),
-                    };
-                }
-                Err(EvalCheckFailure::Type { errors, .. }) => {
-                    return EvalResult {
-                        output: String::new(),
-                        had_errors: true,
-                        errors: errors.into_iter().map(|error| error.message).collect(),
-                    };
-                }
-            };
-
-        // Compile and execute in-process. Import resolution and typecheck are
-        // re-run inside native HIR/MIR/codegen with correct stage
-        // ordering (resolve imports BEFORE typecheck) so that stdlib type
-        // metadata is available to lowering and codegen.
-        match run_eval_compiled(
-            checked_program.program,
-            &checked_program.source,
-            "<repl>",
-            self.execution_timeout,
-            self.project_dir.clone(),
-            self.eval_target.as_deref(),
-        ) {
-            Ok(output) => {
-                // On success, persist the input into session state.
-                self.record_success(trimmed, &checked_program.kind);
-
-                EvalResult {
-                    output,
-                    had_errors: false,
-                    errors: Vec::new(),
-                }
-            }
-            Err(CompiledEvalError::DiagnosticsRendered) => EvalResult {
-                output: String::new(),
-                had_errors: true,
-                errors: vec!["diagnostics already rendered".to_string()],
-            },
-            Err(CompiledEvalError::Message(error)) => EvalResult {
-                output: String::new(),
-                had_errors: true,
-                errors: vec![error],
-            },
-            Err(CompiledEvalError::RuntimeFailure {
-                stdout,
-                stderr,
-                exit_code,
-                signal,
-            }) => {
-                let message = if stderr.is_empty() {
-                    let synth = describe_runtime_failure(exit_code, signal);
-                    eprintln!("{synth}");
-                    synth
-                } else {
-                    eprint!("{stderr}");
-                    format!("program exited with status {exit_code}")
-                };
-                EvalResult {
-                    output: stdout,
-                    had_errors: true,
-                    errors: vec![message],
-                }
-            }
-        }
-    }
-
-    fn eval_cli(&mut self, input: &str, input_name: &str) -> Result<String, CliEvalError> {
+    /// Evaluate one REPL input and return the output it printed.
+    pub(super) fn eval(&mut self, input: &str, input_name: &str) -> Result<String, CliEvalError> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Ok(String::new());
@@ -908,11 +763,6 @@ impl ReplSession {
         }
     }
 
-    /// Show the inferred type of an expression.
-    ///
-    /// # Errors
-    ///
-    /// Returns parse or type errors if the expression is invalid.
     /// The frontend configuration every REPL check shares: a session fragment
     /// checked against the session's project, with the completeness lints off.
     fn frontend_options(&self) -> hew_compile::FrontendOptions {
@@ -922,17 +772,6 @@ impl ReplSession {
             repl_fragment: true,
             ..hew_compile::FrontendOptions::default()
         }
-    }
-
-    pub fn type_of(&mut self, expr: &str) -> Result<String, Vec<String>> {
-        match self.type_of_checked(expr) {
-            Ok(ty) => Ok(ty),
-            Err(error) => Err(type_query_failure_messages(error)),
-        }
-    }
-
-    fn type_of_checked(&mut self, expr: &str) -> Result<String, TypeQueryFailure> {
-        self.type_of_checked_with_source(expr, "<repl>")
     }
 
     fn type_of_checked_with_source(
@@ -1074,108 +913,34 @@ impl ReplSession {
         self.session.clear();
     }
 
+    /// Handle a REPL command.
     fn handle_cli_command(
         &mut self,
         cmd: &ReplCommand,
         input_name: &str,
     ) -> Result<String, CliEvalError> {
         match cmd {
+            ReplCommand::Help => Ok(help_text().to_string()),
+            ReplCommand::Quit => Ok(String::new()),
+            ReplCommand::Session => Ok(self.session.render_overview()),
+            ReplCommand::Items => Ok(self.session.render_items()),
+            ReplCommand::Clear => {
+                let removed = self.session.counts();
+                self.clear();
+                Ok(describe_clear_result(removed))
+            }
             ReplCommand::Type(expr) => self.eval_type_command_cli(expr, input_name),
-            ReplCommand::Load(path) if !path.is_empty() => match self.load_file(path) {
+            ReplCommand::Load(path) if path.is_empty() => {
+                Err(CliEvalError::Message("Usage: :load <file.hew>".to_string()))
+            }
+            ReplCommand::Load(path) => match self.load_file(path) {
                 Ok(message) => Ok(format!("{message}\n")),
                 Err(LoadFileError::DiagnosticsRendered) => Err(CliEvalError::DiagnosticsRendered),
                 Err(error) => Err(CliEvalError::Message(error.to_string())),
             },
-            _ => {
-                let result = self.handle_command(cmd);
-                if result.had_errors {
-                    Err(CliEvalError::Message(result.errors.join("\n")))
-                } else {
-                    Ok(result.output)
-                }
-            }
-        }
-    }
-
-    /// Handle a REPL command.
-    fn handle_command(&mut self, cmd: &ReplCommand) -> EvalResult {
-        match cmd {
-            ReplCommand::Help => EvalResult {
-                output: help_text().to_string(),
-                had_errors: false,
-                errors: Vec::new(),
-            },
-            ReplCommand::Quit => EvalResult {
-                output: String::new(),
-                had_errors: false,
-                errors: Vec::new(),
-            },
-            ReplCommand::Session => EvalResult {
-                output: self.session.render_overview(),
-                had_errors: false,
-                errors: Vec::new(),
-            },
-            ReplCommand::Items => EvalResult {
-                output: self.session.render_items(),
-                had_errors: false,
-                errors: Vec::new(),
-            },
-            ReplCommand::Clear => {
-                let removed = self.session.counts();
-                self.clear();
-                EvalResult {
-                    output: describe_clear_result(removed),
-                    had_errors: false,
-                    errors: Vec::new(),
-                }
-            }
-            ReplCommand::Type(expr) => {
-                if expr.is_empty() {
-                    return EvalResult {
-                        output: String::new(),
-                        had_errors: true,
-                        errors: vec!["Usage: :type <expression>".to_string()],
-                    };
-                }
-                match self.type_of(expr) {
-                    Ok(ty) => EvalResult {
-                        output: format!("{ty}\n"),
-                        had_errors: false,
-                        errors: Vec::new(),
-                    },
-                    Err(errors) => EvalResult {
-                        output: String::new(),
-                        had_errors: true,
-                        errors,
-                    },
-                }
-            }
-            ReplCommand::Load(path) => {
-                if path.is_empty() {
-                    return EvalResult {
-                        output: String::new(),
-                        had_errors: true,
-                        errors: vec!["Usage: :load <file.hew>".to_string()],
-                    };
-                }
-                match self.load_file(path) {
-                    Ok(msg) => EvalResult {
-                        output: format!("{msg}\n"),
-                        had_errors: false,
-                        errors: Vec::new(),
-                    },
-                    Err(e) => EvalResult {
-                        output: String::new(),
-                        had_errors: true,
-                        errors: vec![e.to_string()],
-                    },
-                }
-            }
-            ReplCommand::Unknown(name) => EvalResult {
-                output: String::new(),
-                had_errors: true,
-                errors: vec![format!("Unknown command: :{name}. Type :help for help.")],
-            },
+            ReplCommand::Unknown(name) => Err(CliEvalError::Message(format!(
+                "Unknown command: :{name}. Type :help for help."
+            ))),
         }
     }
 
@@ -1387,7 +1152,7 @@ fn handle_interactive_input(session: &mut ReplSession, input: &str) -> Interacti
         return InteractiveEvalOutcome::Quit;
     }
 
-    match session.eval_cli(input, "<repl>") {
+    match session.eval(input, "<repl>") {
         Ok(output) if output.is_empty() => InteractiveEvalOutcome::Continue,
         Ok(output) => InteractiveEvalOutcome::Output(output),
         Err(CliEvalError::DiagnosticsRendered) => InteractiveEvalOutcome::RenderedDiagnostics,
@@ -1455,10 +1220,12 @@ fn run_native_eval_compiled(
             exit_code,
             signal,
         }),
-        Ok(crate::process::BinaryRunOutcome::Timeout) => Err(CompiledEvalError::Message(format!(
-            "evaluation timed out after {}",
-            crate::process::format_timeout(timeout)
-        ))),
+        Ok(crate::process::BinaryRunOutcome::Timeout { .. }) => {
+            Err(CompiledEvalError::Message(format!(
+                "evaluation timed out after {}",
+                crate::process::format_timeout(timeout)
+            )))
+        }
         Err(e) => Err(CompiledEvalError::Message(format!(
             "cannot execute compiled program: {e}"
         ))),
@@ -1637,7 +1404,7 @@ pub fn eval_one(
     target: Option<&str>,
 ) -> Result<String, CliEvalError> {
     let mut session = ReplSession::with_timeout_and_target(timeout, target);
-    session.eval_cli(expr, "<eval>")
+    session.eval(expr, "<eval>")
 }
 
 /// Evaluate a file in REPL context.
@@ -1869,44 +1636,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    fn capture_stderr<T>(f: impl FnOnce() -> T) -> (T, String) {
-        use std::fs::File;
-        use std::os::fd::{AsRawFd, FromRawFd};
-
-        // SAFETY: We temporarily redirect the process stderr fd to a pipe,
-        // restore it before returning, and only use valid file descriptors
-        // created by `pipe`/`dup`.
-        unsafe {
-            let mut pipe_fds = [0; 2];
-            assert_eq!(libc::pipe(pipe_fds.as_mut_ptr()), 0, "pipe failed");
-
-            let stderr_fd = std::io::stderr().as_raw_fd();
-            let saved_stderr = libc::dup(stderr_fd);
-            assert!(saved_stderr >= 0, "dup failed");
-            assert_eq!(libc::dup2(pipe_fds[1], stderr_fd), stderr_fd, "dup2 failed");
-            libc::close(pipe_fds[1]);
-
-            let result = f();
-
-            std::io::stderr().flush().expect("flush stderr");
-            assert_eq!(
-                libc::dup2(saved_stderr, stderr_fd),
-                stderr_fd,
-                "restore dup2 failed"
-            );
-            libc::close(saved_stderr);
-
-            let mut reader = File::from_raw_fd(pipe_fds[0]);
-            let mut captured = String::new();
-            reader
-                .read_to_string(&mut captured)
-                .expect("read captured stderr");
-
-            (result, captured)
-        }
-    }
-
     /// Verifies the in-process codegen pipeline is available by compiling a
     /// trivial program.  Returns false (and prints a skip message) when the
     /// embedded `hew-codegen` backend or `libhew_runtime.a` aren't built yet.
@@ -1946,9 +1675,7 @@ mod tests {
             return;
         }
         let mut session = ReplSession::new();
-        let result = session.eval("1 + 2");
-        assert!(!result.had_errors, "errors: {:?}", result.errors);
-        assert_eq!(result.output, "3\n");
+        assert_eq!(session.eval("1 + 2", "<repl>").unwrap(), "3\n");
     }
 
     #[test]
@@ -1958,15 +1685,11 @@ mod tests {
         }
         // let bindings evaluate fresh — the value does NOT carry to the next line.
         let mut session = ReplSession::new();
-        let r1 = session.eval("let x = 42;");
-        assert!(
-            !r1.had_errors,
-            "binding eval should succeed: {:?}",
-            r1.errors
-        );
-        let r2 = session.eval("x + 1");
-        // x is not in scope for the next eval.
-        assert!(r2.had_errors, "x must not be visible in the next eval");
+        session.eval("let x = 42;", "<repl>").unwrap();
+        assert!(matches!(
+            session.eval("x + 1", "<repl>"),
+            Err(CliEvalError::DiagnosticsRendered)
+        ));
     }
 
     #[test]
@@ -1975,11 +1698,10 @@ mod tests {
             return;
         }
         let mut session = ReplSession::new();
-        let r1 = session.eval("fn double(x: i64) -> i64 { x * 2 }");
-        assert!(!r1.had_errors, "errors: {:?}", r1.errors);
-        let r2 = session.eval("double(21)");
-        assert!(!r2.had_errors, "errors: {:?}", r2.errors);
-        assert_eq!(r2.output, "42\n");
+        session
+            .eval("fn double(x: i64) -> i64 { x * 2 }", "<repl>")
+            .unwrap();
+        assert_eq!(session.eval("double(21)", "<repl>").unwrap(), "42\n");
     }
 
     #[test]
@@ -1988,11 +1710,13 @@ mod tests {
             return;
         }
         let mut session = ReplSession::new();
-        let r1 = session.eval("/// Doubles the input.\nfn double(x: i64) -> i64 { x * 2 }");
-        assert!(!r1.had_errors, "errors: {:?}", r1.errors);
-        let r2 = session.eval("double(21)");
-        assert!(!r2.had_errors, "errors: {:?}", r2.errors);
-        assert_eq!(r2.output, "42\n");
+        session
+            .eval(
+                "/// Doubles the input.\nfn double(x: i64) -> i64 { x * 2 }",
+                "<repl>",
+            )
+            .unwrap();
+        assert_eq!(session.eval("double(21)", "<repl>").unwrap(), "42\n");
     }
 
     /// Regression test: regex literals must lower through the native
@@ -2005,9 +1729,12 @@ mod tests {
             return;
         }
         let mut session = ReplSession::new();
-        let result = session.eval(r#"re"h.*o".is_match("hello")"#);
-        assert!(!result.had_errors, "errors: {:?}", result.errors);
-        assert_eq!(result.output, "true\n");
+        assert_eq!(
+            session
+                .eval(r#"re"h.*o".is_match("hello")"#, "<repl>")
+                .unwrap(),
+            "true\n"
+        );
     }
 
     #[test]
@@ -2015,8 +1742,10 @@ mod tests {
         let mut session = ReplSession::new();
         // Add an item so there is something to clear.
         session.add_item_for_test("fn foo() -> i64 { 1 }");
-        let r = session.eval(":clear");
-        assert_eq!(r.output, "Session cleared.\nRemoved 1 item.\n");
+        assert_eq!(
+            session.eval(":clear", "<repl>").unwrap(),
+            "Session cleared.\nRemoved 1 item.\n"
+        );
         // After clear, the item is gone.
         assert_eq!(session.session.counts().items, 0);
     }
@@ -2024,38 +1753,37 @@ mod tests {
     #[test]
     fn eval_parse_error() {
         let mut session = ReplSession::new();
-        let result = session.eval("fn {");
-        assert!(result.had_errors);
-        assert!(!result.errors.is_empty());
+        assert!(matches!(
+            session.eval("fn {", "<repl>"),
+            Err(CliEvalError::DiagnosticsRendered)
+        ));
     }
 
     #[test]
     fn eval_help_command() {
         let mut session = ReplSession::new();
-        let result = session.eval(":help");
-        assert!(!result.had_errors);
-        assert!(result.output.contains(":quit"));
-        assert!(result.output.contains(":session"));
+        let help = session.eval(":help", "<repl>").unwrap();
+        assert!(help.contains(":quit"));
+        assert!(help.contains(":session"));
         // :bindings must NOT appear in help — it was removed.
         assert!(
-            !result.output.contains(":bindings"),
-            "help must not mention :bindings: {}",
-            result.output
+            !help.contains(":bindings"),
+            "help must not mention :bindings: {help}"
         );
         // Help must be honest about what persists.
         assert!(
-            result.output.contains("does NOT carry over") || result.output.contains("NOT carry"),
-            "help must state bindings do not persist: {}",
-            result.output
+            help.contains("does NOT carry over") || help.contains("NOT carry"),
+            "help must state bindings do not persist: {help}"
         );
     }
 
     #[test]
     fn eval_unknown_command() {
         let mut session = ReplSession::new();
-        let result = session.eval(":foo");
-        assert!(result.had_errors);
-        assert!(result.errors[0].contains("Unknown command"));
+        let Err(CliEvalError::Message(message)) = session.eval(":foo", "<repl>") else {
+            panic!("an unknown command is an error");
+        };
+        assert!(message.contains("Unknown command"), "{message}");
     }
 
     #[test]
@@ -2073,16 +1801,23 @@ mod tests {
             return;
         }
         let mut session = ReplSession::new();
-        let define = session
-            .eval("fn spin_forever() {\n    var i = 0;\n    loop {\n        i = i + 1;\n    }\n}");
-        assert!(!define.had_errors, "errors: {:?}", define.errors);
+        session
+            .eval(
+                "fn spin_forever() {\n    var i = 0;\n    loop {\n        i = i + 1;\n    }\n}",
+                "<repl>",
+            )
+            .unwrap();
 
         // Only the infinite-loop invocation needs the short timeout; defining
         // the function also launches a process and can take longer under load.
         session.execution_timeout = Duration::from_millis(100);
-        let result = session.eval("spin_forever()");
-        assert!(result.had_errors);
-        assert!(result.errors[0].contains("evaluation timed out after 100ms"));
+        let Err(CliEvalError::Message(message)) = session.eval("spin_forever()", "<repl>") else {
+            panic!("a timed-out evaluation is an error");
+        };
+        assert!(
+            message.contains("evaluation timed out after 100ms"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -2093,27 +1828,25 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn eval_runtime_failure_still_surfaces_stderr() {
+    fn eval_runtime_failure_carries_the_child_stderr() {
         if !require_toolchain() {
             return;
         }
 
         let mut session = ReplSession::new();
-        let (result, stderr) = capture_stderr(|| session.eval(r#"panic("eval stderr")"#));
+        let Err(CliEvalError::RuntimeFailure {
+            stdout,
+            stderr,
+            exit_code,
+            ..
+        }) = session.eval(r#"panic("eval stderr")"#, "<repl>")
+        else {
+            panic!("a panicking program is a runtime failure");
+        };
 
-        assert!(result.had_errors);
-        assert_eq!(result.output, "");
-        assert!(
-            result.errors[0].ends_with("status 1"),
-            "unexpected errors: {:?}",
-            result.errors
-        );
-        assert!(
-            stderr.contains("eval stderr"),
-            "expected runtime stderr to remain visible, got: {stderr:?}"
-        );
+        assert_eq!((stdout.as_str(), exit_code), ("", 1));
+        assert!(stderr.contains("eval stderr"), "{stderr:?}");
     }
 
     #[test]
@@ -2138,7 +1871,7 @@ mod tests {
     fn type_command_parse_errors_use_shared_diagnostics_path() {
         let mut session = ReplSession::new();
         assert!(matches!(
-            session.eval_cli(":type 1 +", "<repl>"),
+            session.eval(":type 1 +", "<repl>"),
             Err(CliEvalError::DiagnosticsRendered)
         ));
     }
@@ -2147,7 +1880,7 @@ mod tests {
     fn type_command_type_errors_use_shared_diagnostics_path() {
         let mut session = ReplSession::new();
         assert!(matches!(
-            session.eval_cli(":type 1 + \"x\"", "<repl>"),
+            session.eval(":type 1 + \"x\"", "<repl>"),
             Err(CliEvalError::DiagnosticsRendered)
         ));
     }
@@ -2232,24 +1965,11 @@ mod tests {
     #[test]
     fn eval_session_command_reports_counts() {
         let mut session = ReplSession::new();
-        let result = session.eval(":session");
-        assert!(!result.had_errors);
-        assert!(
-            result.output.contains("Session state:"),
-            "output: {}",
-            result.output
-        );
-        assert!(
-            result.output.contains("0 remembered items"),
-            "output: {}",
-            result.output
-        );
+        let overview = session.eval(":session", "<repl>").unwrap();
+        assert!(overview.contains("Session state:"), "{overview}");
+        assert!(overview.contains("0 remembered items"), "{overview}");
         // Must NOT mention bindings.
-        assert!(
-            !result.output.contains("binding"),
-            "session overview must not mention bindings: {}",
-            result.output
-        );
+        assert!(!overview.contains("binding"), "{overview}");
     }
 
     #[test]
@@ -2257,10 +1977,9 @@ mod tests {
         let mut session = ReplSession::new();
         session.session.add_item("fn answer() -> i64 { 42 }");
 
-        let items = session.eval(":items");
-        assert!(!items.had_errors);
-        assert!(items.output.contains("Remembered items (1):"));
-        assert!(items.output.contains("fn answer"));
+        let items = session.eval(":items", "<repl>").unwrap();
+        assert!(items.contains("Remembered items (1):"), "{items}");
+        assert!(items.contains("fn answer"), "{items}");
     }
 
     #[test]
@@ -2268,15 +1987,13 @@ mod tests {
         let mut session = ReplSession::new();
         session.session.add_item("fn foo() -> i64 { 1 }");
 
-        let cleared = session.eval(":reset");
-        assert_eq!(cleared.output, "Session cleared.\nRemoved 1 item.\n");
-        let overview = session.eval(":session");
-        assert!(overview.output.contains("0 remembered items"));
-        assert!(
-            !overview.output.contains("binding"),
-            "overview: {}",
-            overview.output
+        assert_eq!(
+            session.eval(":reset", "<repl>").unwrap(),
+            "Session cleared.\nRemoved 1 item.\n"
         );
+        let overview = session.eval(":session", "<repl>").unwrap();
+        assert!(overview.contains("0 remembered items"), "{overview}");
+        assert!(!overview.contains("binding"), "{overview}");
     }
 
     // -----------------------------------------------------------------------
@@ -2503,7 +2220,7 @@ mod tests {
     fn wasi_eval_parse_error_surfaces() {
         let mut session =
             ReplSession::with_timeout_and_target(DEFAULT_EVAL_TIMEOUT, Some("wasm32-wasi"));
-        let result = session.eval_cli("fn {", "<eval>");
+        let result = session.eval("fn {", "<eval>");
         assert!(
             matches!(result, Err(CliEvalError::DiagnosticsRendered)),
             "expected DiagnosticsRendered, got {result:?}"
@@ -2514,7 +2231,7 @@ mod tests {
     fn wasi_eval_type_error_surfaces() {
         let mut session =
             ReplSession::with_timeout_and_target(DEFAULT_EVAL_TIMEOUT, Some("wasm32-wasi"));
-        let result = session.eval_cli("let x: i64 = \"oops\";", "<eval>");
+        let result = session.eval("let x: i64 = \"oops\";", "<eval>");
         assert!(
             matches!(result, Err(CliEvalError::DiagnosticsRendered)),
             "expected DiagnosticsRendered, got {result:?}"

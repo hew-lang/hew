@@ -61,7 +61,8 @@ impl ImportedWaitOperation {
 
 #[inline]
 pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
-    code == crate::fault::HEW_FAULT_CANCELLED && crate::shutdown::hew_is_shutting_down() != 0
+    code == crate::fault::HEW_FAULT_CANCELLED
+        && (crate::shutdown::hew_is_shutting_down() != 0 || crate::program_end::is_ending())
 }
 
 #[inline]
@@ -251,9 +252,6 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
             let (Some(identity), Some(mailbox)) = (&actor.identity, &actor.mailbox) else {
                 continue;
             };
-            let Some(serial) = identity.spawn_serial else {
-                continue;
-            };
             let values = [
                 mailbox.dropped_new,
                 mailbox.dropped_old,
@@ -262,8 +260,9 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
             ];
             let _ = writeln!(
                 out,
-                "{name}{{actor=\"{}\",spawn_serial=\"{serial}\"}} {}",
-                identity.actor_id, values[index]
+                "{name}{{actor=\"{}\"}} {}",
+                crate::pid::hew_pid_serial(identity.actor_id),
+                values[index]
             );
         }
     }
@@ -378,12 +377,6 @@ impl ImportedActorCall {
             ));
         }
         std::mem::replace(&mut self.request, std::ptr::null_mut())
-    }
-
-    #[inline]
-    pub(crate) fn has_deadline(&self) -> bool {
-        // SAFETY: this call owns its optional live remote operation.
-        unsafe { self.operation.as_ref() }.is_some_and(crate::hew_node::HewRemoteCall::has_deadline)
     }
 
     /// # Safety
@@ -565,6 +558,8 @@ pub(crate) unsafe fn start_async_sink_finish(
     waker: *const HewWaker,
 ) -> bool {
     use crate::util::MutexExt as _;
+    // SAFETY: the sink retains its channel core until it finishes below.
+    let channel = unsafe { crate::stream::clone_sink_channel_core(sink_ref) };
     // SAFETY: caller's loan survives mandatory finish drain.
     let Some(pending) = (unsafe { sink_ref.begin_finish() }) else {
         return false;
@@ -572,6 +567,11 @@ pub(crate) unsafe fn start_async_sink_finish(
     if !pending.needs_close() {
         pending.finish();
         operation.complete(Ok(crate::async_io::IoValue::Count(0)));
+        return true;
+    }
+    if let Some(core) = channel {
+        pending.finish();
+        core.settle(operation);
         return true;
     }
     // SAFETY: the pending backing pins its exact adapter allocation.
@@ -584,10 +584,6 @@ pub(crate) unsafe fn start_async_sink_finish(
     }
     *operation.native.sink_finish.lock_or_recover() =
         Some(crate::async_io::sink::Finish::new(pending, owner, waker));
-    operation
-        .native
-        .has_sink_finish
-        .store(true, std::sync::atomic::Ordering::Release);
     true
 }
 
@@ -975,6 +971,16 @@ pub(crate) unsafe fn try_start_stream_reactor_read(
                 yields = ReadYield::Readiness;
                 crate::async_io::start_readiness_watch(handle, waker)
             }
+            #[cfg(unix)]
+            Some(crate::stream::NativeRead::WatchedFile(handle)) => {
+                content_layout(&layout);
+                crate::async_io::start_watched_stream_read(
+                    handle,
+                    stream,
+                    waker,
+                    crate::owned_value_budget::materialize::invocation_owner(parent),
+                )
+            }
             None => {
                 content_layout(&layout);
                 crate::async_io::start_stream_read(
@@ -1022,9 +1028,20 @@ pub(crate) unsafe fn try_nonblocking_stream_write(
     let status = if sink.is_null() {
         2
     } else {
-        // SAFETY: the sender gate retains this live sink through the synchronous capacity attempt.
-        unsafe { (*sink).try_write_owned(hew_cabi::sink::PendingBytes::retained(content)) }
-            .into_abi_code()
+        let item = hew_cabi::sink::PendingBytes::retained(content);
+        // SAFETY: the sender gate retains this live sink, and with it the pipe
+        // it writes, through the synchronous capacity attempt.
+        unsafe {
+            match (*sink)
+                .channel_core_ptr()
+                .cast::<crate::channel_core::ChannelCore>()
+                .as_ref()
+            {
+                Some(core) => core.try_send(item.to_vec()),
+                None => (*sink).try_write_owned(item),
+            }
+        }
+        .into_abi_code()
     };
     if status == 3 {
         fault = crate::stream::hew_stream_take_error_fault();

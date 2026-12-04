@@ -294,6 +294,10 @@ pub struct ActorHandler {
     pub params: u32,
     pub streams: bool,
     pub fallible: bool,
+    /// The `Display::fmt` that renders a declared failure no caller receives.
+    /// Absent when the error is its own text, or the handler cannot fail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_display: Option<u32>,
     pub result_shape: Option<u32>,
     /// Managed descriptor of the handler's reply, which a budgeted asker
     /// holds while the reply is delivered.

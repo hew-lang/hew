@@ -15,14 +15,14 @@ impl LowerCtx<'_> {
         let CallTarget::ImplMethod(_) = target else {
             return;
         };
-        let Some((type_param_count, linkage)) = self
+        let Some(type_param_count) = self
             .fn_registry
             .get(callee)
-            .map(|entry| (entry.type_params.len(), entry.linkage))
+            .map(|entry| entry.type_params.len())
         else {
             return;
         };
-        if linkage.is_some() || type_param_count == 0 {
+        if type_param_count == 0 {
             return;
         }
         let ResolvedTy::Named {
@@ -142,7 +142,7 @@ impl LowerCtx<'_> {
         let is_generic_user_fn = self
             .fn_registry
             .get(&registry_name)
-            .is_some_and(|entry| entry.linkage.is_none() && !entry.type_params.is_empty());
+            .is_some_and(|entry| !entry.type_params.is_empty());
         if !is_generic_user_fn {
             return false;
         }
@@ -186,11 +186,6 @@ impl LowerCtx<'_> {
             // line 79).
             return;
         };
-        if entry.linkage.is_some() {
-            // Catalog-seeded stdlib functions are already monomorphic HIR
-            // targets. They never produce user-function specialisations.
-            return;
-        }
         if entry.type_params.is_empty() {
             // Non-generic callee — nothing to monomorphise.
             return;

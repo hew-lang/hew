@@ -1,0 +1,21 @@
+import std.os;
+
+fn finish_work() {
+    sleep(2s);
+    println("work done");
+}
+
+actor Watcher {
+    receive fn observe() {
+        scope {
+            fork finish_work();
+            os.wait_for_shutdown();
+            println("closed");
+        }
+    }
+}
+
+fn main() {
+    let watcher = spawn Watcher;
+    let _ = mailbox(watcher).observe();
+}

@@ -69,8 +69,8 @@ impl Checker {
             | Ty::Usize
             | Ty::F32
             | Ty::F64
-            | Ty::IntLiteral
-            | Ty::FloatLiteral
+            | Ty::IntLiteral { .. }
+            | Ty::FloatLiteral(_)
             | Ty::Bool
             | Ty::Char
             | Ty::String
@@ -1061,12 +1061,12 @@ impl Checker {
                     // endpoint registered by the compiler, not turn their
                     // documentation bodies into executable implementations.
                     if canonical_std && module_full_path == "std.builtins" {
-                        if let Some(target) = self
-                            .builtin_call_targets
-                            .get(fd.name.name.as_str())
-                            .cloned()
+                        if let Some(declaration) = self
+                            .defs
+                            .module_for_path(module_full_path)
+                            .and_then(|module| self.fn_in_module(module, fd.name))
                         {
-                            self.builtin_call_targets.insert(qualified.clone(), target);
+                            self.document_builtin_callable(declaration);
                         }
                     }
                     let surface_qualified = format!("{module_short}.{}", fd.name);
@@ -1088,20 +1088,11 @@ impl Checker {
                     // Rebuild the complete signature in the source owner's
                     // scope on every first-source registration, independent of
                     // whether a registry slot already exists.
-                    let saved_importer_module =
-                        self.current_module.replace(module_full_path.to_string());
-                    let sig = self.build_fn_sig_from_decl(fd);
-                    self.current_module = saved_importer_module;
                     if fd.visibility == hew_parser::ast::Visibility::Pub {
                         self.module_fn_exports.insert(qualified.clone());
                     }
-                    let declaration = self.publish_module_fn_signature(
-                        module_full_path,
-                        fd,
-                        span,
-                        &qualified,
-                        sig,
-                    );
+                    let declaration =
+                        self.publish_module_fn_signature(module_full_path, fd, span, &qualified);
                     if let (Some(intrinsic_key), Some(declaration)) = (&fd.intrinsic, declaration) {
                         let saved_importer_module =
                             self.current_module.replace(module_full_path.to_string());
@@ -1326,28 +1317,39 @@ impl Checker {
         );
     }
 
+    /// Publish the signature of a function an import reaches, in the scope of
+    /// the module that declares it. A result inferred from the declaration's
+    /// body is already its own, so another import leaves it as it is.
     fn publish_module_fn_signature(
         &mut self,
         module_path: &str,
         function: &FnDecl,
         span: &Span,
         key: &str,
-        sig: FnSig,
     ) -> Option<crate::DefId> {
         let declaration = self
             .defs
             .module_for_path(module_path)
             .and_then(|module| self.fn_in_module(module, function.name));
-        if let Some(declaration) = declaration {
-            self.insert_fn_sig(declaration, sig);
-        } else {
+        let Some(declaration) = declaration else {
             self.report_error(
                 TypeErrorKind::InvalidOperation,
                 span,
                 format!("internal: function `{key}` has no declaration"),
             );
+            return None;
+        };
+        if !self
+            .fn_sigs
+            .get(&declaration)
+            .is_some_and(|known| known.inferred_return)
+        {
+            let importer = self.current_module.replace(module_path.to_string());
+            let sig = self.build_fn_sig_from_decl(function);
+            self.current_module = importer;
+            self.insert_fn_sig(declaration, sig);
         }
-        declaration
+        Some(declaration)
     }
 
     /// Publish a selected stdlib free function into one importer's bare scope.
@@ -2103,25 +2105,16 @@ impl Checker {
                         .entry(qualified.clone())
                         .or_insert_with(|| (span.clone(), Some(module_full_path.to_string())));
 
-                    let saved_importer_module =
-                        self.current_module.replace(module_full_path.to_string());
-                    self.current_module_idx = declaring_file_idx;
-                    let sig = self.build_fn_sig_from_decl(fd);
-                    self.current_module = saved_importer_module;
-                    self.current_module_idx = importer_file_idx;
                     if fd.visibility == hew_parser::ast::Visibility::Pub {
                         self.module_fn_exports.insert(qualified.clone());
                         if spec.is_none() {
                             self.module_fn_exports.insert(surface_qualified.clone());
                         }
                     }
-                    let declaration = self.publish_module_fn_signature(
-                        module_full_path,
-                        fd,
-                        span,
-                        &qualified,
-                        sig,
-                    );
+                    self.current_module_idx = declaring_file_idx;
+                    let declaration =
+                        self.publish_module_fn_signature(module_full_path, fd, span, &qualified);
+                    self.current_module_idx = importer_file_idx;
 
                     if let (Some(intrinsic_key), Some(declaration)) = (&fd.intrinsic, declaration) {
                         let saved_importer_module =
@@ -2353,21 +2346,33 @@ impl Checker {
         let actor_decl = self
             .named_item_declaration(ad.name)
             .or_else(|| self.lookup_declaration(&identity));
-        for rf in &ad.receive_fns {
-            self.register_receive_fn(actor_decl, &identity, rf);
+        for (index, rf) in ad.receive_fns.iter().enumerate() {
+            let kind = crate::DeclarationKind::ActorReceive;
+            if let Some(handler) = self.actor_member_at(actor_decl, rf.name, kind, index) {
+                self.register_receive_fn(handler, &identity, rf);
+            }
         }
-        for method in &ad.methods {
-            let method_name = format!("{identity}::{}", method.name);
-            let method_decl = actor_decl.and_then(|owner| {
-                self.defs.member_of_kind(
-                    owner,
-                    method.name.name,
-                    crate::DeclarationKind::ActorMethod,
-                )
-            });
-            self.register_fn_sig_with_name(&method_name, method, method_decl);
+        for (index, method) in ad.methods.iter().enumerate() {
+            let kind = crate::DeclarationKind::ActorMethod;
+            if let Some(declaration) = self.actor_member_at(actor_decl, method.name, kind, index) {
+                let method_name = format!("{identity}::{}", method.name);
+                self.register_fn_sig_with_name(&method_name, method, Some(declaration));
+            }
         }
         self.exit_primary_sig_scope(actor_sig_scope);
+    }
+
+    /// The identity of an actor's member at its place among its kind. A member
+    /// whose name is taken has none; the inventory reported it.
+    pub(in crate::check) fn actor_member_at(
+        &self,
+        actor: Option<crate::DefId>,
+        name: Ident,
+        kind: crate::DeclarationKind,
+        index: usize,
+    ) -> Option<crate::DefId> {
+        let member = self.defs.member_of_kind(actor?, name.name, kind)?;
+        (self.defs.site(member)?.ordinal() as usize == index).then_some(member)
     }
 
     /// Insert a qualified alias (`module_short.Name`) for a type that has

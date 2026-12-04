@@ -99,7 +99,7 @@ pub trait MakerChild<U>: MakerParent<U> {
 }
 
 pub trait ActionFactory {
-    fn action(self) -> fn() -> i64;
+    fn action(self) -> fn[suspends]() -> i64;
 }
 
 #[confined]

@@ -209,6 +209,8 @@ impl QUICEndpointMethods for QUICEndpoint {
             hew_quic_conn_is_valid(value)
         } {
             value
+        } else if admission_closed() {
+            return error net.net_error_cancelled();
         } else {
             return error net.NetError.Protocol(unsafe {
                 hew_quic_endpoint_last_error(self)
@@ -223,6 +225,8 @@ impl QUICEndpointMethods for QUICEndpoint {
             hew_quic_conn_is_valid(value)
         } {
             value
+        } else if admission_closed() {
+            return error net.net_error_cancelled();
         } else {
             return error net.NetError.Protocol(unsafe {
                 hew_quic_endpoint_last_error(self)
@@ -404,7 +408,7 @@ impl QUICStreamMethods for QUICStream {
     fn send(self, data: bytes) -> Result<(), net.NetError> {
         // Capture the stream failure before another operation changes its observation.
         unsafe {
-            let status = hew_quic_stream_send(self, data);
+            let status = hew_quic_stream_send_timeout_hew(self, data, 0);
             if status == QUIC_ABSENT_HANDLE {
                 .Err(net.NetError.InvalidArgument("this QUIC stream was never opened"))
             } else if status < 0 {
@@ -422,7 +426,7 @@ impl QUICStreamMethods for QUICStream {
         let payload: bytes = unsafe { // INTERNAL-ABI: deadline range-checked above
             hew_quic_stream_recv_timeout_hew(self, deadline as i32)
         };
-        let status: i32 = unsafe { // INTERNAL-ABI: 0=ok-or-EOF, -1=transport error, -2=timeout, -3=absent handle
+        let status: i32 = unsafe { // INTERNAL-ABI: 0=ok-or-EOF, -1=transport error, -2=timeout, -3=absent handle, -4=cancelled
             hew_quic_stream_last_recv_status()
         };
         if status == QUIC_ABSENT_HANDLE {
@@ -439,7 +443,7 @@ impl QUICStreamMethods for QUICStream {
     }
     fn send_timeout(self, data: bytes, timeout: duration) fails net.NetError {
         let deadline = quic_deadline_ms("quic.stream_send_timeout", timeout)?;
-        let status: i32 = unsafe { // INTERNAL-ABI: 0=ok, -1=error, -2=timeout, -3=absent handle; deadline range-checked above
+        let status: i32 = unsafe { // INTERNAL-ABI: 0=ok, -1=error, -2=timeout, -3=absent handle, -4=cancelled; deadline range-checked above
             hew_quic_stream_send_timeout_hew(self, data, deadline as i32)
         };
         if status == QUIC_ABSENT_HANDLE {
@@ -646,6 +650,16 @@ pub fn new_server_with_tls(addr: string, cert_pem: string, key_pem: string) -> Q
 // Distinct from the transport failure (-1) and per-call timeout (-2).
 const QUIC_ABSENT_HANDLE: i64 = 0 - 3;
 
+// A shutdown request closed admission.
+const QUIC_CANCELLED: i64 = 0 - 4;
+
+/// Whether a shutdown request closed admission for this operation.
+fn admission_closed() -> bool {
+    unsafe {
+        hew_quic_stream_last_recv_status() as i64 == QUIC_CANCELLED
+    }
+}
+
 /// Validate a QUIC per-call deadline before the C ABI narrows it to `i32`.
 ///
 /// A non-positive deadline disables the deadline and is normalized to zero;
@@ -695,8 +709,6 @@ extern "C" {
     fn hew_quic_conn_last_error(conn: QUICConnection) -> string;
 
     // Stream methods
-    fn hew_quic_stream_send(stream: QUICStream, data: bytes) -> i32;
-    fn hew_quic_stream_recv(stream: QUICStream) -> bytes;
     fn hew_quic_stream_send_timeout_hew(stream: QUICStream, data: bytes, deadline_ms: i32) -> i32; // INTERNAL-ABI: 0=ok, -1=error, -2=timeout
     fn hew_quic_stream_recv_timeout_hew(stream: QUICStream, deadline_ms: i32) -> bytes;
     fn hew_quic_stream_last_recv_timed_out() -> i32; // INTERNAL-ABI: thread-local timeout sentinel; 1=timeout, 0=ok-or-error

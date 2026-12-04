@@ -1,0 +1,14 @@
+import std.os;
+
+actor Watcher {
+    receive fn observe() {
+        select {
+            _ from os.wait_for_shutdown() => println("closed"),
+        };
+    }
+}
+
+fn main() {
+    let watcher = spawn Watcher;
+    let _ = mailbox(watcher).observe();
+}

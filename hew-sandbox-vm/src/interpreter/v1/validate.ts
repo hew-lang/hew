@@ -1,3 +1,4 @@
+import { fileAcquisition } from "./browser-directory.js";
 import { calendarResultFields } from "./calendar.js";
 /// Load-time admission for a verified SIR package.
 ///
@@ -216,19 +217,29 @@ export function admitPackage(
             span: null,
           };
       }
-      if (term.op === "extern.call") {
-        const registration = resolveExtern(pkg.externs[term.extern]!);
-        if (
-          registration.kind === "directory" &&
-          "release" in registration.operation
-        ) {
-          const resource =
-            term.result_resource == null
-              ? undefined
-              : pkg.resources?.[term.result_resource];
+      if (
+        term.op === "extern.call" ||
+        (term.op === "suspend" && term.kind === "NativeIo")
+      ) {
+        const external =
+          term.op === "extern.call"
+            ? resolveExtern(pkg.externs[term.extern]!)
+            : undefined;
+        const acquisition =
+          term.op === "suspend"
+            ? fileAcquisition(term.detail.operation)
+            : external?.kind === "directory" && "release" in external.operation
+              ? external.operation
+              : undefined;
+        if (acquisition) {
+          const slot =
+            term.op === "suspend"
+              ? term.detail.result_resource
+              : term.result_resource;
+          const resource = slot == null ? undefined : pkg.resources?.[slot];
           if (
             resource?.kind !== "nominal" ||
-            resource.release !== registration.operation.release ||
+            resource.release !== acquisition.release ||
             term.result == null ||
             term.result === "never"
           )

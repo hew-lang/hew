@@ -1,0 +1,84 @@
+// A node changes no identity: an `ActorId`, a down notification, a crash and a
+// `Location` show the same number, and the node reaches every actor of its
+// process, whether it spawned before the node started or under an earlier one.
+
+import std.link_monitor;
+import std.os;
+
+actor Server {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        match call.caller() {
+            .Actor(id) => println(f"caller {id}"),
+            _ => println("caller other"),
+        }
+        call.proceed()
+    }
+
+    receive fn hit() {}
+}
+
+actor Client {
+    receive fn go(server: Server) {
+        server.hit().expect("hit");
+    }
+}
+
+actor Observer {
+    receive fn watch(target: Client) -> link_monitor.MonitorRef {
+        monitor(target).expect("monitor")
+    }
+
+    receive fn sync() {}
+
+    #[on(down)]
+    fn down(note: link_monitor.DownNotification) {
+        match note.target {
+            .Local(serial) => println(f"down {serial}"),
+            _ => println("down other"),
+        }
+    }
+}
+
+fn configured() -> NodeConfig {
+    var config = NodeConfig.at("127.0.0.1:0");
+    config.key = f"{os.temp_dir()}/hew-actor-identity-{os.pid()}.key";
+    config
+}
+
+fn locate(name: string) {
+    match Node.lookup(name) {
+        .Ok(location) => {
+            let text = f"{location}";
+            println(f"{name} {text.split("/")[1].split("@")[0]}");
+        }
+        .Err(_) => println(f"{name} not found"),
+    }
+}
+
+fn main() {
+    let server = spawn Server;
+    Node.start(configured()).expect("start");
+    assert(Node.register("early", server) == 0);
+    let client = spawn Client;
+    assert(Node.register("late", client) == 0);
+    client.go(server).expect("go");
+    locate("early");
+    locate("late");
+    let observer = spawn Observer;
+    let observation = observer.watch(client).expect("watch");
+    stop(client);
+    stopped(client);
+    observer.sync().expect("sync");
+    observation.close();
+    let second = spawn Client;
+    Node.shutdown();
+    Node.start(configured()).expect("restart");
+    assert(Node.register("early", server) == 0);
+    assert(Node.register("earlier", second) == 0);
+    locate("early");
+    locate("earlier");
+    let third = spawn Client;
+    third.go(server).expect("go");
+    Node.shutdown();
+}

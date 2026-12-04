@@ -1,6 +1,6 @@
 //! TLS producers retain owned inputs and restore diagnostics on resumption.
 
-use hew_runtime::async_io::library::{submit_socket_job, take_library_result};
+use hew_runtime::async_io::library::{submit_connect_job, submit_socket_job, take_library_result};
 use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
 use hew_runtime::wake::HewWaker;
 
@@ -80,7 +80,7 @@ pub unsafe extern "C" fn hew_async_tls_connect(
     let (host, pem) = unsafe { (string_as_str(host).to_owned(), bytes_view(pem).to_vec()) };
     // SAFETY: the caller lends the descriptor, and the closure owns every input.
     unsafe {
-        submit_socket_job(waker, move |cancellation| {
+        submit_connect_job(waker, move |cancellation| {
             match connect_validated(
                 &host,
                 port,
@@ -168,7 +168,16 @@ pub unsafe extern "C" fn hew_async_tls_write(
     }
 }
 
-unsafe fn take(operation: *const HewAsyncIo) -> Result<Completion, i32> {
+/// Why a request has no completion to take.
+struct Untaken {
+    /// It failed before its job could answer; otherwise it is still pending
+    /// or was cancelled.
+    failed: bool,
+    /// A shutdown request refused it.
+    by_shutdown: bool,
+}
+
+unsafe fn take(operation: *const HewAsyncIo) -> Result<Completion, Untaken> {
     // SAFETY: the matching native-I/O resume adapter owns the operation.
     if let Some(completion) = unsafe { take_library_result::<Completion>(operation) } {
         completion.restore();
@@ -176,13 +185,20 @@ unsafe fn take(operation: *const HewAsyncIo) -> Result<Completion, i32> {
     }
     // SAFETY: the caller still owns the operation after an unsuccessful take.
     let status = unsafe { hew_runtime::async_io::hew_async_io_restore_error(operation) };
-    if status == AsyncIoStatus::Error as i32 {
+    let failed = status == AsyncIoStatus::Error as i32;
+    let mut by_shutdown = false;
+    if failed {
+        by_shutdown = hew_runtime::stream_error::take_last_error_kind()
+            == hew_runtime::stream_error::IO_ERROR_KIND_CANCELLED;
         set_tls_last_error(
             hew_runtime::stream_error::take_last_error()
                 .unwrap_or_else(|| "TLS operation failed".into()),
         );
     }
-    Err(status)
+    Err(Untaken {
+        failed,
+        by_shutdown,
+    })
 }
 
 /// Transfer a completed connection and restore its failure metadata.
@@ -205,8 +221,13 @@ pub unsafe extern "C" fn hew_async_tls_take_connect(
                     Box::into_raw(Box::new(stream))
                 });
             }
-            Err(status) if status == AsyncIoStatus::Error as i32 => {
-                LAST_CONNECT_FAILURE.with(|slot| slot.set((TLS_CONNECT_OS, i64::from(libc::EIO))));
+            Err(untaken) if untaken.failed => {
+                let errno = if untaken.by_shutdown {
+                    hew_runtime::async_io::library::CANCELLED_ERRNO
+                } else {
+                    libc::EIO
+                };
+                LAST_CONNECT_FAILURE.with(|slot| slot.set((TLS_CONNECT_OS, i64::from(errno))));
                 *out = std::ptr::null_mut();
             }
             Err(_) => return 0,
@@ -236,7 +257,7 @@ pub unsafe extern "C" fn hew_async_tls_take_read(
                     status: result.status,
                 };
             }
-            Err(status) if status == AsyncIoStatus::Error as i32 => {
+            Err(untaken) if untaken.failed => {
                 *out = HewTlsReadResult {
                     data: empty_bytes_triple(),
                     status: TLS_STATUS_IO_ERROR,
@@ -269,7 +290,7 @@ pub unsafe extern "C" fn hew_async_tls_take_write(
                     status: result.status,
                 };
             }
-            Err(status) if status == AsyncIoStatus::Error as i32 => {
+            Err(untaken) if untaken.failed => {
                 *out = HewTlsWriteResult {
                     written: -1,
                     status: TLS_STATUS_IO_ERROR,

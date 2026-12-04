@@ -56,6 +56,40 @@ impl Checker {
         }
     }
 
+    /// A compiler operation selected per call site has no body to take the
+    /// address of: a facade codec by its value type, `shutdown` by its
+    /// written labels.
+    fn refuse_call_site_operation_value(
+        &mut self,
+        signature_key: &str,
+        target: &super::CallTarget,
+        span: &Span,
+    ) -> bool {
+        let (message, suggestion) = if self.codec_intrinsic(signature_key).is_some() {
+            (
+                format!("`{signature_key}` is a compiler codec and cannot be used as a value"),
+                "call it directly, or wrap the call in a closure",
+            )
+        } else if matches!(
+            target,
+            super::CallTarget::Runtime(crate::RuntimeCallFamily::ProcessShutdown { .. })
+        ) {
+            (
+                "`shutdown` takes labelled arguments and cannot be used as a value".to_string(),
+                "wrap the call in a closure: `|| shutdown(within: 5s)`",
+            )
+        } else {
+            return false;
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::InvalidOperation,
+            span,
+            message,
+            vec![suggestion.to_string()],
+        );
+        true
+    }
+
     /// Instantiate a declaration used as a value through the same signature,
     /// bound and identity authorities as a direct call. Inference can settle
     /// from the destination type or a later invocation of the local binding.
@@ -67,22 +101,15 @@ impl Checker {
         receiver_args: Option<&[Ty]>,
     ) -> Ty {
         let signature_key = self.callable_spelling(declaration).to_string();
-        // A facade codec is a compiler operation selected per call site by
-        // its value type; it has no body to take the address of.
-        if self.codec_intrinsic(&signature_key).is_some() {
-            self.report_error_with_suggestions(
-                TypeErrorKind::InvalidOperation,
-                span,
-                format!("`{signature_key}` is a compiler codec and cannot be used as a value"),
-                vec!["call it directly, or wrap the call in a closure".to_string()],
-            );
+        let target = self.call_target_for_callable(declaration);
+        if self.refuse_call_site_operation_value(&signature_key, &target, span) {
             return Ty::Error;
         }
         // Reifying an extern as a callable performs the same authority check
         // as invoking it. An unsafe block may wrap that checked operation in
         // an ordinary callable, as an authored closure can.
         self.require_unsafe(Some(declaration), &signature_key, span);
-        let target = self.call_target_for_callable(declaration);
+        self.report_wasm_callable_limit(declaration, span);
         let lifecycle = match &target {
             super::CallTarget::Builtin { endpoint } => {
                 crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(endpoint)
@@ -505,7 +532,7 @@ impl Checker {
                 .value_candidates(fact.binding_id)
                 .cloned()
                 .unwrap_or_else(super::IndirectCallCandidates::unknown);
-            fact.ty = self.subst.resolve(&fact.ty).materialize_literal_defaults();
+            fact.ty = self.subst.resolve(&fact.ty);
             let fork_snapshot = is_fork_body
                 && !matches!(fact.ty, Ty::Borrow { .. })
                 && self.parameter_has_independent_clone(&fact.ty);
@@ -762,7 +789,7 @@ impl Checker {
         ) {
             return self.registry.implements_marker(ty, MarkerTrait::Copy);
         }
-        let Ok(resolved) = ResolvedTy::from_ty(ty) else {
+        let Ok(resolved) = ResolvedTy::from_ty(&ty.materialize_literal_defaults()) else {
             return false;
         };
         let declarations = self.class_declarations();
@@ -1277,6 +1304,7 @@ impl Checker {
                 self.join_callable_types(left, right)
                     .map(|ty| Ty::Array(Box::new(ty), *left_len))
             }
+            _ if self.same_type_joining_literals(left, right) => Some(self.subst.resolve(left)),
             _ => None,
         }
     }

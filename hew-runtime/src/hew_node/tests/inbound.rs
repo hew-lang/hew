@@ -729,6 +729,25 @@ fn handle_inbound_ask_capture_safe_for_secondary_node_freed_connmgr() {
     crate::registry::hew_registry_clear();
 }
 
+/// Complete the wake whose message this worker-less fixture consumed itself.
+///
+/// # Safety
+///
+/// The caller owns the actor allocation and has drained its mailbox.
+unsafe fn free_manually_serviced_actor(actor: *mut crate::actor::HewActor) {
+    use crate::internal::types::HewActorState;
+
+    assert!(crate::scheduler::discard_queued_actor_for_test(actor));
+    // SAFETY: this fixture has no worker and just retired the only queued wake.
+    let state = unsafe { &(*actor).actor_state };
+    assert_eq!(
+        state.swap(HewActorState::Idle as i32, Ordering::AcqRel),
+        HewActorState::Runnable as i32
+    );
+    // SAFETY: the caller owns the now idle, unscheduled actor.
+    assert_eq!(unsafe { crate::actor::hew_actor_free(actor) }, 0);
+}
+
 #[test]
 fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
     let _guard = crate::runtime_test_guard();
@@ -761,7 +780,6 @@ fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
         let (_export, offer) = manager
             .service_exports
             .export(
-                manager.local_node_id,
                 claim.peer_session(),
                 42,
                 location,
@@ -834,7 +852,7 @@ fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
     }
     // SAFETY: the queued requests have released their ownership above.
     unsafe {
-        crate::actor::hew_actor_free(actor);
+        free_manually_serviced_actor(actor);
         assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }
 }
@@ -881,7 +899,6 @@ fn service_revocation_refuses_an_already_queued_dispatch_claim() {
     let (export, offer) = manager
         .service_exports
         .export(
-            manager.local_node_id,
             claim.peer_session(),
             99,
             location,
@@ -1010,7 +1027,7 @@ fn service_revocation_refuses_an_already_queued_dispatch_claim() {
     }
     // SAFETY: revocation and withdrawal released every queued request owner.
     unsafe {
-        crate::actor::hew_actor_free(actor);
+        free_manually_serviced_actor(actor);
         assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }
 }
@@ -1050,7 +1067,6 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
             let (export, offer) = manager
                 .service_exports
                 .export(
-                    manager.local_node_id,
                     claim.peer_session(),
                     99,
                     location,
@@ -1164,7 +1180,7 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
             );
             // SAFETY: revocation and withdrawal released every queued request owner.
             unsafe {
-                crate::actor::hew_actor_free(actor);
+                free_manually_serviced_actor(actor);
                 assert_eq!(hew_node_stop(node.as_ptr()), 0);
             }
         }
@@ -1215,7 +1231,6 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         let (export, offer) = server_manager
             .service_exports
             .export(
-                server_manager.local_node_id,
                 claim.peer_session(),
                 1,
                 location,

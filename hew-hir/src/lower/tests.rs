@@ -671,9 +671,7 @@ fn impl_body_projection_never_retries_through_a_same_leaf_symbol() {
             id: ItemId(1),
             return_ty: ResolvedTy::I64,
             params: Vec::new(),
-            linkage: None,
             type_params: Vec::new(),
-            builtin_family: None,
         },
     );
 
@@ -782,36 +780,6 @@ fn imported_const_key_uses_the_checker_module_owner() {
         ctx.imported_module_member_key("codec", "MAX_READS"),
         "std.net.http.codec.MAX_READS"
     );
-}
-
-#[test]
-fn synthetic_builtin_sentinel_ids_are_pairwise_distinct() {
-    let ids: Vec<(&str, ItemId)> = vec![
-        ("supervisor_stop", ItemId(u32::MAX / 2)),
-        ("link", SYNTHETIC_LINK_ITEM),
-        ("monitor", SYNTHETIC_MONITOR_ITEM),
-        ("unlink", SYNTHETIC_UNLINK_ITEM),
-        ("hew_stream_next_layout", SYNTHETIC_STREAM_NEXT_LAYOUT_ITEM),
-        (
-            "hew_stream_try_next_layout",
-            SYNTHETIC_STREAM_TRY_NEXT_LAYOUT_ITEM,
-        ),
-        ("hew_stream_send_layout", SYNTHETIC_STREAM_SEND_LAYOUT_ITEM),
-        (
-            "hew_stream_try_send_layout",
-            SYNTHETIC_STREAM_TRY_SEND_LAYOUT_ITEM,
-        ),
-    ];
-    for (i, (name_a, id_a)) in ids.iter().enumerate() {
-        for (name_b, id_b) in &ids[i + 1..] {
-            assert_ne!(
-                id_a, id_b,
-                "synthetic sentinel ItemId collision: `{name_a}` and \
-                     `{name_b}` share {id_a:?} — colliding rows silently \
-                     overwrite each other in fn_registry"
-            );
-        }
-    }
 }
 
 fn parse_typecheck_and_lower(
@@ -1860,9 +1828,78 @@ fn stdlib_println_resolves_to_i64_overload() {
     };
     assert_eq!(name, "println_i64");
     assert!(
-        matches!(resolved, ResolvedRef::Item(_)),
-        "expected println_i64 item ref, got {resolved:?}"
+        matches!(
+            resolved,
+            ResolvedRef::Builtin(hew_types::RuntimeCallFamily::Print { .. })
+        ),
+        "expected the print family, got {resolved:?}"
     );
+}
+
+/// The compiler writes calls of its own, so a program may name its functions
+/// after every callable and runtime symbol the catalogue holds.
+#[test]
+fn source_functions_do_not_stand_in_for_compiler_callables() {
+    use std::fmt::Write as _;
+
+    let mut names: Vec<_> = stdlib_catalog::entries()
+        .iter()
+        .flat_map(|entry| {
+            std::iter::once(entry.name)
+                .chain(entry.overload_of)
+                .chain(entry.linkage.runtime_symbol())
+        })
+        .chain(["link", "monitor", "unlink", "supervisor_stop"])
+        .filter(|name| {
+            hew_parser::parse(&format!("fn {name}() {{}}"))
+                .errors
+                .is_empty()
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    assert!(names.contains(&"panic") && names.contains(&"string_concat"));
+    let mut source = String::new();
+    for name in &names {
+        writeln!(source, "fn {name}(own: i64) -> i64 {{ own }}").expect("a string write");
+    }
+    source.push_str(
+        r#"
+        import std.builtins;
+        import std.math;
+        import std.stream.{ Stream };
+        type Point { x: i64; y: i64; }
+        fn drain(consume input: Stream<string>) -> i64 {
+            var seen = 0;
+            for part in input { seen += part.len(); }
+            seen
+        }
+        fn main() {
+            let held = [1, 2].len() == 2;
+            builtins.assert(held);
+            builtins.assert(held, "kept");
+            builtins.assert([1].len() == 1);
+            builtins.println(f"{held} {math.abs(-3)} {math.max(1.5, 2.5)}");
+            builtins.println(Point { x: 1, y: 2 } == Point { x: 1, y: 2 });
+            for item in [1, 2] { builtins.println(item); }
+            for part in "a-b".split("-") { builtins.print(part); }
+            builtins.sleep(1ms);
+            let own = panic(4) + println(5) + string_concat(6) + sleep(7);
+            builtins.println(own);
+        }
+        "#,
+    );
+    let parsed = hew_parser::parse(&source);
+    assert!(parsed.errors.is_empty(), "{:#?}", parsed.errors);
+    let checked = Checker::new(checkout_std_registry()).check_program(&parsed.program);
+    assert!(checked.errors.is_empty(), "{:#?}", checked.errors);
+    let lowered = lower_program(
+        &parsed.program,
+        &checked,
+        &ResolutionCtx,
+        TargetArch::host(),
+    );
+    assert!(lowered.diagnostics.is_empty(), "{:#?}", lowered.diagnostics);
 }
 
 #[test]

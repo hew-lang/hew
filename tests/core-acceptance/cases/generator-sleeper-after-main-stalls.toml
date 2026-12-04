@@ -1,0 +1,14 @@
+[[case]]
+id = "generator-sleeper-after-main-stalls"
+intent = "In generator mode the clock cannot reach a sleeping actor's timer, so the work left after main returns can never finish: the run reports the stall and fails at once instead of waiting or spinning."
+source = "cases/generator-sleeper-after-main-stalls.hew"
+suites = ["acceptance"]
+timeout_seconds = 10
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo,seed=0"
+HEW_GENERATE_POLICY = "x"
+
+[case.expected]
+stdout = "main done\n"
+exit = 1

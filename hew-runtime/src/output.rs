@@ -12,7 +12,8 @@
 //! the calling thread.
 //!
 //! A writer that gets more than [`BACKLOG`] bytes ahead of the drainer waits
-//! for it. Terminal paths call [`flush`] before the process ends.
+//! for it. Terminal paths call [`flush`] before the process ends. A write to
+//! standard output whose reader has gone ends the program by SIGPIPE on Unix.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -152,11 +153,28 @@ fn emit(stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
     match stream {
         Stream::Out => {
             let mut out = std::io::stdout().lock();
-            out.write_all(bytes).and_then(|()| out.flush())
+            let result = out.write_all(bytes).and_then(|()| out.flush());
+            if result
+                .as_ref()
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+            {
+                stdout_closed();
+            }
+            result
         }
         Stream::Err => std::io::stderr().lock().write_all(bytes),
     }
 }
+
+/// Standard output's reader has gone: the program ends by SIGPIPE, as in C
+/// and Go. Targets without the signal report the write failure instead.
+#[cfg(unix)]
+fn stdout_closed() {
+    crate::signal::end_by_sigpipe();
+}
+
+#[cfg(not(unix))]
+fn stdout_closed() {}
 
 /// An `io::Write` that queues what it collects when dropped, for formatters
 /// that write one report in several pieces.

@@ -1,0 +1,50 @@
+// A stopping actor takes no timer: a stop hook that arms one faults, at the
+// end of the program as after an explicit stop, and its payload is released.
+//
+// Negative control: program-end-request-cancels-new-timers, where the turn
+// that arms the timer belongs to an actor that still runs.
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(f"lease {self.id} closed");
+    }
+}
+
+actor Plain {
+    receive fn go() {
+        println("plain turn");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("plain hook");
+        let _ = mailbox(self, after: 1s).go();
+        println("plain hook done");
+    }
+}
+
+actor Holder {
+    receive fn hold(lease: Lease) {
+        println(f"held {lease.id}");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("holder hook");
+        let _ = mailbox(self, after: 1s).hold(Lease { id: 1 });
+        println("holder hook done");
+    }
+}
+
+fn main() {
+    let holder = spawn Holder;
+    let plain = spawn Plain;
+    let _ = mailbox(plain).go();
+    stop(holder);
+    sleep(1s);
+    println("main done");
+}

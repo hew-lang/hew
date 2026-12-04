@@ -65,6 +65,18 @@ impl PinState {
     pub(crate) fn release_teardown(&self) {
         self.teardown.store(false, Ordering::Release);
     }
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn accepts_pins(&self) -> bool {
+        self.access.load(Ordering::Acquire) & CLOSING == 0
+    }
+    /// Admit pins again after a drained close.
+    #[cfg(test)]
+    pub(crate) fn reopen(&self) {
+        let closed = self
+            .access
+            .compare_exchange(CLOSING, 0, Ordering::AcqRel, Ordering::Acquire);
+        assert_eq!(closed, Ok(CLOSING), "only a drained close reopens");
+    }
     #[cfg(test)]
     pub(crate) fn teardown_is_claimed(&self) -> bool {
         self.teardown.load(Ordering::Acquire)

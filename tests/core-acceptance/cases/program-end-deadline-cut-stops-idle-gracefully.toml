@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-deadline-cut-stops-idle-gracefully"
+intent = "A shutdown(within:) cut cancels only the busy actor: an idle actor beside it stops gracefully at the deadline's virtual instant, and the run exits 1."
+source = "cases/program-end-deadline-cut-stops-idle-gracefully.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "shutdown requested\nidle stop at 2000ms\n"
+exit = 1

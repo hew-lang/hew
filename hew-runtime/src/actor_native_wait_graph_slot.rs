@@ -1,12 +1,14 @@
-//! The inline outgoing wait slot each actor carries.
+//! The outgoing wait slot each continuation of an actor turn carries.
 //!
-//! Foreign threads inspect or disarm a slot while holding a `live_actors` pin
-//! on its actor, without a lock. The slot names its atomics through the
-//! parent's `sync` module, so the Loom models compile this same file against
-//! Loom's atomics.
+//! Foreign threads inspect or disarm a slot without a lock: an actor's own
+//! slot under a `live_actors` pin, a task's through its retained record. The
+//! slot names its atomics through the parent's `sync` module, so the Loom
+//! models compile this same file against Loom's atomics.
 
-use super::sync::{fence, spin_loop, AtomicU64, AtomicU8, Mutex, Ordering};
+use super::sync::{fence, spin_loop, AtomicU64, AtomicU8, AtomicUsize, Mutex, Ordering};
+use super::OwnedWaker;
 use crate::lifetime::live_actors::ActorIncarnation;
+use crate::lifetime::local_handles::HewLocalPidId;
 use std::sync::PoisonError;
 
 /// The low bits of [`ActorWaitSlot::state`] hold the registration's mode,
@@ -17,13 +19,35 @@ const PENDING: u64 = 2;
 /// The bits above the mode count entries into `PENDING`.
 const EPOCH_ONE: u64 = MODE_MASK + 1;
 
-const FLAG_CAN_BLOCK: u8 = 1 << 0;
-const FLAG_HAS_EXTRA: u8 = 1 << 1;
+const FLAG_HAS_EXTRA: u8 = 1 << 0;
+const FLAG_SHIELDED: u8 = 1 << 1;
 
-/// Per-actor outgoing wait registration stored inside [`crate::actor::HewActor`].
-/// The default slot was never installed and is disarmed.
+/// A wait as its continuation registers it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Wait<'a> {
+    /// The first actor it waits on. Without one it waits on tasks of its own
+    /// turn alone.
+    pub(crate) primary: Option<ActorIncarnation>,
+    pub(crate) extra: &'a [ActorIncarnation],
+    /// Resumes the operation itself, for a report that must reach it.
+    pub(crate) waker: Option<&'a OwnedWaker>,
+    /// The operation finishes mandatory cleanup, which no report may fault.
+    pub(crate) shielded: bool,
+}
+
+/// What a registration carries beyond its first target.
 #[derive(Debug, Default)]
-pub(crate) struct ActorWaitSlot {
+struct Extra {
+    seq: u64,
+    targets: Box<[ActorIncarnation]>,
+    waker: Option<OwnedWaker>,
+}
+
+/// One continuation's outgoing wait registration: the actors whose reply,
+/// termination or mailbox admission it awaits. The default slot was never
+/// installed and is disarmed.
+#[derive(Debug, Default)]
+pub(crate) struct WaitSlot {
     /// Monotonic seqlock/generation counter:
     /// - `0`: never installed.
     /// - Odd (`seq & 1 == 1`): `install` is updating target metadata.
@@ -36,10 +60,11 @@ pub(crate) struct ActorWaitSlot {
     state: AtomicU64,
     flags: AtomicU8,
     primary_actor_id: AtomicU64,
-    /// Cold overflow list populated only when a multi-arm `select` registers
-    /// two or more actor targets. Single-target asks and waits never lock or
-    /// allocate this field.
-    extra_targets: Mutex<Option<(u64, Box<[ActorIncarnation]>)>>,
+    primary_token: AtomicUsize,
+    /// Cold part of a registration with two or more targets, or with the waker
+    /// a turn that also runs tasks needs. A single-target wait of a turn
+    /// without tasks never locks or allocates this field.
+    extra: Mutex<Option<Box<Extra>>>,
 }
 
 /// One pending registration as a foreign walk read it.
@@ -51,26 +76,32 @@ pub(crate) struct PendingNode {
     state: u64,
     pub(crate) primary_target: Option<ActorIncarnation>,
     extra_targets: Box<[ActorIncarnation]>,
-    pub(crate) can_block: bool,
+    shielded: bool,
 }
 
 impl PendingNode {
-    pub(crate) fn targets(&self) -> impl Iterator<Item = ActorIncarnation> + '_ {
-        self.primary_target
-            .into_iter()
-            .chain(self.extra_targets.iter().copied())
+    /// Whether the wait is one on an actor that a report may fault.
+    pub(crate) fn can_fault(&self) -> bool {
+        self.primary_target.is_some() && !self.shielded
+    }
+
+    pub(crate) fn target(&self, index: usize) -> Option<ActorIncarnation> {
+        match index.checked_sub(1) {
+            None => self.primary_target,
+            Some(extra) => self.extra_targets.get(extra).copied(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn targets(&self) -> Vec<ActorIncarnation> {
+        (0..).map_while(|index| self.target(index)).collect()
     }
 }
 
-impl ActorWaitSlot {
+impl WaitSlot {
     /// Publish a new registration and return its sequence.
     #[inline]
-    pub(crate) fn install(
-        &self,
-        primary_target: Option<ActorIncarnation>,
-        extra_targets: &[ActorIncarnation],
-        external_progress: bool,
-    ) -> u64 {
+    pub(crate) fn install(&self, wait: &Wait<'_>) -> u64 {
         self.disarm();
 
         let mut observed = self.seq.load(Ordering::Acquire);
@@ -98,23 +129,22 @@ impl ActorWaitSlot {
         // target.
         fence(Ordering::Release);
 
-        let mut flags = 0u8;
-        if !external_progress && primary_target.is_some() {
-            flags |= FLAG_CAN_BLOCK;
-        }
-        if !extra_targets.is_empty() {
-            flags |= FLAG_HAS_EXTRA;
-        }
-
-        let pid = primary_target.map_or(0, ActorIncarnation::actor_id);
-        self.primary_actor_id.store(pid, Ordering::Relaxed);
+        let has_extra = !wait.extra.is_empty() || wait.waker.is_some();
+        let flags = if has_extra { FLAG_HAS_EXTRA } else { 0 }
+            | if wait.shielded { FLAG_SHIELDED } else { 0 };
+        let primary = wait.primary.unwrap_or(ActorIncarnation::NONE);
+        self.primary_actor_id
+            .store(primary.actor_id(), Ordering::Relaxed);
+        self.primary_token
+            .store(primary.token().as_usize(), Ordering::Relaxed);
         self.flags.store(flags, Ordering::Relaxed);
 
-        if (flags & FLAG_HAS_EXTRA) != 0 {
-            *self
-                .extra_targets
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some((reg_seq, extra_targets.into()));
+        if has_extra {
+            *self.extra.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(Extra {
+                seq: reg_seq,
+                targets: wait.extra.into(),
+                waker: wait.waker.cloned(),
+            }));
         }
 
         self.seq.store(reg_seq, Ordering::Release);
@@ -176,6 +206,11 @@ impl ActorWaitSlot {
         true
     }
 
+    /// The continuation's own current registration.
+    pub(crate) fn current(&self) -> u64 {
+        self.seq.load(Ordering::Relaxed)
+    }
+
     #[inline]
     pub(crate) fn is_pending(&self) -> bool {
         self.state.load(Ordering::SeqCst) & MODE_MASK == PENDING
@@ -203,69 +238,90 @@ impl ActorWaitSlot {
                 .is_ok()
     }
 
-    /// Retire `reg_seq` unless a newer registration already replaced it.
+    /// Retire `reg_seq` unless a newer registration already replaced it; true
+    /// when it was still pending.
     #[inline]
-    pub(crate) fn clear_on_free(&self, reg_seq: u64, had_extra: bool) {
-        if self.seq.load(Ordering::Acquire) != reg_seq {
-            return;
+    pub(crate) fn retire(&self, reg_seq: u64) -> bool {
+        // Only the continuation that registered `reg_seq` installs or retires
+        // a registration, so its flags are still the ones published with it.
+        let current = self.seq.load(Ordering::Acquire) == reg_seq;
+        let was_pending = current && self.disarm();
+        if current && self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA == 0 {
+            let _ = self.seq.compare_exchange(
+                reg_seq,
+                reg_seq + 2,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            return was_pending;
         }
-        self.disarm();
-        if had_extra {
-            let mut extra = self
-                .extra_targets
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if extra.as_ref().is_some_and(|(s, _)| *s == reg_seq) {
-                *extra = None;
-            }
+        let retired = {
+            let mut extra = self.extra.lock().unwrap_or_else(PoisonError::into_inner);
+            extra.take_if(|extra| extra.seq == reg_seq)
+        };
+        // A waker's last reference can free its target: release it unlocked.
+        drop(retired);
+        if current {
+            let _ = self.seq.compare_exchange(
+                reg_seq,
+                reg_seq + 2,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
         }
-        let _ =
-            self.seq
-                .compare_exchange(reg_seq, reg_seq + 2, Ordering::AcqRel, Ordering::Acquire);
+        was_pending
+    }
+
+    /// The waker of the operation `node` was read from, if it left one.
+    pub(crate) fn waker(&self, node: &PendingNode) -> Option<OwnedWaker> {
+        self.extra
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|extra| extra.seq == node.seq)
+            .and_then(|extra| extra.waker.clone())
     }
 
     /// Read the current registration if it is pending, never a torn target.
+    ///
+    /// The state is read first: seeing it pending synchronizes with the
+    /// transition that made it so, and the sequence read after it is then no
+    /// older than that registration. The other way around, a member that
+    /// pended last could read a stale sequence and miss the cycle it closes.
+    /// A wake or a newer registration since then refutes the node later, when
+    /// [`Self::pending_since`] compares its state.
     pub(crate) fn snapshot_if_pending(&self) -> Option<PendingNode> {
         loop {
-            let seq1 = self.seq.load(Ordering::Acquire);
-            if seq1 == 0 || (seq1 & 1) != 0 {
-                return None;
-            }
             let state = self.state.load(Ordering::SeqCst);
             if state & MODE_MASK != PENDING {
                 return None;
             }
+            let seq = self.seq.load(Ordering::Acquire);
             let flags = self.flags.load(Ordering::Relaxed);
-            let pid = self.primary_actor_id.load(Ordering::Relaxed);
+            let primary = ActorIncarnation::from_parts(
+                self.primary_actor_id.load(Ordering::Relaxed),
+                HewLocalPidId::from_usize(self.primary_token.load(Ordering::Relaxed)),
+            );
             let extra_targets = if (flags & FLAG_HAS_EXTRA) != 0 {
-                self.extra_targets
+                self.extra
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
-                    .filter(|(s, _)| *s == seq1)
-                    .map(|(_, targets)| targets.clone())
+                    .filter(|extra| extra.seq == seq)
+                    .map(|extra| extra.targets.clone())
                     .unwrap_or_default()
             } else {
                 Box::default()
             };
             fence(Ordering::Acquire);
-            let seq2 = self.seq.load(Ordering::Relaxed);
-            if seq1 == seq2 {
-                let now = self.state.load(Ordering::SeqCst);
-                if now & MODE_MASK != PENDING {
-                    return None;
-                }
-                if now == state {
-                    let primary_target = (pid != 0).then(|| ActorIncarnation::from_id(pid));
-                    let can_block = (flags & FLAG_CAN_BLOCK) != 0;
-                    return Some(PendingNode {
-                        seq: seq1,
-                        state,
-                        primary_target,
-                        extra_targets,
-                        can_block,
-                    });
-                }
+            if (seq & 1) == 0 && self.seq.load(Ordering::Relaxed) == seq {
+                return Some(PendingNode {
+                    seq,
+                    state,
+                    primary_target: (!primary.is_none()).then_some(primary),
+                    extra_targets,
+                    shielded: flags & FLAG_SHIELDED != 0,
+                });
             }
             spin_loop();
         }

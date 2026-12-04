@@ -384,7 +384,8 @@ fn child_fault_remains_primary_while_result_cleanup_is_pending() {
     let _runtime = TaskRuntime::new();
     let (readiness, waker) = Readiness::new();
     let (started, receive) = mpsc::channel();
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let value_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let fault_gate = Arc::new((Mutex::new(false), Condvar::new()));
     let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     // SAFETY: both children complete before cancellation, preserving one value
     // and one primary failure; the drain retains both through pending cleanup.
@@ -393,14 +394,14 @@ fn child_fault_remains_primary_while_result_cleanup_is_pending() {
         let value = spawn(
             scope,
             started.clone(),
-            Arc::clone(&gate),
+            Arc::clone(&value_gate),
             Arc::clone(&drops),
             ResultValue::Closing(true),
         );
         let failed = spawn(
             scope,
             started,
-            Arc::clone(&gate),
+            Arc::clone(&fault_gate),
             Arc::clone(&drops),
             ResultValue::Failure(212),
         );
@@ -408,8 +409,9 @@ fn child_fault_remains_primary_while_result_cleanup_is_pending() {
         let failed = hew_checked_task_wait_new(failed, waker.descriptor());
         receive.recv().unwrap();
         receive.recv().unwrap();
-        release(&gate);
-        for observation in [value, failed] {
+        // The value must be published before its sibling faults and cancels it.
+        for (gate, observation) in [(&value_gate, value), (&fault_gate, failed)] {
+            release(gate);
             while hew_checked_task_wait_status(observation) == PENDING {
                 readiness.wait();
             }

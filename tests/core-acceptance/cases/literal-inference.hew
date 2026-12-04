@@ -1,0 +1,260 @@
+// A literal written without a type takes the type its first constraining use
+// selects, through every binding, aggregate, call and closure that carries it.
+// A literal no use constrains is an `i64` or an `f64`.
+enum Keeper<T> {
+    Holding { value: T; }
+    Empty;
+}
+
+type Cell<T> {
+    value: T;
+}
+
+impl<T: Clone> Cell<T> {
+    fn get(self) -> T {
+        self.value
+    }
+}
+
+type Action<T> {
+    run: fn() -> T;
+}
+
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for i32 {
+    fn name(self) -> string {
+        "i32"
+    }
+}
+
+impl Named for Cell<i64> {
+    fn name(self) -> string {
+        "cell of i64"
+    }
+}
+
+actor Store<T: Clone> {
+    var value: T;
+
+    receive fn get() -> T {
+        value
+    }
+}
+
+const LIMIT: i64 = 3;
+const SCALE: f64 = 0.5;
+
+fn narrow(value: i32) -> i32 {
+    value
+}
+
+fn single(value: f32) -> f32 {
+    value
+}
+
+fn name_of<T: Named>(value: T) -> string {
+    value.name()
+}
+
+fn identity<T>(consume value: T) -> T {
+    value
+}
+
+fn keep() -> Keeper<i32> {
+    let kept = Keeper.Holding { value: 42 };
+    kept
+}
+
+fn cell() -> Cell<i32> {
+    let cell = Cell { value: 42 };
+    cell
+}
+
+fn option() -> Option<i32> {
+    let value = 42;
+    let wrapped = Option.Some(value);
+    wrapped
+}
+
+fn result() -> Result<i32, string> {
+    let wrapped = Result.Ok(5);
+    wrapped
+}
+
+fn nested() -> Option<(i32, Vec<u8>)> {
+    let value = Option.Some((5, [1, 2]));
+    value
+}
+
+fn pushed() -> Vec<i32> {
+    var values = Vec.new();
+    values.push(1);
+    values.push(2);
+    values
+}
+
+fn mapped() -> HashMap<string, u8> {
+    let counts = {"a": 1, "b": 200};
+    counts
+}
+
+fn chosen(first: bool) -> i32 {
+    let branch = if first { 1 } else { 2 };
+    let arm = match first {
+        true => 10,
+        false => 20,
+    };
+    branch + arm
+}
+
+fn summed() -> i32 {
+    let total = 40 + 2;
+    total
+}
+
+fn called() -> i32 {
+    let value = identity(9);
+    value
+}
+
+fn inferred() -> _ {
+    7
+}
+
+fn aggregates() {
+    match keep() {
+        .Holding { value } => println(narrow(value)),
+        .Empty => println("empty"),
+    }
+    println(narrow(cell().value));
+    println(narrow(option() ?? 0));
+    println(narrow(result().expect("result")));
+    match nested() {
+        .Some((left, right)) => println(f"{narrow(left)} {right.len()}"),
+        .None => println("none"),
+    }
+    println(narrow(pushed()[1]));
+    println(mapped().get("b") ?? 0);
+    let pair = (1, 2.5);
+    let (left, right) = pair;
+    println(f"{narrow(left)} {single(right)}");
+    let held = Cell { value: 3 };
+    println(f"{narrow(held.value)} {narrow(held.get())} {held.value:?}");
+    let shared = Rc.new(6);
+    println(narrow(shared.get()));
+    let action = Action { run: || 8 };
+    println(narrow(action.run()));
+    let store = spawn Store { value: 11 };
+    println(narrow(store.get().expect("get")));
+}
+
+fn control() {
+    println(f"{chosen(true)} {summed()} {called()} {inferred()}");
+    for item in [1, 2] {
+        println(narrow(item));
+    }
+    for index in 0..2 {
+        println(narrow(index));
+    }
+    var total = 0;
+    for item in [1, 2, 3] {
+        total += narrow(item);
+    }
+    println(total);
+    var best = 0;
+    best = narrow(4);
+    println(best);
+    let values = gen { yield 7; yield 8; };
+    for value in values {
+        println(narrow(value));
+    }
+    let doubled = [1, 2, 3].map(|x| x * 2).filter(|x| x > 2);
+    println(narrow(doubled[0]));
+    println(narrow([1, 2, 3].fold(0, |a, b| a + b)));
+    let done = scope {
+        let task = fork {
+            40 + 2
+        };
+        await task
+    };
+    println(narrow(done));
+}
+
+fn closures() {
+    let base = 5;
+    let plus = || base + 1;
+    println(f"{narrow(plus())} {narrow(base)}");
+    let seven = || 7;
+    println(narrow(seven()));
+    let lambda = actor |n: i32| -> i32 {
+        n + base
+    };
+    println(lambda(1).expect("lambda"));
+}
+
+fn unsigned(value: u64) -> u64 {
+    value
+}
+
+fn widths() {
+    let shown = 5;
+    println(f"{shown} {shown:?} {name_of(shown)}");
+    println(narrow(shown));
+    let converted = 300;
+    match converted.try_to_u8() {
+        .Some(value) => println(value),
+        .None => println("too wide"),
+    }
+    println(narrow(converted));
+    println(converted as u8);
+    let negative = -5;
+    let opposite = -negative;
+    println(narrow(opposite) + narrow(~negative));
+    let largest = 18446744073709551615;
+    println(unsigned(largest));
+    let low = 3;
+    let high = 4;
+    println(f"{low < high} {narrow(low)}");
+    let count = Cell { value: 1 };
+    println(count.name());
+}
+
+fn floats() {
+    let half: f64 = 7 / 2;
+    let whole = 7 / 2;
+    let ratio: f64 = 2.0;
+    println(f"{half} {ratio * whole} {ratio * (9 / 2)} {ratio + 1}");
+    println(f"{7 / 2 < 3.2} {1 + 2.5} {[1, 2.5][0]}");
+    let widened = Cell { value: 1 };
+    let cell: Cell<f64> = widened;
+    println(cell.value);
+    var mixed = 1;
+    mixed += 1.5;
+    println(mixed);
+}
+
+fn constants() {
+    println(f"{narrow(LIMIT)} {narrow(2) + LIMIT} {single(1.0) + SCALE} {LIMIT}");
+    let wide: f64 = LIMIT;
+    let byte: u8 = LIMIT;
+    println(f"{wide} {byte}");
+}
+
+fn defaults() {
+    let integer = Cell { value: 7 };
+    let float = Cell { value: 1.5 };
+    println(f"{integer.value} {float.value} {Option.Some(1) ?? 2}");
+}
+
+fn main() {
+    aggregates();
+    control();
+    closures();
+    widths();
+    floats();
+    constants();
+    defaults();
+}

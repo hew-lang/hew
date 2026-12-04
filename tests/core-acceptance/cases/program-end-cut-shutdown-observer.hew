@@ -1,0 +1,8 @@
+import std.os;
+
+fn main() {
+    defer println("released");
+    shutdown(within: 0ns);
+    os.wait_for_shutdown();
+    println("continued");
+}

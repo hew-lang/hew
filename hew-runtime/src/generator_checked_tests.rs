@@ -373,9 +373,9 @@ fn generator_execution_keeps_retained_account_after_aborted_or_committed_transfe
     };
     let ambient = ValueOwner::new(Some(0));
     let mut actor = crate::test_actor::stub_actor();
-    let mut completion = crate::actor_native::NativeActorCompletion::default();
-    completion.cleanup.value_owner = Some(ambient.clone());
-    actor.native_completion = Some(Arc::new(completion));
+    let mut native = crate::actor_native::NativeActor::default();
+    native.cleanup.value_owner = Some(ambient.clone());
+    actor.native = Some(native);
     let (_readiness, waker) = crate::wake::blocking::Readiness::new();
     for committed in [false, true] {
         let destination = ValueOwner::new(Some(if committed { 64 } else { 0 }));

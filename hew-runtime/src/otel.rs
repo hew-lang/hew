@@ -429,7 +429,8 @@ fn write_span_json(out: &mut String, span: &ReconstructedSpan, epoch_offset_ns: 
     let _ = write!(
         out,
         r#""attributes":[{{"key":"hew.actor_id","value":{{"intValue":"{}"}}}},{{"key":"hew.msg_type","value":{{"intValue":"{}"}}}}],"#,
-        span.actor_id, span.msg_type,
+        crate::pid::hew_pid_serial(span.actor_id),
+        span.msg_type,
     );
 
     // Status
@@ -666,7 +667,10 @@ mod tests {
         assert!(json.contains("\"2000000000\""), "missing end timestamp");
 
         // Attributes.
-        assert!(json.contains("hew.actor_id"), "missing actor_id attribute");
+        assert!(
+            json.contains(r#"{"key":"hew.actor_id","value":{"intValue":"99"}}"#),
+            "missing actor attribute: {json}"
+        );
         assert!(json.contains("hew.msg_type"), "missing msg_type attribute");
 
         // Status OK.

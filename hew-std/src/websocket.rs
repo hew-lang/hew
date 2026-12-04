@@ -8,9 +8,10 @@
 use crate::bind_addr::normalize_bind_addr;
 use crate::tls::{self, ConnectFailure, Trust};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-use hew_runtime::async_io::library::SocketCancellation;
+use hew_runtime::async_io::library::{self, SocketCancellation};
 use hew_runtime::bytes::BytesTriple;
 use hew_runtime::transport::{AttachCallback, NativeActorToken, NativeAttachment};
+use std::collections::VecDeque;
 #[cfg(test)]
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
@@ -30,6 +31,9 @@ use tungstenite::stream::{MaybeTlsStream, Mode};
 use tungstenite::{Message, WebSocket};
 
 mod native_io;
+mod server_session;
+
+use server_session::Session;
 
 /// Test-only drop counter for the outer `HewWsConn` `Box`.
 ///
@@ -48,6 +52,7 @@ static ACTOR_RUNTIME_CALLS: AtomicUsize = AtomicUsize::new(0);
 #[derive(Debug)]
 pub struct HewWsConn {
     inner: Arc<HewWsConnInner>,
+    _admission: Option<library::CloseObserver>,
 }
 
 #[derive(Debug)]
@@ -56,6 +61,7 @@ struct HewWsConnInner {
     /// only; user sends go through `write_ws` when available.  In non-attached
     /// (recv) mode the single mutex covers both directions as before.
     ws: PlMutex<Option<HewWs>>,
+    session: Option<Arc<PlMutex<Session>>>,
     /// Separate write-only WebSocket framer for plain-TCP connections.
     ///
     /// `tungstenite::WebSocket` is single-owner and its blocking `read()` holds
@@ -87,8 +93,12 @@ struct HewWsConnInner {
     active_recvs: AtomicUsize,
     /// The subprotocol the server selected from the client's offer.
     subprotocol: Option<String>,
-    /// The payload of the last `hew_ws_recv_next` message, until taken.
+    /// The payload of the last received message, until taken.
     pending: Mutex<Vec<u8>>,
+    /// What a receive its caller gave up on read, for the next one.
+    unread: Mutex<VecDeque<Received>>,
+    /// Held by a receive until its caller has the message, or the next receive.
+    receiving: PlMutex<()>,
 }
 
 type HewWs = WebSocket<MaybeTlsStream<DeadlineTcp>>;
@@ -103,6 +113,7 @@ struct DeadlineTcp {
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
     deadline: Option<Instant>,
+    session: Option<Arc<PlMutex<Session>>>,
 }
 
 impl DeadlineTcp {
@@ -112,6 +123,7 @@ impl DeadlineTcp {
             write_timeout: socket.write_timeout()?,
             socket,
             deadline: None,
+            session: None,
         })
     }
 
@@ -121,6 +133,7 @@ impl DeadlineTcp {
             read_timeout: self.read_timeout,
             write_timeout: self.write_timeout,
             deadline: None,
+            session: None,
         })
     }
 
@@ -171,6 +184,12 @@ impl Read for DeadlineTcp {
             let budget = remaining(self.read_timeout, started)?;
             self.socket.set_read_timeout(self.timeout(budget)?)?;
             match self.socket.read(buffer) {
+                Ok(n) => {
+                    if let Some(session) = &self.session {
+                        session.lock().received(&buffer[..n]);
+                    }
+                    return Ok(n);
+                }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 result => return result,
             }
@@ -239,10 +258,12 @@ enum Received {
     /// The peer closed the connection, or this side did.
     Closed,
     TimedOut,
+    /// The receive was over before a message arrived.
+    Cancelled,
     Failed(tungstenite::Error),
 }
 
-/// `hew_ws_recv_next` statuses, mirrored by `websocket.hew`.
+/// Receive statuses, mirrored by `websocket.hew`.
 const RECV_TEXT: i32 = 0;
 const RECV_BINARY: i32 = 1;
 const RECV_CLOSED: i32 = 2;
@@ -369,22 +390,60 @@ impl ActorDelivery {
 }
 
 impl HewWsConn {
-    fn new(ws: HewWs, role: Role, subprotocol: Option<String>) -> Self {
+    fn new(
+        ws: HewWs,
+        subprotocol: Option<String>,
+        server: Option<&'static tokio::runtime::Runtime>,
+    ) -> Self {
+        let role = if server.is_some() {
+            Role::Server
+        } else {
+            Role::Client
+        };
         let shutdown_stream = clone_shutdown_stream(&ws);
-        let (ws, write_ws, write_operation_gate) = prepare_websockets(ws, role);
+        let (mut ws, write_ws, write_operation_gate) = prepare_websockets(ws, role);
         let write_ws = write_ws.map(|w| PlMutex::new(Some(w)));
+        let session = match (role, ws.get_mut()) {
+            (Role::Server, MaybeTlsStream::Plain(socket)) => {
+                let session = Arc::new(PlMutex::new(Session::default()));
+                socket.session = Some(Arc::clone(&session));
+                Some(session)
+            }
+            _ => None,
+        };
+        let inner = Arc::new(HewWsConnInner {
+            session,
+            ws: PlMutex::new(Some(ws)),
+            write_ws,
+            write_operation_gate,
+            shutdown_stream,
+            reader: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            active_recvs: AtomicUsize::new(0),
+            subprotocol,
+            pending: Mutex::new(Vec::new()),
+            unread: Mutex::new(VecDeque::new()),
+            receiving: PlMutex::new(()),
+        });
+        let admission = inner
+            .session
+            .as_ref()
+            .zip(server)
+            .map(|(session, runtime)| {
+                let session = Arc::clone(session);
+                let weak = Arc::downgrade(&inner);
+                library::CloseObserver::new(move || {
+                    let idle = session.lock().close();
+                    if let Some(connection) = weak.upgrade() {
+                        // A read or write can own the framer. Closing admission
+                        // never waits for a peer to finish its message.
+                        runtime.spawn_blocking(move || connection.close_session(idle));
+                    }
+                })
+            });
         Self {
-            inner: Arc::new(HewWsConnInner {
-                ws: PlMutex::new(Some(ws)),
-                write_ws,
-                write_operation_gate,
-                shutdown_stream,
-                reader: Mutex::new(None),
-                closed: AtomicBool::new(false),
-                active_recvs: AtomicUsize::new(0),
-                subprotocol,
-                pending: Mutex::new(Vec::new()),
-            }),
+            inner,
+            _admission: admission,
         }
     }
 
@@ -425,6 +484,52 @@ impl HewWsConn {
     }
 }
 
+impl HewWsConnInner {
+    fn close_session(self: &Arc<Self>, idle: bool) {
+        if !idle {
+            // Attached sessions already have a reader. For a passive session
+            // a timed-out receive may have left a partial message in the
+            // framer. Finish it and retain the result for the next receive.
+            if lock_or_recover(&self.reader).is_some() {
+                return;
+            }
+            let _receiving = self.receiving.lock();
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|session| !session.lock().at_close_boundary())
+            {
+                if let message @ (Received::Text(_) | Received::Binary(_) | Received::Failed(_)) =
+                    receive_wire(self, None, || false)
+                {
+                    lock_or_recover(&self.unread).push_back(message);
+                }
+            }
+        }
+        let mut guard = self.ws.lock();
+        if let Some(ws) = guard.as_mut() {
+            with_write_operation_gate(self.write_operation_gate.as_ref(), || {
+                self.begin_close_handshake(ws);
+            });
+        }
+    }
+
+    // Called while holding the shared write gate. Both framers use the same
+    // handshake state, so a later send cannot write data after the close frame.
+    fn begin_close_handshake(&self, ws: &mut HewWs) {
+        if let Some(session) = &self.session {
+            if std::mem::replace(&mut session.lock().handshake_started, true) {
+                return;
+            }
+        }
+        if ws.can_write()
+            && set_operation_deadline(ws, Some(Instant::now() + CLOSE_FRAME_TIMEOUT)).is_ok()
+        {
+            let _ = ws.close(None);
+            let _ = set_operation_deadline(ws, None);
+        }
+    }
+}
 impl Drop for HewWsConn {
     fn drop(&mut self) {
         self.close_handle();
@@ -520,9 +625,32 @@ fn read_ws_with_operation_gate(
     if Instant::now() >= deadline {
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     }
+    if inner
+        .session
+        .as_ref()
+        .is_some_and(|s| !s.lock().begin_read())
+    {
+        inner.begin_close_handshake(ws);
+        return Err(tungstenite::Error::ConnectionClosed);
+    }
     set_operation_deadline(ws, Some(deadline))?;
     let result = ws.read();
     set_operation_deadline(ws, None)?;
+    if let Some(session) = &inner.session {
+        let mut session = session.lock();
+        let admitted = !session.at_close_boundary();
+        if matches!(result, Ok(Message::Text(_) | Message::Binary(_))) {
+            session.delivered();
+        }
+        let close = session.at_close_boundary();
+        drop(session);
+        if close {
+            inner.begin_close_handshake(ws);
+        }
+        if !admitted {
+            return Err(tungstenite::Error::ConnectionClosed);
+        }
+    }
     result
 }
 
@@ -532,14 +660,18 @@ fn send_ws_with_operation_gate(
     message: Message,
     cancellation: Option<&SocketCancellation>,
 ) -> Result<(), tungstenite::Error> {
-    if cancellation.is_none() {
-        return with_write_operation_gate(inner.write_operation_gate.as_ref(), || ws.send(message));
-    }
-    let _gate = inner
-        .write_operation_gate
+    let _gate = match &inner.write_operation_gate {
+        Some(gate) if cancellation.is_some() => Some(lock_for_send(inner, gate, cancellation)?),
+        Some(gate) => Some(pl_lock(gate)),
+        None => None,
+    };
+    if inner
+        .session
         .as_ref()
-        .map(|gate| lock_for_send(inner, gate, cancellation))
-        .transpose()?;
+        .is_some_and(|session| session.lock().handshake_started)
+    {
+        return Err(tungstenite::Error::AlreadyClosed);
+    }
     ws.send(message)
 }
 
@@ -585,11 +717,7 @@ fn send_close_frame(inner: &Arc<HewWsConnInner>) {
         None => None,
     };
     let Some(ws) = guard.as_mut() else { return };
-    if set_operation_deadline(ws, Some(deadline)).is_err() {
-        return;
-    }
-    let _ = ws.close(None);
-    let _ = set_operation_deadline(ws, None);
+    inner.begin_close_handshake(ws);
 }
 
 fn signal_reader_cancel(inner: &Arc<HewWsConnInner>) {
@@ -713,6 +841,7 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
     let reader_cancel = Arc::clone(&cancel);
     let reader_exited = Arc::clone(&exited);
     let reader_delivery = Arc::clone(&delivery);
+    let source = hew_runtime::shutdown::HostSource::register();
     let join = std::thread::spawn(move || {
         let mut notify_close = false;
         loop {
@@ -757,6 +886,13 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
                 }
                 Ok(_) => {}
                 Err(err) => {
+                    if matches!(
+                        err,
+                        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed
+                    ) {
+                        notify_close = true;
+                        break;
+                    }
                     if !is_timeout_error(&err) {
                         eprintln!("[attach-reader] read failed: {err}; exiting");
                         notify_close = true;
@@ -770,6 +906,7 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
         reader_delivery.revoke();
         reader_cancel.store(true, Ordering::Release);
         reader_exited.store(true, Ordering::Release);
+        drop(source);
     });
 
     *reader = Some(ReaderControl {
@@ -781,15 +918,57 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
     Ok(())
 }
 
-/// Read the next data message, answering control frames, until `deadline`.
+/// Wait for the preceding receive to publish or restore its message. Its
+/// caller can wait indefinitely, while this one's deadline and cancellation
+/// still apply.
+fn lock_receive(
+    gate: &PlMutex<()>,
+    deadline: Option<Instant>,
+    pending: impl Fn() -> bool,
+) -> Option<parking_lot::MutexGuard<'_, ()>> {
+    while pending() {
+        let wait = deadline.map_or(READER_WAIT_POLL, |end| {
+            end.saturating_duration_since(Instant::now())
+                .min(READER_WAIT_POLL)
+        });
+        if let Some(guard) = gate.try_lock_for(wait) {
+            return Some(guard);
+        }
+        if wait.is_zero() {
+            break;
+        }
+    }
+    None
+}
+
+/// Read the next data message, answering control frames, until `deadline` or
+/// until its caller gives up.
 ///
 /// The lock and each socket read are bounded by the reader pacing interval
 /// so a concurrent close or an attached reader holding the framer cannot
 /// stall the caller past its deadline.
-fn receive(inner: &Arc<HewWsConnInner>, deadline: Option<Instant>) -> Received {
+fn receive(
+    inner: &Arc<HewWsConnInner>,
+    deadline: Option<Instant>,
+    over: impl Fn() -> bool,
+) -> Received {
+    if let Some(unread) = lock_or_recover(&inner.unread).pop_front() {
+        return unread;
+    }
+    receive_wire(inner, deadline, over)
+}
+
+fn receive_wire(
+    inner: &Arc<HewWsConnInner>,
+    deadline: Option<Instant>,
+    over: impl Fn() -> bool,
+) -> Received {
     loop {
         if inner.closed.load(Ordering::Acquire) {
             return Received::Closed;
+        }
+        if over() {
+            return Received::Cancelled;
         }
         let slice = match deadline {
             None => READER_READ_TIMEOUT,
@@ -835,6 +1014,21 @@ struct ConnectOptions<'a> {
     io: Option<Duration>,
 }
 
+impl<'a> ConnectOptions<'a> {
+    fn new(protocols: &'a str, trust: i32, pem: &'a [u8], handshake_ms: i64, io_ms: i64) -> Self {
+        Self {
+            subprotocols: protocols.split(',').filter(|p| !p.is_empty()).collect(),
+            trust: if trust == 1 {
+                Trust::Pem(pem)
+            } else {
+                Trust::Bundled
+            },
+            handshake: tls::io_timeout(handshake_ms),
+            io: tls::io_timeout(io_ms),
+        }
+    }
+}
+
 /// A failed client connect: the error-slot errno and its detail.
 type ConnectError = (i64, String);
 
@@ -851,61 +1045,6 @@ fn tungstenite_failure(err: &tungstenite::Error) -> ConnectError {
     (ws_errno_of(err), err.to_string())
 }
 
-/// Connect to a WebSocket server.
-///
-/// `protocols` is the comma-separated subprotocol offer, in preference
-/// order, or empty. `wss://` verifies the server with `trust` (`0` bundled
-/// roots, `1` only the CAs in `pem`). `handshake_ms` bounds the TCP connect,
-/// the TLS handshake and the upgrade together; `io_ms` then bounds each
-/// write. Zero means no bound. Returns null on failure with the errno (`-1`
-/// invalid argument, `-2` timed out) and detail in the error slot.
-///
-/// # Safety
-///
-/// `url` and `protocols` must be live managed string handles (null means
-/// empty); `pem` must be null or a live `BytesTriple`.
-#[no_mangle]
-pub unsafe extern "C" fn hew_ws_connect(
-    url: *const HewString,
-    protocols: *const HewString,
-    trust: i32,
-    pem: *const BytesTriple,
-    handshake_ms: i64,
-    io_ms: i64,
-) -> *mut HewWsConn {
-    // SAFETY: the caller borrows live managed strings and bytes.
-    let (url_str, protocols, pem) = unsafe {
-        (
-            string_as_str(url),
-            string_as_str(protocols),
-            tls::bytes_view(pem),
-        )
-    };
-    let options = ConnectOptions {
-        subprotocols: protocols.split(',').filter(|p| !p.is_empty()).collect(),
-        trust: if trust == 1 {
-            Trust::Pem(pem)
-        } else {
-            Trust::Bundled
-        },
-        handshake: tls::io_timeout(handshake_ms),
-        io: tls::io_timeout(io_ms),
-    };
-    let attempt = websocket_config_from_env()
-        .map_err(|err| (WS_INVALID_ARGUMENT, format!("invalid config: {err}")))
-        .and_then(|config| connect_client(url_str, config, 3, &options));
-    match attempt {
-        Ok((ws, subprotocol)) => {
-            clear_ws_last_error();
-            Box::into_raw(Box::new(HewWsConn::new(ws, Role::Client, subprotocol)))
-        }
-        Err((errno, detail)) => {
-            set_ws_last_error(errno, format!("websocket.connect: {detail}"));
-            std::ptr::null_mut()
-        }
-    }
-}
-
 /// Connect, following up to `max_redirects` redirects that keep the first
 /// request's transport (a `wss://` connection never continues as `ws://`),
 /// and return the socket with the subprotocol the server selected.
@@ -918,6 +1057,7 @@ fn connect_client(
     config: WebSocketConfig,
     max_redirects: u8,
     options: &ConnectOptions<'_>,
+    cancellation: Option<&SocketCancellation>,
 ) -> Result<(HewWs, Option<String>), ConnectError> {
     let deadline = options.handshake.map(|limit| Instant::now() + limit);
     let mut current = url_str.to_owned();
@@ -950,6 +1090,11 @@ fn connect_client(
             tls::connect_tcp(&host, port, deadline).map_err(|failure| connect_failure(&failure))?;
         tcp.set_nodelay(true)
             .map_err(|err| connect_failure(&ConnectFailure::from_io("connect", &err)))?;
+        if let Some(cancellation) = cancellation {
+            cancellation
+                .bind(&tcp)
+                .map_err(|err| connect_failure(&ConnectFailure::from_io("connect", &err)))?;
+        }
         let stream = match mode {
             Mode::Plain => MaybeTlsStream::Plain(DeadlineTcp::new(tcp).map_err(|err| {
                 connect_failure(&ConnectFailure::from_io("socket timeout", &err))
@@ -1205,46 +1350,6 @@ pub unsafe extern "C" fn hew_ws_send_binary(ws: *mut HewWsConn, data: *const Byt
     send_reporting(ws, Message::binary(data.to_vec()), "websocket.send_binary")
 }
 
-/// Receive the next text or binary message, waiting at most `deadline_ms`
-/// (negative waits indefinitely, zero only checks what has arrived).
-///
-/// Returns `0` text or `1` binary, with the payload held for
-/// [`hew_ws_take_text`] or [`hew_ws_take_binary`]; `2` when the connection
-/// closed; `3` when the deadline passed; `4` on failure, with the errno and
-/// detail in the error slot.
-///
-/// # Safety
-///
-/// `ws` must be a valid connection pointer, or null.
-#[no_mangle]
-pub unsafe extern "C" fn hew_ws_recv_next(ws: *mut HewWsConn, deadline_ms: i64) -> i32 {
-    // SAFETY: the caller passes a live connection or null.
-    let Some(conn) = (unsafe { ws.as_ref() }) else {
-        set_ws_last_error(
-            WS_INVALID_ARGUMENT,
-            "websocket.recv: null connection".to_owned(),
-        );
-        return RECV_FAILED;
-    };
-    let inner = Arc::clone(&conn.inner);
-    let _recv_guard = ActiveCallGuard::new(&inner.active_recvs);
-    let deadline = u64::try_from(deadline_ms)
-        .ok()
-        .map(|ms| Instant::now() + Duration::from_millis(ms));
-    let (status, payload) = match receive(&inner, deadline) {
-        Received::Text(text) => (RECV_TEXT, text.into_bytes()),
-        Received::Binary(data) => (RECV_BINARY, data),
-        Received::Closed => (RECV_CLOSED, Vec::new()),
-        Received::TimedOut => (RECV_TIMED_OUT, Vec::new()),
-        Received::Failed(err) => {
-            set_ws_last_error(ws_errno_of(&err), format!("websocket.recv: {err}"));
-            (RECV_FAILED, Vec::new())
-        }
-    };
-    *lock_or_recover(&inner.pending) = payload;
-    status
-}
-
 /// Take the held text payload as a managed string.
 ///
 /// # Safety
@@ -1428,6 +1533,7 @@ pub struct HewWsServer {
 
 #[derive(Debug)]
 struct HewWsServerInner {
+    runtime: &'static tokio::runtime::Runtime,
     listener: TcpListener,
     cancel: AtomicBool,
     active_accepts: ActiveAcceptState,
@@ -1507,6 +1613,7 @@ impl HewWsServer {
         listener.set_nonblocking(true)?;
         Ok(Self {
             inner: Arc::new(HewWsServerInner {
+                runtime: crate::network_runtime::runtime()?,
                 listener,
                 cancel: AtomicBool::new(false),
                 active_accepts: ActiveAcceptState::default(),
@@ -1529,7 +1636,9 @@ impl Drop for HewWsServer {
 }
 
 fn accept_cancelled(inner: &HewWsServerInner, request: Option<&SocketCancellation>) -> bool {
-    inner.cancel.load(Ordering::Acquire) || request.is_some_and(SocketCancellation::is_cancelled)
+    inner.cancel.load(Ordering::Acquire)
+        || library::listeners_closed()
+        || request.is_some_and(SocketCancellation::is_cancelled)
 }
 
 fn accept_connection(
@@ -1682,6 +1791,13 @@ pub unsafe extern "C" fn hew_ws_server_new(addr: *const HewString) -> *mut HewWs
         set_ws_last_error(-1, "websocket.listen: address contains NUL".to_owned());
         return std::ptr::null_mut();
     }
+    if library::refuses_new_work() {
+        set_ws_last_error(
+            i64::from(library::CANCELLED_ERRNO),
+            library::refusal_message("websocket.listen"),
+        );
+        return std::ptr::null_mut();
+    }
     let bind_addr = normalize_bind_addr(addr_str);
     match TcpListener::bind(bind_addr.as_ref()) {
         Ok(listener) => match HewWsServer::new(listener) {
@@ -1750,7 +1866,7 @@ pub unsafe extern "C" fn hew_ws_server_accept(server: *mut HewWsServer) -> *mut 
         HewWsAcceptResult::Accepted(ws) => inner
             .active_accepts
             .publish_if_open(&inner.cancel, || {
-                Box::into_raw(Box::new(HewWsConn::new(*ws, Role::Server, None)))
+                Box::into_raw(Box::new(HewWsConn::new(*ws, None, Some(inner.runtime))))
             })
             .unwrap_or(std::ptr::null_mut()),
         HewWsAcceptResult::Cancelled | HewWsAcceptResult::Error => std::ptr::null_mut(),
@@ -1779,7 +1895,10 @@ mod tests {
     )]
 
     use super::*;
-    use crate::net_error_slot_test_support::NetErrorSlotRuntimeGuard;
+    use crate::net_error_slot_test_support::{
+        run_in_isolated_test_process, NetErrorSlotRuntimeGuard,
+    };
+    use crate::test_operation::Pending;
     use crate::test_string::ManagedString;
     use hew_runtime::actor;
     use hew_runtime::async_io::AsyncIoStatus;
@@ -1790,6 +1909,37 @@ mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::Barrier;
     use std::sync::OnceLock;
+
+    /// Connect on this thread.
+    unsafe fn hew_ws_connect(
+        url: *const HewString,
+        protocols: *const HewString,
+        trust: i32,
+        pem: *const BytesTriple,
+        handshake_ms: i64,
+        io_ms: i64,
+    ) -> *mut HewWsConn {
+        let (url, protocols, pem) = unsafe {
+            (
+                string_as_str(url),
+                string_as_str(protocols),
+                tls::bytes_view(pem),
+            )
+        };
+        let options = ConnectOptions::new(protocols, trust, pem, handshake_ms, io_ms);
+        native_io::publish_connect(native_io::connect(url, &options, None))
+    }
+
+    /// Receive on this thread.
+    unsafe fn hew_ws_recv_next(ws: *mut HewWsConn, deadline_ms: i64) -> i32 {
+        let inner = Arc::clone(unsafe { &(*ws).inner });
+        let deadline = u64::try_from(deadline_ms)
+            .ok()
+            .map(|ms| Instant::now() + Duration::from_millis(ms));
+        let _receiving = ActiveCallGuard::new(&inner.active_recvs);
+        let received = receive(&inner, deadline, || false);
+        native_io::publish_received(&inner, received)
+    }
 
     const TEST_STOP_TYPE: i32 = 101;
     const TEST_CRASH_TYPE: i32 = 102;
@@ -1829,57 +1979,65 @@ mod tests {
 
     #[test]
     fn websocket_error_and_errno_follow_actor_across_worker_threads() {
-        use crate::net_error_slot_test_support::{spawn_error_slot_test_actor, with_actor_context};
-
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        for _ in 0..3 {
-            let actor = spawn_error_slot_test_actor();
-            assert!(!actor.is_null());
-            let actor_addr = actor as usize;
-            let barrier = Arc::new(Barrier::new(2));
-            let worker_barrier = Arc::clone(&barrier);
-            let worker = std::thread::spawn(move || {
-                worker_barrier.wait();
-                let actor = actor_addr as *mut hew_runtime::actor::HewActor;
-                with_actor_context(actor, || (hew_ws_last_errno(), ws_last_error_text()))
-            });
-
-            with_actor_context(actor, || {
-                // SAFETY: null is the documented invalid-URL path.
-                let conn = unsafe {
-                    hew_ws_connect(
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        0,
-                        std::ptr::null(),
-                        0,
-                        0,
-                    )
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "websocket::tests::websocket_error_and_errno_follow_actor_across_worker_threads",
+            &[],
+            || {
+                use crate::net_error_slot_test_support::{
+                    spawn_error_slot_test_actor, with_actor_context,
                 };
-                assert!(conn.is_null());
-            });
-            barrier.wait();
-            assert_eq!(
-                worker.join().expect("worker should read actor error"),
-                (
-                    -1,
-                    "websocket.connect: HTTP format error: empty string".to_owned()
-                )
-            );
 
-            with_actor_context(actor, || {
-                assert_eq!(hew_ws_last_errno(), -1);
-                assert_eq!(
-                    ws_last_error_text(),
-                    "websocket.connect: HTTP format error: empty string"
-                );
-            });
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                for _ in 0..3 {
+                    let actor = spawn_error_slot_test_actor();
+                    assert!(!actor.is_null());
+                    let actor_addr = actor as usize;
+                    let barrier = Arc::new(Barrier::new(2));
+                    let worker_barrier = Arc::clone(&barrier);
+                    let worker = std::thread::spawn(move || {
+                        worker_barrier.wait();
+                        let actor = actor_addr as *mut hew_runtime::actor::HewActor;
+                        with_actor_context(actor, || (hew_ws_last_errno(), ws_last_error_text()))
+                    });
 
-            // SAFETY: actor is live and owned by this test.
-            unsafe { actor::hew_actor_stop(actor) };
-            // SAFETY: actor was stopped immediately above and is freed once.
-            assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
-        }
+                    with_actor_context(actor, || {
+                        // SAFETY: null is the documented invalid-URL path.
+                        let conn = unsafe {
+                            hew_ws_connect(
+                                std::ptr::null(),
+                                std::ptr::null(),
+                                0,
+                                std::ptr::null(),
+                                0,
+                                0,
+                            )
+                        };
+                        assert!(conn.is_null());
+                    });
+                    barrier.wait();
+                    assert_eq!(
+                        worker.join().expect("worker should read actor error"),
+                        (
+                            -1,
+                            "websocket.connect: HTTP format error: empty string".to_owned()
+                        )
+                    );
+
+                    with_actor_context(actor, || {
+                        assert_eq!(hew_ws_last_errno(), -1);
+                        assert_eq!(
+                            ws_last_error_text(),
+                            "websocket.connect: HTTP format error: empty string"
+                        );
+                    });
+
+                    // SAFETY: actor is live and owned by this test.
+                    unsafe { actor::hew_actor_stop(actor) };
+                    // SAFETY: actor was stopped immediately above and is freed once.
+                    assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
+                }
+            },
+        );
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2034,44 +2192,6 @@ mod tests {
         actor::hew_actor_self_stop();
 
         std::ptr::null_mut()
-    }
-
-    fn run_in_isolated_test_process_with_env(
-        test_name: &str,
-        env_key: &str,
-        extra_env: &[(&str, &str)],
-        body: impl FnOnce(),
-    ) {
-        if std::env::var_os(env_key).is_some() {
-            body();
-            return;
-        }
-
-        let mut command = std::process::Command::new(
-            std::env::current_exe().expect("resolve current test binary"),
-        );
-        command
-            .arg(format!("websocket::tests::{test_name}"))
-            .arg("--exact")
-            .arg("--nocapture")
-            .arg("--test-threads=1")
-            .env(env_key, "1");
-        for (key, value) in extra_env {
-            command.env(key, value);
-        }
-        let output = command.output().expect("spawn isolated test process");
-
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "isolated test process failed for {test_name} (status: {:?})\nstdout:\n{}\nstderr:\n{}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-    }
-
-    fn run_in_isolated_test_process(test_name: &str, env_key: &str, body: impl FnOnce()) {
-        run_in_isolated_test_process_with_env(test_name, env_key, &[], body);
     }
 
     /// Poll `condition` until it holds; the test runner's timeout is the hang
@@ -2255,8 +2375,8 @@ mod tests {
     #[test]
     fn second_attach_is_refused_without_replacing_the_live_reader() {
         run_in_isolated_test_process(
-            "second_attach_is_refused_without_replacing_the_live_reader",
-            "HEW_WS_DOUBLE_ATTACH_ISOLATED",
+            "websocket::tests::second_attach_is_refused_without_replacing_the_live_reader",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -2325,6 +2445,17 @@ mod tests {
             )
         };
         assert!(conn.is_null());
+    }
+
+    #[test]
+    fn a_queued_receive_can_time_out_or_be_cancelled_before_the_previous_reader() {
+        let gate = PlMutex::new(());
+        let held = gate.lock();
+        assert!(lock_receive(&gate, Some(Instant::now()), || true).is_none());
+        let pending = AtomicBool::new(true);
+        assert!(lock_receive(&gate, None, || pending.swap(false, Ordering::AcqRel)).is_none());
+        drop(held);
+        assert!(lock_receive(&gate, None, || true).is_some());
     }
 
     #[test]
@@ -2438,16 +2569,6 @@ mod tests {
         );
     }
 
-    /// `hew_ws_recv_next` with null ws fails without touching memory.
-    #[test]
-    fn recv_null_ws_fails() {
-        // SAFETY: null ws is explicitly handled.
-        assert_eq!(
-            unsafe { hew_ws_recv_next(std::ptr::null_mut(), 0) },
-            RECV_FAILED
-        );
-    }
-
     /// `hew_ws_close` with null ws is a no-op.
     #[test]
     fn close_null_ws_is_noop() {
@@ -2541,6 +2662,7 @@ mod tests {
             WebSocketConfig::default(),
             3,
             &options,
+            None,
         );
         let Err((errno, detail)) = result else {
             panic!("a ws:// to wss:// redirect must be refused");
@@ -2631,9 +2753,8 @@ mod tests {
         const TEST_FRAME_CAP_BYTES: usize = 64 * 1024;
         const OVERSIZED_FRAME_BYTES: usize = 1024 * 1024;
 
-        run_in_isolated_test_process_with_env(
-            "accept_with_small_frame_cap_rejects_oversized_frame",
-            "HEW_WS_FRAME_CAP_REJECT_OVERSIZED_ISOLATED",
+        run_in_isolated_test_process(
+            "websocket::tests::accept_with_small_frame_cap_rejects_oversized_frame",
             &[
                 (WEBSOCKET_MAX_MESSAGE_SIZE_ENV, "65536"),
                 (WEBSOCKET_MAX_FRAME_SIZE_ENV, "65536"),
@@ -2714,9 +2835,8 @@ mod tests {
     #[test]
     fn accept_with_small_frame_cap_allows_exactly_at_cap_frame() {
         const TEST_FRAME_CAP_BYTES: usize = 64 * 1024;
-        run_in_isolated_test_process_with_env(
-            "accept_with_small_frame_cap_allows_exactly_at_cap_frame",
-            "HEW_WS_FRAME_CAP_ALLOW_EXACT_ISOLATED",
+        run_in_isolated_test_process(
+            "websocket::tests::accept_with_small_frame_cap_allows_exactly_at_cap_frame",
             &[
                 (WEBSOCKET_MAX_MESSAGE_SIZE_ENV, "65536"),
                 (WEBSOCKET_MAX_FRAME_SIZE_ENV, "65536"),
@@ -2777,9 +2897,8 @@ mod tests {
         const TEST_FRAME_CAP_BYTES: usize = 64 * 1024;
         const OVERSIZED_FRAME_BYTES: usize = TEST_FRAME_CAP_BYTES + 1;
 
-        run_in_isolated_test_process_with_env(
-            "accept_with_small_frame_cap_rejects_cap_plus_one_frame",
-            "HEW_WS_FRAME_CAP_REJECT_PLUS_ONE_ISOLATED",
+        run_in_isolated_test_process(
+            "websocket::tests::accept_with_small_frame_cap_rejects_cap_plus_one_frame",
             &[
                 (WEBSOCKET_MAX_MESSAGE_SIZE_ENV, "65536"),
                 (WEBSOCKET_MAX_FRAME_SIZE_ENV, "65536"),
@@ -2858,8 +2977,8 @@ mod tests {
     #[test]
     fn async_server_accept_cancellation_preserves_listener() {
         run_in_isolated_test_process(
-            "async_server_accept_cancellation_preserves_listener",
-            "HEW_WS_ASYNC_ACCEPT_CANCEL_ISOLATED",
+            "websocket::tests::async_server_accept_cancellation_preserves_listener",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 // SAFETY: each handle and request remains owned until its worker drains.
@@ -2905,8 +3024,8 @@ mod tests {
     #[cfg(unix)]
     fn async_send_cancellation_closes_partial_frame_and_preserves_other_connections() {
         run_in_isolated_test_process(
-            "async_send_cancellation_closes_partial_frame_and_preserves_other_connections",
-            "HEW_WS_ASYNC_SEND_CANCEL_ISOLATED",
+            "websocket::tests::async_send_cancellation_closes_partial_frame_and_preserves_other_connections",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut peer) = attach_test_conn();
@@ -3001,8 +3120,8 @@ mod tests {
     #[test]
     fn async_server_accept_transfers_connection() {
         run_in_isolated_test_process(
-            "async_server_accept_transfers_connection",
-            "HEW_WS_ASYNC_ACCEPT_SUCCESS_ISOLATED",
+            "websocket::tests::async_server_accept_transfers_connection",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 // SAFETY: this test owns the server, request and transferred connection.
@@ -3043,8 +3162,8 @@ mod tests {
     #[cfg(unix)]
     fn async_tls_send_cancellation_closes_partial_frame() {
         run_in_isolated_test_process(
-            "async_tls_send_cancellation_closes_partial_frame",
-            "HEW_WS_ASYNC_TLS_SEND_CANCEL_ISOLATED",
+            "websocket::tests::async_tls_send_cancellation_closes_partial_frame",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (pem, config) = crate::tls::tests::ca_and_server();
@@ -3345,7 +3464,7 @@ mod tests {
         let inner = unsafe { &*conn }.inner.clone();
         let recv_thread = std::thread::spawn(move || {
             let _recv_guard = ActiveCallGuard::new(&inner.active_recvs);
-            matches!(receive(&inner, None), Received::Closed)
+            matches!(receive(&inner, None, || false), Received::Closed)
         });
 
         // Recv loop should become active before cancellation.
@@ -3367,11 +3486,94 @@ mod tests {
         unsafe { hew_ws_server_close(server) };
     }
 
+    /// An idle server session answers Close with the protocol handshake.
+    #[test]
+    fn close_sends_the_handshake_on_an_idle_server_session() {
+        use tungstenite::protocol::frame::{
+            coding::{Data, OpCode},
+            Frame,
+        };
+        extern "C" {
+            fn hew_shutdown_request(within_ns: i64, code: i64, has_code: bool);
+        }
+        run_in_isolated_test_process(
+            "websocket::tests::close_sends_the_handshake_on_an_idle_server_session",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let (server, conn, mut client) = attach_test_conn();
+                let (idle_server, idle_conn, mut idle_peer) = attach_test_conn();
+                let (partial_server, partial_conn, mut partial_peer) = attach_test_conn();
+                let start = |ws: *const HewWsConn| {
+                    // SAFETY: the connection outlives the receive.
+                    Pending::start(|waker| unsafe { native_io::hew_async_ws_recv(ws, -1, waker) })
+                };
+                // SAFETY: the operation is a receive.
+                let take = |receive: &Pending| unsafe {
+                    receive.take(-1, native_io::hew_async_ws_take_recv)
+                };
+                assert_eq!(take(&start(std::ptr::null())), RECV_FAILED);
+                assert_eq!(hew_ws_last_errno(), WS_INVALID_ARGUMENT);
+
+                // One its caller gave up on leaves the message to the next.
+                let given_up = start(conn);
+                given_up.cancel();
+                client.send(Message::text("early")).expect("send");
+                assert_eq!(take(&start(conn)), RECV_TEXT);
+
+                // Pong acknowledges the preceding non-final text fragment.
+                // Withdraw the program's receive before Close and let the
+                // server finish the message on behalf of its next reader.
+                let partial = start(partial_conn);
+                partial_peer
+                    .send(Message::Frame(Frame::message(
+                        "first",
+                        OpCode::Data(Data::Text),
+                        false,
+                    )))
+                    .unwrap();
+                partial_peer
+                    .send(Message::Ping(b"seen"[..].to_vec().into()))
+                    .unwrap();
+                assert!(matches!(partial_peer.read(), Ok(Message::Pong(_))));
+                partial.cancel();
+                partial.drain();
+                let parked = start(conn);
+                // SAFETY: the request has no preconditions.
+                unsafe { hew_shutdown_request(-1, 0, false) };
+                assert_eq!(take(&parked), RECV_CLOSED);
+                assert!(matches!(client.read(), Ok(Message::Close(_))));
+                assert!(matches!(idle_peer.read(), Ok(Message::Close(_))));
+                partial_peer
+                    .send(Message::Frame(Frame::message(
+                        " last",
+                        OpCode::Data(Data::Continue),
+                        true,
+                    )))
+                    .unwrap();
+                assert!(matches!(partial_peer.read(), Ok(Message::Close(_))));
+                assert_eq!(take(&start(partial_conn)), RECV_TEXT);
+                let text = unsafe { hew_ws_take_text(partial_conn) };
+                assert_eq!(unsafe { string_as_str(text) }, "first last");
+                unsafe { hew_cabi::string::string_release(text) };
+                // SAFETY: each handle is closed exactly once.
+                unsafe {
+                    hew_ws_close(partial_conn);
+                    hew_ws_server_close(partial_server);
+                    hew_ws_close(idle_conn);
+                    hew_ws_server_close(idle_server);
+                    hew_ws_close(conn);
+                    hew_ws_server_close(server);
+                }
+            },
+        );
+    }
+
     #[test]
     fn server_accept_unblocks_when_owner_actor_stops() {
         run_in_isolated_test_process(
-            "server_accept_unblocks_when_owner_actor_stops",
-            "HEW_WS_ACCEPT_STOP_ISOLATED",
+            "websocket::tests::server_accept_unblocks_when_owner_actor_stops",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let server =
@@ -3421,8 +3623,8 @@ mod tests {
     #[test]
     fn attached_plain_ping_pong_echoes_payload() {
         run_in_isolated_test_process(
-            "attached_plain_ping_pong_echoes_payload",
-            "HEW_WS_ATTACH_PING_PONG_ISOLATED",
+            "websocket::tests::attached_plain_ping_pong_echoes_payload",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut client) = attach_test_conn();
@@ -3451,8 +3653,8 @@ mod tests {
     #[test]
     fn attached_plain_large_send_and_ping_are_serialized() {
         run_in_isolated_test_process(
-            "attached_plain_large_send_and_ping_are_serialized",
-            "HEW_WS_ATTACH_LARGE_SEND_PING_ISOLATED",
+            "websocket::tests::attached_plain_large_send_and_ping_are_serialized",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut client) = attach_test_conn();
@@ -3513,8 +3715,8 @@ mod tests {
     #[test]
     fn attached_reader_cancel_after_ping_exits_cleanly() {
         run_in_isolated_test_process(
-            "attached_reader_cancel_after_ping_exits_cleanly",
-            "HEW_WS_ATTACH_PING_CANCEL_ISOLATED",
+            "websocket::tests::attached_reader_cancel_after_ping_exits_cleanly",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 OUTER_CONN_DROPS.store(0, Ordering::Relaxed);
@@ -3554,8 +3756,8 @@ mod tests {
     #[test]
     fn attach_reader_exits_when_actor_stops() {
         run_in_isolated_test_process(
-            "attach_reader_exits_when_actor_stops",
-            "HEW_WS_ATTACH_STOP_ISOLATED",
+            "websocket::tests::attach_reader_exits_when_actor_stops",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -3580,8 +3782,8 @@ mod tests {
     #[test]
     fn attach_reader_exits_when_actor_crashes() {
         run_in_isolated_test_process(
-            "attach_reader_exits_when_actor_crashes",
-            "HEW_WS_ATTACH_CRASH_ISOLATED",
+            "websocket::tests::attach_reader_exits_when_actor_crashes",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -3606,8 +3808,8 @@ mod tests {
     #[test]
     fn attach_reader_revokes_delivery_when_actor_is_forced_to_stop() {
         run_in_isolated_test_process(
-            "attach_reader_revokes_delivery_when_actor_is_forced_to_stop",
-            "HEW_WS_ATTACH_FORCED_STOP_ISOLATED",
+            "websocket::tests::attach_reader_revokes_delivery_when_actor_is_forced_to_stop",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -3637,8 +3839,8 @@ mod tests {
     #[test]
     fn attached_close_race_revokes_delivery_before_return() {
         run_in_isolated_test_process(
-            "attached_close_race_revokes_delivery_before_return",
-            "HEW_WS_ATTACH_CLOSE_RACE_ISOLATED",
+            "websocket::tests::attached_close_race_revokes_delivery_before_return",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 OUTER_CONN_DROPS.store(0, Ordering::Relaxed);
@@ -3688,8 +3890,8 @@ mod tests {
     #[test]
     fn repeated_attach_close_reclaims_every_connection_authority() {
         run_in_isolated_test_process(
-            "repeated_attach_close_reclaims_every_connection_authority",
-            "HEW_WS_ATTACH_RECLAIM_STRESS_ISOLATED",
+            "websocket::tests::repeated_attach_close_reclaims_every_connection_authority",
+            &[],
             || {
                 const ITERATIONS: usize = 64;
 
@@ -3728,8 +3930,8 @@ mod tests {
     #[test]
     fn attach_reader_exits_when_conn_closes_before_actor_stop() {
         run_in_isolated_test_process(
-            "attach_reader_exits_when_conn_closes_before_actor_stop",
-            "HEW_WS_ATTACH_CONN_DROP_ISOLATED",
+            "websocket::tests::attach_reader_exits_when_conn_closes_before_actor_stop",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, client) = attach_test_conn();
@@ -3767,8 +3969,8 @@ mod tests {
     #[test]
     fn attach_reader_exits_when_remote_closes() {
         run_in_isolated_test_process(
-            "attach_reader_exits_when_remote_closes",
-            "HEW_WS_ATTACH_REMOTE_CLOSE_ISOLATED",
+            "websocket::tests::attach_reader_exits_when_remote_closes",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server, conn, mut client) = attach_test_conn();
@@ -3797,8 +3999,8 @@ mod tests {
     #[test]
     fn attach_reader_cancel_is_per_connection() {
         run_in_isolated_test_process(
-            "attach_reader_cancel_is_per_connection",
-            "HEW_WS_ATTACH_PARALLEL_ISOLATED",
+            "websocket::tests::attach_reader_cancel_is_per_connection",
+            &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
                 let (server1, conn1, client1) = attach_test_conn();
@@ -3952,93 +4154,111 @@ mod tests {
 
     #[test]
     fn wss_with_pem_trust_negotiates_a_subprotocol_and_echoes_binary() {
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        let (ca_pem, config) = crate::tls::tests::ca_and_server();
-        let (port, server) = serve_wss_once(config, Some("mqtt"));
-        let conn = connect_options(
-            &format!("wss://localhost:{port}/mqtt"),
-            "mqttv5,mqtt",
-            ca_pem.as_bytes(),
-            5_000,
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "websocket::tests::wss_with_pem_trust_negotiates_a_subprotocol_and_echoes_binary",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let (ca_pem, config) = crate::tls::tests::ca_and_server();
+                let (port, server) = serve_wss_once(config, Some("mqtt"));
+                let conn = connect_options(
+                    &format!("wss://localhost:{port}/mqtt"),
+                    "mqttv5,mqtt",
+                    ca_pem.as_bytes(),
+                    5_000,
+                );
+                assert!(!conn.is_null(), "connect failed: {}", ws_last_error_text());
+                // SAFETY: conn is live until closed below.
+                let selected = unsafe { hew_ws_subprotocol(conn) };
+                // SAFETY: selected is a fresh managed string released below.
+                assert_eq!(unsafe { string_as_str(selected) }, "mqtt");
+                unsafe { hew_cabi::string::string_release(selected) };
+                let payload = [0xC0u8, 0x00];
+                let data = BytesTriple {
+                    ptr: payload.as_ptr().cast_mut(),
+                    offset: 0,
+                    len: 2,
+                };
+                // SAFETY: conn and data are live.
+                assert_eq!(unsafe { hew_ws_send_binary(conn, &raw const data) }, 0);
+                // SAFETY: conn is live.
+                assert_eq!(unsafe { hew_ws_recv_next(conn, 5_000) }, RECV_BINARY);
+                // SAFETY: conn holds the binary payload.
+                let echoed = unsafe { hew_ws_take_binary(conn) };
+                assert_eq!(echoed.len, 2);
+                unsafe { hew_runtime::bytes::hew_bytes_drop(echoed.ptr) };
+                // SAFETY: conn is live.
+                assert_eq!(unsafe { hew_ws_recv_next(conn, 5_000) }, RECV_CLOSED);
+                unsafe { hew_ws_close(conn) };
+                server.join().expect("server thread");
+            },
         );
-        assert!(!conn.is_null(), "connect failed: {}", ws_last_error_text());
-        // SAFETY: conn is live until closed below.
-        let selected = unsafe { hew_ws_subprotocol(conn) };
-        // SAFETY: selected is a fresh managed string released below.
-        assert_eq!(unsafe { string_as_str(selected) }, "mqtt");
-        unsafe { hew_cabi::string::string_release(selected) };
-        let payload = [0xC0u8, 0x00];
-        let data = BytesTriple {
-            ptr: payload.as_ptr().cast_mut(),
-            offset: 0,
-            len: 2,
-        };
-        // SAFETY: conn and data are live.
-        assert_eq!(unsafe { hew_ws_send_binary(conn, &raw const data) }, 0);
-        // SAFETY: conn is live.
-        assert_eq!(unsafe { hew_ws_recv_next(conn, 5_000) }, RECV_BINARY);
-        // SAFETY: conn holds the binary payload.
-        let echoed = unsafe { hew_ws_take_binary(conn) };
-        assert_eq!(echoed.len, 2);
-        unsafe { hew_runtime::bytes::hew_bytes_drop(echoed.ptr) };
-        // SAFETY: conn is live.
-        assert_eq!(unsafe { hew_ws_recv_next(conn, 5_000) }, RECV_CLOSED);
-        unsafe { hew_ws_close(conn) };
-        server.join().expect("server thread");
     }
 
     #[test]
     fn unselected_subprotocol_and_untrusted_server_fail_the_connect() {
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        let (ca_pem, config) = crate::tls::tests::ca_and_server();
-        let (port, server) = serve_wss_once(Arc::clone(&config), None);
-        let conn = connect_options(
-            &format!("wss://localhost:{port}/"),
-            "mqtt",
-            ca_pem.as_bytes(),
-            5_000,
-        );
-        assert!(conn.is_null());
-        assert!(
-            ws_last_error_text().contains("SubProtocol error"),
-            "{}",
-            ws_last_error_text()
-        );
-        server.join().expect("server thread");
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "websocket::tests::unselected_subprotocol_and_untrusted_server_fail_the_connect",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let (ca_pem, config) = crate::tls::tests::ca_and_server();
+                let (port, server) = serve_wss_once(Arc::clone(&config), None);
+                let conn = connect_options(
+                    &format!("wss://localhost:{port}/"),
+                    "mqtt",
+                    ca_pem.as_bytes(),
+                    5_000,
+                );
+                assert!(conn.is_null());
+                assert!(
+                    ws_last_error_text().contains("SubProtocol error"),
+                    "{}",
+                    ws_last_error_text()
+                );
+                server.join().expect("server thread");
 
-        let (port, server) = serve_wss_once(config, None);
-        let url = ManagedString::new(format!("wss://localhost:{port}/"));
-        // SAFETY: url is live; bundled trust does not know the test CA.
-        let conn = unsafe {
-            hew_ws_connect(
-                url.as_ptr(),
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                5_000,
-                0,
-            )
-        };
-        assert!(conn.is_null());
-        assert!(
-            ws_last_error_text().contains("invalid peer certificate"),
-            "{}",
-            ws_last_error_text()
+                let (port, server) = serve_wss_once(config, None);
+                let url = ManagedString::new(format!("wss://localhost:{port}/"));
+                // SAFETY: url is live; bundled trust does not know the test CA.
+                let conn = unsafe {
+                    hew_ws_connect(
+                        url.as_ptr(),
+                        std::ptr::null(),
+                        0,
+                        std::ptr::null(),
+                        5_000,
+                        0,
+                    )
+                };
+                assert!(conn.is_null());
+                assert!(
+                    ws_last_error_text().contains("invalid peer certificate"),
+                    "{}",
+                    ws_last_error_text()
+                );
+                server.join().expect("server thread");
+            },
         );
-        server.join().expect("server thread");
     }
 
     #[test]
     fn handshake_deadline_bounds_a_silent_server() {
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        let started = Instant::now();
-        let conn = connect_options(&format!("ws://127.0.0.1:{port}/"), "", &[], 300);
-        assert!(conn.is_null());
-        assert_eq!(hew_ws_last_errno(), WS_TIMED_OUT);
-        assert!(started.elapsed() >= Duration::from_millis(250));
-        drop(listener);
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "websocket::tests::handshake_deadline_bounds_a_silent_server",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+                let port = listener.local_addr().expect("addr").port();
+                let started = Instant::now();
+                let conn = connect_options(&format!("ws://127.0.0.1:{port}/"), "", &[], 300);
+                assert!(conn.is_null());
+                assert_eq!(hew_ws_last_errno(), WS_TIMED_OUT);
+                assert!(started.elapsed() >= Duration::from_millis(250));
+                drop(listener);
+            },
+        );
     }
 
     #[cfg(unix)]

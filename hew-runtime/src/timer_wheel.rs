@@ -721,12 +721,12 @@ fn list_earliest(mut entry: *mut HewTimerEntry) -> Option<Deadline> {
     earliest
 }
 
-/// The earliest live deadline: the earliest of the levels' own.
-///
-/// A level's slots, visited in time order from the cursor, cover consecutive
-/// ranges, so its first slot with a live entry holds its earliest. The ranges
-/// of two levels overlap: an entry stays where it was inserted while the
-/// cursor nears it, so one in a higher level can be earlier than all below it.
+/// The earliest live deadline. Within one level the slots cover consecutive,
+/// non-overlapping ranges, so visiting them in time order from the cursor
+/// finds that level's earliest entry; entries left in a slot the cursor has
+/// passed are overdue and found in the cursor's own slot first. The levels
+/// overlap in time: an L1 bucket holds entries inside the L0 window until the
+/// cursor cascades it, so the result is the earliest across all levels.
 fn earliest_deadline(w: &WheelInner) -> Option<Deadline> {
     #[expect(
         clippy::cast_possible_truncation,
@@ -736,18 +736,20 @@ fn earliest_deadline(w: &WheelInner) -> Option<Deadline> {
     let l0 =
         (0..L0_SIZE).find_map(|offset| list_earliest(w.l0[(l0_start + offset) & (L0_SIZE - 1)]));
     // The current L1 bucket was already cascaded. A newly inserted entry
-    // there belongs to the next rotation, so visit that bucket last.
+    // there belongs to the next rotation, so visit that bucket last. Starting
+    // there can hide a nearer deadline after a large-gap re-bucket.
     let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 1);
     let l1 =
         (0..L1_SIZE).find_map(|offset| list_earliest(w.l1[(l1_start + offset) & (L1_SIZE - 1)]));
-    // Overflow is kept sorted, so its first live entry is its earliest.
-    let mut entry = w.overflow;
+    // Overflow is kept sorted, so its first live entry is the earliest.
     let mut overflow = None;
-    while !entry.is_null() && overflow.is_none() {
+    let mut entry = w.overflow;
+    while !entry.is_null() {
         // SAFETY: overflow entries are owned by the wheel under its lock.
         unsafe {
             if (*entry).cancelled == 0 {
                 overflow = Some((*entry).deadline());
+                break;
             }
             entry = (*entry).next;
         }
@@ -1477,6 +1479,22 @@ mod tests {
             let tw = make_timer_wheel(1000);
             timer_wheel_schedule_at_handle(tw, 1_500, test_cb, ptr::null_mut());
             assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 500);
+            hew_timer_wheel_free(tw);
+        }
+    }
+
+    #[test]
+    fn next_deadline_finds_uncascaded_l1_entry_before_l0_entry() {
+        // The 1 045 ms entry lands in L1 from cursor 0 and stays there until
+        // the cursor crosses 1 024; the 1 050 ms entry lands in L0 from cursor
+        // 1 000. The earlier L1 entry is the next deadline.
+        // SAFETY: using make_timer_wheel for deterministic time.
+        unsafe {
+            let tw = make_timer_wheel(0);
+            timer_wheel_schedule_at_handle(tw, 1_045, test_cb, ptr::null_mut());
+            assert_eq!(timer_wheel_tick_to(tw, 1_000), 0);
+            timer_wheel_schedule_at_handle(tw, 1_050, test_cb, ptr::null_mut());
+            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 45);
             hew_timer_wheel_free(tw);
         }
     }

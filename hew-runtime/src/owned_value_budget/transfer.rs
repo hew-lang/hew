@@ -62,8 +62,8 @@ impl DestinationBinding {
         let actor_turn = unsafe { crate::lifetime::live_actors::ActorIncarnation::of(actor) };
         // SAFETY: the admission pin also covers canonical receiver cleanup owners.
         let rc_owner = unsafe { actor.as_ref() }
-            .and_then(|actor| actor.native_completion.as_ref())
-            .map(|completion| completion.cleanup.rc.clone());
+            .and_then(|actor| actor.native.as_ref())
+            .map(|native| native.cleanup.rc.clone());
         Self {
             actor_turn,
             rc_owner,

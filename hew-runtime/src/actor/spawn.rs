@@ -95,7 +95,7 @@ pub const DEFAULT_STOP_BUDGET_NS: i64 = 5_000_000_000;
 /// Configuration shared by the public actor spawn functions.
 struct ActorSpawnConfig {
     initial_state: HewActorState,
-    native_completion: Option<std::sync::Arc<crate::actor_native::NativeActorCompletion>>,
+    native: Option<crate::actor_native::NativeActor>,
     native_state_release: Option<hew_cabi::value::HewValueReleaseStart>,
     rejected_state_release: *mut *mut crate::release_walker::HewReleaseCursor,
     /// The generated `#[on(stop)]` sequence, installed before publication so
@@ -208,22 +208,23 @@ unsafe fn release_rejected_native_state(
     }
 }
 
-/// A reserved actor identity: the packed, location-transparent `id` and the
-/// serial naming its identity slot and generation (see [`HewActor::spawn_serial`]).
+/// A reserved actor identity and the packed, location-transparent `id` its
+/// serial makes (see [`HewActor::spawn_serial`]).
 #[derive(Clone, Copy)]
 struct SpawnIdentity {
     id: u64,
-    serial: u64,
+    reservation: live_actors::Reservation,
 }
 
-/// Reserve the next spawn identity, or `None` when no identity slot can issue
-/// another serial. The caller turns the `None` into a failed spawn and returns
-/// any reservation it does not publish.
+/// Reserve the next spawn identity, or `None` when no serial or identity slot
+/// is left. The caller turns the `None` into a failed spawn and returns any
+/// reservation it does not publish.
 fn next_spawn_actor_identity() -> Option<SpawnIdentity> {
-    let serial = live_actors::reserve_identity()?;
+    let reservation = live_actors::reserve_identity()?;
     Some(SpawnIdentity {
-        id: crate::pid::next_actor_id(serial).expect("identity serials fit the packed id"),
-        serial,
+        id: crate::pid::next_actor_id(reservation.serial)
+            .expect("identity serials fit the packed id"),
+        reservation,
     })
 }
 
@@ -279,7 +280,7 @@ fn build_spawned_actor(
         parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
         checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
         pending_external_trap_code: AtomicI32::new(0),
-        native_completion: config.native_completion,
+        native: config.native,
         parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
         state_lock: ActorStateLock::new(),
     })
@@ -311,9 +312,9 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
             let token = publication
                 .register_actor(
                     actors,
-                    identity.serial,
+                    identity.reservation,
                     identity.id,
-                    (*raw).native_completion.clone(),
+                    (*raw).native_completion().cloned(),
                 )
                 .expect("a fresh publication lease registers one actor");
             // Initialise the complete semantic identity before publishing liveness.
@@ -321,6 +322,10 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
             (*raw).local_pid_id = token;
             #[cfg(all(test, not(target_arch = "wasm32")))]
             run_spawn_publication_hook();
+            // Shutdown can free the actor as soon as it is tracked and this
+            // publication ends, so the profiler learns of it first.
+            #[cfg(feature = "profiler")]
+            crate::profiler::actor_registry::register(raw);
             // The reserved slot belongs to this spawn, so tracking cannot collide.
             // SAFETY: caller guarantees raw is valid and fully initialised.
             let tracked = live_actors::track_actor(raw);
@@ -329,16 +334,10 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
         })
     };
     if !published {
-        actors.release_reservation(identity.serial);
+        actors.release_reservation(identity.reservation);
         return false;
     }
-    let actor_id = identity.id;
-    #[cfg(feature = "profiler")]
-    // SAFETY: `raw` was just allocated by `Box::into_raw` and is valid.
-    unsafe {
-        crate::profiler::actor_registry::register(raw);
-    };
-    crate::tracing::hew_trace_lifecycle(actor_id, crate::tracing::SPAN_SPAWN);
+    crate::tracing::hew_trace_lifecycle(identity.id, crate::tracing::SPAN_SPAWN);
     true
 }
 
@@ -379,6 +378,13 @@ unsafe fn spawn_actor_internal(config: ActorSpawnConfig) -> *mut HewActor {
     };
     let rejected_state_release = config.rejected_state_release;
     let state_release = config.native_state_release;
+    // SAFETY: the caller transfers a valid, still unpublished mailbox.
+    unsafe { &*config.mailbox.cast::<mailbox::HewMailbox>() }
+        .owner_type
+        .store(
+            config.dispatch.map_or(0, |dispatch| dispatch as usize),
+            Ordering::Relaxed,
+        );
     let actor = build_spawned_actor(config, identity, init_state);
     let raw = Box::into_raw(actor);
     // The single site that mints an actor box. Counted here, at the allocation
@@ -452,7 +458,7 @@ pub unsafe extern "C" fn hew_actor_spawn(
     unsafe {
         spawn_actor_internal(ActorSpawnConfig {
             initial_state: HewActorState::Idle,
-            native_completion: None,
+            native: None,
             native_state_release: None,
             rejected_state_release: ptr::null_mut(),
             terminate_fn: None,
@@ -530,7 +536,7 @@ pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut
     unsafe {
         spawn_actor_internal(ActorSpawnConfig {
             initial_state: HewActorState::Idle,
-            native_completion: None,
+            native: None,
             native_state_release: None,
             rejected_state_release: ptr::null_mut(),
             terminate_fn: None,
@@ -644,7 +650,7 @@ pub unsafe extern "C" fn hew_actor_spawn_opts_adopt(
     unsafe {
         spawn_actor_internal(ActorSpawnConfig {
             initial_state: HewActorState::Idle,
-            native_completion: None,
+            native: None,
             native_state_release: None,
             rejected_state_release: ptr::null_mut(),
             terminate_fn: None,
@@ -732,7 +738,8 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         }
         return crate::lifetime::local_handles::HewLocalPidId::INVALID;
     }
-    let Ok(_ingress) = crate::platform::executor::admit_external_work() else {
+    let ingress = crate::platform::executor::admit_external_work();
+    if ingress.is_err() && !crate::program_end::main_can_handoff() {
         // SAFETY: publication was refused; the caller drains transferred state.
         unsafe {
             release_rejected_native_state(
@@ -746,7 +753,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
             );
         }
         return crate::lifetime::local_handles::HewLocalPidId::INVALID;
-    };
+    }
     // SAFETY: constructors return an owned native mailbox or null on OOM.
     let mailbox = unsafe {
         if capacity > 0 {
@@ -785,10 +792,10 @@ pub unsafe extern "C" fn hew_actor_construct_native(
             );
         }
     }
-    let mut completion = crate::actor_native::NativeActorCompletion::with_crash(native_crash);
+    let mut native = crate::actor_native::NativeActor::with_crash(native_crash);
     // SAFETY: generated code retains the source descriptor during construction;
     // acquire its independent actor owner before any scheduler publication.
-    completion.cleanup.code = unsafe { state_layout.as_ref() }.map(|layout| {
+    native.cleanup.code = unsafe { state_layout.as_ref() }.map(|layout| {
         // SAFETY: the constructing invocation retains the defining generation.
         unsafe { crate::code_owner::CodeRoot::acquire(layout.code_owner) }
     });
@@ -796,24 +803,24 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         // SAFETY: construction remains live through publication.
         unsafe { construction.as_ref() }.and_then(|state| state.execution().rc_owner.clone())
     {
-        completion.cleanup.rc = owner;
+        native.cleanup.rc = owner;
     }
-    completion.cleanup.value_owner = (has_heap_limit != 0)
+    native.cleanup.value_owner = (has_heap_limit != 0)
         .then(|| crate::owned_value_budget::ValueOwner::new(Some(max_heap_bytes)));
-    completion
+    native
         .cleanup
         .state_layout
         .store(state_layout.cast_mut(), Ordering::Relaxed);
     // SAFETY: construction retains its invocation context through admission.
-    *completion.cleanup.state_source_owner.lock_or_recover() =
+    *native.cleanup.state_source_owner.lock_or_recover() =
         Some(unsafe { crate::owned_value_budget::materialize::invocation_owner(construction) });
-    completion.cleanup.set_state_release(state_release);
-    completion.cleanup.set_stop_release(stop_release);
+    native.cleanup.set_state_release(state_release);
+    native.cleanup.set_stop_release(stop_release);
     // SAFETY: ownership and callbacks are supplied atomically before publication.
     let actor = unsafe {
         spawn_actor_internal(ActorSpawnConfig {
             initial_state: HewActorState::Constructing,
-            native_completion: Some(std::sync::Arc::new(completion)),
+            native: Some(native),
             native_state_release: state_release,
             rejected_state_release,
             terminate_fn: None,
@@ -849,19 +856,23 @@ pub unsafe extern "C" fn hew_actor_construct_native(
             // supervisor adopts it first.
             live_actors::mark_runtime_owned(actor);
             if let Some(owner) = actor
-                .native_completion
+                .native
                 .as_ref()
-                .and_then(|completion| completion.cleanup.value_owner.as_ref())
+                .and_then(|native| native.cleanup.value_owner.as_ref())
             {
                 owner.bind_incarnation(raw_actor);
             }
             let construction = &mut *construction;
-            construction.execution_mut().actor_turn = live_actors::ActorIncarnation::of(raw_actor);
-            if let Some(completion) = actor.native_completion.as_ref() {
-                *completion.construction.lock_or_recover() =
+            let execution = construction.execution_mut();
+            execution.actor_turn = live_actors::ActorIncarnation::of(raw_actor);
+            if let Some(construction) = &execution.construction {
+                construction.begin(execution.actor_turn);
+            }
+            if let Some(native) = actor.native.as_ref() {
+                *native.construction.lock_or_recover() =
                     Some(crate::coro_state::RetainedCancellation::new(construction));
                 if mailbox::mailbox_is_closed(actor.mailbox.cast()) {
-                    completion.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
+                    native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
                 }
             }
             crate::lifetime::local_handles::hew_actor_handle_retain(actor.local_pid_id)
@@ -896,7 +907,7 @@ pub unsafe extern "C" fn hew_actor_publish_native(
         unsafe { write_publish_fault(fault, crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED) };
         return 1;
     }
-    let Some(id) = crate::lifetime::local_handles::resolve_current_actor(token) else {
+    let Some(pin) = live_actors::pin_actor(token) else {
         // SAFETY: caller-provided optional fault slot was checked above.
         unsafe {
             write_publish_fault(
@@ -906,79 +917,10 @@ pub unsafe extern "C" fn hew_actor_publish_native(
         }
         return 1;
     };
-    live_actors::with_actor_send_by_id(id, |raw| {
-        // SAFETY: the guard pins the actor; its constructor is the sole state owner.
-        let actor = unsafe { &*raw };
-        let Some(completion) = actor.native_completion.as_ref() else {
-            // SAFETY: caller-provided optional fault slot was checked above.
-            unsafe {
-                write_publish_fault(
-                    fault,
-                    crate::internal::types::HewError::ErrActorStopped as i32,
-                );
-            }
-            return 1;
-        };
-        let mut registration = completion.construction.lock_or_recover();
-        // SAFETY: construction retains its context and the actor retains its mailbox.
-        let cancelled = unsafe {
-            crate::coro_state::hew_coro_state_is_cancelled(construction) != 0
-                || mailbox::mailbox_is_closed(actor.mailbox.cast())
-        };
-        if cancelled {
-            // SAFETY: caller-provided optional fault slot was checked above.
-            unsafe {
-                write_publish_fault(
-                    fault,
-                    crate::coro_state::hew_coro_state_cancel_code(construction),
-                );
-            }
-            return 1;
-        }
-        let handlers = if periodic_count == 0 {
-            &[]
-        } else if periodic.is_null() {
-            // SAFETY: caller-provided optional fault slot was checked above.
-            unsafe {
-                write_publish_fault(fault, crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED);
-            }
-            return 1;
-        } else {
-            // SAFETY: generated code provides this static descriptor slice.
-            unsafe { std::slice::from_raw_parts(periodic, periodic_count) }
-        };
-        // SAFETY: the actor is pinned and undispatchable until publication.
-        if !unsafe { crate::timer_periodic::start_actor_periodic(raw, handlers) } {
-            // SAFETY: caller-provided optional fault slot was checked above.
-            unsafe {
-                write_publish_fault(fault, crate::internal::types::HewError::ErrOom as i32);
-            }
-            return 1;
-        }
-        // SAFETY: successful construction transfers the exact Rc list to the actor.
-        unsafe {
-            (*construction).execution_mut().rc_owner = None;
-        }
-        registration.take();
-        actor
-            .actor_state
-            .swap(HewActorState::Idle as i32, Ordering::AcqRel);
-        drop(registration);
-        // Producers that linked work during construction could not wake it.
-        // Publish Idle before checking both lanes, then share their wake CAS;
-        // a later producer either wins that CAS or finds its work scheduled.
-        // SAFETY: the send guard retains the actor and its mailbox.
-        let pending = unsafe {
-            mailbox::hew_mailbox_has_messages(actor.mailbox.cast()) != 0
-                || mailbox::mailbox_is_closed(actor.mailbox.cast())
-        };
-        if pending || actor.pending_external_trap_code.load(Ordering::Acquire) != 0 {
-            // SAFETY: the send guard pins the actor through its wake handoff.
-            unsafe { finish_mailbox_enqueue(raw, actor) };
-        }
-        0
-    })
-    .unwrap_or_else(|| {
+    // The pin holds the actor; its constructor is the sole state owner.
+    let raw = pin.as_ptr();
+    let actor = pin.actor();
+    let Some(native) = actor.native.as_ref() else {
         // SAFETY: caller-provided optional fault slot was checked above.
         unsafe {
             write_publish_fault(
@@ -986,8 +928,74 @@ pub unsafe extern "C" fn hew_actor_publish_native(
                 crate::internal::types::HewError::ErrActorStopped as i32,
             );
         }
-        1
-    })
+        return 1;
+    };
+    let mut registration = native.construction.lock_or_recover();
+    // SAFETY: construction retains its context and the actor retains its mailbox.
+    let cancelled = unsafe {
+        crate::coro_state::hew_coro_state_is_cancelled(construction) != 0
+            || mailbox::mailbox_is_closed(actor.mailbox.cast())
+    };
+    if cancelled {
+        // SAFETY: caller-provided optional fault slot was checked above.
+        unsafe {
+            write_publish_fault(
+                fault,
+                crate::coro_state::hew_coro_state_cancel_code(construction),
+            );
+        }
+        return 1;
+    }
+    let handlers = if periodic_count == 0 {
+        &[]
+    } else if periodic.is_null() {
+        // SAFETY: caller-provided optional fault slot was checked above.
+        unsafe {
+            write_publish_fault(fault, crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED);
+        }
+        return 1;
+    } else {
+        // SAFETY: generated code provides this static descriptor slice.
+        unsafe { std::slice::from_raw_parts(periodic, periodic_count) }
+    };
+    // SAFETY: the actor is pinned and undispatchable until publication.
+    if !unsafe { crate::timer_periodic::start_actor_periodic(raw, handlers) } {
+        // SAFETY: caller-provided optional fault slot was checked above.
+        unsafe {
+            write_publish_fault(fault, crate::internal::types::HewError::ErrOom as i32);
+        }
+        return 1;
+    }
+    // SAFETY: successful construction transfers the exact Rc list to the actor.
+    unsafe {
+        let execution = (*construction).execution_mut();
+        execution.rc_owner = None;
+        if let Some(construction) = &execution.construction {
+            construction.end();
+        }
+    }
+    registration.take();
+    if crate::program_end::main_can_handoff() {
+        // SAFETY: the construction pin retains the actor and its mailbox.
+        unsafe { &*actor.mailbox.cast::<HewMailbox>() }.allow_first_main_turn();
+    }
+    actor
+        .actor_state
+        .swap(HewActorState::Idle as i32, Ordering::AcqRel);
+    drop(registration);
+    // Producers that linked work during construction could not wake it.
+    // Publish Idle before checking both lanes, then share their wake CAS;
+    // a later producer either wins that CAS or finds its work scheduled.
+    // SAFETY: the send guard retains the actor and its mailbox.
+    let pending = unsafe {
+        mailbox::hew_mailbox_has_messages(actor.mailbox.cast()) != 0
+            || mailbox::mailbox_is_closed(actor.mailbox.cast())
+    };
+    if pending || actor.pending_external_trap_code.load(Ordering::Acquire) != 0 {
+        // SAFETY: the send guard pins the actor through its wake handoff.
+        unsafe { finish_mailbox_enqueue(raw, actor) };
+    }
+    0
 }
 
 /// Return failed construction to the actor's ordinary terminal cleanup owner.
@@ -999,36 +1007,38 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
     construction: *mut crate::coro_state::HewCoroState,
 ) {
     cabi_guard!(construction.is_null());
-    let Some(id) = crate::lifetime::local_handles::resolve_current_actor(token) else {
+    let Some(pin) = live_actors::pin_actor(token) else {
         return;
     };
-    live_actors::with_actor_send_by_id(id, |raw| {
-        // SAFETY: the guard retains the exclusively constructed actor.
-        let actor = unsafe { &*raw };
-        let Some(completion) = actor.native_completion.as_ref() else {
-            return;
-        };
-        completion.construction.lock_or_recover().take();
-        completion.construction_budget.lock_or_recover().take();
-        completion.cleanup.set_stop_release(None);
-        // SAFETY: construction relinquishes its Rc list and self identity before joining cleanup.
-        unsafe {
-            let execution = (*construction).execution_mut();
-            execution.rc_owner = None;
-            execution.actor_turn = live_actors::ActorIncarnation::NONE;
-            mailbox::mailbox_close(actor.mailbox.cast());
-            mailbox::mailbox_request_terminate(actor.mailbox.cast());
-            mailbox::mailbox_request_stop(actor.mailbox.cast());
+    // The pin holds the exclusively constructed actor.
+    let raw = pin.as_ptr();
+    let actor = pin.actor();
+    let Some(native) = actor.native.as_ref() else {
+        return;
+    };
+    native.construction.lock_or_recover().take();
+    native.construction_budget.lock_or_recover().take();
+    native.cleanup.set_stop_release(None);
+    // SAFETY: construction relinquishes its Rc list and self identity before joining cleanup.
+    unsafe {
+        let execution = (*construction).execution_mut();
+        execution.rc_owner = None;
+        execution.actor_turn = live_actors::ActorIncarnation::NONE;
+        if let Some(construction) = &execution.construction {
+            construction.end();
         }
-        crate::timer_periodic::cancel_all_timers_for_actor(raw);
-        // Timer cancellation joins every winning fault handoff. The constructor
-        // already owns its failure; rollback must not run a crash hook on it.
-        actor.pending_external_trap_code.store(0, Ordering::Release);
-        actor
-            .actor_state
-            .store(HewActorState::Runnable as i32, Ordering::Release);
-        crate::resume::sched_enqueue(raw);
-    });
+        mailbox::mailbox_close(actor.mailbox.cast());
+        mailbox::mailbox_request_terminate(actor.mailbox.cast());
+        mailbox::mailbox_request_stop(actor.mailbox.cast());
+    }
+    crate::timer_periodic::cancel_all_timers_for_actor(raw);
+    // Timer cancellation joins every winning fault handoff. The constructor
+    // already owns its failure; rollback must not run a crash hook on it.
+    actor.pending_external_trap_code.store(0, Ordering::Release);
+    actor
+        .actor_state
+        .store(HewActorState::Runnable as i32, Ordering::Release);
+    crate::resume::sched_enqueue(raw);
 }
 
 /// Transfer one native message envelope through a stable actor incarnation.
@@ -1149,27 +1159,25 @@ unsafe fn submit_native_request(
 ) -> crate::mailbox::SendOutcome {
     // Attachment termination is completion of work already admitted by its
     // owner. Ordinary root/external sends must finish publication before drain.
-    let _ingress = if terminal {
-        None
-    } else {
-        match crate::platform::executor::admit_external_work() {
-            Ok(permit) => Some(permit),
-            // The destination is alive; the runtime refuses new root work.
-            Err(()) => return mailbox::SendOutcome::ShuttingDown,
-        }
-    };
+    let ingress = (!terminal).then(crate::platform::executor::admit_external_work);
+    let refused = matches!(ingress, Some(Err(())));
+    if refused && !crate::program_end::main_can_handoff() {
+        return mailbox::SendOutcome::ShuttingDown;
+    }
     crate::lifetime::local_handles::with_current_actor(token, |actor| {
         // SAFETY: this guard pins the exact actor incarnation and its mailbox.
         let a = unsafe { &*actor };
+        // SAFETY: the actor pin retains the mailbox until publication finishes.
+        let mailbox = unsafe { &*a.mailbox.cast::<HewMailbox>() };
+        if refused && !mailbox.allows_first_main_turn() {
+            return mailbox::SendOutcome::ShuttingDown;
+        }
         if let Some(slot) = target_out {
             // SAFETY: `actor` is live and pinned for this closure.
             *slot = Some(unsafe { live_actors::ActorIncarnation::of(actor) });
         }
         if let Some(waker) = capacity {
-            // SAFETY: this same pin covers registration and the admission check.
-            unsafe { &*a.mailbox.cast::<HewMailbox>() }
-                .native_capacity
-                .register(waker);
+            mailbox.native_capacity.register(waker);
         }
         if actor_send_is_terminal(a) {
             return mailbox::SendOutcome::Closed;
@@ -1194,7 +1202,11 @@ unsafe fn submit_native_request(
 
         outcome
     })
-    .unwrap_or(mailbox::SendOutcome::Closed)
+    .unwrap_or(if refused {
+        mailbox::SendOutcome::ShuttingDown
+    } else {
+        mailbox::SendOutcome::Closed
+    })
 }
 
 /// Admit a timer's already-bound payload through the ordinary mailbox rules.
@@ -1267,9 +1279,9 @@ unsafe fn admit_bound_native_request(
                 (*envelope).transfer.take();
             }
             let destination = a
-                .native_completion
+                .native
                 .as_ref()
-                .and_then(|completion| completion.cleanup.value_owner.clone());
+                .and_then(|native| native.cleanup.value_owner.clone());
             if (*envelope).transfer.is_none()
                 && !crate::owned_value_budget::transfer::is_inert(
                     (*envelope).value_owner.as_ref(),
@@ -1355,9 +1367,9 @@ unsafe fn admit_bound_native_request(
             if !reply.is_null() {
                 crate::reply_channel::publish_crash_fallback_with_failure(
                     reply.cast(),
-                    a.native_completion
+                    a.native
                         .as_ref()
-                        .and_then(|completion| completion.fault_snapshot()),
+                        .and_then(crate::actor_native::NativeActor::fault_snapshot),
                 );
             }
             crate::mailbox::hew_msg_envelope_release(envelope);
@@ -1372,9 +1384,9 @@ unsafe fn admit_bound_native_request(
                 .commit()
                 .unwrap_or_else(|_| std::process::abort());
             (*envelope).value_owner = a
-                .native_completion
+                .native
                 .as_ref()
-                .and_then(|completion| completion.cleanup.value_owner.clone());
+                .and_then(|native| native.cleanup.value_owner.clone());
         }
         (*envelope).transfer_waker = None;
         (*envelope).admission_pending = false;
@@ -1429,7 +1441,7 @@ pub unsafe extern "C" fn hew_actor_spawn_bounded(
     unsafe {
         spawn_actor_internal(ActorSpawnConfig {
             initial_state: HewActorState::Idle,
-            native_completion: None,
+            native: None,
             native_state_release: None,
             rejected_state_release: ptr::null_mut(),
             terminate_fn: None,

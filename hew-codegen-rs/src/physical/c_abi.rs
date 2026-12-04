@@ -164,112 +164,7 @@ pub(super) fn get_or_declare_external_widened<'ctx>(
     if expected.get_return_type().and_then(narrow_bits) == Some(1) {
         function.add_attribute(AttributeLoc::Return, Widen::Zero.attribute(function));
     }
-    annotate_runtime_attributes(symbol, function);
     Ok(function)
-}
-
-/// What a runtime body promises about every call to it.
-///
-/// Every runtime symbol with a row is `extern "C"`: a panic aborts at its
-/// boundary, so no call unwinds and each gets `nounwind`. Each row holds only
-/// while the body it names keeps the promise; a body that changes moves to
-/// the row it now satisfies.
-#[derive(Clone, Copy, Debug)]
-struct Effects {
-    /// `willreturn`: the body finishes in bounded steps without waiting on
-    /// another thread or running code it does not own, such as value drop
-    /// thunks, terminate functions and callbacks.
-    returns: bool,
-    /// Return `noalias`: the result is storage the body allocated and has not
-    /// published to any other owner.
-    fresh: bool,
-    /// `nosync`, `nofree`, a `readonly` first argument and
-    /// [`READS_ARGUMENT_AND_REACHABLE`]: the body only reads, through its first
-    /// argument and the memory that argument reaches.
-    reads: bool,
-}
-
-/// May wait on another thread or run code the body does not own.
-const UNWIND_FREE: Effects = Effects {
-    returns: false,
-    fresh: false,
-    reads: false,
-};
-const RETURNS: Effects = Effects {
-    returns: true,
-    ..UNWIND_FREE
-};
-const FRESH: Effects = Effects {
-    fresh: true,
-    ..UNWIND_FREE
-};
-const FRESH_RETURNS: Effects = Effects {
-    returns: true,
-    fresh: true,
-    reads: false,
-};
-const READS: Effects = Effects {
-    returns: true,
-    fresh: false,
-    reads: true,
-};
-
-/// `memory(argmem: read, other: read)` in LLVM's `MemoryEffects` encoding:
-/// two bits per location with `Ref` as 1, argument memory at location 0 and
-/// other memory at location 3.
-const READS_ARGUMENT_AND_REACHABLE: u64 = 1 | 1 << 6;
-
-fn runtime_effects(symbol: &str) -> Option<Effects> {
-    Some(match symbol {
-        // Reads the primary diagnostic code behind the fault's `Arc`.
-        "hew_fault_code" => READS,
-        // Allocate unpublished storage, or return null on refusal.
-        "hew_actor_payload_try_alloc"
-        | "hew_cont_frame_alloc"
-        | "hew_actor_send_wait_new"
-        | "hew_actor_send_wait_new_inline" => FRESH_RETURNS,
-        // Capture a failure origin or acquire a code lease while allocating.
-        "hew_vec_new_with_elem_layout" | "hew_fault_new" | "hew_fault_new_bounds" => FRESH,
-        // Plain reads, stamps, frees and stores into caller storage. A null
-        // vector records a C-ABI guard error, so its length is no pure read.
-        "hew_vec_len"
-        | "hew_coro_state_waker"
-        | "hew_coro_state_request_deadline"
-        | "hew_coro_state_token"
-        | "hew_stack_check"
-        | "hew_coro_state_sender"
-        | "hew_local_sender"
-        | "hew_coro_safepoint_budget"
-        | "hew_actor_payload_free"
-        | "hew_cont_frame_free" => RETURNS,
-        // Cancel expired tokens, fire timers, take locks, publish objects,
-        // drop payloads or free actors.
-        "hew_coro_state_is_cancelled"
-        | "hew_coro_state_cancel_code"
-        | "hew_actor_call_failure"
-        | "hew_fault_set_site_in_image"
-        | "hew_coro_safepoint"
-        | "hew_actor_wait_edge_prepare"
-        | "hew_actor_wait_edge_pending"
-        | "hew_actor_wait_edge_free"
-        | "hew_actor_wait_edge_new_for_call"
-        | "hew_actor_timer_new"
-        | "hew_actor_timer_new_inline"
-        | "hew_actor_call_init_in_place"
-        | "hew_actor_call_init_inline"
-        | "hew_actor_call_resume_in_place"
-        | "hew_actor_submit_init_in_place"
-        | "hew_actor_submit_init_inline"
-        | "hew_actor_call_poll"
-        | "hew_actor_call_free"
-        | "hew_actor_submit_native"
-        | "hew_actor_submit_native_inline"
-        | "hew_actor_submit_native_terminal"
-        | "hew_actor_submit_native_terminal_inline"
-        | "hew_actor_handle_retain"
-        | "hew_actor_handle_release" => UNWIND_FREE,
-        _ => return None,
-    })
 }
 
 fn enum_attribute(function: FunctionValue<'_>, name: &str, value: u64) -> Attribute {
@@ -277,37 +172,6 @@ fn enum_attribute(function: FunctionValue<'_>, name: &str, value: u64) -> Attrib
         .get_type()
         .get_context()
         .create_enum_attribute(Attribute::get_named_enum_kind_id(name), value)
-}
-
-/// Attach the [`Effects`] of a runtime declaration.
-fn annotate_runtime_attributes(symbol: &str, function: FunctionValue<'_>) {
-    let Some(effects) = runtime_effects(symbol) else {
-        return;
-    };
-    let mut on_function = vec![("nounwind", 0)];
-    if effects.returns {
-        on_function.push(("willreturn", 0));
-    }
-    if effects.reads {
-        on_function.extend([
-            ("nosync", 0),
-            ("nofree", 0),
-            ("memory", READS_ARGUMENT_AND_REACHABLE),
-        ]);
-        function.add_attribute(
-            AttributeLoc::Param(0),
-            enum_attribute(function, "readonly", 0),
-        );
-    }
-    for (name, value) in on_function {
-        function.add_attribute(
-            AttributeLoc::Function,
-            enum_attribute(function, name, value),
-        );
-    }
-    if effects.fresh {
-        function.add_attribute(AttributeLoc::Return, enum_attribute(function, "noalias", 0));
-    }
 }
 
 /// The arguments of one C call, marking the storage the callee only borrows.
@@ -523,7 +387,6 @@ pub(super) fn seal_c_scalar_widening(module: &Module<'_>) -> CodegenResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use inkwell::values::{AnyValue, BasicValue};
 
     fn error(result: CodegenResult<impl Sized>) -> String {
         match result {
@@ -690,29 +553,6 @@ mod tests {
             .is_some());
     }
 
-    /// The read-only row prints as the effect it names, so the hand-built
-    /// `MemoryEffects` encoding cannot drift from LLVM's location layout.
-    #[test]
-    fn a_read_only_runtime_body_declares_argument_and_reachable_reads() {
-        let ctx = Context::create();
-        let module = ctx.create_module("reads");
-        let ptr = ctx.ptr_type(AddressSpace::default());
-        let code = get_or_declare_external(
-            &module,
-            "hew_fault_code",
-            ctx.i32_type().fn_type(&[ptr.into()], false),
-        )
-        .expect("declare fault code");
-        let printed = code.print_to_string().to_string();
-        assert!(
-            printed.contains(
-                "nofree nosync nounwind willreturn \
-                 memory(read, inaccessiblemem: none, errnomem: none, target_mem: none)"
-            ) && printed.contains("(ptr readonly)"),
-            "{printed}"
-        );
-    }
-
     /// Lent storage is marked at the call that borrows it; the declaration
     /// and the owned arguments promise nothing about capture.
     #[test]
@@ -752,144 +592,5 @@ mod tests {
         assert!((0..2).all(|index| callee
             .get_enum_attribute(AttributeLoc::Param(index), captures)
             .is_none()));
-    }
-
-    /// Run the production O2 pipeline over `module`.
-    fn optimize(module: &Module<'_>) {
-        let machine = crate::llvm::target_machine_for_triple_with_opt_level(
-            &crate::llvm::native_emission_triple(),
-            crate::llvm::OptLevel::O2,
-        )
-        .expect("host target machine");
-        crate::llvm::run_module_pipeline(module, &machine, crate::llvm::OptLevel::O2)
-            .expect("O2 pipeline");
-    }
-
-    /// Whether `block` can reach itself through its terminators' successors.
-    fn on_cycle(block: BasicBlock<'_>) -> bool {
-        fn successors(block: BasicBlock<'_>) -> Vec<BasicBlock<'_>> {
-            block.get_terminator().map_or_else(Vec::new, |terminator| {
-                (0..terminator.get_num_operands())
-                    .filter_map(|index| terminator.get_operand(index)?.block())
-                    .collect()
-            })
-        }
-        let mut seen = Vec::new();
-        let mut pending = successors(block);
-        while let Some(next) = pending.pop() {
-            if next == block {
-                return true;
-            }
-            if !seen.contains(&next) {
-                seen.push(next);
-                pending.extend(successors(next));
-            }
-        }
-        false
-    }
-
-    /// A cancellation poll reads state another thread writes, so O2 must keep
-    /// it inside the loop that waits for it.
-    #[test]
-    fn o2_keeps_a_cancellation_poll_inside_its_loop() {
-        let ctx = Context::create();
-        let module = ctx.create_module("poll");
-        let ptr = ctx.ptr_type(AddressSpace::default());
-        let poll = get_or_declare_external(
-            &module,
-            "hew_coro_state_is_cancelled",
-            ctx.i32_type().fn_type(&[ptr.into()], false),
-        )
-        .expect("declare cancellation poll");
-        let spin = module.add_function("spin", ctx.void_type().fn_type(&[ptr.into()], false), None);
-        let builder = ctx.create_builder();
-        let entry = ctx.append_basic_block(spin, "entry");
-        let wait = ctx.append_basic_block(spin, "wait");
-        let done = ctx.append_basic_block(spin, "done");
-        builder.position_at_end(entry);
-        builder.build_unconditional_branch(wait).expect("enter");
-        builder.position_at_end(wait);
-        let state = spin.get_nth_param(0).expect("state");
-        let cancelled = emit_call(&builder, poll, &[state.into()], "cancelled")
-            .expect("poll")
-            .try_as_basic_value()
-            .basic()
-            .expect("poll result")
-            .into_int_value();
-        let stop = builder
-            .build_int_compare(
-                IntPredicate::NE,
-                cancelled,
-                ctx.i32_type().const_zero(),
-                "stop",
-            )
-            .expect("compare");
-        builder
-            .build_conditional_branch(stop, done, wait)
-            .expect("loop");
-        builder.position_at_end(done);
-        builder.build_return(None).expect("return");
-        optimize(&module);
-        let polls: Vec<_> = spin
-            .get_basic_block_iter()
-            .flat_map(|block| block.get_instructions())
-            .filter_map(|instruction| CallSiteValue::try_from(instruction).ok())
-            .filter(|call| call.get_called_fn_value() == Some(poll))
-            .collect();
-        assert!(
-            !polls.is_empty()
-                && polls.iter().all(|call| call
-                    .try_as_basic_value()
-                    .basic()
-                    .and_then(|value| value.as_instruction_value())
-                    .and_then(|instruction| instruction.get_parent())
-                    .is_some_and(on_cycle)),
-            "O2 hoisted the cancellation poll out of its loop:\n{}",
-            module.print_to_string().to_string()
-        );
-    }
-
-    /// `hew_stack_check` stores the thread's limit into its slot, so O2 must
-    /// reload the slot after the call.
-    #[test]
-    fn o2_reloads_the_stack_limit_slot_after_a_check() {
-        let ctx = Context::create();
-        let module = ctx.create_module("stack");
-        let ptr = ctx.ptr_type(AddressSpace::default());
-        let word = ctx.i64_type();
-        let check = get_or_declare_external(
-            &module,
-            "hew_stack_check",
-            ctx.i32_type().fn_type(&[ptr.into(), word.into()], false),
-        )
-        .expect("declare stack check");
-        let probe = module.add_function("probe", word.fn_type(&[word.into()], false), None);
-        let builder = ctx.create_builder();
-        builder.position_at_end(ctx.append_basic_block(probe, "entry"));
-        let slot = builder.build_alloca(word, "slot").expect("slot");
-        builder
-            .build_store(slot, word.const_int(7, false))
-            .expect("seed slot");
-        let sp = probe.get_nth_param(0).expect("sp");
-        emit_call(&builder, check, &[slot.into(), sp.into()], "overflow").expect("check");
-        let limit = builder.build_load(word, slot, "limit").expect("reload");
-        builder.build_return(Some(&limit)).expect("return");
-        optimize(&module);
-        let folded = probe
-            .get_basic_block_iter()
-            .filter_map(BasicBlock::get_terminator)
-            .filter(|terminator| terminator.get_opcode() == InstructionOpcode::Return)
-            .filter_map(|terminator| terminator.get_operand(0)?.value())
-            .any(|value| {
-                value
-                    .into_int_value()
-                    .get_zero_extended_constant()
-                    .is_some()
-            });
-        assert!(
-            !folded,
-            "O2 dropped the slot write made by hew_stack_check:\n{}",
-            module.print_to_string().to_string()
-        );
     }
 }

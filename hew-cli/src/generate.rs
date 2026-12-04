@@ -210,7 +210,7 @@ fn run_step(
                 step.name
             ));
         }
-        crate::process::BinaryRunOutcome::Timeout => {
+        crate::process::BinaryRunOutcome::Timeout { .. } => {
             return Err(format!("generator `{}` exceeded 300 seconds", step.name))
         }
     }

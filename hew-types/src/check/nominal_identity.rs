@@ -393,6 +393,26 @@ impl Checker {
             .record_resolution(site, span, super::scope::Resolution::Local(id));
     }
 
+    /// Record the callee of a call: the enclosing actor's method when the bare
+    /// name denotes one, and otherwise the written path's items.
+    pub(super) fn record_callee_path_resolution(
+        &mut self,
+        expr: &hew_parser::ast::Expr,
+        span: &hew_parser::ast::Span,
+    ) {
+        if let hew_parser::ast::Expr::Ident(name) = expr {
+            if let (Some(helper), Some(site)) = (self.innermost_callee(*name).0, self.scope_site())
+            {
+                let resolution = super::scope::Resolution::Def(helper);
+                let token = span.start..span.start.saturating_add(name.name.as_str().len());
+                self.scopes.record_resolution(site, span, resolution);
+                self.scopes.record_resolution(site, &token, resolution);
+                return;
+            }
+        }
+        self.record_value_path_resolution(expr, span);
+    }
+
     /// Record the item prefix of a written value path. `Scope` stops at the
     /// first value member, which the field or call checker publishes after it
     /// selects that member from the receiver's type.

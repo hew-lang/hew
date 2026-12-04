@@ -1,37 +1,65 @@
-//! A block a runtime pool reuses is counted as the allocation and free it
-//! stands for, so allocator accounting reads the same with or without pools.
-#![cfg(feature = "profiler")]
+//! The allocator counts heap operations from every thread in the process.
+//! Run the frame measurement on the only thread, including under nextest.
 
 use hew_runtime::cont::{hew_cont_frame_alloc, hew_cont_frame_free};
 use hew_runtime::profiler::allocator::{
     hew_memory_alloc_count, hew_memory_bytes_live, hew_memory_dealloc_count,
 };
+use libtest_mimic::{Arguments, Trial};
 
-#[test]
-fn reused_frame_blocks_count_as_allocations_and_frees() {
+fn main() {
+    let mut args = Arguments::from_args();
+    args.test_threads = Some(1);
+    // Only native, non-fuzz builds install Hew's process-wide allocator.
+    let trials = if cfg!(any(target_arch = "wasm32", feature = "fuzzing")) {
+        Vec::new()
+    } else {
+        vec![Trial::test(
+            "a_reused_frame_block_stays_live_without_heap_events",
+            || {
+                measure_frame_allocations();
+                Ok(())
+            },
+        )]
+    };
+    libtest_mimic::run(&args, trials).exit();
+}
+
+fn measure_frame_allocations() {
     const ROUNDS: u64 = 64;
-    std::thread::spawn(|| {
-        // SAFETY: every frame below is released exactly once.
+
+    // A cold frame establishes that the global allocator is counting.
+    let allocations = hew_memory_alloc_count();
+    let live = hew_memory_bytes_live();
+    // SAFETY: this test owns the warm-up frame and releases it once.
+    unsafe {
+        let frame = hew_cont_frame_alloc(100);
+        assert!(!frame.is_null());
+        assert_eq!(hew_memory_alloc_count() - allocations, 1);
+        assert!(hew_memory_bytes_live() >= live + 100);
+        hew_cont_frame_free(frame);
+    }
+
+    // The pool retains the block. Sanitizer builds release it every time.
+    let retained = hew_memory_bytes_live();
+    if cfg!(hew_sanitized) {
+        assert_eq!(retained, live);
+    } else {
+        assert!(retained >= live + 100);
+    }
+
+    let allocations = hew_memory_alloc_count();
+    let frees = hew_memory_dealloc_count();
+    for _ in 0..ROUNDS {
+        // SAFETY: the frame is released once, before the next round.
         unsafe {
-            let warm = hew_cont_frame_alloc(100);
-            assert!(!warm.is_null());
-            hew_cont_frame_free(warm);
+            let frame = hew_cont_frame_alloc(100);
+            assert!(!frame.is_null());
+            hew_cont_frame_free(frame);
         }
-        let allocations = hew_memory_alloc_count();
-        let frees = hew_memory_dealloc_count();
-        let live = hew_memory_bytes_live();
-        for _ in 0..ROUNDS {
-            // SAFETY: the frame is released once, before the next round.
-            unsafe {
-                let frame = hew_cont_frame_alloc(100);
-                assert!(!frame.is_null());
-                hew_cont_frame_free(frame);
-            }
-        }
-        assert_eq!(hew_memory_alloc_count() - allocations, ROUNDS);
-        assert_eq!(hew_memory_dealloc_count() - frees, ROUNDS);
-        assert_eq!(hew_memory_bytes_live(), live);
-    })
-    .join()
-    .expect("frame rounds run on their own thread");
+    }
+    let events = if cfg!(hew_sanitized) { ROUNDS } else { 0 };
+    assert_eq!(hew_memory_alloc_count() - allocations, events);
+    assert_eq!(hew_memory_dealloc_count() - frees, events);
+    assert_eq!(hew_memory_bytes_live(), retained);
 }

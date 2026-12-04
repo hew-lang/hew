@@ -242,8 +242,17 @@ enum Participant {
     SupervisorStop(crate::supervisor::QueuedSupervisorStop),
     #[cfg(target_arch = "wasm32")]
     ActorFree(Vec<*mut crate::actor::HewActor>),
+    /// A program-end event that must run on the process thread.
     #[cfg(not(target_arch = "wasm32"))]
-    Shutdown,
+    ProgramEnd(ProgramEvent),
+}
+
+/// Program-end work another thread hands the driver.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProgramEvent {
+    /// A termination signal with no subscriber reached the dispatcher thread.
+    Signal,
 }
 
 // SAFETY: the ready list is the only holder of the actor queue reference while
@@ -315,25 +324,20 @@ pub(crate) fn publish_supervisor_stop(stop: crate::supervisor::QueuedSupervisorS
     publish(Participant::SupervisorStop(stop));
 }
 
-/// Host termination admission helpers for the cooperative driver.
+/// Hand a program-end event to the process thread.
 #[cfg(not(target_arch = "wasm32"))]
-mod native_shutdown {
-    use super::{publish, MutexExt, Participant, READY};
-
-    pub(crate) fn publish_shutdown() {
-        publish(Participant::Shutdown);
-    }
-
-    pub(crate) fn discard_shutdown_requests() {
-        READY
-            .lock_or_recover()
-            .entries
-            .retain(|entry| !matches!(entry, Participant::Shutdown));
-    }
+pub(crate) fn publish_program_event(event: ProgramEvent) {
+    publish(Participant::ProgramEnd(event));
 }
 
+/// Drop program-end events not yet run; runtime cleanup has begun.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native_shutdown::{discard_shutdown_requests, publish_shutdown};
+pub(crate) fn discard_program_events() {
+    READY
+        .lock_or_recover()
+        .entries
+        .retain(|entry| !matches!(entry, Participant::ProgramEnd(_)));
+}
 
 /// Whether any participant is waiting to run.
 pub(crate) fn has_queued_work() -> bool {
@@ -341,6 +345,20 @@ pub(crate) fn has_queued_work() -> bool {
         return false;
     }
     !READY.lock_or_recover().entries.is_empty()
+}
+
+/// Whether something would go ahead of a participant that yields: another one
+/// is ready, or a shutdown deadline is due.
+pub(crate) fn would_preempt() -> bool {
+    has_queued_work() || (active() && crate::program_end::deadline_due())
+}
+
+/// Whether the root whose latch is at `readiness` waits for its turn to run.
+pub(crate) fn root_is_ready(readiness: *const Readiness) -> bool {
+    active()
+        && READY.lock_or_recover().entries.iter().any(
+            |entry| matches!(entry, Participant::Root(ready) if Arc::as_ptr(ready) == readiness),
+        )
 }
 
 fn host_work_in_flight() -> bool {
@@ -366,9 +384,28 @@ fn pick() -> Option<Participant> {
     drop(ready);
     let steps = STEPS.fetch_add(1, Ordering::Relaxed) + 1;
     if steps > config.step_budget {
+        // A run that never ends on its own: say what keeps it going.
+        crate::program_end::write_held_open_report();
+        crate::output::flush();
         fail(&format!("step budget of {} exhausted", config.step_budget));
     }
     participant
+}
+
+/// Run the next participant. A shutdown deadline that is due goes ahead of them
+/// all, after the timers due with it. Returns whether anything ran.
+fn run_next() -> bool {
+    if crate::program_end::deadline_due() {
+        fire_due_timers();
+        if crate::program_end::cut_if_due() {
+            return true;
+        }
+    }
+    let Some(participant) = pick() else {
+        return false;
+    };
+    run_participant(participant);
+    true
 }
 
 fn run_participant(participant: Participant) {
@@ -385,7 +422,7 @@ fn run_participant(participant: Participant) {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Participant::Shutdown => crate::shutdown::hew_shutdown_initiate(0),
+        Participant::ProgramEnd(ProgramEvent::Signal) => crate::shutdown_signal::request_now(),
     }
 }
 
@@ -413,18 +450,20 @@ pub(crate) fn safepoint_tick() {
     fire_due_timers();
 }
 
-/// Move the clock to the earliest pending timer and fire what is due there.
-/// Returns false when no timer is pending, or when the clock cannot move: a
-/// generator's clock reads zero throughout, so none of its timers can come due.
-fn advance_to_next_timer() -> bool {
+/// The earliest pending timer, or none when no timer is pending or the clock
+/// cannot move: a generator's clock reads zero throughout, so none of its
+/// timers can come due.
+fn next_timer() -> Option<crate::timer_deadline::Deadline> {
     if crate::generator::enabled() {
-        return false;
+        return None;
     }
-    let wheel = global_wheel();
     // SAFETY: the live process-owned wheel; the query takes its own lock.
-    let Some(deadline) = (unsafe { crate::timer_wheel::timer_wheel_next_deadline(wheel) }) else {
-        return false;
-    };
+    unsafe { crate::timer_wheel::timer_wheel_next_deadline(global_wheel()) }
+}
+
+/// Move the clock to `deadline`: set the virtual clock, or wait for the host
+/// clock to reach it.
+fn move_clock_to(deadline: crate::timer_deadline::Deadline) {
     if active_config().virtual_clock {
         // The simulation/guest clock protocol deliberately uses milliseconds.
         // Round only at that host boundary, never inside the timer wheel.
@@ -437,8 +476,59 @@ fn advance_to_next_timer() -> bool {
     } else {
         std::thread::sleep(deadline.remaining(crate::timer_wheel::now_for_wheel()));
     }
+}
+
+/// Move the clock to the earliest pending timer and fire what is due there.
+/// Returns false when no timer can come due.
+fn advance_to_next_timer() -> bool {
+    let Some(deadline) = next_timer() else {
+        return false;
+    };
+    move_clock_to(deadline);
     fire_due_timers();
     true
+}
+
+/// What one step of the program's end loop did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Advance {
+    /// Work progressed, the wait ended, or a source can still wake it.
+    Recheck,
+    /// Nothing is ready, no timer can come due and no host operation is in
+    /// flight: whatever still waits can never resume.
+    Stuck,
+}
+
+/// Advance a program whose root has finished by one step.
+///
+/// Runs ready work and due timers without moving the clock, so the end loop
+/// sees the program done before any later timer fires. Otherwise moves the
+/// clock to the next timer, periodic ones and a shutdown deadline included.
+pub(crate) fn advance_program(still_waiting: impl FnOnce() -> bool) -> Advance {
+    if run_to_quiescence() || advance_to_next_timer() {
+        return Advance::Recheck;
+    }
+    if await_host() {
+        return Advance::Recheck;
+    }
+    // A host completion publishes its wake before retiring its registration.
+    // It may have finished the last wait since the caller sampled it. Conversely
+    // a wake can land during this new sample: read its sources before the queue.
+    if !still_waiting() || host_work_in_flight() || next_timer().is_some() || has_queued_work() {
+        return Advance::Recheck;
+    }
+    Advance::Stuck
+}
+
+/// Wait for the host operations in flight. Returns whether the driver may have
+/// something to run: an operation publishes its wake before it stops counting,
+/// so a wake that landed since the queue was found empty is in it now.
+fn await_host() -> bool {
+    if host_work_in_flight() {
+        wait_for_host();
+        return true;
+    }
+    has_queued_work()
 }
 
 /// Report a run the driver cannot continue and end the process.
@@ -462,17 +552,20 @@ fn fail(reason: &str) -> ! {
 /// Runs one ready participant; with none ready, fires the timers due now; with
 /// none due, moves the clock to the next timer. A host operation in flight is
 /// waited for. With nothing left that could make progress the waiter can never
-/// resume: that is a deadlock, and the run fails closed at once.
+/// resume. When that waiter is `main` the program has stalled: it is reported
+/// and `main` is cancelled. Any other waiter is a deadlock of the runtime's
+/// own, and the run fails closed at once.
 pub(crate) fn step() {
-    if let Some(participant) = pick() {
-        run_participant(participant);
+    if run_next() {
         return;
     }
     if fire_due_timers() > 0 || advance_to_next_timer() {
         return;
     }
-    if host_work_in_flight() {
-        wait_for_host();
+    if await_host() {
+        return;
+    }
+    if crate::program_end::stall_main() {
         return;
     }
     fail("deadlock: nothing is runnable and no timer can come due");
@@ -496,8 +589,7 @@ fn wait_for_host() {
 pub(crate) fn run_to_quiescence() -> bool {
     let mut progressed = false;
     loop {
-        if let Some(participant) = pick() {
-            run_participant(participant);
+        if run_next() {
             progressed = true;
             continue;
         }
@@ -517,12 +609,7 @@ pub(crate) fn run_to_quiescence() -> bool {
 #[no_mangle]
 pub extern "C" fn hew_guest_step() -> bool {
     let fired = fire_due_timers();
-    if let Some(participant) = pick() {
-        run_participant(participant);
-        true
-    } else {
-        fired != 0
-    }
+    run_next() || fired != 0
 }
 
 /// Delay until the existing guest driver's next timer, or -1 with none pending.
@@ -578,7 +665,7 @@ pub extern "C" fn hew_guest_is_drained() -> bool {
         && !has_queued_work()
         && !crate::task_scope::checked::TaskExecution::has_live_tasks()
         && !crate::lifetime::live_actors::has_active_guest_actor()
-        && !crate::timer_periodic::has_pending_guest_requests()
+        && !crate::timer_periodic::has_pending_one_shots()
         && !crate::supervisor::roots::has_pending_guest_work()
 }
 
@@ -589,51 +676,76 @@ pub extern "C" fn hew_guest_resume() {
     GUEST_INGRESS_OPEN.store(true, Ordering::Release);
 }
 
-/// The shutdown drain's poll: where the threaded runtime sleeps while workers
-/// finish, the driver runs the work itself, moving the clock to the next timer
-/// once nothing is ready so cleanup that sleeps still completes.
+/// A bounded shutdown wait's poll: where the threaded runtime sleeps while
+/// workers finish, the driver runs the work itself, moving the clock to the
+/// next timer once nothing is ready so cleanup that sleeps still completes.
 ///
-/// Shutdown waits measure their windows on the runtime clock. While that clock
-/// is simulated, the poll's wait passes in simulated time. On the driver the
-/// clock moves by `interval` only when the drain is stuck: the caller's last
-/// sample found work outstanding (`idle` is false), and this poll ran nothing,
-/// found no timer to move to and no host work to wait for. A drain that cannot
-/// converge then reaches its deadline instead of spinning on a frozen clock,
-/// while one that is converging or confirming quiescence adds no virtual time
-/// the program could observe. Without the driver, a simulated clock (a test
-/// harness's) advances in place of sleeping unless the caller is idle.
-pub(crate) fn drain_poll(interval: std::time::Duration, idle: bool) {
+/// Returns whether the poll could make progress. On the driver, false means
+/// nothing ran, no timer can come due and no host operation is in flight, so
+/// whatever the caller waits for can never happen. The clock never moves to
+/// end a wait: a wait the driver cannot satisfy is stuck, not late. The
+/// threaded runtime always reports progress; its workers move on their own.
+/// On the driver, confirm the caller is still waiting before declaring a stall.
+pub(crate) fn drain_poll(
+    interval: std::time::Duration,
+    still_waiting: impl FnOnce() -> bool,
+) -> bool {
     if !active() {
         if crate::deterministic::simtime_now().is_some() {
-            if !idle {
-                advance_simulated_clock(interval);
-            }
             std::thread::yield_now();
         } else {
             std::thread::sleep(interval);
         }
-        return;
+        return true;
     }
-    if run_to_quiescence() || advance_to_next_timer() {
-        return;
-    }
-    if host_work_in_flight() {
-        wait_for_host();
-    } else if !idle && active_config().virtual_clock {
-        advance_simulated_clock(interval);
-    }
-}
-
-fn advance_simulated_clock(interval: std::time::Duration) {
-    let millis = i64::try_from(interval.as_nanos().div_ceil(1_000_000)).unwrap_or(i64::MAX);
-    if millis > 0 {
-        let _ = crate::deterministic::hew_simtime_advance_ms(millis);
-    }
+    advance_program(still_waiting) == Advance::Recheck
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host event can retire the last wait or publish a wake after the
+    /// driver's empty poll, before the program's end loop decides to stop.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_stall_requires_work_still_waiting_without_a_wake() {
+        const NAME: &str = "driver::tests::a_stall_requires_work_still_waiting_without_a_wake";
+        if std::env::var_os("HEW_TEST_DRIVER_STALL").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env("HEW_DETERMINISTIC", "")
+                .env("HEW_TEST_DRIVER_STALL", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let _runtime = crate::runtime_test_guard();
+        let permit = crate::shutdown::admit_external_work().expect("open admission");
+        assert!(crate::shutdown::work_remains());
+        assert_eq!(
+            advance_program(crate::shutdown::work_remains),
+            Advance::Recheck,
+            "an admitted host producer can still publish a wake"
+        );
+        drop(permit);
+        assert_eq!(
+            advance_program(crate::shutdown::work_remains),
+            Advance::Recheck
+        );
+
+        let (ready, _waker) = Readiness::new();
+        assert_eq!(
+            advance_program(|| {
+                publish_root(ready);
+                true
+            }),
+            Advance::Recheck
+        );
+        assert!(run_to_quiescence(), "the published wake must run");
+        assert_eq!(advance_program(|| true), Advance::Stuck);
+    }
 
     #[test]
     fn splitmix_matches_the_sandbox_vm_sequence() {

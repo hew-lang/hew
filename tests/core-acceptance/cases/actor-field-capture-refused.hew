@@ -1,0 +1,30 @@
+// A field with no copy operation leaves its seat only by `move`, and a moved
+// field must be seated again before the next message reads it.
+#[resource]
+type Ticket {
+    number: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {}
+}
+
+actor Holder {
+    var ticket: Ticket = Ticket { number: 1 };
+
+    receive fn borrowed() -> i64 {
+        let held = || ticket.number;
+        held()
+    }
+
+    receive fn unseated() -> i64 {
+        let held = move || ticket.number;
+        held()
+    }
+}
+
+fn main() {
+    let holder = spawn Holder;
+    let _ = holder.borrowed();
+    let _ = holder.unseated();
+}

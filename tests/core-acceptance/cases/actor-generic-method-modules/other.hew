@@ -1,0 +1,10 @@
+fn tag<T: Display>(x: T) -> string {
+    f"module {x}"
+}
+
+pub actor Shelf {
+    let label: string;
+    receive fn run() -> string {
+        tag(1) + tag("a") + label
+    }
+}

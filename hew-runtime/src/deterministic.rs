@@ -38,6 +38,7 @@
 use crate::lifetime::PoisonSafe;
 use std::ffi::c_int;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 // ── PRNG Seed Control ──────────────────────────────────────────────────
 
@@ -177,7 +178,14 @@ pub(crate) enum FaultKind {
 
 /// Global fault injection table. Protected by `PoisonSafe` so a panicked
 /// fault-injection helper does not cascade-crash independent actors.
-static FAULTS: PoisonSafe<Vec<ActorFault>> = PoisonSafe::new(Vec::new());
+///
+/// The first injection creates it: every send and every dispatch checks for
+/// faults, so a process that injects none takes no shared lock for them.
+static FAULTS: OnceLock<PoisonSafe<Vec<ActorFault>>> = OnceLock::new();
+
+fn injected_faults() -> &'static PoisonSafe<Vec<ActorFault>> {
+    FAULTS.get_or_init(|| PoisonSafe::new(Vec::new()))
+}
 
 /// Inject a crash fault: the actor's next `count` dispatches will
 /// simulate a crash (supervisor sees it as a SIGABRT-style failure).
@@ -185,7 +193,7 @@ static FAULTS: PoisonSafe<Vec<ActorFault>> = PoisonSafe::new(Vec::new());
 /// `actor_id` is the ID returned by `hew_actor_get_id()`.
 #[no_mangle]
 pub extern "C" fn hew_fault_inject_crash(actor_id: u64, count: u32) {
-    FAULTS.access(|faults| {
+    injected_faults().access(|faults| {
         // Remove any existing crash fault for this actor.
         faults.retain(|f| !(f.actor_id == actor_id && matches!(f.kind, FaultKind::Crash { .. })));
         if count > 0 {
@@ -203,7 +211,7 @@ pub extern "C" fn hew_fault_inject_crash(actor_id: u64, count: u32) {
 /// Set `ms = 0` to clear.
 #[no_mangle]
 pub extern "C" fn hew_fault_inject_delay(actor_id: u64, ms: u32) {
-    FAULTS.access(|faults| {
+    injected_faults().access(|faults| {
         faults.retain(|f| !(f.actor_id == actor_id && matches!(f.kind, FaultKind::Delay { .. })));
         if ms > 0 {
             faults.push(ActorFault {
@@ -220,7 +228,7 @@ pub extern "C" fn hew_fault_inject_delay(actor_id: u64, ms: u32) {
 /// Set `count = 0` to clear.
 #[no_mangle]
 pub extern "C" fn hew_fault_inject_drop(actor_id: u64, count: u32) {
-    FAULTS.access(|faults| {
+    injected_faults().access(|faults| {
         faults.retain(|f| !(f.actor_id == actor_id && matches!(f.kind, FaultKind::Drop { .. })));
         if count > 0 {
             faults.push(ActorFault {
@@ -234,26 +242,32 @@ pub extern "C" fn hew_fault_inject_drop(actor_id: u64, count: u32) {
 /// Clear all faults for a specific actor.
 #[no_mangle]
 pub extern "C" fn hew_fault_clear(actor_id: u64) {
-    FAULTS.access(|faults| faults.retain(|f| f.actor_id != actor_id));
+    if let Some(faults) = FAULTS.get() {
+        faults.access(|faults| faults.retain(|f| f.actor_id != actor_id));
+    }
 }
 
 /// Clear all faults for all actors.
 #[no_mangle]
 pub extern "C" fn hew_fault_clear_all() {
-    FAULTS.access(Vec::clear);
+    if let Some(faults) = FAULTS.get() {
+        faults.access(Vec::clear);
+    }
 }
 
 /// Return the number of active faults (for testing).
 #[no_mangle]
 pub extern "C" fn hew_fault_count() -> u32 {
-    FAULTS.access(|faults| {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "fault count will never exceed u32::MAX in practice"
-        )]
-        {
-            faults.len() as u32
-        }
+    FAULTS.get().map_or(0, |faults| {
+        faults.access(|faults| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "fault count will never exceed u32::MAX in practice"
+            )]
+            {
+                faults.len() as u32
+            }
+        })
     })
 }
 
@@ -262,7 +276,10 @@ pub extern "C" fn hew_fault_count() -> u32 {
 /// Returns `true` if a crash should be simulated (caller should mark
 /// the actor as `Crashed` and notify the supervisor).
 pub(crate) fn check_crash_fault(actor_id: u64) -> bool {
-    FAULTS.access(|faults| {
+    let Some(faults) = FAULTS.get() else {
+        return false;
+    };
+    faults.access(|faults| {
         for fault in faults.iter_mut() {
             if fault.actor_id == actor_id {
                 if let FaultKind::Crash { remaining } = &mut fault.kind {
@@ -291,7 +308,10 @@ pub(crate) fn check_crash_fault(actor_id: u64) -> bool {
 ///
 /// Returns the delay in milliseconds (0 = no delay).
 pub(crate) fn check_delay_fault(actor_id: u64) -> u32 {
-    FAULTS.access(|faults| {
+    let Some(faults) = FAULTS.get() else {
+        return 0;
+    };
+    faults.access(|faults| {
         for fault in faults.iter() {
             if fault.actor_id == actor_id {
                 if let FaultKind::Delay { ms } = fault.kind {
@@ -307,7 +327,10 @@ pub(crate) fn check_delay_fault(actor_id: u64) -> u32 {
 ///
 /// Returns `true` if the message should be dropped.
 pub(crate) fn check_drop_fault(actor_id: u64) -> bool {
-    FAULTS.access(|faults| {
+    let Some(faults) = FAULTS.get() else {
+        return false;
+    };
+    faults.access(|faults| {
         for fault in faults.iter_mut() {
             if fault.actor_id == actor_id {
                 if let FaultKind::Drop { remaining } = &mut fault.kind {
@@ -343,22 +366,21 @@ pub extern "C" fn hew_deterministic_reset() {
     GLOBAL_SEED.store(0, Ordering::Release);
     SIMTIME_ENABLED.store(false, Ordering::Release);
     SIMTIME_MS.store(0, Ordering::Release);
-    FAULTS.access(Vec::clear);
+    hew_fault_clear_all();
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
-
-/// Serialize tests that mutate the process-wide deterministic controls.
-#[cfg(test)]
-pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Every test takes the runtime guard: these controls are process-wide, and
+    // any runtime test reads them.
+
     #[test]
     fn seed_control() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_set_seed(42);
         assert_eq!(hew_deterministic_get_seed(), 42);
 
@@ -374,8 +396,7 @@ mod tests {
 
     #[test]
     fn simulated_time() {
-        let _runtime = crate::runtime_test_guard();
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_simtime_enable(1000);
         assert_eq!(hew_simtime_is_enabled(), 1);
         assert_eq!(hew_simtime_now_ms(), 1000);
@@ -398,7 +419,7 @@ mod tests {
 
     #[test]
     fn crash_fault_injection() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
 
         // Inject crash for actor 100, 2 times
@@ -420,7 +441,7 @@ mod tests {
 
     #[test]
     fn delay_fault_injection() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
 
         hew_fault_inject_delay(100, 50);
@@ -436,7 +457,7 @@ mod tests {
 
     #[test]
     fn drop_fault_injection() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
 
         hew_fault_inject_drop(100, 3);
@@ -453,7 +474,7 @@ mod tests {
 
     #[test]
     fn clear_faults() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
 
         hew_fault_inject_crash(100, 5);
@@ -476,8 +497,7 @@ mod tests {
 
     #[test]
     fn full_reset() {
-        let _runtime = crate::runtime_test_guard();
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::runtime_test_guard();
         hew_deterministic_set_seed(99);
         hew_simtime_enable(5000);
         hew_fault_inject_crash(1, 1);

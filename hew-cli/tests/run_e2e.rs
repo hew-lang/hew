@@ -67,9 +67,48 @@ fn run_timeout_exit_code_is_non_zero() {
         .current_dir(dir.path());
     let output = support::run_bounded_command(command, format!("hew run {}", path.display()));
 
-    assert_eq!(output.status.code(), Some(124));
+    assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Error: program timed out after 1s"));
+}
+
+/// A timed-out program is asked what holds it open before it is killed; its
+/// report reaches stderr ahead of the runner's own line.
+#[cfg(unix)]
+#[test]
+fn run_timeout_reports_what_held_the_program_open() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("held_open.hew");
+    std::fs::write(
+        &path,
+        "actor Sleeper {\n    receive fn nap() {\n        sleep(1h);\n    }\n}\n\n\
+         fn main() {\n    let sleeper = spawn Sleeper;\n    let _ = mailbox(sleeper).nap();\n    \
+         loop {\n        sleep(10ms);\n    }\n}\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(hew_binary());
+    command
+        .args(["run", "--timeout", "1s"])
+        .arg(&path)
+        .current_dir(dir.path());
+    let output = support::run_bounded_command(command, format!("hew run {}", path.display()));
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    let error = lines
+        .iter()
+        .position(|line| *line == "Error: program timed out after 1s")
+        .unwrap_or_else(|| panic!("missing timeout line: {stderr}"));
+    assert!(
+        lines[..error]
+            .iter()
+            .any(|line| line.starts_with("hew: ") && line.contains("Sleeper")),
+        "the program's report must precede the timeout: {stderr}"
+    );
 }
 
 /// A program killed by a signal ends `hew run` by the same signal, and
@@ -2631,12 +2670,12 @@ fn run_string_path_imported_record_annotated_param_field_access() {
 /// Revision-2 regression: a FILE-IMPORTED actor whose receive body exercises
 /// checker-owned `SpanKey`-keyed facts that are consumed during HIR body
 /// lowering — a closure literal (`closure_capture_facts` / `closure_escape_facts`)
-/// and a `for i in 0..n` range loop (`deferred_range_bounds`).
+/// and a `for i in 0..n` range loop (the literal bound's settled width).
 ///
 /// HIR must lower the imported body under the same file index the checker
 /// stamped its facts with; otherwise every `mk_key` lookup misses and the
 /// fail-closed contracts fire (`ActorStateGuardMissing`,
-/// `ClosureCaptureModeUnresolved`, range-bound diagnostics). This guards the
+/// closure boundary and range-bound diagnostics). This guards the
 /// closure and range-bound facts on the file-import path specifically.
 #[test]
 fn run_file_imported_actor_closure_and_range_body_runs() {

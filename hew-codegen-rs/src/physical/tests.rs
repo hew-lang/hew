@@ -2075,3 +2075,84 @@ fn fallible_chain_builds_results_without_budget_materialization() {
         1
     );
 }
+
+/// The operands a constant shutdown call passes to the runtime request, once
+/// the optimizer has folded the program to them. It may inline `main`, so
+/// every copy of the call must pass the same ones.
+fn shutdown_request_operands(call: &str) -> (i64, i64, u64) {
+    use inkwell::values::CallSiteValue;
+
+    let semantic = lower_source(&format!("fn main() {{ {call}; }}"));
+    let triple = native_emission_triple();
+    let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+    let target = physical_target_for_inventory(&triple, &inventory).unwrap();
+    let verified = hew_mir::lower_physical_module(&semantic, target).unwrap();
+    let ctx = Context::create();
+    let machine =
+        crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O2).unwrap();
+    let module = build_module(&ctx, verified.module(), "shutdown", &machine).unwrap();
+    crate::llvm::run_module_pipeline(&module, &machine, OptLevel::O2).unwrap();
+    let request = module
+        .get_function("hew_shutdown_request")
+        .expect("the request declares its runtime entry");
+    assert_eq!(request.get_type().get_return_type(), None);
+    assert_eq!(
+        request.get_type().get_param_types(),
+        vec![
+            ctx.i64_type().into(),
+            ctx.i64_type().into(),
+            ctx.bool_type().into()
+        ]
+    );
+    let mut operands: Vec<_> = module
+        .get_functions()
+        .flat_map(|function| function.get_basic_blocks())
+        .flat_map(|block| block.get_instructions())
+        .filter(|instruction| {
+            CallSiteValue::try_from(*instruction)
+                .is_ok_and(|site| site.get_called_fn_value() == Some(request))
+        })
+        .map(|site| {
+            let operand = |index| {
+                site.get_operand(index)
+                    .and_then(|operand| operand.value())
+                    .expect("a request operand")
+                    .into_int_value()
+            };
+            (
+                operand(0)
+                    .get_sign_extended_constant()
+                    .expect("a constant deadline"),
+                operand(1)
+                    .get_sign_extended_constant()
+                    .expect("a constant code"),
+                operand(2)
+                    .get_zero_extended_constant()
+                    .expect("a constant flag"),
+            )
+        })
+        .collect();
+    operands.dedup();
+    let [operands] = operands[..] else {
+        panic!("{call} makes one request, found {operands:?}");
+    };
+    operands
+}
+
+#[test]
+fn a_shutdown_request_encodes_its_written_and_omitted_labels() {
+    // A negative `within_ns` is the runtime's "no deadline", which only an
+    // omitted label may produce: a deadline written in the past is now.
+    for (call, operands) in [
+        ("shutdown()", (-1, 0, 0)),
+        ("shutdown(code: 4294967296)", (-1, 4_294_967_296, 1)),
+        ("shutdown(code: 0)", (-1, 0, 1)),
+        ("shutdown(code: -2)", (-1, -2, 1)),
+        ("shutdown(within: 2s)", (2_000_000_000, 0, 0)),
+        ("shutdown(code: 4, within: 0s)", (0, 4, 1)),
+        ("shutdown(within: 0s - 5s)", (0, 0, 0)),
+        ("shutdown(within: 0s - 1ns, code: 5)", (0, 5, 1)),
+    ] {
+        assert_eq!(shutdown_request_operands(call), operands, "{call}");
+    }
+}

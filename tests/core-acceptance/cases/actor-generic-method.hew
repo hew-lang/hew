@@ -1,0 +1,85 @@
+// A generic method of an actor has one body per argument list its calls select,
+// entered on the same turn and state as any method of that actor instance.
+trait Scale {
+    fn scale(self, by: i64) -> i64;
+}
+
+type Unit {
+    n: i64;
+}
+
+impl Scale for Unit {
+    fn scale(self, by: i64) -> i64 {
+        self.n * by
+    }
+}
+
+impl Display for Unit {
+    fn fmt(self) -> string {
+        f"U{self.n}"
+    }
+}
+
+fn id<T: Display>(x: T) -> string {
+    f"mod {x}"
+}
+
+actor Box<U: Display> {
+    let held: U;
+    var calls: i64 = 0;
+    var log: Vec<string> = [];
+    fn id<T: Display>(x: T) -> string {
+        calls += 1;
+        log.push(f"{x}");
+        f"{held}:{x}:{calls}"
+    }
+    fn pair<A, B: Display>(a: A, b: B) -> (A, string) {
+        (a, id(b))
+    }
+    fn nest<T: Display>(x: T, depth: i64) -> string {
+        if depth == 0 { id(x) } else { nest(x, depth - 1) }
+    }
+    fn scaled<S: Scale>(s: S) -> i64 {
+        s.scale(calls)
+    }
+    fn keep<T>(consume x: T) -> T {
+        calls += 1;
+        x
+    }
+    fn first<T: Clone>(xs: Vec<T>) -> Option<T> {
+        calls += 1;
+        xs.get(0)
+    }
+    receive fn go() -> string {
+        let (n, text) = pair(7, "b");
+        let kept = keep("owned " + text);
+        id(2) + " " + id("a") + " " + kept + f" {n} " + nest(Unit { n: 3 }, 2)
+    }
+    receive fn scale() -> i64 {
+        scaled(Unit { n: 4 })
+    }
+    receive fn firsts() -> string {
+        let word = first(["x"]) ?? "";
+        f"{first([1, 2]) ?? 0} {word}"
+    }
+    receive fn logged() -> Vec<string> {
+        log
+    }
+    #[on(start)]
+    fn open() {
+        log.push(id(0.5));
+    }
+}
+
+fn main() {
+    println(id(1));
+    let a = spawn Box { held: "s" };
+    println(a.go().expect("go"));
+    println(a.scale().expect("scale"));
+    println(a.firsts().expect("firsts"));
+    for line in a.logged().expect("logged") {
+        println(line);
+    }
+    let b = spawn Box { held: 5 };
+    println(b.go().expect("go"));
+}

@@ -150,10 +150,6 @@ impl LowerCtx<'_> {
     ///
     /// Checker capture identities select the enclosing spawn inputs. Fresh
     /// state bindings shadow those identities while lowering the handler body.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "lambda actor lowering keeps capture state and handler scope in one operation"
-    )]
     pub(super) fn lower_spawn_lambda_actor(
         &mut self,
         params: &[LambdaParam],
@@ -200,7 +196,7 @@ impl LowerCtx<'_> {
         };
         let mut captures = Vec::with_capacity(facts.len());
         for fact in &facts {
-            let Some((binding, ty)) = self.lookup_checked(fact.binding_id) else {
+            let Some((binding, ty)) = self.lookup_captured(fact.binding_id) else {
                 self.missing_checked_fact(
                     span.clone(),
                     "missing lambda actor capture binding",
@@ -229,20 +225,8 @@ impl LowerCtx<'_> {
         self.push_scope();
         let mut state_bindings = Vec::with_capacity(captures.len());
         for (capture, fact) in captures.iter().zip(&facts) {
-            let binding = self.bind(
-                capture.name.clone(),
-                capture.ty.clone(),
-                fact.access == hew_types::ClosureCaptureAccess::Var,
-                fact.def_span.clone().unwrap_or_else(|| span.clone()),
-            );
-            self.checked_scopes
-                .last_mut()
-                .expect("lambda actor scope")
-                .insert(
-                    fact.binding_id,
-                    (binding.id, binding.ty.clone(), binding.span.clone()),
-                );
-            state_bindings.push(binding);
+            let declared = fact.def_span.clone().unwrap_or_else(|| span.clone());
+            state_bindings.push(self.bind_captured(fact, capture.ty.clone(), declared));
         }
         let mut hir_params: Vec<HirBinding> = Vec::with_capacity(params.len());
         for (param, ty) in params.iter().zip(param_tys) {

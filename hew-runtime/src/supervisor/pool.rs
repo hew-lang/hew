@@ -528,7 +528,6 @@ fn register_native_child(
 /// Register declaration slots and project the compiler's startup permutation
 /// onto their stable runtime identities. No callbacks run under this lock.
 pub(super) fn register_native_roster(
-    sup: &HewSupervisor,
     roster: &mut SupervisorRoster,
     children: &[HewNativeChildSpec],
     declarations: &[(usize, &HewNativeChildSpec)],
@@ -553,9 +552,6 @@ pub(super) fn register_native_roster(
         .iter()
         .flat_map(|(declaration, _)| identities[*declaration].iter().copied())
         .collect();
-    sup.live_slots.ensure_capacity(roster.child_count);
-    sup.child_count_atomic
-        .store(roster.child_count, Ordering::Release);
     Some(slots)
 }
 
@@ -606,9 +602,7 @@ pub(super) unsafe fn adopt_native_child(
     if role_kind != ROLE_KIND_ACTOR {
         return false;
     }
-    let Some(pin) = crate::lifetime::local_handles::resolve_current_actor(token)
-        .and_then(crate::lifetime::live_actors::pin_actor_by_id)
-    else {
+    let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
         return false;
     };
     let actor = pin.as_ptr();
@@ -638,8 +632,6 @@ pub(super) unsafe fn adopt_native_child(
         return false;
     }
     roster.children[index] = actor;
-    // SAFETY: `roster` is held and `sup` is live.
-    unsafe { &(*sup).live_slots }.publish(index, actor);
     true
 }
 
@@ -663,7 +655,7 @@ pub unsafe extern "C" fn hew_supervisor_native_pool_count(
                 clippy::cast_possible_wrap,
                 reason = "native pool construction bounds the roster count by i32::MAX"
             )]
-            return supervisor.child_count_atomic.load(Ordering::Acquire) as i64;
+            return supervisor.roster.lock_or_recover().child_count as i64;
         }
     }
     crate::lifetime::local_handles::hew_actor_handle_release(token);
@@ -745,8 +737,8 @@ pub(crate) unsafe fn snapshot_role_wait_targets(
             }
             // SAFETY: the roster keeps the exact child live under this guard.
             unsafe { &**actor }
-                .native_completion
-                .clone()
+                .native_completion()
+                .cloned()
                 .map(|completion| crate::actor_native::NativeWaitTarget {
                     completion,
                     // SAFETY: the same roster guard retains this incarnation.

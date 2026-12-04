@@ -817,6 +817,9 @@ pub enum TypeErrorKind {
     RangeBoundTypes,
     /// An actor attempted to wait for its own terminal release.
     ActorWaitsOnSelf,
+    /// A `shutdown` call wrote a positional, unknown or repeated argument;
+    /// it takes only `within:` and `code:`, each at most once.
+    ShutdownArgument,
     /// A selected test root cannot be invoked by the test dispatcher.
     TestSignature,
     /// An actor spawn omitted a required state field or `init` parameter.
@@ -955,8 +958,6 @@ pub enum TypeErrorKind {
     MachineExhaustivenessError,
     /// Import cannot be resolved: module not found or failed to parse
     UnresolvedImport,
-    /// Blocking call inside an actor receive function can starve the scheduler
-    BlockingCallInReceiveFn,
     /// Returning a borrowed Rc<T> parameter (or a local tainted by storing
     /// such a parameter) without cloning aliases the caller's pointer,
     /// causing a double-free.  Fail-closed: always an error.
@@ -1046,16 +1047,6 @@ pub enum TypeErrorKind {
         /// User-facing type of the captured binding.
         ty: String,
     },
-    /// Checker output is missing the binding-resolved capture contract.
-    /// This is a structural checker-to-HIR boundary violation.
-    ClosureCaptureModeUnresolved {
-        /// Captured binding name whose mode the checker could not classify.
-        name: String,
-    },
-    /// The escape classifier produced no `ClosureEscapeKind` at all
-    /// (distinct from returning `Escapes` conservatively). Structural
-    /// bug in the classifier, not user-code shape.
-    ClosureEscapeKindUnresolved,
     /// A closure attempted to capture the binding being defined by the same
     /// closure literal. Recursive closures require a fixed-point surface that
     /// v0.5 intentionally does not expose.
@@ -1559,6 +1550,7 @@ impl TypeErrorKind {
             Self::BinaryOperandTypes => "E_BINARY_OPERAND_TYPES",
             Self::RangeBoundTypes => "E_RANGE_BOUND_TYPES",
             Self::ActorWaitsOnSelf => "E_ACTOR_WAITS_ON_SELF",
+            Self::ShutdownArgument => "E_SHUTDOWN_ARG",
             Self::TestSignature => "E_TEST_SIGNATURE",
             Self::MissingActorSpawnArgument => "MissingActorSpawnArgument",
             Self::SpawnArgUnknown => "E_SPAWN_ARG_UNKNOWN",
@@ -1608,7 +1600,6 @@ impl TypeErrorKind {
             Self::ClassRecursion => "E_LIMIT_CLASS_RECURSION",
             Self::MachineExhaustivenessError => "MachineExhaustivenessError",
             Self::UnresolvedImport => "UnresolvedImport",
-            Self::BlockingCallInReceiveFn => "BlockingCallInReceiveFn",
             Self::BorrowedParamReturn => "BorrowedParamReturn",
             Self::ForkBorrowCapture { .. } => "ForkBorrowCapture",
             Self::BorrowTypeOutsideExternSignature => "BorrowTypeOutsideExternSignature",
@@ -1621,8 +1612,6 @@ impl TypeErrorKind {
             Self::TraitNotObjectSafe { .. } => "TraitNotObjectSafe",
             Self::MissingAssocTypeBinding { .. } => "MissingAssocTypeBinding",
             Self::ClosureExplicitMoveRequired { .. } => "ClosureExplicitMoveRequired",
-            Self::ClosureCaptureModeUnresolved { .. } => "ClosureCaptureModeUnresolved",
-            Self::ClosureEscapeKindUnresolved => "ClosureEscapeKindUnresolved",
             Self::RecursiveClosureUnsupported { .. } => "RecursiveClosureUnsupported",
             Self::ClosureCapturesDuplexHandle { .. } => "ClosureCapturesDuplexHandle",
             Self::AssocTypeProjectionFailed { .. } => "AssocTypeProjectionFailed",

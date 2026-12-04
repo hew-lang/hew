@@ -27,7 +27,8 @@ runs:
   using: composite
   steps:
     - id: pin
-      uses: ./.github/actions/llvm-version
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../llvm-version/read-pin.sh"
 
     # macOS: use the Homebrew llvm@<major> bottle. Its static libs link with
     # the platform default linker (unlike the upstream tarball, whose bitcode

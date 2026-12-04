@@ -1,0 +1,36 @@
+// A wait cycle names its members by their place in spawn order, however many
+// actors came and went before them.
+
+actor Filler {
+    receive fn ping() {}
+}
+
+actor Caller {
+    receive fn go(callee: Callee) -> string {
+        match callee.back(self) {
+            .Ok(_) => "answered",
+            .Err(.Trapped(info)) => info.message,
+            .Err(_) => "another failure",
+        }
+    }
+
+    receive fn ping() {}
+}
+
+actor Callee {
+    receive fn back(caller: Caller) {
+        caller.ping().expect("ping");
+    }
+}
+
+fn main() {
+    for _ in 0..3 {
+        let filler = spawn Filler;
+        filler.ping().expect("ping");
+        stop(filler);
+        stopped(filler);
+    }
+    let caller = spawn Caller;
+    let callee = spawn Callee;
+    println(caller.go(callee).expect("go"));
+}

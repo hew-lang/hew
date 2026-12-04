@@ -11,35 +11,40 @@
 //! ([`crate::platform::executor::current_live_actors`]); [`LiveActors`] itself
 //! is owned by `RuntimeInner` (one process-wide instance on `wasm32`).
 //!
-//! # Serials
+//! # Identity and address
 //!
-//! A local actor id packs a route slot over a serial (`pid.rs`), and the
-//! direct handle token is the same serial under the actor-token tag
-//! ([`HewLocalPidId::for_actor_serial`]). The serial names the identity slot
-//! and its generation:
+//! A local actor id packs a route slot over the actor's *serial* (`pid.rs`):
+//! the place its spawn took in the process, counted from one and never issued
+//! twice. The serial is the identity that programs, diagnostics, observers and
+//! peers see. It depends on spawn order alone, so a program prints the same
+//! one in every run and in the sandbox VM.
+//!
+//! The identity slot is where the runtime finds that actor, and its *address*
+//! never leaves the process. A direct handle token is the address under the
+//! actor-token tag ([`HewLocalPidId::for_actor_address`]):
 //!
 //! ```text
-//! first generation:  serial = index + 1
-//! generation g >= 2: serial = (class + 1) << PAYLOAD_BITS | (g - 1) << class | offset
+//! address = (class + 1) << PAYLOAD_BITS | (generation - 1) << class | offset
 //! ```
 //!
 //! Slot index `i` lives in segment `class = floor(log2(i + 1))` at
 //! `offset = i + 1 - 2^class`. Segment `class` holds `2^class` slots and is
 //! allocated when its first slot is needed. Fresh slot indices come from one
-//! process-wide counter, so a slot's first incarnation takes the next small
-//! serial, as sequential spawns always have, and sequential and concurrent
-//! runtimes never share a serial. Retired slots are reused in FIFO order and
-//! every reuse advances the generation, so an id or token naming an earlier
-//! generation finds a different occupant and fails closed. Low slots, which a
-//! small program reuses most, carry the most generation bits, up to the 32 the
-//! slot's reference word records. A slot whose generations run out is set
-//! aside rather than wrapped, so no serial is issued twice in a process.
+//! process-wide counter, so sequential and concurrent runtimes never share an
+//! address. Retired slots are reused in FIFO order and every reuse advances
+//! the generation, so a token naming an earlier generation finds a different
+//! occupant and fails closed. A handle value keeps its slot from being reused,
+//! so generations may wrap: spawns are never counted against a capacity. A
+//! reference that keeps nothing alive ([`ActorIncarnation`]) carries the id
+//! beside the address and checks it.
 //!
-//! Lookups take two loads and no lock. Scans visit only tracked slots,
-//! through a sharded index that tracking and untracking maintain. The slot
-//! table is bounded by the most identities alive at once, never by the number
-//! of spawns.
+//! Lookups by token or incarnation take two loads and no lock. A bare id, from
+//! a peer or the C ABI, is first mapped to its address under the lock that
+//! reservation and reuse take. Scans visit only tracked slots, through an
+//! index that tracking and untracking maintain. The slot table is bounded by
+//! the most identities alive at once, never by the number of spawns.
 
+use rustc_hash::FxHashMap;
 use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -52,24 +57,23 @@ use crate::actor_native::NativeActorCompletion;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::lifetime::poison_safe::PoisonSafe;
 
-/// Serial geometry. `wasm32` handle tokens are one 32-bit word that also
-/// carries the actor-token tag, so its serials are 31 bits wide.
+/// Address geometry. `wasm32` handle tokens are one 32-bit word that also
+/// carries the actor-token tag, so its addresses are 31 bits wide.
 mod layout {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) const SERIAL_BITS: u32 = 48;
+    const ADDRESS_BITS: u32 = 48;
     #[cfg(target_arch = "wasm32")]
-    pub(super) const SERIAL_BITS: u32 = 31;
+    const ADDRESS_BITS: u32 = 31;
     #[cfg(not(target_arch = "wasm32"))]
     const CLASS_BITS: u32 = 6;
     #[cfg(target_arch = "wasm32")]
     const CLASS_BITS: u32 = 5;
-    const PAYLOAD_BITS: u32 = SERIAL_BITS - CLASS_BITS;
+    const PAYLOAD_BITS: u32 = ADDRESS_BITS - CLASS_BITS;
     const PAYLOAD_MASK: u64 = (1 << PAYLOAD_BITS) - 1;
     /// Segment classes, each keeping at least one generation bit.
     pub(super) const CLASS_COUNT: usize = PAYLOAD_BITS as usize;
-    pub(super) const SERIAL_MASK: u64 = (1 << SERIAL_BITS) - 1;
 
-    // The field holds zero for a first generation or `class + 1` after it.
+    // The field holds `class + 1`, so no address is zero.
     const _: () = assert!(CLASS_COUNT < 1 << CLASS_BITS);
 
     /// Where one identity slot lives.
@@ -94,7 +98,7 @@ mod layout {
         })
     }
 
-    /// A slot's generations: what its serial field holds, capped so the
+    /// A slot's generations: what its address field holds, capped so the
     /// identity reference word (`refs_tag`) carries the whole generation.
     pub(super) fn max_generation(class: u32) -> u64 {
         (1 << (PAYLOAD_BITS - class)).min(u64::from(u32::MAX))
@@ -102,78 +106,87 @@ mod layout {
 
     pub(super) fn encode(position: Position, generation: u64) -> u64 {
         debug_assert!((1..=max_generation(position.class)).contains(&generation));
-        if generation == 1 {
-            // The dense index plus one: below every later generation.
-            return (1 << position.class) + position.offset;
-        }
         (u64::from(position.class + 1) << PAYLOAD_BITS)
             | ((generation - 1) << position.class)
             | position.offset
     }
 
-    /// Split a serial into its slot position and generation. Zero, an
-    /// out-of-range serial and a later-generation field of zero name no slot.
-    pub(super) fn decode(serial: u64) -> Option<(Position, u64)> {
-        if serial > SERIAL_MASK {
-            return None;
-        }
-        let payload = serial & PAYLOAD_MASK;
-        let field = u32::try_from(serial >> PAYLOAD_BITS).ok()?;
-        let Some(class) = field.checked_sub(1) else {
-            return Some((position_of_index(payload.checked_sub(1)?)?, 1));
-        };
+    /// Split an address into its slot position and generation, or `None` for
+    /// a number that addresses no slot.
+    pub(super) fn decode(address: u64) -> Option<(Position, u64)> {
+        let class = u32::try_from(address >> PAYLOAD_BITS)
+            .ok()?
+            .checked_sub(1)?;
         if class as usize >= CLASS_COUNT {
             return None;
         }
-        let generation = payload >> class;
-        (generation != 0).then(|| {
+        let payload = address & PAYLOAD_MASK;
+        let generation = (payload >> class) + 1;
+        (generation <= max_generation(class)).then(|| {
             (
                 Position {
                     class,
                     offset: payload & ((1 << class) - 1),
                 },
-                generation + 1,
+                generation,
             )
         })
     }
 
-    /// The serial the slot issues next, or `None` once its generations are spent.
-    pub(super) fn successor(serial: u64) -> Option<u64> {
-        let (position, generation) = decode(serial)?;
-        (generation < max_generation(position.class)).then(|| encode(position, generation + 1))
+    /// The address of the slot's next generation.
+    pub(super) fn successor(address: u64) -> Option<u64> {
+        let (position, generation) = decode(address)?;
+        Some(encode(
+            position,
+            generation % max_generation(position.class) + 1,
+        ))
     }
 }
 
 use layout::{Position, CLASS_COUNT};
 
-/// The next never-issued slot index in this process. Fresh indices are shared
-/// by every runtime so a serial names one incarnation process-wide.
+/// The next serial this process issues: an actor's place in its spawn order.
+static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+/// The next never-used slot index in this process. Fresh indices are shared
+/// by every runtime so an address names one slot process-wide.
 static NEXT_FRESH_INDEX: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 thread_local! {
-    /// One-shot replacement for the fresh-index counter, so a test can drive
-    /// the exhausted boundary without spending the process-wide counter.
-    static FRESH_INDEX_SEED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// One-shot replacement for the serial counter, so a test can drive its
+    /// boundary without spending the process-wide counter.
+    static SERIAL_SEED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-/// Make the next fresh slot index on this thread come from `index`. One-shot.
+/// Make the next serial reserved on this thread `serial`. One-shot.
 #[cfg(test)]
-pub(crate) fn seed_next_fresh_index_for_test(index: u64) {
-    FRESH_INDEX_SEED.with(|slot| slot.set(Some(index)));
+pub(crate) fn seed_next_serial_for_test(serial: u64) {
+    SERIAL_SEED.with(|slot| slot.set(Some(serial)));
 }
 
-/// The first index past the last segment class.
+/// A stub actor id, distinct for each `n`, that no spawn can issue, so a
+/// fixture's entries in a process-wide table never meet a real actor's.
 #[cfg(test)]
-pub(crate) fn exhausted_fresh_index_for_test() -> u64 {
-    (1 << CLASS_COUNT) - 1
+pub(crate) fn never_issued_actor_id_for_test(n: u64) -> u64 {
+    (1 << 47) | n
+}
+
+/// Issue the next serial, or `None` once the packed id cannot carry another.
+fn take_serial() -> Option<u64> {
+    #[cfg(test)]
+    if let Some(serial) = SERIAL_SEED.with(std::cell::Cell::take) {
+        return crate::pid::actor_slot_fits_internal_alias(serial).then_some(serial);
+    }
+    // Stop at the first unrepresentable serial instead of walking past it.
+    NEXT_SERIAL
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |serial| {
+            crate::pid::actor_slot_fits_internal_alias(serial).then_some(serial + 1)
+        })
+        .ok()
 }
 
 fn take_fresh_position() -> Option<Position> {
-    #[cfg(test)]
-    if let Some(index) = FRESH_INDEX_SEED.with(std::cell::Cell::take) {
-        return layout::position_of_index(index);
-    }
     // Stop at the first unrepresentable index instead of walking past it.
     let index = NEXT_FRESH_INDEX
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |index| {
@@ -187,7 +200,7 @@ fn take_fresh_position() -> Option<Position> {
 /// bit 48).
 #[inline]
 fn id_serial(actor_id: u64) -> u64 {
-    actor_id & ((1 << 48) - 1)
+    crate::pid::hew_pid_serial(actor_id)
 }
 
 // Live-pointer lease word (portable across 32-bit wasm32 and 64-bit native).
@@ -239,30 +252,17 @@ struct IdentitySlot {
     /// `tag << 32 | REFS_RETIRED | count`: one reference for the live route
     /// until retirement plus one per handle value. Zero while vacant.
     refs: AtomicU64,
-    /// Packed id of the occupying incarnation; written while the slot is
-    /// reserved and cleared when the identity is reclaimed.
+    /// Packed id of the occupying incarnation; written before the references
+    /// that name it and cleared when the identity is reclaimed.
     id: AtomicU64,
     /// The live allocation while `SLOT_LIVE` is set.
     actor: AtomicPtr<HewActor>,
     /// Terminal completion retained for observers (`Arc::into_raw`), so a
     /// `stopped` issued after reclamation still reads the incarnation's result.
     completion: AtomicPtr<NativeActorCompletion>,
-    /// Where this slot sits in its live-index shard while tracked; written
-    /// under that shard's lock.
+    /// Where this slot sits in the live index while tracked; written under
+    /// that index's lock.
     live_index: AtomicUsize,
-}
-
-/// Shards of the live-slot index. A slot's shard is fixed by its dense index.
-const LIVE_SHARDS: usize = 16;
-
-fn live_shard(index: u64) -> usize {
-    // Only the low bits select the shard.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the modulus drops the truncated bits"
-    )]
-    let low = index as usize;
-    low % LIVE_SHARDS
 }
 
 struct SlotLeaseGuard<'a>(&'a IdentitySlot);
@@ -370,15 +370,28 @@ pub(crate) enum IdentityRelease {
     Reclaimed(u64),
 }
 
+/// An identity reserved for one spawn: the serial it issues and the slot it
+/// occupies.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Reservation {
+    pub(crate) serial: u64,
+    address: u64,
+}
+
+/// Which slot each reserved serial occupies, and the slots no serial occupies.
+struct Occupancy {
+    /// Vacant addresses, oldest first.
+    vacant: VecDeque<u64>,
+    /// The address of each reserved or registered serial.
+    addresses: FxHashMap<u64, u64>,
+}
+
 /// Runtime-owned actor identity and liveness state.
 pub(crate) struct LiveActors {
     segments: [AtomicPtr<IdentitySlot>; CLASS_COUNT],
-    /// Recycled serials, oldest first.
-    free: PoisonSafe<VecDeque<u64>>,
+    occupancy: PoisonSafe<Occupancy>,
     /// Dense indices of the tracked slots.
-    live: [PoisonSafe<Vec<u64>>; LIVE_SHARDS],
-    /// Tracked (live) actors.
-    len: AtomicUsize,
+    live: PoisonSafe<Vec<u64>>,
     /// Background teardown threads that hold raw actor/supervisor pointers.
     #[cfg(not(target_arch = "wasm32"))]
     deferred_teardown_threads: PoisonSafe<Vec<std::thread::JoinHandle<()>>>,
@@ -389,9 +402,11 @@ impl LiveActors {
     pub(crate) const fn new() -> Self {
         Self {
             segments: [const { AtomicPtr::new(ptr::null_mut()) }; CLASS_COUNT],
-            free: PoisonSafe::new(VecDeque::new()),
-            live: [const { PoisonSafe::new(Vec::new()) }; LIVE_SHARDS],
-            len: AtomicUsize::new(0),
+            occupancy: PoisonSafe::new(Occupancy {
+                vacant: VecDeque::new(),
+                addresses: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
+            }),
+            live: PoisonSafe::new(Vec::new()),
             #[cfg(not(target_arch = "wasm32"))]
             deferred_teardown_threads: PoisonSafe::new(Vec::new()),
         }
@@ -437,34 +452,63 @@ impl LiveActors {
         Some(unsafe { &*segment.add(offset) })
     }
 
-    /// The slot a serial names, with its generation.
+    /// The slot an address names, with its generation.
     #[inline]
-    fn slot(&self, serial: u64) -> Option<(&IdentitySlot, u64)> {
-        let (position, generation) = layout::decode(serial)?;
+    fn slot(&self, address: u64) -> Option<(&IdentitySlot, u64)> {
+        let (position, generation) = layout::decode(address)?;
         Some((self.slot_at(position)?, generation))
     }
 
-    /// Reserve a vacant slot for a new incarnation and return its serial.
-    /// `None` once no slot can issue another serial.
-    pub(crate) fn reserve(&self) -> Option<u64> {
-        if let Some(serial) = self.free.access(VecDeque::pop_front) {
-            return Some(serial);
-        }
-        let position = take_fresh_position()?;
-        self.ensure_segment(position.class);
-        Some(layout::encode(position, 1))
+    /// The slot a direct token names, with its generation.
+    #[inline]
+    fn token_slot(&self, token: HewLocalPidId) -> Option<(&IdentitySlot, u64)> {
+        self.slot(token.actor_address()?)
     }
 
-    /// Return an unpublished reservation; the slot issues its next generation.
-    pub(crate) fn release_reservation(&self, serial: u64) {
-        self.recycle(serial);
+    /// The direct token of the identity `serial` names.
+    fn token_of_serial(&self, serial: u64) -> Option<HewLocalPidId> {
+        let address = self
+            .occupancy
+            .access(|occupancy| occupancy.addresses.get(&serial).copied())?;
+        Some(HewLocalPidId::for_actor_address(address))
     }
 
-    fn recycle(&self, serial: u64) {
-        // A slot with no generation left is set aside: its serial space is spent.
-        if let Some(next) = layout::successor(serial) {
-            self.free.access(|free| free.push_back(next));
-        }
+    /// The slot of the identity `actor_id` names; its `id` says whether that
+    /// identity is still the occupant.
+    fn id_slot(&self, actor_id: u64) -> Option<&IdentitySlot> {
+        let (slot, _) = self.token_slot(self.token_of_serial(id_serial(actor_id))?)?;
+        Some(slot)
+    }
+
+    /// Reserve the next serial and a vacant slot for a new incarnation.
+    /// `None` once no serial or slot is left to issue.
+    pub(crate) fn reserve(&self) -> Option<Reservation> {
+        let serial = take_serial()?;
+        self.occupancy.access(|occupancy| {
+            let address = if let Some(address) = occupancy.vacant.pop_front() {
+                address
+            } else {
+                let position = take_fresh_position()?;
+                self.ensure_segment(position.class);
+                layout::encode(position, 1)
+            };
+            occupancy.addresses.insert(serial, address);
+            Some(Reservation { serial, address })
+        })
+    }
+
+    /// Return an unpublished reservation; its slot moves to the next
+    /// generation.
+    pub(crate) fn release_reservation(&self, reservation: Reservation) {
+        self.recycle(reservation.serial, reservation.address);
+    }
+
+    fn recycle(&self, serial: u64, address: u64) {
+        let next = layout::successor(address).expect("a reserved address names a slot");
+        self.occupancy.access(|occupancy| {
+            occupancy.addresses.remove(&serial);
+            occupancy.vacant.push_back(next);
+        });
     }
 
     /// Publish the identity of a reserved slot and return its direct token.
@@ -473,32 +517,33 @@ impl LiveActors {
     /// retirement drops.
     pub(crate) fn register(
         &self,
-        serial: u64,
+        reservation: Reservation,
         actor_id: u64,
         completion: Option<Arc<NativeActorCompletion>>,
     ) -> HewLocalPidId {
-        let (slot, generation) = self.slot(serial).expect("registered serial was reserved");
-        debug_assert_eq!(id_serial(actor_id), serial);
+        let token = HewLocalPidId::for_actor_address(reservation.address);
+        let (slot, generation) = self.token_slot(token).expect("a reserved slot");
+        debug_assert_eq!(id_serial(actor_id), reservation.serial);
         debug_assert_eq!(slot.refs.load(Ordering::Acquire), 0);
-        slot.id.store(actor_id, Ordering::Relaxed);
+        slot.id.store(actor_id, Ordering::Release);
         slot.completion.store(
             completion.map_or(ptr::null_mut(), |c| Arc::into_raw(c).cast_mut()),
             Ordering::Relaxed,
         );
         slot.refs.store(refs_tag(generation) | 1, Ordering::Release);
-        HewLocalPidId::for_actor_serial(serial)
+        token
     }
 
     /// Publish a registered actor's allocation as live.
     ///
     /// # Safety
     ///
-    /// `actor` is fully initialised and its id names an identity this
+    /// `actor` is fully initialised and its token names an identity this
     /// registry has registered and not yet retired.
     unsafe fn track(&self, actor: *mut HewActor) -> bool {
         // SAFETY: caller guarantees `actor` is valid and initialised.
-        let id = unsafe { (*actor).id };
-        let Some((position, generation)) = layout::decode(id_serial(id)) else {
+        let (id, token) = unsafe { ((*actor).id, (*actor).local_pid_id) };
+        let Some((position, generation)) = token.actor_address().and_then(layout::decode) else {
             return false;
         };
         let Some(slot) = self.slot_at(position) else {
@@ -517,19 +562,18 @@ impl LiveActors {
         }
         slot.actor.store(actor, Ordering::Relaxed);
         let index = layout::index_of(position);
-        self.live[live_shard(index)].access(|live| {
+        self.live.access(|live| {
             slot.live_index.store(live.len(), Ordering::Relaxed);
             live.push(index);
         });
         slot.lease.store(SLOT_LIVE, Ordering::Release);
-        self.len.fetch_add(1, Ordering::AcqRel);
         true
     }
 
     /// Drop an untracked slot from the live index.
     fn unindex_live(&self, position: Position, slot: &IdentitySlot) {
         let index = layout::index_of(position);
-        self.live[live_shard(index)].access(|live| {
+        self.live.access(|live| {
             let at = slot.live_index.load(Ordering::Relaxed);
             debug_assert_eq!(live.get(at), Some(&index));
             live.swap_remove(at);
@@ -542,20 +586,23 @@ impl LiveActors {
         });
     }
 
-    /// The dense indices of every tracked slot, copied shard by shard.
-    fn live_indices(&self) -> Vec<u64> {
-        let mut indices = Vec::with_capacity(self.len.load(Ordering::Acquire));
-        for shard in &self.live {
-            shard.access(|live| indices.extend_from_slice(live));
-        }
-        indices
+    /// Tracked (live) actors.
+    fn live_count(&self) -> usize {
+        self.live.access(|live| live.len())
     }
 
-    /// End liveness for `actor_id` if it is tracked as `expected`, then drop
-    /// the identity's live route.
-    fn untrack(&self, actor_id: u64, expected: *mut HewActor) -> bool {
-        let serial = id_serial(actor_id);
-        let Some((position, generation)) = layout::decode(serial) else {
+    /// The dense indices of every tracked slot.
+    fn live_indices(&self) -> Vec<u64> {
+        self.live.access(|live| live.clone())
+    }
+
+    /// End liveness for the incarnation `token` names if it is tracked as
+    /// `actor_id` at `expected`, then drop the identity's live route.
+    fn untrack(&self, token: HewLocalPidId, actor_id: u64, expected: *mut HewActor) -> bool {
+        let Some(address) = token.actor_address() else {
+            return false;
+        };
+        let Some((position, generation)) = layout::decode(address) else {
             return false;
         };
         let Some(slot) = self.slot_at(position) else {
@@ -572,15 +619,14 @@ impl LiveActors {
         }
         slot.clear_writer_and_untrack();
         self.unindex_live(position, slot);
-        self.len.fetch_sub(1, Ordering::AcqRel);
-        let _ = self.retire_identity(slot, serial, generation);
+        let _ = self.retire_identity(slot, address, generation);
         true
     }
 
     /// Drop the live route. The identity stays observable while handle values
     /// name it and is reclaimed with the last of them. Returns whether no
     /// handle value named it, so retirement reclaimed it at once.
-    fn retire_identity(&self, slot: &IdentitySlot, serial: u64, generation: u64) -> bool {
+    fn retire_identity(&self, slot: &IdentitySlot, address: u64, generation: u64) -> bool {
         let tag = refs_tag(generation);
         let previous = slot
             .refs
@@ -590,29 +636,29 @@ impl LiveActors {
             });
         let reclaimed = previous.is_ok_and(|word| word & REFS_COUNT == 1);
         if reclaimed {
-            self.reclaim_identity(slot, serial);
+            self.reclaim_identity(slot, address);
         }
         reclaimed
     }
 
     /// Recycle a retired identity whose last reference was just released.
-    fn reclaim_identity(&self, slot: &IdentitySlot, serial: u64) -> u64 {
+    fn reclaim_identity(&self, slot: &IdentitySlot, address: u64) -> u64 {
         let actor_id = slot.id.load(Ordering::Relaxed);
         let completion = slot.completion.swap(ptr::null_mut(), Ordering::AcqRel);
         if !completion.is_null() {
             // SAFETY: the slot owned one strong reference from `register`.
             drop(unsafe { Arc::from_raw(completion) });
         }
-        slot.id.store(0, Ordering::Relaxed);
+        slot.id.store(0, Ordering::Release);
         slot.refs.store(0, Ordering::Release);
-        self.recycle(serial);
-        crate::monitor::forget_unreferenced_actor_terminal(actor_id);
+        self.recycle(id_serial(actor_id), address);
+        crate::monitor::forget_actor_terminal(actor_id);
         actor_id
     }
 
     /// Add one handle-value reference to the identity `token` names.
     pub(crate) fn retain_token(&self, token: HewLocalPidId) -> bool {
-        let Some((slot, generation)) = token.actor_serial().and_then(|s| self.slot(s)) else {
+        let Some((slot, generation)) = self.token_slot(token) else {
             return false;
         };
         let tag = refs_tag(generation);
@@ -631,10 +677,10 @@ impl LiveActors {
 
     /// Release one handle-value reference to the identity `token` names.
     pub(crate) fn release_token(&self, token: HewLocalPidId) -> IdentityRelease {
-        let Some(serial) = token.actor_serial() else {
+        let Some(address) = token.actor_address() else {
             return IdentityRelease::NotHeld;
         };
-        let Some((slot, generation)) = self.slot(serial) else {
+        let Some((slot, generation)) = self.slot(address) else {
             return IdentityRelease::NotHeld;
         };
         let tag = refs_tag(generation);
@@ -652,42 +698,62 @@ impl LiveActors {
         match previous {
             Err(_) => IdentityRelease::NotHeld,
             Ok(word) if word & REFS_RETIRED != 0 && word & REFS_COUNT == 1 => {
-                IdentityRelease::Reclaimed(self.reclaim_identity(slot, serial))
+                IdentityRelease::Reclaimed(self.reclaim_identity(slot, address))
             }
             Ok(_) => IdentityRelease::Released,
         }
     }
 
-    /// The live actor id behind a direct token, or `None` once it retired.
-    pub(crate) fn resolve_token(&self, token: HewLocalPidId) -> Option<u64> {
-        self.token_id(token, false)
+    /// The live incarnation behind a direct token, or `None` once it retired.
+    pub(crate) fn resolve_token(&self, token: HewLocalPidId) -> Option<ActorIncarnation> {
+        self.token_incarnation(token, false)
     }
 
-    /// The actor id behind a direct token while any handle value names it,
+    /// The incarnation behind a direct token while any handle value names it,
     /// including after retirement.
-    pub(crate) fn observe_token(&self, token: HewLocalPidId) -> Option<u64> {
-        self.token_id(token, true)
+    pub(crate) fn observe_token(&self, token: HewLocalPidId) -> Option<ActorIncarnation> {
+        self.token_incarnation(token, true)
     }
 
-    fn token_id(&self, token: HewLocalPidId, include_retired: bool) -> Option<u64> {
-        let serial = token.actor_serial()?;
-        let (slot, generation) = self.slot(serial)?;
-        let id = slot.id.load(Ordering::Acquire);
-        if id_serial(id) != serial {
-            return None;
-        }
+    fn token_incarnation(
+        &self,
+        token: HewLocalPidId,
+        include_retired: bool,
+    ) -> Option<ActorIncarnation> {
+        let (slot, generation) = self.token_slot(token)?;
+        // `register` writes the id before the references and reclamation
+        // clears it before them, so an id read before this generation's
+        // references still stand is this generation's.
+        let actor_id = slot.id.load(Ordering::Acquire);
         let word = slot.refs.load(Ordering::Acquire);
         (refs_name(word, refs_tag(generation)) && (include_retired || word & REFS_RETIRED == 0))
-            .then_some(id)
+            .then_some(ActorIncarnation { actor_id, token })
     }
 
-    /// Whether `actor_id` still has an identity, live or retired.
-    pub(crate) fn has_identity(&self, actor_id: u64) -> bool {
-        self.slot(id_serial(actor_id))
-            .is_some_and(|(slot, generation)| {
-                slot.id.load(Ordering::Acquire) == actor_id
-                    && refs_name(slot.refs.load(Ordering::Acquire), refs_tag(generation))
-            })
+    /// Lease the live allocation behind a direct token.
+    #[inline]
+    fn lease_token(&self, token: HewLocalPidId) -> Option<(*mut HewActor, SlotLeaseGuard<'_>)> {
+        let (slot, generation) = self.token_slot(token)?;
+        let (_, actor, guard) = slot.lease_any()?;
+        // A leased slot keeps its occupant, so its generation is stable here.
+        refs_name(slot.refs.load(Ordering::Acquire), refs_tag(generation)).then_some((actor, guard))
+    }
+
+    /// Lease the live allocation of one exact incarnation.
+    #[inline]
+    fn lease_incarnation(
+        &self,
+        target: ActorIncarnation,
+    ) -> Option<(*mut HewActor, SlotLeaseGuard<'_>)> {
+        let (slot, _) = self.token_slot(target.token)?;
+        slot.lease_live(target.actor_id)
+    }
+
+    /// The incarnation `serial` names while it has an identity, live or
+    /// retired.
+    fn identity_of_serial(&self, serial: u64) -> Option<ActorIncarnation> {
+        self.observe_token(self.token_of_serial(serial)?)
+            .filter(|incarnation| id_serial(incarnation.actor_id) == serial)
     }
 
     /// The terminal completion and incarnation `token` names.
@@ -698,8 +764,8 @@ impl LiveActors {
         &self,
         token: HewLocalPidId,
     ) -> Option<(Arc<NativeActorCompletion>, ActorIncarnation)> {
-        let actor_id = self.observe_token(token)?;
-        let (slot, _) = self.slot(token.actor_serial()?)?;
+        let incarnation = self.observe_token(token)?;
+        let (slot, _) = self.token_slot(token)?;
         let completion = slot.completion.load(Ordering::Acquire);
         if completion.is_null() {
             return None;
@@ -710,7 +776,7 @@ impl LiveActors {
             Arc::increment_strong_count(completion);
             Arc::from_raw(completion)
         };
-        Some((completion, ActorIncarnation::from_id(actor_id)))
+        Some((completion, incarnation))
     }
 
     /// Visit every segment slot, stopping early when `visit` returns `Some`.
@@ -731,22 +797,21 @@ impl LiveActors {
         None
     }
 
-    /// Register an identity for a fixed test actor id, bypassing reservation.
-    /// Only for a registry the test owns, where no spawn can reserve the slot.
+    /// Register an identity for a fixed test actor id, bypassing the serial
+    /// counter. Only for a registry the test owns.
     #[cfg(test)]
     pub(crate) fn register_exact_for_test(&self, actor_id: u64) -> HewLocalPidId {
-        let serial = id_serial(actor_id);
-        let (position, _) = layout::decode(serial).expect("test id names an identity slot");
-        self.ensure_segment(position.class);
-        self.register(serial, actor_id, None)
+        seed_next_serial_for_test(id_serial(actor_id));
+        let reservation = self.reserve().expect("test id is a serial");
+        self.register(reservation, actor_id, None)
     }
 
     /// Retire an identity registered by [`Self::register_exact_for_test`].
     #[cfg(test)]
-    pub(crate) fn retire_exact_for_test(&self, actor_id: u64) {
-        let serial = id_serial(actor_id);
-        let (slot, generation) = self.slot(serial).expect("registered test identity");
-        let _ = self.retire_identity(slot, serial, generation);
+    pub(crate) fn retire_exact_for_test(&self, token: HewLocalPidId) {
+        let (slot, generation) = self.token_slot(token).expect("registered test identity");
+        let address = token.actor_address().expect("registered test identity");
+        let _ = self.retire_identity(slot, address, generation);
     }
 
     /// `(identities, live actors)` held by this registry.
@@ -757,13 +822,14 @@ impl LiveActors {
             identities += usize::from(slot.refs.load(Ordering::Acquire) & REFS_COUNT != 0);
             None
         });
-        (identities, self.len.load(Ordering::Acquire))
+        (identities, self.live_count())
     }
 
-    /// Serials waiting for reuse.
+    /// `(slots waiting for reuse, serials holding a slot)`.
     #[cfg(test)]
-    pub(crate) fn recycled_len(&self) -> usize {
-        self.free.access(|free| free.len())
+    fn occupancy(&self) -> (usize, usize) {
+        self.occupancy
+            .access(|occupancy| (occupancy.vacant.len(), occupancy.addresses.len()))
     }
 }
 
@@ -793,8 +859,8 @@ fn current() -> Option<&'static LiveActors> {
     crate::platform::executor::current_live_actors_opt()
 }
 
-/// Reserve an identity serial in the current runtime.
-pub(crate) fn reserve_identity() -> Option<u64> {
+/// Reserve an identity in the current runtime.
+pub(crate) fn reserve_identity() -> Option<Reservation> {
     crate::platform::executor::current_live_actors().reserve()
 }
 
@@ -817,37 +883,32 @@ pub(crate) unsafe fn track_actor(actor: *mut HewActor) -> bool {
 #[cfg(test)]
 pub(crate) unsafe fn track_test_actor(actor: *mut HewActor) -> bool {
     let actors = crate::platform::executor::current_live_actors();
-    let Some(serial) = actors.reserve() else {
+    let Some(reservation) = actors.reserve() else {
         return false;
     };
     // SAFETY: caller guarantees `actor` is valid and exclusively owned.
     unsafe {
-        (*actor).id = crate::pid::next_actor_id(serial).expect("reserved serial is representable");
-        let completion = (*actor).native_completion.clone();
-        (*actor).local_pid_id = actors.register(serial, (*actor).id, completion);
+        (*actor).id = crate::pid::next_actor_id(reservation.serial)
+            .expect("reserved serial is representable");
+        let completion = (*actor).native_completion().cloned();
+        (*actor).local_pid_id = actors.register(reservation, (*actor).id, completion);
         actors.track(actor)
     }
 }
 
-/// Whether two actor ids name the same identity slot (in any generation).
+/// Whether two tokens name the same identity slot (in any generation).
 #[cfg(test)]
-pub(crate) fn shares_identity_slot_for_test(left: u64, right: u64) -> bool {
-    let position = |id| layout::decode(id_serial(id)).map(|(position, _)| position);
+pub(crate) fn shares_identity_slot_for_test(left: HewLocalPidId, right: HewLocalPidId) -> bool {
+    let position = |token: HewLocalPidId| {
+        let (position, _) = layout::decode(token.actor_address()?)?;
+        Some(position)
+    };
     position(left).is_some() && position(left) == position(right)
-}
-
-/// The id `actor_id`'s identity slot carries in its next generation: an
-/// incarnation of the same slot that is not live.
-#[cfg(test)]
-pub(crate) fn successor_id_for_test(actor_id: u64) -> u64 {
-    let serial = id_serial(actor_id);
-    let successor = layout::successor(serial).expect("the slot has a later generation");
-    actor_id - serial + successor
 }
 
 #[cfg(test)]
 pub(crate) fn actor_count_for_test() -> usize {
-    current().map_or(0, |actors| actors.len.load(Ordering::Acquire))
+    current().map_or(0, LiveActors::live_count)
 }
 
 #[cfg(test)]
@@ -858,31 +919,70 @@ pub(crate) fn identity_counts_for_test() -> (usize, usize) {
 /// Remove an actor from the live tracking map.
 pub(crate) fn untrack_actor(actor: *mut HewActor) -> bool {
     // SAFETY: caller guarantees `actor` is valid and not yet freed.
-    let id = unsafe { (*actor).id };
-    current().is_some_and(|actors| actors.untrack(id, actor))
+    let (id, token) = unsafe { ((*actor).id, (*actor).local_pid_id) };
+    current().is_some_and(|actors| actors.untrack(token, id, actor))
 }
 
 /// Remove and return the actor tracked under `actor_id` if it still matches `expected`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn take_actor_by_id(actor_id: u64, expected: *mut HewActor) -> Option<*mut HewActor> {
-    current()
-        .is_some_and(|actors| actors.untrack(actor_id, expected))
+    let actors = current()?;
+    let token = actors.token_of_serial(id_serial(actor_id))?;
+    actors
+        .untrack(token, actor_id, expected)
         .then_some(expected)
 }
 
-/// The live actor id behind a direct token in the current runtime.
-pub(crate) fn resolve_token(token: HewLocalPidId) -> Option<u64> {
+/// The live incarnation behind a direct token in the current runtime.
+pub(crate) fn resolve_token(token: HewLocalPidId) -> Option<ActorIncarnation> {
     current()?.resolve_token(token)
 }
 
-/// The actor id behind a direct token while any handle value names it.
-pub(crate) fn observe_token(token: HewLocalPidId) -> Option<u64> {
+/// The incarnation behind a direct token while any handle value names it.
+pub(crate) fn observe_token(token: HewLocalPidId) -> Option<ActorIncarnation> {
     current()?.observe_token(token)
 }
 
-/// Whether `actor_id` still has an identity in the current runtime.
-pub(crate) fn has_actor_identity(actor_id: u64) -> bool {
-    current().is_some_and(|actors| actors.has_identity(actor_id))
+/// Whether `target` still has an identity, live or retired, in the current
+/// runtime.
+pub(crate) fn has_identity(target: ActorIncarnation) -> bool {
+    observe_token(target.token) == Some(target)
+}
+
+/// The incarnation `serial` names while it has an identity, live or retired,
+/// in the current runtime, whichever route its id carries.
+pub(crate) fn identity_of_serial(serial: u64) -> Option<ActorIncarnation> {
+    current()?.identity_of_serial(serial)
+}
+
+/// Name `target`'s identity as a handle value does, so it and its terminal
+/// result outlive the allocation; false once the identity is reclaimed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn retain_identity(target: ActorIncarnation) -> bool {
+    current().is_some_and(|actors| actors.retain_token(target.token))
+}
+
+/// Release a reference [`retain_identity`] took.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn release_identity(target: ActorIncarnation) {
+    if let Some(actors) = current() {
+        let _ = actors.release_token(target.token);
+    }
+}
+
+/// The terminal completion of `target` while a handle value still names its
+/// identity, live or retired. A transient reference keeps the identity from
+/// being reclaimed while the completion is read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn retained_completion(target: ActorIncarnation) -> Option<Arc<NativeActorCompletion>> {
+    if !retain_identity(target) {
+        return None;
+    }
+    let completion = token_completion(target.token)
+        .filter(|(_, incarnation)| *incarnation == target)
+        .map(|(completion, _)| completion);
+    release_identity(target);
+    completion
 }
 
 /// The terminal completion a direct token names in the current runtime.
@@ -892,13 +992,14 @@ pub(crate) fn token_completion(
     current()?.token_completion(token)
 }
 
-/// Swap `slot` to null under the owning actor's slot writer lease, serializing
-/// against [`has_drain_blocking_suspended_actor`].
+/// Swap `slot` to null under `actor`'s slot writer lease, serializing against
+/// [`has_drain_blocking_suspended_actor`].
 pub(crate) fn swap_slot_under_registry_lock(
-    actor_id: u64,
+    actor: &HewActor,
     slot: &AtomicPtr<c_void>,
 ) -> *mut c_void {
-    if let Some((identity, _)) = current().and_then(|actors| actors.slot(id_serial(actor_id))) {
+    if let Some((identity, _)) = current().and_then(|actors| actors.token_slot(actor.local_pid_id))
+    {
         if identity.acquire_writer() {
             let prev = slot.swap(ptr::null_mut(), Ordering::AcqRel);
             identity.release_writer_keep_live();
@@ -910,8 +1011,7 @@ pub(crate) fn swap_slot_under_registry_lock(
 
 #[inline]
 fn lease_live(actor_id: u64) -> Option<(*mut HewActor, SlotLeaseGuard<'static>)> {
-    let (slot, _) = current()?.slot(id_serial(actor_id))?;
-    slot.lease_live(actor_id)
+    current()?.id_slot(actor_id)?.lease_live(actor_id)
 }
 
 /// Check whether an actor ID still maps to the expected live actor pointer.
@@ -1118,15 +1218,32 @@ impl ActorPin {
     }
 }
 
-/// Resolve one `ActorId` and hold its liveness/send pin until drop.
+/// Count one lifetime reference to a leased actor.
 #[inline]
-pub(crate) fn pin_actor_by_id(actor_id: u64) -> Option<ActorPin> {
-    let (actor, guard) = lease_live(actor_id)?;
+fn pin_leased((actor, guard): (*mut HewActor, SlotLeaseGuard<'_>)) -> ActorPin {
     // SAFETY: `guard` holds the slot's reader lease, so `untrack_actor`
     // cannot complete before the reference is counted.
     unsafe { retain_lifetime_ref(actor) };
     drop(guard);
-    Some(ActorPin(actor))
+    ActorPin(actor)
+}
+
+/// Pin the live actor `actor_id` names.
+#[inline]
+pub(crate) fn pin_actor_by_id(actor_id: u64) -> Option<ActorPin> {
+    lease_live(actor_id).map(pin_leased)
+}
+
+/// Pin the live actor a direct token names.
+#[inline]
+pub(crate) fn pin_actor(token: HewLocalPidId) -> Option<ActorPin> {
+    current()?.lease_token(token).map(pin_leased)
+}
+
+/// Pin one exact incarnation.
+#[inline]
+pub(crate) fn pin_incarnation(target: ActorIncarnation) -> Option<ActorPin> {
+    current()?.lease_incarnation(target).map(pin_leased)
 }
 
 /// Look up an actor by ID and, if live, call `f` with its raw pointer while
@@ -1140,23 +1257,17 @@ pub(crate) fn with_actor_send_by_id<R>(
     Some(f(pin.as_ptr()))
 }
 
-/// Like [`with_actor_send_by_id`], lending the pin itself.
-#[inline]
-pub(crate) fn with_actor_pin<R>(actor_id: u64, f: impl FnOnce(&ActorPin) -> R) -> Option<R> {
-    let pin = pin_actor_by_id(actor_id)?;
-    Some(f(&pin))
-}
-
-/// The exact identity of one actor incarnation: its packed id, whose serial
-/// names one identity slot generation and is never issued twice.
+/// One exact actor incarnation: its packed id, which is never issued twice,
+/// and the token that locates it. It keeps nothing alive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ActorIncarnation {
     actor_id: u64,
+    token: HewLocalPidId,
 }
 
 impl ActorIncarnation {
     /// No wake target.
-    pub(crate) const NONE: Self = Self { actor_id: 0 };
+    pub(crate) const NONE: Self = Self::from_parts(0, HewLocalPidId::INVALID);
 
     /// Capture the incarnation of a live actor, or [`Self::NONE`] for null.
     ///
@@ -1169,13 +1280,13 @@ impl ActorIncarnation {
             return Self::NONE;
         }
         // SAFETY: caller guarantees `actor` is live for this read.
-        Self::from_id(unsafe { (*actor).id })
+        unsafe { Self::from_parts((*actor).id, (*actor).local_pid_id) }
     }
 
-    /// Rebuild an incarnation from its packed id (an ABI-boundary record).
+    /// Rebuild an incarnation from the parts a record stores.
     #[inline]
-    pub(crate) const fn from_id(actor_id: u64) -> Self {
-        Self { actor_id }
+    pub(crate) const fn from_parts(actor_id: u64, token: HewLocalPidId) -> Self {
+        Self { actor_id, token }
     }
 
     /// Whether this records no target at all.
@@ -1189,6 +1300,12 @@ impl ActorIncarnation {
     pub(crate) const fn actor_id(self) -> u64 {
         self.actor_id
     }
+
+    /// The direct token that locates the incarnation.
+    #[inline]
+    pub(crate) const fn token(self) -> HewLocalPidId {
+        self.token
+    }
 }
 
 /// Pin the exact incarnation named by `target` and run `f` while it is held.
@@ -1197,10 +1314,7 @@ pub(crate) fn with_live_incarnation<R>(
     target: ActorIncarnation,
     f: impl FnOnce(&ActorPin) -> R,
 ) -> Option<R> {
-    if target.is_none() {
-        return None;
-    }
-    with_actor_pin(target.actor_id, f)
+    pin_incarnation(target).map(|pin| f(&pin))
 }
 
 /// Check whether `actor_id` still maps to the expected live actor pointer.
@@ -1222,11 +1336,23 @@ fn visit_live<R>(mut visit: impl FnMut(u64, *mut HewActor) -> Option<R>) -> Opti
         })
 }
 
+/// Copy the tracked incarnations. Pin each before accessing its allocation; an
+/// actor may retire after this snapshot.
+pub(crate) fn snapshot_live_incarnations() -> Vec<ActorIncarnation> {
+    let mut incarnations = Vec::new();
+    let _ = visit_live::<()>(|_, actor| {
+        // SAFETY: the visit's lease retains this tracked allocation.
+        incarnations.push(unsafe { ActorIncarnation::of(actor) });
+        None
+    });
+    incarnations
+}
+
 /// Assert that actor cleanup ended every live actor route in the current
 /// runtime. Spawn registers and tracks an identity under one publication
 /// lease, so an untracked registry holds no unretired route.
 pub(crate) fn assert_current_actor_routes_retired() {
-    let live = current().map_or(0, |actors| actors.len.load(Ordering::Acquire));
+    let live = current().map_or(0, LiveActors::live_count);
     assert_eq!(live, 0, "live actor routes survived actor cleanup");
 }
 
@@ -1249,21 +1375,7 @@ mod native {
         if state != crate::internal::types::HewActorState::Suspended as i32 {
             return false;
         }
-        if !a.checked_invocation.load(Ordering::Acquire).is_null() {
-            return true;
-        }
-        let gate = a.parked_ask_channel.load(Ordering::Acquire);
-        if gate.is_null() {
-            return true;
-        }
-        // SAFETY: `parked_ask_channel` is swapped to null under `SLOT_WRITER`
-        // before releasing the retained channel.
-        let cancelled = unsafe {
-            (*gate.cast::<crate::reply_channel::HewReplyChannel>())
-                .cancelled
-                .load(Ordering::Acquire)
-        };
-        !cancelled
+        crate::program_end::suspended_turn_holds_work(a)
     }
 
     pub(crate) fn has_drain_blocking_suspended_actor() -> bool {
@@ -1283,17 +1395,6 @@ mod native {
         ptrs
     }
 
-    /// Copy identities while workers are live. Resolve each through a fresh pin
-    /// before accessing its allocation; an actor may retire after this snapshot.
-    pub(crate) fn snapshot_live_actor_ids() -> Vec<u64> {
-        let mut ids = Vec::new();
-        let _ = visit_live::<()>(|id, _| {
-            ids.push(id);
-            None
-        });
-        ids
-    }
-
     /// Take every tracked actor out of the live registry, retiring each live
     /// route.
     pub(crate) fn drain_all_for_cleanup() -> HashMap<u64, ActorPtr> {
@@ -1302,12 +1403,13 @@ mod native {
         };
         let mut live = Vec::new();
         let _ = visit_live::<()>(|id, actor| {
-            live.push((id, actor));
+            // SAFETY: the visit's lease retains this tracked allocation.
+            live.push((id, unsafe { (*actor).local_pid_id }, actor));
             None
         });
         live.into_iter()
-            .filter(|&(id, actor)| actors.untrack(id, actor))
-            .map(|(id, actor)| (id, ActorPtr(actor)))
+            .filter(|&(id, token, actor)| actors.untrack(token, id, actor))
+            .map(|(id, _, actor)| (id, ActorPtr(actor)))
             .collect()
     }
 
@@ -1362,18 +1464,22 @@ pub(crate) use native::deferred_teardown_thread_count;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{
     drain_all_for_cleanup, drain_deferred_teardown_threads, has_drain_blocking_suspended_actor,
-    push_deferred_teardown_thread, snapshot_live_actor_ids, snapshot_live_actor_ptrs,
+    push_deferred_teardown_thread, snapshot_live_actor_ptrs,
 };
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_guest {
-    use super::{visit_live, ActorIncarnation, HewActor, Ordering};
+    use super::{visit_live, HewActor, Ordering};
 
     fn is_guest_actor_active(ptr: *mut HewActor) -> bool {
         use crate::internal::types::HewActorState;
         // SAFETY: caller holds the slot lease.
         let actor = unsafe { &*ptr };
         let state = actor.actor_state.load(Ordering::Acquire);
+        if state == HewActorState::Suspended as i32 && crate::program_end::observer_only_turn(actor)
+        {
+            return false;
+        }
         ![
             HewActorState::Idle,
             HewActorState::Stopped,
@@ -1388,21 +1494,10 @@ mod wasm_guest {
     pub(crate) fn has_active_guest_actor() -> bool {
         visit_live(|_, actor| is_guest_actor_active(actor).then_some(())).is_some()
     }
-
-    /// Copy exact incarnations before cooperative cleanup advances the driver.
-    pub(crate) fn snapshot_live_incarnations() -> Vec<ActorIncarnation> {
-        let mut incarnations = Vec::new();
-        let _ = visit_live::<()>(|_, actor| {
-            // SAFETY: the visit's lease retains this tracked allocation.
-            incarnations.push(unsafe { ActorIncarnation::of(actor) });
-            None
-        });
-        incarnations
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use wasm_guest::{has_active_guest_actor, snapshot_live_incarnations};
+pub(crate) use wasm_guest::has_active_guest_actor;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
@@ -1410,107 +1505,120 @@ mod tests {
 
     /// Register a fresh identity in a standalone registry, as spawn does.
     fn register(actors: &LiveActors) -> (u64, HewLocalPidId) {
-        let serial = actors.reserve().expect("identity slot");
-        let id = crate::pid::hew_pid_make(0, serial);
-        (id, actors.register(serial, id, None))
+        let reservation = actors.reserve().expect("identity slot");
+        let id = crate::pid::hew_pid_make(0, reservation.serial);
+        (id, actors.register(reservation, id, None))
     }
 
-    fn retire(actors: &LiveActors, id: u64) -> bool {
-        let (slot, generation) = actors.slot(id_serial(id)).expect("registered identity");
-        actors.retire_identity(slot, id_serial(id), generation)
+    fn retire(actors: &LiveActors, token: HewLocalPidId) -> bool {
+        let (slot, generation) = actors.token_slot(token).expect("registered identity");
+        let address = token.actor_address().expect("registered identity");
+        actors.retire_identity(slot, address, generation)
+    }
+
+    fn observed_id(actors: &LiveActors, token: HewLocalPidId) -> Option<u64> {
+        actors.observe_token(token).map(ActorIncarnation::actor_id)
+    }
+
+    fn position(token: HewLocalPidId) -> Position {
+        let address = token.actor_address().expect("a direct token");
+        layout::decode(address).expect("a slot address").0
     }
 
     #[test]
-    fn serial_layout_round_trips_every_class_boundary() {
+    fn addresses_round_trip_every_class_boundary() {
         for index in [0, 1, 2, 3, 6, 7, 1023, 1024, (1 << 20) - 2, (1 << 20) - 1] {
             let position = layout::position_of_index(index).expect("representable index");
-            assert_eq!(
-                (1 << position.class) - 1 + position.offset,
-                index,
-                "a position addresses its dense index"
-            );
-            let serial = layout::encode(position, 1);
-            assert_eq!(
-                serial,
-                index + 1,
-                "a first incarnation takes the next small serial"
-            );
-            assert_eq!(layout::decode(serial), Some((position, 1)));
-            let next = layout::successor(serial).expect("a fresh slot has generations left");
-            assert_eq!(layout::decode(next), Some((position, 2)));
-            assert!(next > layout::encode(position, 1));
-            let third = layout::successor(next).expect("a fresh slot has generations left");
-            assert_eq!(layout::decode(third), Some((position, 3)));
+            assert_eq!(layout::index_of(position), index);
+            let first = layout::encode(position, 1);
+            assert_eq!(layout::decode(first), Some((position, 1)));
+            let second = layout::successor(first).expect("a slot address");
+            assert_eq!(layout::decode(second), Some((position, 2)));
+            let token = HewLocalPidId::for_actor_address(second);
+            assert_eq!(token.actor_address(), Some(second));
         }
-        assert_eq!(layout::decode(0), None, "zero is the invalid actor serial");
-        assert_eq!(
-            layout::position_of_index(exhausted_fresh_index_for_test()),
-            None
-        );
+        assert_eq!(layout::decode(0), None, "zero addresses no slot");
+        assert_eq!(layout::decode(u64::MAX), None);
+        assert_eq!(layout::position_of_index((1 << CLASS_COUNT) - 1), None);
     }
 
+    /// A handle value keeps its slot from being reused, so a slot outlives its
+    /// generations: they wrap, and no number of spawns uses a slot up.
     #[test]
-    fn a_slot_whose_generations_run_out_is_set_aside_not_wrapped() {
-        // The last class keeps one later-generation bit: two incarnations.
-        let last = layout::position_of_index(exhausted_fresh_index_for_test() - 1)
-            .expect("last representable index");
-        let second = layout::successor(layout::encode(last, 1)).expect("second generation");
-        assert_eq!(layout::decode(second), Some((last, 2)));
-        assert_eq!(layout::successor(second), None);
-
-        // A low class has generations to spare and never steps backward.
-        let mut serial = layout::encode(layout::position_of_index(0).unwrap(), 1);
-        for _ in 0..64 {
-            let next = layout::successor(serial).unwrap();
-            assert!(next > serial, "generations never wrap toward an old serial");
-            serial = next;
+    fn a_slot_is_reused_past_its_last_generation() {
+        for index in [0, (1 << CLASS_COUNT) - 2] {
+            let position = layout::position_of_index(index).expect("representable index");
+            let generations = layout::max_generation(position.class);
+            let last = layout::encode(position, generations);
+            assert_eq!(layout::decode(last), Some((position, generations)));
+            assert_eq!(
+                layout::successor(last),
+                Some(layout::encode(position, 1)),
+                "the last generation is followed by the first"
+            );
         }
-    }
 
-    #[test]
-    fn the_densest_slot_stops_where_its_reference_tag_ends() {
-        let first = layout::position_of_index(0).unwrap();
-        let generations = layout::max_generation(first.class);
-        assert_eq!(generations, u64::from(u32::MAX));
-        let last = layout::encode(first, generations);
-        assert_eq!(layout::decode(last), Some((first, generations)));
-        assert_eq!(layout::successor(last), None);
-
-        // The last generation's token owns its slot; the first generation's
-        // stale token, the farthest from it, can neither retain nor release it.
         let actors = LiveActors::new();
-        actors.ensure_segment(first.class);
-        actors.free.access(|free| free.push_back(last));
-        let serial = actors.reserve().expect("the seeded generation");
-        assert_eq!(serial, last);
-        let id = crate::pid::hew_pid_make(0, serial);
-        let token = actors.register(serial, id, None);
-        let stale = HewLocalPidId::for_actor_serial(layout::encode(first, 1));
-        assert!(!actors.retain_token(stale));
-        assert_eq!(actors.release_token(stale), IdentityRelease::NotHeld);
-        assert_eq!(actors.observe_token(token), Some(id));
+        let slot = layout::position_of_index(0).unwrap();
+        let last = layout::encode(slot, layout::max_generation(slot.class));
+        actors.ensure_segment(slot.class);
+        actors
+            .occupancy
+            .access(|occupancy| occupancy.vacant.push_back(last));
+        let (id, token) = register(&actors);
+        assert_eq!(token.actor_address(), Some(last));
+        assert_eq!(observed_id(&actors, token), Some(id));
+        assert!(retire(&actors, token));
 
-        // Retiring the last generation sets the slot aside.
-        assert!(retire(&actors, id));
-        assert_eq!(actors.recycled_len(), 0);
+        let (next_id, next) = register(&actors);
+        assert_eq!(next.actor_address(), Some(layout::encode(slot, 1)));
+        assert_ne!(next_id, id);
+        assert_eq!(observed_id(&actors, token), None);
+        assert!(actors.identity_of_serial(id).is_none());
+        assert_eq!(observed_id(&actors, next), Some(next_id));
+    }
+
+    /// The serial is the spawn order, whichever slot a spawn occupies: one
+    /// that reuses a slot is numbered before a later one that takes a new slot.
+    #[test]
+    fn serials_follow_spawn_order_through_slot_reuse() {
+        let actors = LiveActors::new();
+        let (first_id, first) = register(&actors);
+        assert!(retire(&actors, first));
+        let (second_id, second) = register(&actors);
+        let (third_id, third) = register(&actors);
+        assert_eq!(position(second), position(first), "the slot is reused");
+        assert_ne!(position(third), position(first));
+        assert!(first_id < second_id && second_id < third_id);
+        for (id, token) in [(second_id, second), (third_id, third)] {
+            let incarnation = actors
+                .identity_of_serial(id)
+                .expect("a registered identity");
+            assert_eq!(incarnation, ActorIncarnation::from_parts(id, token));
+            assert_eq!(actors.resolve_token(token), Some(incarnation));
+        }
+        assert!(actors.identity_of_serial(first_id).is_none());
     }
 
     #[test]
     fn churn_recycles_one_slot_and_keeps_storage_bounded() {
         let actors = LiveActors::new();
-        let mut serials = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
         let mut slots = std::collections::HashSet::new();
         for _ in 0..10_000 {
             let (id, token) = register(&actors);
-            assert!(serials.insert(id), "no serial is issued twice");
-            slots.insert(layout::decode(id_serial(id)).unwrap().0);
-            assert_eq!(actors.resolve_token(token), Some(id));
-            assert!(retire(&actors, id));
+            assert!(ids.insert(id), "no id is issued twice");
+            slots.insert(position(token));
+            assert_eq!(
+                actors.resolve_token(token),
+                Some(ActorIncarnation::from_parts(id, token))
+            );
+            assert!(retire(&actors, token));
             assert_eq!(actors.observe_token(token), None);
         }
         assert_eq!(slots.len(), 1, "sequential churn reuses one identity slot");
         assert_eq!(actors.counts(), (0, 0));
-        assert_eq!(actors.recycled_len(), 1);
+        assert_eq!(actors.occupancy(), (1, 0));
     }
 
     #[test]
@@ -1528,28 +1636,44 @@ mod tests {
         // SAFETY: as above.
         assert!(unsafe { track_test_actor(second_raw) });
         assert_eq!(
-            layout::decode(id_serial(second.id)).unwrap().0,
-            layout::decode(id_serial(stale_id)).unwrap().0,
+            position(second.local_pid_id),
+            position(stale_token),
             "the second incarnation reuses the first one's slot"
         );
         assert_ne!(second.id, stale_id);
         assert_ne!(second.local_pid_id, stale_token);
 
-        // Every by-id and by-token authority refuses the dead incarnation.
+        // Every by-id and by-token authority refuses the dead incarnation,
+        // and one located at the live token is refused by its id.
         assert!(pin_actor_by_id(stale_id).is_none());
+        assert!(pin_actor(stale_token).is_none());
+        for token in [stale_token, second.local_pid_id] {
+            let dead = ActorIncarnation::from_parts(stale_id, token);
+            assert!(pin_incarnation(dead).is_none());
+        }
         assert_eq!(get_actor_ptr_by_id(stale_id), None);
         assert!(!is_actor_live_with_id(stale_id, second_raw));
         assert_eq!(take_actor_by_id(stale_id, second_raw), None);
         assert_eq!(resolve_token(stale_token), None);
         assert_eq!(observe_token(stale_token), None);
-        assert!(!has_actor_identity(stale_id));
+        assert!(identity_of_serial(id_serial(stale_id)).is_none());
         let live = current().unwrap();
         assert!(!live.retain_token(stale_token));
         assert_eq!(live.release_token(stale_token), IdentityRelease::NotHeld);
 
         // The live occupant is untouched by the stale operations.
         assert_eq!(get_actor_ptr_by_id(second.id), Some(second_raw));
-        assert_eq!(resolve_token(second.local_pid_id), Some(second.id));
+        // SAFETY: the tracked stub stays live for this read.
+        let live_incarnation = unsafe { ActorIncarnation::of(second_raw) };
+        assert_eq!(resolve_token(second.local_pid_id), Some(live_incarnation));
+        assert_eq!(
+            pin_actor(second.local_pid_id).map(|pin| pin.as_ptr()),
+            Some(second_raw)
+        );
+        assert_eq!(
+            pin_incarnation(live_incarnation).map(|pin| pin.as_ptr()),
+            Some(second_raw)
+        );
         assert!(untrack_actor(second_raw));
         assert_eq!(live.counts(), (0, 0));
     }
@@ -1560,33 +1684,33 @@ mod tests {
         let (id, token) = register(&actors);
         assert!(actors.retain_token(token));
         assert!(actors.retain_token(token));
-        assert!(!retire(&actors, id));
+        assert!(!retire(&actors, token));
         // Retirement is exact: a second retire changes nothing.
-        assert!(!retire(&actors, id));
+        assert!(!retire(&actors, token));
 
         assert_eq!(actors.resolve_token(token), None);
-        assert_eq!(actors.observe_token(token), Some(id));
-        assert!(actors.has_identity(id));
+        assert_eq!(observed_id(&actors, token), Some(id));
+        assert!(actors.identity_of_serial(id).is_some());
         assert_eq!(actors.counts(), (1, 0));
         assert_eq!(actors.release_token(token), IdentityRelease::Released);
-        assert_eq!(actors.observe_token(token), Some(id));
+        assert_eq!(observed_id(&actors, token), Some(id));
         assert_eq!(actors.release_token(token), IdentityRelease::Reclaimed(id));
         assert_eq!(actors.observe_token(token), None);
-        assert!(!actors.has_identity(id));
+        assert!(actors.identity_of_serial(id).is_none());
         assert_eq!(actors.release_token(token), IdentityRelease::NotHeld);
         assert_eq!(actors.counts(), (0, 0));
 
         // Held handles keep exactly their own slot; churn around them recycles.
         let (held_id, held) = register(&actors);
         assert!(actors.retain_token(held));
-        assert!(!retire(&actors, held_id));
+        assert!(!retire(&actors, held));
         for _ in 0..2_000 {
-            let (other_id, other) = register(&actors);
+            let (_, other) = register(&actors);
             assert_ne!(other, held);
-            assert!(retire(&actors, other_id));
+            assert!(retire(&actors, other));
         }
         assert_eq!(actors.counts(), (1, 0));
-        assert_eq!(actors.observe_token(held), Some(held_id));
+        assert_eq!(observed_id(&actors, held), Some(held_id));
         assert_eq!(
             actors.release_token(held),
             IdentityRelease::Reclaimed(held_id)
@@ -1597,7 +1721,7 @@ mod tests {
     fn sequential_runtime_registries_never_reuse_process_identity() {
         let first = LiveActors::new();
         let (old_id, old) = register(&first);
-        assert!(retire(&first, old_id));
+        assert!(retire(&first, old));
         drop(first);
 
         let second = LiveActors::new();
@@ -1605,7 +1729,8 @@ mod tests {
         assert_ne!(new, old);
         assert_ne!(new_id, old_id);
         assert_eq!(second.resolve_token(old), None);
-        assert_eq!(second.resolve_token(new), Some(new_id));
+        assert_eq!(observed_id(&second, new), Some(new_id));
+        assert!(second.identity_of_serial(old_id).is_none());
 
         // A token from a concurrent registry never resolves in another one.
         let third = LiveActors::new();
@@ -1616,14 +1741,16 @@ mod tests {
     #[test]
     fn unpublished_reservations_return_with_a_new_generation() {
         let actors = LiveActors::new();
-        let serial = actors.reserve().unwrap();
-        actors.release_reservation(serial);
+        let unpublished = actors.reserve().unwrap();
+        actors.release_reservation(unpublished);
         let next = actors.reserve().unwrap();
-        assert_ne!(next, serial);
+        assert!(next.serial > unpublished.serial);
         assert_eq!(
-            layout::decode(next).unwrap().0,
-            layout::decode(serial).unwrap().0
+            Some(next.address),
+            layout::successor(unpublished.address),
+            "the slot is reused under its next generation"
         );
+        assert_eq!(actors.occupancy(), (0, 1));
     }
 
     #[test]
@@ -1648,7 +1775,7 @@ mod tests {
             })
             .collect();
         barrier.wait();
-        let retire_reclaimed = retire(&actors, id);
+        let retire_reclaimed = retire(&actors, token);
         let release_reclaimed = workers
             .into_iter()
             .map(|worker| worker.join().expect("identity worker"))
@@ -1791,7 +1918,7 @@ mod tests {
             // SAFETY: each boxed stub is live and untracked.
             assert!(unsafe { track_test_actor(raw) });
         }
-        // Untracking from the front moves later entries within their shards.
+        // Untracking from the front moves later entries in the index.
         // Each untracked stub is then suspended, so a scan that still reached
         // one would report a drain-blocking actor.
         for &raw in stubs.iter().step_by(2) {
@@ -1801,7 +1928,10 @@ mod tests {
                 .actor_state
                 .store(HewActorState::Suspended as i32, Ordering::Relaxed);
         }
-        let mut live = snapshot_live_actor_ids();
+        let mut live: Vec<u64> = snapshot_live_incarnations()
+            .into_iter()
+            .map(ActorIncarnation::actor_id)
+            .collect();
         live.sort_unstable();
         let mut expected: Vec<u64> = stubs
             .iter()
@@ -1880,7 +2010,8 @@ mod tests {
                         drop(pin);
                         // SAFETY: `raw` is live until the test frees it.
                         let slot = unsafe { &(*raw).parked_ask_channel };
-                        let _ = swap_slot_under_registry_lock(id, slot);
+                        // SAFETY: as above.
+                        let _ = swap_slot_under_registry_lock(unsafe { &*raw }, slot);
                         if offset % 2 == 0 {
                             assert!(untrack_actor(raw));
                             assert!(!is_actor_live_with_id(id, raw));
@@ -1893,7 +2024,7 @@ mod tests {
         start.wait();
         for _ in 0..64 {
             let _ = has_drain_blocking_suspended_actor();
-            let _ = snapshot_live_actor_ids();
+            let _ = snapshot_live_incarnations();
         }
         for worker in workers {
             worker.join().expect("live_actors stress worker panicked");
@@ -1905,7 +2036,7 @@ mod tests {
         let drained = drain_all_for_cleanup();
         assert_eq!(drained.len(), expected_remaining);
         assert_eq!(actor_count_for_test(), 0);
-        assert!(snapshot_live_actor_ids().is_empty());
+        assert!(snapshot_live_incarnations().is_empty());
         assert_eq!(identity_counts_for_test(), (0, 0));
         for raw in owned.iter() {
             // SAFETY: every stub is untracked and owned by this test.

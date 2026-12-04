@@ -422,7 +422,7 @@ pub(crate) fn actors_json(actors: &[crate::profiler::actor_registry::ActorSnapsh
         .iter()
         .map(|actor| hew_observe_protocol::ActorInfo {
             id: actor.id,
-            pid: actor.pid,
+            pid: actor.id,
             actor_type: actor.actor_type.clone(),
             state: actor.state.to_owned(),
             msgs: actor.messages_processed,
@@ -793,7 +793,6 @@ mod tests {
     fn make_snapshot(actor_type: &str, state: &'static str) -> ActorSnapshot {
         ActorSnapshot {
             id: 1,
-            pid: 0,
             actor_type: actor_type.to_owned(),
             state,
             messages_processed: 0,

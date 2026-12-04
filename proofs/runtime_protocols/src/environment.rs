@@ -65,7 +65,7 @@ pub mod actor {
     pub struct HewActor {
         pub id: usize,
         #[cfg(feature = "vector")]
-        pub native_completion: Option<crate::vector_host::NativeCompletion>,
+        pub native: Option<crate::vector_host::NativeActor>,
     }
     // No proof installs an actor dispatch context.
     #[cfg(feature = "vector")]
@@ -89,6 +89,14 @@ pub mod lifetime {
                 self.0 as u64
             }
         }
+    }
+}
+
+// A model actor has no route slot, so its serial is its id.
+#[cfg(feature = "channel")]
+pub mod pid {
+    pub extern "C" fn hew_pid_serial(pid: u64) -> u64 {
+        pid
     }
 }
 

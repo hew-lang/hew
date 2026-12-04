@@ -258,3 +258,35 @@ test("managed stream waiting admission keeps producer ownership until a slot ope
   pipes.finishClose(stream);
   assert.equal(budget.liveBytes, 0n);
 });
+
+test("a refused machine-state claim preserves the queued state and its receipt", () => {
+  const pipes = new Pipes();
+  const pair = pipes.create("watch", 1);
+  const sink = pipes.extract(pair, "sink");
+  const source = pipes.extract(pair, "stream");
+  pipes.freePair(pair);
+  let releases = 0;
+  pipes.bind(source, {
+    owner: {},
+    acquire: () => () => releases++,
+    refused: () => assert.fail("the state fits its owner"),
+  });
+  const state = integer(7);
+  pipes.send(sink, state, false, (status) => assert.equal(status, 0));
+  const first = pipes.watchStateReader(source);
+  assert.throws(
+    () =>
+      pipes.claimWatchState(first, true, () => {
+        throw new HeapExceeded();
+      }),
+    HeapExceeded,
+  );
+  pipes.close(first);
+  pipes.finishClose(first);
+  assert.equal(releases, 0);
+  const second = pipes.watchStateReader(source);
+  assert.ok(
+    pipes.claimWatchState(second, true, (item) => assert.equal(item, state)),
+  );
+  assert.equal(releases, 1);
+});

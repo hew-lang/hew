@@ -1057,11 +1057,13 @@ jobs:
         with:
           release: "15.1"
           arch: aarch64
+          # Stream the fresh checkout without negotiating rsync with the guest.
+          sync: tar
           # Leave memory for QEMU on the 16 GB hosted runner.
           mem: 12288
           cpu: 4
           # This smoke leg consumes no guest files on the host. Avoid a
-          # multi-gigabyte rsync after the build and smoke have passed.
+          # multi-gigabyte transfer after the build and smoke have passed.
           copyback: false
           prepare: |
             mkdir -p /usr/local/etc/pkg/repos

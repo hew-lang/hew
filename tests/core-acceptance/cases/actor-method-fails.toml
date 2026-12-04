@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-method-fails"
+intent = "An actor method that declares a failure and no value returns Ok at the end of its body and its error early."
+source = "cases/actor-method-fails.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "2\nerr\n"
+exit = 0

@@ -1,0 +1,11 @@
+[[case]]
+id = "program-end-env-deadline-cuts-signal-shutdown"
+intent = "HEW_SHUTDOWN_WITHIN bounds a SIGTERM-requested shutdown: the deadline cuts the remaining turns at its virtual instant, prints the cut report and exits 1; without it the same request finishes the work and exits 0."
+source = "cases/program-end-env-deadline-cuts-signal-shutdown.hew"
+platforms = ["linux", "macos", "freebsd"]
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "with HEW_SHUTDOWN_WITHIN=2s\nchild: ready\nchild: idle stop at 2000ms\nchild err: hew: shutdown deadline (2s) reached; cancelled 2 actors\nchild Exited(1)\nwithout a deadline\nchild: ready\nchild: reader woke at 10000ms\nchild: follower woke at 11000ms\nchild: idle stop at 11000ms\nchild Exited(0)\n"
+exit = 0

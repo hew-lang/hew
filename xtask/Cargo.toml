@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 hew-parser = { path = "../hew-parser" }
+hew-testutil = { path = "../hew-testutil" }
 hew-types = { path = "../hew-types" }
 hew-wasm = { path = "../hew-wasm" }
 quick-xml = "0.42.0"
@@ -22,3 +23,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

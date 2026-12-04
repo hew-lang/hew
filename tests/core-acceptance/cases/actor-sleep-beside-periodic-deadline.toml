@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-sleep-beside-periodic-deadline"
+intent = "A handler's sleep wakes at its exact deadline while a periodic timer fires around it, not at the next periodic tick."
+source = "cases/actor-sleep-beside-periodic-deadline.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "worker woke at 1025ms\nflushes 20\n"
+exit = 0

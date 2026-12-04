@@ -1,0 +1,13 @@
+// `shutdown` takes only its labelled parameters, each at most once. A refusal
+// points at the argument's label.
+fn main() {
+    shutdown(5s);
+    shutdown(5s, code: 2);
+    shutdown(deadline: 5s);
+    shutdown(withn: 5s);
+    shutdown(code: 1, code: 2);
+    shutdown(within: 1s, code: 2, within: 3s);
+    shutdown(within: 5);
+    shutdown<i32>(code: 2);
+    let _ = shutdown;
+}

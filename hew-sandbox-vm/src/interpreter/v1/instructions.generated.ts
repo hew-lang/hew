@@ -8,6 +8,11 @@ export type ActorHandler = {
   params: number;
   streams: boolean;
   fallible: boolean;
+  /**
+   * The `Display::fmt` that renders a declared failure no caller receives.
+   * Absent when the error is its own text, or the handler cannot fail.
+   */
+  failure_display?: number | null;
   result_shape: number | null;
   /**
    * Managed descriptor of the handler's reply, which a budgeted asker
@@ -91,15 +96,41 @@ export type AsyncIoOp =
   | "TcpConnect"
   | "TcpConnectTimeout"
   | "StdinReadLine"
+  | "WaitForShutdown"
   | "SinkFinish"
   | "TlsConnect"
   | "TlsRead"
   | "TlsWrite"
+  | "FileOpenRead"
+  | "FileOpenWrite"
+  | "DirectoryOpenReadFile"
+  | "DirectoryOpenWriteFile"
+  | "StreamOpenFile"
   | "FileRead"
   | "FileWrite"
   | "WebSocketAccept"
   | "WebSocketSendText"
-  | "WebSocketSendBinary";
+  | "WebSocketSendBinary"
+  | "WebSocketConnect"
+  | "WebSocketRecv"
+  | "HttpAccept"
+  | "HttpRequestBody"
+  | "HttpRespond"
+  | "HttpSend"
+  | "QuicConnect"
+  | "QuicAccept"
+  | "QuicEndpointEvent"
+  | "QuicOpenStream"
+  | "QuicAcceptStream"
+  | "QuicConnectionEvent"
+  | "QuicSend"
+  | "QuicRecv"
+  | "SmtpConnect"
+  | "SmtpConnectTls"
+  | "SmtpSend"
+  | "SmtpSendHtml"
+  | "SmtpSendOnce"
+  | "SmtpSendHtmlOnce";
 export type BlockV1 = {
   id: number;
   params: Array<ValueDef>;
@@ -222,7 +253,6 @@ export type FileReadOp =
   | "IsValid"
   | "Collect"
   | "Close"
-  | "StreamOpen"
   | "StreamIsValid"
   | "HasError"
   | "LastErrorKind"
@@ -401,7 +431,13 @@ export type MutableInvocation = {
   receiver: BoundaryOperand;
   staged: boolean;
 };
-export type NativeIoDetail = { operation: AsyncIoOp };
+export type NativeIoDetail = {
+  /**
+   * Exact owning slot for a capability-relative file acquisition.
+   */
+  result_resource?: number | null;
+  operation: AsyncIoOp;
+};
 export type Nonfinite = "nan" | "inf" | "-inf";
 export type OffloadDetail = { function: number };
 export type OpV1 = {
@@ -820,13 +856,13 @@ export type RuntimeCallFamily =
   | "SinkClone"
   | "SinkClose"
   | "StreamClose"
-  | "StreamForward"
   | "StreamPipe"
   | "StreamFromGenerator"
   | "SinkFromEncoder"
   | "StreamNextLayout"
   | "StreamPairSink"
   | "StreamPairStream"
+  | "WatchStateReader"
   | "StreamSendLayout"
   | "StreamTake"
   | "StreamTryNextLayout"
@@ -892,6 +928,7 @@ export type RuntimeCallFamily =
   | "CharToString"
   | { Print: { kind: PrintKind; newline: boolean } }
   | "ProcessExit"
+  | { ProcessShutdown: { within: boolean; code: boolean } }
   | "StderrWrite"
   | "BoolToString"
   | "SupervisorDirectId"

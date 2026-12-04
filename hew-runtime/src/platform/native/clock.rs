@@ -24,7 +24,7 @@ pub(crate) fn shutdown_timer_reactor() {
 
 #[inline]
 pub(crate) fn host_driver_work_in_flight() -> bool {
-    !crate::reactor::drain_is_idle()
+    crate::shutdown::host_can_wake()
 }
 
 #[inline]

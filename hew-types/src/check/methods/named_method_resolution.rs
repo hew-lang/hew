@@ -642,15 +642,7 @@ impl Checker {
                     self.check_lambda_actor_call(&resolved_field, &type_args, args, span, None);
                 // The delivery receiver is the field read, so record the
                 // field's exact type for the lowering that builds it.
-                if let Ok(field_resolved) = crate::resolved_ty::ResolvedTy::from_ty(&resolved_field)
-                {
-                    self.record_method_call_rewrite(
-                        span,
-                        MethodCallRewrite::RecordFnFieldCall {
-                            field_ty: field_resolved,
-                        },
-                    );
-                }
+                self.record_fn_field_rewrite(&resolved_field, span);
                 return Some(call);
             }
         }
@@ -668,12 +660,7 @@ impl Checker {
                 true,
                 owner.map(|declaration| GenericCallee::Function { declaration }),
             );
-            if let Ok(field_ty) = crate::ResolvedTy::from_ty(&resolved_field) {
-                self.record_method_call_rewrite(
-                    span,
-                    MethodCallRewrite::RecordFnFieldCall { field_ty },
-                );
-            }
+            self.record_fn_field_rewrite(&resolved_field, span);
             return Some(applied.return_type);
         }
         let (params, ret) = match &resolved_field {
@@ -702,15 +689,15 @@ impl Checker {
             self.check_against(expr, sp, &param_ty.ty);
             self.record_argument_consumption(param_ty.ownership, expr, sp);
         }
-        if let Ok(field_resolved) = crate::resolved_ty::ResolvedTy::from_ty(&resolved_field) {
-            self.record_method_call_rewrite(
-                span,
-                MethodCallRewrite::RecordFnFieldCall {
-                    field_ty: field_resolved,
-                },
-            );
-        }
+        self.record_fn_field_rewrite(&resolved_field, span);
         Some(ret)
+    }
+
+    fn record_fn_field_rewrite(&mut self, field_ty: &Ty, span: &Span) {
+        self.record_typed_rewrite(span, std::slice::from_ref(field_ty), |types| {
+            let [field_ty] = types.try_into().expect("one field type");
+            MethodCallRewrite::RecordFnFieldCall { field_ty }
+        });
     }
 
     /// Extract the signed value of a syntactic integer-literal expression,

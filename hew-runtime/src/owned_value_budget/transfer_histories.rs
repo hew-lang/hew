@@ -92,18 +92,17 @@ struct NativeActor(TrackedTestActor);
 impl NativeActor {
     fn install() -> Self {
         let mut actor = stub_actor();
-        actor.native_completion = Some(Arc::default());
+        actor.native = Some(crate::actor_native::NativeActor::default());
         Self(TrackedTestActor::install(actor))
     }
 
     fn rc(&self) -> &Arc<RcAllocations> {
-        let completion = self.0.native_completion.as_ref();
-        &completion.expect("installed above").cleanup.rc
+        &self.0.native.as_ref().expect("installed above").cleanup.rc
     }
 
     fn identity(&self) -> Identity {
         Identity {
-            turn: ActorIncarnation::from_id(self.0.id),
+            turn: self.0.incarnation(),
             rc: Some(Arc::as_ptr(self.rc())),
         }
     }
@@ -111,7 +110,7 @@ impl NativeActor {
     /// This actor's identity, as a client that retained it binds it.
     fn binding(&self) -> DestinationBinding {
         DestinationBinding {
-            actor_turn: ActorIncarnation::from_id(self.0.id),
+            actor_turn: self.0.incarnation(),
             rc_owner: Some(Arc::clone(self.rc())),
         }
     }

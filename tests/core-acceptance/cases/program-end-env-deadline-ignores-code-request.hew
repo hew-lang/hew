@@ -1,0 +1,21 @@
+// HEW_SHUTDOWN_WITHIN applies only to signal-requested shutdowns. A program
+// that calls shutdown() itself keeps its own choice, here no deadline, so
+// the 10s turn finishes even though the variable says 2s.
+//
+// Negative control: program-end-env-deadline-cuts-signal-shutdown, where the
+// same variable cuts a SIGTERM-requested shutdown at 2s.
+actor Sleeper {
+    var started: instant = instant.now();
+
+    receive fn nap() {
+        sleep(10s);
+        println(f"sleeper woke at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+fn main() {
+    let sleeper = spawn Sleeper;
+    let _ = mailbox(sleeper).nap();
+    shutdown();
+    println("shutdown requested");
+}

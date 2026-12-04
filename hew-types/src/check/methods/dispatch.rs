@@ -537,6 +537,17 @@ impl Checker {
                 // Call and value-position references share the manifest's
                 // canonical member/module capability selection.
                 self.reject_wasm_native_only_module_function(name.name.as_str(), method, span);
+                if let Some(result) = declaration.and_then(|id| {
+                    self.check_documented_callable_call(
+                        id,
+                        method_span.unwrap_or(span),
+                        None,
+                        args,
+                        span,
+                    )
+                }) {
+                    return result;
+                }
                 if let Some((declaration, sig)) =
                     declaration.and_then(|id| Some((id, self.fn_sigs.get(&id)?.clone())))
                 {
@@ -663,6 +674,7 @@ impl Checker {
             self.place_base_depth -= 1;
             ty
         });
+        self.commit_receiver_instance(&receiver_ty, method);
         // Resolve projections before lookup without erasing an alias's own impl.
         let resolved = self.project_assoc_types(&self.subst.resolve(&receiver_ty));
         let resolved = self
@@ -736,13 +748,6 @@ impl Checker {
             };
         }
         self.reject_if_wasm_native_only_handle(&resolved, span);
-        if let Some(receiver) = match &resolved {
-            Ty::Named { head, .. } => head.nominal(),
-            _ => None,
-        } {
-            let name = self.defs.path(receiver.declaration()).to_string();
-            self.warn_if_blocking_handle_method(&name, method, span);
-        }
         // Structural clone admission is member-wise for tuples and built-in
         // value enums and ranges. Collection clones keep their runtime rewrites,
         // but pass through the same affine/member gate first.
@@ -913,7 +918,7 @@ impl Checker {
                 _,
             ) => {
                 // Preserve the receiver's original inference vars so a later non-literal insert
-                // can refine an earlier `IntLiteral` element before we validate lowerability.
+                // can refine an earlier open literal element before we validate lowerability.
                 let original_type_args = match &receiver_ty {
                     Ty::Named {
                         head: crate::TypeHead::Builtin(BuiltinType::HashSet),
@@ -1032,7 +1037,7 @@ impl Checker {
                 self.check_primitive_receiver_method_fallback(&Ty::Char, "char", method, args, span)
             }
             (resolved, "try_to_char") if resolved.is_integer() => {
-                let resolved = resolved.materialize_literal_defaults();
+                let resolved = self.commit_literal_defaults(resolved);
                 let name =
                     Self::dispatch_primitive_pattern_name(&resolved).expect("integer receiver");
                 if let Some(result) = self.dispatch_monomorphic_extern_symbol_method(
@@ -1073,25 +1078,9 @@ impl Checker {
                         }
                         return Ty::Error;
                     }
-                    let resolved = resolved.materialize_literal_defaults();
-                    let from_range =
-                        super::util::integer_type_range(&resolved, self.pointer_width());
-                    let to_range = super::util::integer_type_range(&target, self.pointer_width());
-                    let kind = match (resolved.is_integer(), target.is_integer()) {
-                        (true, true) => TryConversionKind::IntToInt,
-                        (false, true) => TryConversionKind::FloatToInt,
-                        (true, false) => TryConversionKind::IntToFloat,
-                        (false, false) => TryConversionKind::FloatToFloat,
-                    };
-                    self.try_width_cast_lowerings.insert(
+                    self.try_width_casts.insert(
                         SpanKey::in_module(span, self.current_module_idx),
-                        TryWidthCastLowering {
-                            from_ty: resolved.clone(),
-                            from_range,
-                            to_range,
-                            to_ty: target.clone(),
-                            kind,
-                        },
+                        (resolved.clone(), target.clone()),
                     );
                     Ty::option(target)
                 } else {
@@ -1141,19 +1130,9 @@ impl Checker {
                         }
                         return Ty::Error;
                     }
-                    let resolved = resolved.materialize_literal_defaults();
-                    let from_range =
-                        super::util::integer_type_range(&resolved, self.pointer_width());
-                    let to_range = super::util::integer_type_range(&target, self.pointer_width());
-                    self.width_cast_lowerings.insert(
+                    self.width_casts.insert(
                         SpanKey::in_module(span, self.current_module_idx),
-                        WidthCastLowering {
-                            from_ty: resolved.clone(),
-                            from_range,
-                            to_range,
-                            to_ty: target.clone(),
-                            kind: WidthCastKind::Wrapping,
-                        },
+                        (resolved.clone(), target.clone(), WidthCastKind::Wrapping),
                     );
                     target
                 } else {
@@ -1203,19 +1182,9 @@ impl Checker {
                         }
                         return Ty::Error;
                     }
-                    let resolved = resolved.materialize_literal_defaults();
-                    let from_range =
-                        super::util::integer_type_range(&resolved, self.pointer_width());
-                    let to_range = super::util::integer_type_range(&target, self.pointer_width());
-                    self.width_cast_lowerings.insert(
+                    self.width_casts.insert(
                         SpanKey::in_module(span, self.current_module_idx),
-                        WidthCastLowering {
-                            from_ty: resolved.clone(),
-                            from_range,
-                            to_range,
-                            to_ty: target.clone(),
-                            kind: WidthCastKind::Saturating,
-                        },
+                        (resolved.clone(), target.clone(), WidthCastKind::Saturating),
                     );
                     target
                 } else {
@@ -1297,7 +1266,7 @@ impl Checker {
             // Integer bit-manipulation methods: each lowers to one LLVM
             // intrinsic (ctpop/ctlz/cttz/bswap/bitreverse/fshl/fshr) carried
             // as `RuntimeCallFamily::IntMethod`, at every integer width Hew
-            // has. `int_method_width` only misses an untyped `IntLiteral`
+            // has. `int_method_width` only misses an open literal
             // receiver (no concrete width yet to pick a row for); that case
             // reports `UndefinedMethod` rather than silently guessing one.
             (resolved, method)
@@ -1650,21 +1619,10 @@ impl Checker {
                 // and unboxes the result into `Option<yield_ty>`). Without this
                 // entry, HIR rejects the call with `MethodCallNoRewrite`.
                 //
-                // `materialize_literal_defaults` collapses any residual
-                // `IntLiteral`/`FloatLiteral` yield type to its concrete default
-                // (i64/f64): a `gen { yield 7; 0 }` yields an unconstrained
-                // integer literal, and `ResolvedTy::from_ty` rejects an
-                // unmaterialized literal — so without the default the rewrite
-                // would be silently skipped and HIR would reject the call.
-                let resolved_yield = self.subst.resolve(&yield_ty).materialize_literal_defaults();
-                if let Ok(yield_resolved) = ResolvedTy::from_ty(&resolved_yield) {
-                    self.record_method_call_rewrite(
-                        span,
-                        MethodCallRewrite::GeneratorNext {
-                            yield_ty: yield_resolved,
-                        },
-                    );
-                }
+                self.record_typed_rewrite(span, std::slice::from_ref(&yield_ty), |types| {
+                    let [yield_ty] = types.try_into().expect("one yield type");
+                    MethodCallRewrite::GeneratorNext { yield_ty }
+                });
                 Ty::option(yield_ty)
             }
             // Stream<T> methods

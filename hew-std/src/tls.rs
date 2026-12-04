@@ -1016,10 +1016,13 @@ pub unsafe extern "C" fn hew_tls_attach_native(
         return -1;
     }
     let inner = Arc::clone(&stream.inner);
+    let source = hew_runtime::shutdown::HostSource::register();
     match std::thread::Builder::new()
         .name("hew-tls-attach-reader".to_owned())
-        .spawn(move || run_tls_attach_reader(&inner, &target))
-    {
+        .spawn(move || {
+            run_tls_attach_reader(&inner, &target);
+            drop(source);
+        }) {
         Ok(join) => {
             *reader = Some(join);
             clear_tls_last_error();
@@ -1985,149 +1988,163 @@ pub(crate) mod tests {
 
     #[test]
     fn attach_reader_exits_after_actor_free_with_input_pending() {
-        let _runtime = NetErrorSlotRuntimeGuard::new();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let (config, certificate) = self_signed_server_pair();
-        let (release, released) = mpsc::channel();
-        let server = thread::spawn(move || {
-            let (tcp, _) = listener.accept().unwrap();
-            tcp.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
-            let connection = rustls::ServerConnection::new(config).unwrap();
-            let mut tls = rustls::StreamOwned::new(connection, tcp);
-            tls.write_all(b"first\0chunk").unwrap();
-            tls.flush().unwrap();
-            released.recv_timeout(Duration::from_secs(3)).unwrap();
-            let _ = tls.write_all(b"input after actor free");
-            let _ = tls.flush();
-        });
-        let stream = HewTlsStream::from_stream(client_stream_trusting(address, certificate));
-        let (test_id, events) = register_tls_actor_events();
-        let state = TlsTestActorState { test_id };
-        // SAFETY: the actor copies the complete POD state.
-        let actor = unsafe {
-            actor::hew_actor_spawn(
-                (&raw const state).cast_mut().cast(),
-                std::mem::size_of::<TlsTestActorState>(),
-                Some(tls_test_dispatch),
-            )
-        };
-        // SAFETY: both handles are live for attachment setup.
-        assert_eq!(unsafe { attach_tls_for_test(stream, actor.cast()) }, 0);
-        assert_eq!(
-            recv_tls_event(&events, Duration::from_secs(3)),
-            TlsActorEvent::Data(b"first\0chunk".to_vec())
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "tls::tests::attach_reader_exits_after_actor_free_with_input_pending",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = listener.local_addr().unwrap();
+                let (config, certificate) = self_signed_server_pair();
+                let (release, released) = mpsc::channel();
+                let server = thread::spawn(move || {
+                    let (tcp, _) = listener.accept().unwrap();
+                    tcp.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let connection = rustls::ServerConnection::new(config).unwrap();
+                    let mut tls = rustls::StreamOwned::new(connection, tcp);
+                    tls.write_all(b"first\0chunk").unwrap();
+                    tls.flush().unwrap();
+                    released.recv_timeout(Duration::from_secs(3)).unwrap();
+                    let _ = tls.write_all(b"input after actor free");
+                    let _ = tls.flush();
+                });
+                let stream =
+                    HewTlsStream::from_stream(client_stream_trusting(address, certificate));
+                let (test_id, events) = register_tls_actor_events();
+                let state = TlsTestActorState { test_id };
+                // SAFETY: the actor copies the complete POD state.
+                let actor = unsafe {
+                    actor::hew_actor_spawn(
+                        (&raw const state).cast_mut().cast(),
+                        std::mem::size_of::<TlsTestActorState>(),
+                        Some(tls_test_dispatch),
+                    )
+                };
+                // SAFETY: both handles are live for attachment setup.
+                assert_eq!(unsafe { attach_tls_for_test(stream, actor.cast()) }, 0);
+                assert_eq!(
+                    recv_tls_event(&events, Duration::from_secs(3)),
+                    TlsActorEvent::Data(b"first\0chunk".to_vec())
+                );
+                // SAFETY: freeing the destination while its reader exists is supported;
+                // the attachment retained only its stable identity, not this allocation.
+                assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
+                release.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(2);
+                // SAFETY: this test owns the outer stream until close below.
+                let inner = unsafe { Arc::clone(&(*stream).inner) };
+                while !inner.reader_exited.load(Ordering::Acquire) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "reader outlived its stopped destination"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                // SAFETY: joins the reader and releases the one stream owner.
+                unsafe { hew_tls_close(stream) };
+                server.join().unwrap();
+                unregister_tls_actor_events(test_id);
+            },
         );
-        // SAFETY: freeing the destination while its reader exists is supported;
-        // the attachment retained only its stable identity, not this allocation.
-        assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
-        release.send(()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        // SAFETY: this test owns the outer stream until close below.
-        let inner = unsafe { Arc::clone(&(*stream).inner) };
-        while !inner.reader_exited.load(Ordering::Acquire) {
-            assert!(
-                Instant::now() < deadline,
-                "reader outlived its stopped destination"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
-        // SAFETY: joins the reader and releases the one stream owner.
-        unsafe { hew_tls_close(stream) };
-        server.join().unwrap();
-        unregister_tls_actor_events(test_id);
     }
 
     #[test]
     fn attach_reader_delivers_decrypted_data_and_reaps_on_close() {
-        let _runtime = NetErrorSlotRuntimeGuard::new();
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "tls::tests::attach_reader_delivers_decrypted_data_and_reaps_on_close",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local addr");
-        let (server_config, cert_der) = self_signed_server_pair();
+                let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+                let addr = listener.local_addr().expect("local addr");
+                let (server_config, cert_der) = self_signed_server_pair();
 
-        // Server: accept one connection, complete the handshake, send a payload,
-        // then close cleanly so the client reader observes EOF.
-        let payload = b"hello\0over-tls-\xc3\xa9";
-        let server = thread::spawn(move || {
-            let (tcp, _) = listener.accept().expect("server accept");
-            let conn = rustls::ServerConnection::new(server_config).expect("server connection");
-            let mut tls = rustls::StreamOwned::new(conn, tcp);
-            // Drive the handshake + write the payload.
-            tls.write_all(payload).expect("server write");
-            tls.flush().expect("server flush");
-            // Give the client time to read before tearing the socket down.
-            thread::sleep(Duration::from_millis(150));
-            // Send a TLS close_notify, then drop to close the socket → client EOF.
-            tls.conn.send_close_notify();
-            let _ = tls.flush();
-            drop(tls);
-        });
+                // Server: accept one connection, complete the handshake, send a payload,
+                // then close cleanly so the client reader observes EOF.
+                let payload = b"hello\0over-tls-\xc3\xa9";
+                let server = thread::spawn(move || {
+                    let (tcp, _) = listener.accept().expect("server accept");
+                    let conn =
+                        rustls::ServerConnection::new(server_config).expect("server connection");
+                    let mut tls = rustls::StreamOwned::new(conn, tcp);
+                    // Drive the handshake + write the payload.
+                    tls.write_all(payload).expect("server write");
+                    tls.flush().expect("server flush");
+                    // Give the client time to read before tearing the socket down.
+                    thread::sleep(Duration::from_millis(150));
+                    // Send a TLS close_notify, then drop to close the socket → client EOF.
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                    drop(tls);
+                });
 
-        let client = client_stream_trusting(addr, cert_der);
-        let stream_ptr = HewTlsStream::from_stream(client);
+                let client = client_stream_trusting(addr, cert_der);
+                let stream_ptr = HewTlsStream::from_stream(client);
 
-        let (test_id, rx) = register_tls_actor_events();
-        let state = TlsTestActorState { test_id };
-        // SAFETY: `state` is a valid POD snapshot for the spawn copy.
-        let actor = unsafe {
-            actor::hew_actor_spawn(
-                (&raw const state).cast_mut().cast(),
-                std::mem::size_of::<TlsTestActorState>(),
-                Some(tls_test_dispatch),
-            )
-        };
-        assert!(!actor.is_null(), "test actor should spawn");
-        assert_attach_setup_failure_is_fail_closed(stream_ptr, actor);
+                let (test_id, rx) = register_tls_actor_events();
+                let state = TlsTestActorState { test_id };
+                // SAFETY: `state` is a valid POD snapshot for the spawn copy.
+                let actor = unsafe {
+                    actor::hew_actor_spawn(
+                        (&raw const state).cast_mut().cast(),
+                        std::mem::size_of::<TlsTestActorState>(),
+                        Some(tls_test_dispatch),
+                    )
+                };
+                assert!(!actor.is_null(), "test actor should spawn");
+                assert_attach_setup_failure_is_fail_closed(stream_ptr, actor);
 
-        // SAFETY: `stream_ptr` and `actor` are live for the attach.
-        let attach_status = unsafe { attach_tls_for_test(stream_ptr, actor.cast()) };
-        assert_eq!(attach_status, 0, "first attach should succeed");
+                // SAFETY: `stream_ptr` and `actor` are live for the attach.
+                let attach_status = unsafe { attach_tls_for_test(stream_ptr, actor.cast()) };
+                assert_eq!(attach_status, 0, "first attach should succeed");
 
-        // SAFETY: both handles are live, but the stream already owns a reader.
-        let second_status = unsafe { attach_tls_for_test(stream_ptr, actor.cast()) };
-        assert_eq!(second_status, -1);
-        assert_eq!(last_error_string(), "tls.attach: reader already attached");
+                // SAFETY: both handles are live, but the stream already owns a reader.
+                let second_status = unsafe { attach_tls_for_test(stream_ptr, actor.cast()) };
+                assert_eq!(second_status, -1);
+                assert_eq!(last_error_string(), "tls.attach: reader already attached");
 
-        // The decrypted payload must arrive via on_data (possibly across chunks).
-        let mut received = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while received.len() < payload.len() && Instant::now() < deadline {
-            match recv_tls_event(&rx, Duration::from_secs(5)) {
-                TlsActorEvent::Data(bytes) => received.extend_from_slice(&bytes),
-                TlsActorEvent::Closed => break,
-            }
-        }
-        assert_eq!(
-            received, payload,
-            "decrypted bytes must arrive via on_data exactly"
-        );
-
-        // Server close → reader observes EOF → on_close fires.
-        let mut saw_close = false;
-        let close_deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < close_deadline {
-            match recv_tls_event(&rx, Duration::from_secs(5)) {
-                TlsActorEvent::Closed => {
-                    saw_close = true;
-                    break;
+                // The decrypted payload must arrive via on_data (possibly across chunks).
+                let mut received = Vec::new();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while received.len() < payload.len() && Instant::now() < deadline {
+                    match recv_tls_event(&rx, Duration::from_secs(5)) {
+                        TlsActorEvent::Data(bytes) => received.extend_from_slice(&bytes),
+                        TlsActorEvent::Closed => break,
+                    }
                 }
-                TlsActorEvent::Data(_) => {}
-            }
-        }
-        assert!(saw_close, "on_close must fire on server EOF");
+                assert_eq!(
+                    received, payload,
+                    "decrypted bytes must arrive via on_data exactly"
+                );
 
-        // The reap proof: hew_tls_close joins the reader (no hang); a close
-        // that never joined is reported by the test runner's timeout.
-        // SAFETY: `stream_ptr` was produced by `from_stream` and not yet freed.
-        unsafe { hew_tls_close(stream_ptr) };
+                // Server close → reader observes EOF → on_close fires.
+                let mut saw_close = false;
+                let close_deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < close_deadline {
+                    match recv_tls_event(&rx, Duration::from_secs(5)) {
+                        TlsActorEvent::Closed => {
+                            saw_close = true;
+                            break;
+                        }
+                        TlsActorEvent::Data(_) => {}
+                    }
+                }
+                assert!(saw_close, "on_close must fire on server EOF");
 
-        server.join().expect("server thread");
-        // SAFETY: `actor` is the live actor we spawned; stop quiesces it.
-        unsafe { actor::hew_actor_stop(actor) };
-        // SAFETY: `actor` is stopped above; free reclaims it exactly once.
-        assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
-        unregister_tls_actor_events(test_id);
+                // The reap proof: hew_tls_close joins the reader (no hang); a close
+                // that never joined is reported by the test runner's timeout.
+                // SAFETY: `stream_ptr` was produced by `from_stream` and not yet freed.
+                unsafe { hew_tls_close(stream_ptr) };
+
+                server.join().expect("server thread");
+                // SAFETY: `actor` is the live actor we spawned; stop quiesces it.
+                unsafe { actor::hew_actor_stop(actor) };
+                // SAFETY: `actor` is stopped above; free reclaims it exactly once.
+                assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
+                unregister_tls_actor_events(test_id);
+            },
+        );
     }
 
     // ── Result retention: who owns the buffer hew_tls_read_result returns ────
@@ -2303,78 +2320,85 @@ pub(crate) mod tests {
 
     #[test]
     fn close_reaps_an_attached_reader_without_hanging() {
-        // Teeth for the #1963 reap: the server sends no data and leaves the
-        // connection open. Close must cancel and join the attached reader,
-        // whether it has entered its blocking read yet or not.
-        let _runtime = NetErrorSlotRuntimeGuard::new();
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "tls::tests::close_reaps_an_attached_reader_without_hanging",
+            &[],
+            || {
+                // Teeth for the #1963 reap: the server sends no data and leaves the
+                // connection open. Close must cancel and join the attached reader,
+                // whether it has entered its blocking read yet or not.
+                let _runtime = NetErrorSlotRuntimeGuard::new();
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local addr");
-        let (server_config, cert_der) = self_signed_server_pair();
+                let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+                let addr = listener.local_addr().expect("local addr");
+                let (server_config, cert_der) = self_signed_server_pair();
 
-        // Server: complete the handshake, then hold the connection open and
-        // silent until the client tears it down. Keep the StreamOwned alive in
-        // the `keep_open` channel so the socket is not closed early.
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-        let server = thread::spawn(move || {
-            let (tcp, _) = listener.accept().expect("server accept");
-            let mut conn = rustls::ServerConnection::new(server_config).expect("server connection");
-            // Drive the handshake to completion without sending app data.
-            let _ = conn.complete_io(&mut { tcp.try_clone().expect("clone tcp") });
-            let _tls = rustls::StreamOwned::new(conn, tcp);
-            // Hold the connection open until the client closes.
-            let _ = done_rx.recv_timeout(Duration::from_secs(10));
-        });
+                // Server: complete the handshake, then hold the connection open and
+                // silent until the client tears it down. Keep the StreamOwned alive in
+                // the `keep_open` channel so the socket is not closed early.
+                let (done_tx, done_rx) = mpsc::channel::<()>();
+                let server = thread::spawn(move || {
+                    let (tcp, _) = listener.accept().expect("server accept");
+                    let mut conn =
+                        rustls::ServerConnection::new(server_config).expect("server connection");
+                    // Drive the handshake to completion without sending app data.
+                    let _ = conn.complete_io(&mut { tcp.try_clone().expect("clone tcp") });
+                    let _tls = rustls::StreamOwned::new(conn, tcp);
+                    // Hold the connection open until the client closes.
+                    let _ = done_rx.recv_timeout(Duration::from_secs(10));
+                });
 
-        let client = client_stream_trusting(addr, cert_der);
-        let stream_ptr = HewTlsStream::from_stream(client);
+                let client = client_stream_trusting(addr, cert_der);
+                let stream_ptr = HewTlsStream::from_stream(client);
 
-        let (test_id, _rx) = register_tls_actor_events();
-        let state = TlsTestActorState { test_id };
-        // SAFETY: `state` is a valid POD snapshot for the spawn copy.
-        let actor = unsafe {
-            actor::hew_actor_spawn(
-                (&raw const state).cast_mut().cast(),
-                std::mem::size_of::<TlsTestActorState>(),
-                Some(tls_test_dispatch),
-            )
-        };
-        assert!(!actor.is_null(), "test actor should spawn");
-        // SAFETY: `stream_ptr` and `actor` are live for the attach.
-        let attach_status = unsafe { attach_tls_for_test(stream_ptr, actor.cast()) };
-        assert_eq!(attach_status, 0, "attach should succeed");
+                let (test_id, _rx) = register_tls_actor_events();
+                let state = TlsTestActorState { test_id };
+                // SAFETY: `state` is a valid POD snapshot for the spawn copy.
+                let actor = unsafe {
+                    actor::hew_actor_spawn(
+                        (&raw const state).cast_mut().cast(),
+                        std::mem::size_of::<TlsTestActorState>(),
+                        Some(tls_test_dispatch),
+                    )
+                };
+                assert!(!actor.is_null(), "test actor should spawn");
+                // SAFETY: `stream_ptr` and `actor` are live for the attach.
+                let attach_status = unsafe { attach_tls_for_test(stream_ptr, actor.cast()) };
+                assert_eq!(attach_status, 0, "attach should succeed");
 
-        // Clone the inner Arc BEFORE close so we can inspect `reader_exited`
-        // after `hew_tls_close` frees the outer HewTlsStream.
-        // SAFETY: `stream_ptr` is live at this point; we read (not move) the Arc.
-        let inner_arc = Arc::clone(unsafe { &(*stream_ptr).inner });
+                // Clone the inner Arc BEFORE close so we can inspect `reader_exited`
+                // after `hew_tls_close` frees the outer HewTlsStream.
+                // SAFETY: `stream_ptr` is live at this point; we read (not move) the Arc.
+                let inner_arc = Arc::clone(unsafe { &(*stream_ptr).inner });
 
-        // The reap proof: closing an attached reader returns, and the
-        // join-proof below shows it joined rather than detached. A close that
-        // never returns is reported by the test runner's timeout.
-        // SAFETY: `stream_ptr` was produced by `from_stream` and not yet freed.
-        unsafe { hew_tls_close(stream_ptr) };
+                // The reap proof: closing an attached reader returns, and the
+                // join-proof below shows it joined rather than detached. A close that
+                // never returns is reported by the test runner's timeout.
+                // SAFETY: `stream_ptr` was produced by `from_stream` and not yet freed.
+                unsafe { hew_tls_close(stream_ptr) };
 
-        // JOIN-PROOF: `reader_exited` is set (Release) by the reader immediately
-        // before it returns. `hew_tls_close` calls `join.join()` before returning,
-        // so the join synchronises this write — meaning the flag MUST be true the
-        // instant `hew_tls_close` returns. If `join.join()` is replaced with
-        // `drop(join)` (detaching the reader), `hew_tls_close` can return before
-        // the reader sets the flag and this assertion fails.
-        assert!(
-            inner_arc.reader_exited.load(Ordering::Acquire),
-            "reader_exited must be set immediately after hew_tls_close — \
+                // JOIN-PROOF: `reader_exited` is set (Release) by the reader immediately
+                // before it returns. `hew_tls_close` calls `join.join()` before returning,
+                // so the join synchronises this write — meaning the flag MUST be true the
+                // instant `hew_tls_close` returns. If `join.join()` is replaced with
+                // `drop(join)` (detaching the reader), `hew_tls_close` can return before
+                // the reader sets the flag and this assertion fails.
+                assert!(
+                    inner_arc.reader_exited.load(Ordering::Acquire),
+                    "reader_exited must be set immediately after hew_tls_close — \
              this can only be true if hew_tls_close called join.join(), \
              not drop(join); a detached reader would not yet have set this flag"
-        );
+                );
 
-        let _ = done_tx.send(());
-        server.join().expect("server thread");
-        // SAFETY: `actor` is the live actor we spawned; stop quiesces it.
-        unsafe { actor::hew_actor_stop(actor) };
-        // SAFETY: `actor` is stopped above; free reclaims it exactly once.
-        assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
-        unregister_tls_actor_events(test_id);
+                let _ = done_tx.send(());
+                server.join().expect("server thread");
+                // SAFETY: `actor` is the live actor we spawned; stop quiesces it.
+                unsafe { actor::hew_actor_stop(actor) };
+                // SAFETY: `actor` is stopped above; free reclaims it exactly once.
+                assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
+                unregister_tls_actor_events(test_id);
+            },
+        );
     }
 
     /// FFI enum/status-code parity guard.
@@ -2442,54 +2466,61 @@ pub(crate) mod tests {
     /// Run 3× to satisfy the flake gate.
     #[test]
     fn tls_error_visible_across_worker_threads_regression_2659() {
-        use crate::net_error_slot_test_support::{spawn_error_slot_test_actor, with_actor_context};
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "tls::tests::tls_error_visible_across_worker_threads_regression_2659",
+            &[],
+            || {
+                use crate::net_error_slot_test_support::{
+                    spawn_error_slot_test_actor, with_actor_context,
+                };
 
-        // hew_actor_spawn requires an installed runtime authority; shared
-        // across tls/smtp/quic so their regression tests serialize on the
-        // single process-global scheduler slot instead of racing.
-        let _runtime = NetErrorSlotRuntimeGuard::new();
+                // hew_actor_spawn requires an installed runtime authority.
+                let _runtime = NetErrorSlotRuntimeGuard::new();
 
-        for run in 0..3_u32 {
-            let test_actor = spawn_error_slot_test_actor();
-            assert!(!test_actor.is_null(), "test actor should spawn");
-            let actor_addr = test_actor as usize;
+                for run in 0..3_u32 {
+                    let test_actor = spawn_error_slot_test_actor();
+                    assert!(!test_actor.is_null(), "test actor should spawn");
+                    let actor_addr = test_actor as usize;
 
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-            let barrier2 = barrier.clone();
+                    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+                    let barrier2 = barrier.clone();
 
-            let handle = thread::spawn(move || {
-                // Simulate: the actor resumes on thread B, a different OS
-                // thread than the one that recorded the error.
-                barrier2.wait();
-                let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
-                with_actor_context(actor_ptr, last_error_string)
-            });
+                    let handle = thread::spawn(move || {
+                        // Simulate: the actor resumes on thread B, a different OS
+                        // thread than the one that recorded the error.
+                        barrier2.wait();
+                        let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
+                        with_actor_context(actor_ptr, last_error_string)
+                    });
 
-            // Thread A: install the SAME actor as the dispatch context and
-            // drive the real hew_tls_connect failure path — the actual
-            // producer, not a direct slot poke.
-            with_actor_context(test_actor, || {
-                // SAFETY: null is the canonical empty managed string; the
-                // documented failure path.
-                let ptr =
-                    unsafe { hew_tls_connect(std::ptr::null(), 443, 0, std::ptr::null(), 0, 0) };
-                assert!(ptr.is_null());
-            });
-            barrier.wait();
+                    // Thread A: install the SAME actor as the dispatch context and
+                    // drive the real hew_tls_connect failure path — the actual
+                    // producer, not a direct slot poke.
+                    with_actor_context(test_actor, || {
+                        // SAFETY: null is the canonical empty managed string; the
+                        // documented failure path.
+                        let ptr = unsafe {
+                            hew_tls_connect(std::ptr::null(), 443, 0, std::ptr::null(), 0, 0)
+                        };
+                        assert!(ptr.is_null());
+                    });
+                    barrier.wait();
 
-            let result = handle.join().expect("thread B panicked");
-            assert_eq!(
+                    let result = handle.join().expect("thread B panicked");
+                    assert_eq!(
                 result, "tls.connect: host is empty",
                 "run {run}: TLS error recorded on thread A must be visible on thread B for the same actor"
             );
 
-            // SAFETY: test_actor was spawned above and not yet stopped/freed.
-            unsafe { actor::hew_actor_stop(test_actor) };
-            // hew_actor_free reaps every actor-owned parse_errors slot via
-            // prepare_quiescent_actor_for_cleanup — no manual clear needed.
-            // SAFETY: test_actor is stopped immediately above; free reclaims
-            // it exactly once.
-            assert_eq!(unsafe { actor::hew_actor_free(test_actor) }, 0);
-        }
+                    // SAFETY: test_actor was spawned above and not yet stopped/freed.
+                    unsafe { actor::hew_actor_stop(test_actor) };
+                    // hew_actor_free reaps every actor-owned parse_errors slot via
+                    // prepare_quiescent_actor_for_cleanup — no manual clear needed.
+                    // SAFETY: test_actor is stopped immediately above; free reclaims
+                    // it exactly once.
+                    assert_eq!(unsafe { actor::hew_actor_free(test_actor) }, 0);
+                }
+            },
+        );
     }
 }

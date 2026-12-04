@@ -44,6 +44,23 @@ impl ReadinessRegistrations {
             waker.wake();
         }
     }
+
+    /// Wake every waiter for the last time and keep none of them.
+    pub(crate) fn finish(&self) {
+        let waiters = std::mem::take(&mut *crate::util::MutexExt::lock_or_recover(&self.waiters));
+        for waker in waiters.iter().filter_map(std::sync::Weak::upgrade) {
+            waker.wake();
+        }
+    }
+
+    /// Drop a registration that nothing will notify.
+    pub(crate) fn unregister<T: WakeTarget + 'static>(&self, waker: &std::sync::Arc<T>) {
+        let weak = std::sync::Arc::downgrade(waker);
+        let weak: std::sync::Weak<dyn WakeTarget> = weak;
+        let mut waiters = crate::util::MutexExt::lock_or_recover(&self.waiters);
+        waiters.retain(|existing| !existing.ptr_eq(&weak));
+        waiters.shrink_to_fit();
+    }
 }
 
 /// Wait for a peer to change a condition the caller re-checks under its own

@@ -5,7 +5,6 @@
 //! infinite types.
 
 use crate::ty::{Substitution, Ty, TypeVar};
-use std::collections::HashSet;
 use std::fmt;
 
 /// Error that can occur during type unification.
@@ -87,51 +86,37 @@ pub fn bind(subst: &mut Substitution, var: TypeVar, ty: &Ty) -> Result<(), Unify
     subst.insert(var, &ty)
 }
 
-fn literal_kind_can_unify_with_concrete(literal: &Ty, concrete: &Ty) -> bool {
-    match literal {
-        Ty::IntLiteral => concrete.is_integer() || concrete.is_float(),
-        Ty::FloatLiteral => concrete.is_float(),
-        _ => false,
-    }
-}
-
-fn maybe_promote_literal_bound_var(
+/// Give an open literal the type a use selects for it. `None` when `selected`
+/// is no type that literal can take.
+#[allow(
+    clippy::result_large_err,
+    reason = "UnifyError intentionally carries concrete Ty values for diagnostics"
+)]
+fn select_literal_type(
     subst: &mut Substitution,
-    original: &Ty,
-    resolved: &Ty,
-    concrete: &Ty,
-) -> bool {
-    let Ty::Var(var) = original else {
-        return false;
-    };
-    if !resolved.is_numeric_literal() || concrete.is_numeric_literal() || !concrete.is_numeric() {
-        return false;
-    }
-    if !literal_kind_can_unify_with_concrete(resolved, concrete) {
-        return false;
-    }
-    let Some(root_var) = literal_promotion_root(subst, *var) else {
-        return false;
-    };
-    subst.insert(root_var, concrete).expect(
-        "promoting a literal-bound root variable to a concrete numeric type must stay acyclic",
-    );
-    true
-}
-
-fn literal_promotion_root(subst: &Substitution, start: TypeVar) -> Option<TypeVar> {
-    let mut current = start;
-    let mut visited = HashSet::new();
-
-    loop {
-        if !visited.insert(current) {
-            return None;
+    literal: &Ty,
+    selected: &Ty,
+) -> Option<Result<(), UnifyError>> {
+    let (var, replacement) = match (literal, selected) {
+        // Two open literals become one, which keeps the narrower choice.
+        (Ty::IntLiteral { var, widens: true }, Ty::IntLiteral { .. })
+        | (Ty::IntLiteral { var, widens: false }, Ty::IntLiteral { widens: false, .. })
+        | (Ty::IntLiteral { var, widens: true } | Ty::FloatLiteral(var), Ty::FloatLiteral(_)) => {
+            (*var, selected)
         }
-        match subst.lookup(current) {
-            Some(Ty::Var(next)) => current = *next,
-            Some(_) | None => return Some(current),
+        (
+            Ty::IntLiteral { widens: false, .. } | Ty::FloatLiteral(_),
+            Ty::IntLiteral { var, widens: true },
+        ) => (*var, literal),
+        (Ty::IntLiteral { var, widens }, concrete)
+            if concrete.is_integer() || (*widens && concrete.is_float()) =>
+        {
+            (*var, selected)
         }
-    }
+        (Ty::FloatLiteral(var), concrete) if concrete.is_float() => (*var, selected),
+        _ => return None,
+    };
+    Some(subst.insert(var, replacement))
 }
 
 /// Make two types equal without granting or forgetting callable capabilities.
@@ -217,12 +202,6 @@ fn relate_types(subst: &mut Substitution, a: &Ty, b: &Ty, weaken: bool) -> Resul
     let a_resolved = subst.resolve(a);
     let b_resolved = subst.resolve(b);
 
-    if maybe_promote_literal_bound_var(subst, a, &a_resolved, &b_resolved)
-        || maybe_promote_literal_bound_var(subst, b, &b_resolved, &a_resolved)
-    {
-        return Ok(());
-    }
-
     match (&a_resolved, &b_resolved) {
         // Same type — trivial
         _ if a_resolved == b_resolved => Ok(()),
@@ -289,16 +268,22 @@ fn relate_types(subst: &mut Substitution, a: &Ty, b: &Ty, weaken: bool) -> Resul
             relate(subst, &args[1], returns)
         }
 
-        // Numeric literal kinds unify with compatible concrete numeric types.
-        (Ty::IntLiteral | Ty::FloatLiteral, concrete)
-            if literal_kind_can_unify_with_concrete(&a_resolved, concrete) =>
-        {
-            Ok(())
+        // An open literal takes the numeric type it meets.
+        (literal @ (Ty::IntLiteral { .. } | Ty::FloatLiteral(_)), other) => {
+            select_literal_type(subst, literal, other).unwrap_or_else(|| {
+                Err(UnifyError::Mismatch {
+                    expected: a_resolved.clone(),
+                    actual: b_resolved.clone(),
+                })
+            })
         }
-        (concrete, Ty::IntLiteral | Ty::FloatLiteral)
-            if literal_kind_can_unify_with_concrete(&b_resolved, concrete) =>
-        {
-            Ok(())
+        (other, literal @ (Ty::IntLiteral { .. } | Ty::FloatLiteral(_))) => {
+            select_literal_type(subst, literal, other).unwrap_or_else(|| {
+                Err(UnifyError::Mismatch {
+                    expected: a_resolved.clone(),
+                    actual: b_resolved.clone(),
+                })
+            })
         }
 
         // Structural: tuples
@@ -727,15 +712,18 @@ mod tests {
 
     #[test]
     fn test_unify_int_literal_with_concrete_numeric() {
-        let mut subst = Substitution::new();
-        assert!(unify(&mut subst, &Ty::IntLiteral, &Ty::I32).is_ok());
-        assert!(unify(&mut subst, &Ty::IntLiteral, &Ty::F32).is_ok());
+        for concrete in [Ty::I32, Ty::F32] {
+            let mut subst = Substitution::new();
+            let literal = Ty::int_literal();
+            assert!(unify(&mut subst, &literal, &concrete).is_ok());
+            assert_eq!(subst.resolve(&literal), concrete);
+        }
     }
 
     #[test]
     fn test_unify_float_literal_with_integer_mismatch() {
         let mut subst = Substitution::new();
-        let result = unify(&mut subst, &Ty::FloatLiteral, &Ty::I32);
+        let result = unify(&mut subst, &Ty::float_literal(), &Ty::I32);
         assert!(matches!(result, Err(UnifyError::Mismatch { .. })));
     }
 
@@ -743,7 +731,7 @@ mod tests {
     fn test_unify_promotes_var_bound_to_int_literal() {
         let mut subst = Substitution::new();
         let v = TypeVar::fresh();
-        subst.insert(v, &Ty::IntLiteral).unwrap();
+        subst.insert(v, &Ty::int_literal()).unwrap();
         assert!(unify(&mut subst, &Ty::Var(v), &Ty::I32).is_ok());
         assert_eq!(subst.resolve(&Ty::Var(v)), Ty::I32);
     }
@@ -752,7 +740,7 @@ mod tests {
     fn test_unify_promotes_var_bound_to_float_literal() {
         let mut subst = Substitution::new();
         let v = TypeVar::fresh();
-        subst.insert(v, &Ty::FloatLiteral).unwrap();
+        subst.insert(v, &Ty::float_literal()).unwrap();
         assert!(unify(&mut subst, &Ty::Var(v), &Ty::F32).is_ok());
         assert_eq!(subst.resolve(&Ty::Var(v)), Ty::F32);
     }
@@ -897,12 +885,71 @@ mod tests {
         let v2 = TypeVar::fresh();
 
         subst.insert(v1, &Ty::Var(v2)).unwrap();
-        subst.insert(v2, &Ty::IntLiteral).unwrap();
+        subst.insert(v2, &Ty::int_literal()).unwrap();
 
         assert!(unify(&mut subst, &Ty::Var(v1), &Ty::I32).is_ok());
-        assert_eq!(subst.lookup(v1), Some(&Ty::Var(v2)));
         assert_eq!(subst.resolve(&Ty::Var(v1)), Ty::I32);
         assert_eq!(subst.resolve(&Ty::Var(v2)), Ty::I32);
+    }
+
+    #[test]
+    fn literal_identity_survives_resolution_inside_a_type() {
+        let mut subst = Substitution::new();
+        let element = TypeVar::fresh();
+        subst.insert(element, &Ty::int_literal()).unwrap();
+        let built = subst.resolve(&Ty::named_for_test("Box", vec![Ty::Var(element)]));
+
+        let written = Ty::named_for_test("Box", vec![Ty::I32]);
+        assert!(unify(&mut subst, &written, &built).is_ok());
+        assert_eq!(subst.resolve(&Ty::Var(element)), Ty::I32);
+        assert!(matches!(
+            unify(
+                &mut subst,
+                &Ty::named_for_test("Box", vec![Ty::I64]),
+                &built
+            ),
+            Err(UnifyError::Mismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn open_literals_that_meet_take_one_type() {
+        let mut subst = Substitution::new();
+        let (a, b) = (Ty::int_literal(), Ty::int_literal());
+        assert!(unify(&mut subst, &a, &b).is_ok());
+        assert!(unify(&mut subst, &b, &Ty::U8).is_ok());
+        assert_eq!(subst.resolve(&a), Ty::U8);
+
+        let (integer, float) = (Ty::int_literal(), Ty::float_literal());
+        assert!(unify(&mut subst, &integer, &float).is_ok());
+        assert!(unify(&mut subst, &float, &Ty::F32).is_ok());
+        assert_eq!(subst.resolve(&integer), Ty::F32);
+    }
+
+    #[test]
+    fn integer_arithmetic_does_not_become_a_float() {
+        for (swapped, other) in [
+            (false, Ty::F64),
+            (true, Ty::F64),
+            (false, Ty::float_literal()),
+            (true, Ty::float_literal()),
+        ] {
+            let mut subst = Substitution::new();
+            let sum = Ty::IntLiteral {
+                var: TypeVar::fresh(),
+                widens: false,
+            };
+            let literal = Ty::int_literal();
+            assert!(unify(&mut subst, &literal, &sum).is_ok());
+            let (left, right) = if swapped {
+                (&other, &literal)
+            } else {
+                (&literal, &other)
+            };
+            assert!(unify(&mut subst, left, right).is_err());
+            assert!(unify(&mut subst, &literal, &Ty::I32).is_ok());
+            assert_eq!(subst.resolve(&sum), Ty::I32);
+        }
     }
 
     #[test]

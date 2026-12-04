@@ -1,0 +1,39 @@
+import std.os;
+import std.stream;
+
+fn fail(consume start: Stream<i64>) {
+    start.recv().expect("started");
+    panic("child failed");
+}
+
+fn main() {
+    let (go, start): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    scope {
+        defer println("cleaned");
+        fork fail(start);
+        go.send(1).expect("start");
+        os.wait_for_shutdown();
+        println("unexpected wake");
+    } handle failure {
+        match failure {
+            .Fault { message } => println(message),
+            .Deadline { message } => println("unexpected deadline"),
+        }
+    };
+
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let (out, data): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("data");
+    scope {
+        fork fail(gate);
+        release.send(1).expect("start");
+        let _ = data.recv();
+        panic("the failed fork must interrupt the data wait");
+    } handle failure {
+        match failure {
+            .Fault { message } => assert(message == "child failed"),
+            .Deadline { message } => panic(message),
+        }
+    };
+    out.send(42).expect("the pipe stays usable");
+    assert(data.recv() == .Some(42));
+}

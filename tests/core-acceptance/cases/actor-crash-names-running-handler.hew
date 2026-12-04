@@ -1,0 +1,40 @@
+// A crash names the code that faulted: the handler whose turn drove a
+// generator, also when it is not the actor's first one, and no handler for a
+// hook, which handles no message.
+//
+// Negative control: a crash context that defaults to the first handler names
+// `Reader.ping` here.
+gen fn items() -> i64 {
+    yield 1;
+    panic("generator failed");
+}
+
+actor Reader {
+    receive fn ping() {
+        println("ping");
+    }
+
+    receive fn read() {
+        for item in items() {
+            println(f"item {item}");
+        }
+    }
+}
+
+actor Closer {
+    receive fn ping() {
+        println("ping");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        panic("hook failed");
+    }
+}
+
+fn main() {
+    let reader = spawn Reader;
+    let _ = mailbox(reader).read();
+    sleep(1s);
+    let _closer = spawn Closer;
+}

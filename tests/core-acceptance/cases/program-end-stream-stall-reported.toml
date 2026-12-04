@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stream-stall-reported"
+intent = "Work that nothing can wake (a consumer parked on a stream whose producer is idle) is reported as a stall at once; the stop hooks still run, no virtual time passes and the run exits 1."
+source = "cases/program-end-stream-stall-reported.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main done\nproducer stop at 0ms\n"
+exit = 1

@@ -1,0 +1,14 @@
+// A result another module infers keeps its type through each import of it.
+import inferred_result_support.results;
+import inferred_result_support.results.{doubled, five};
+
+fn wide(value: i64) -> i64 {
+    value
+}
+
+fn main() {
+    println(f"{wide(results.five())} {wide(five())} {doubled()}");
+    let (text, half) = results.pair();
+    println(f"{text} {half}");
+    println(f"{results.boxed("held") ?? "none"} {results.boxed(half) ?? 0.0}");
+}

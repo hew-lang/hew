@@ -7,18 +7,76 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 /// is included: a terminal's Ctrl-\\ must not kill the runner and orphan its
 /// program and temporary directory.
 const RUN_SIGNALS: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
-static RUN_SIGNAL: AtomicI32 = AtomicI32::new(0);
+/// The termination requests a run passes on. Each is counted separately so
+/// the run can pass on exactly what arrived: two quick Ctrl-Cs are two
+/// requests, and a terminal's Ctrl-C is never mistaken for a SIGTERM.
+const TERMINATION_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
+/// Termination requests not yet taken, by [`TERMINATION_SIGNALS`] position,
+/// and the latest one's signal.
+static TERMINATIONS: [AtomicUsize; 3] = [
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+];
+static LAST_TERMINATION: AtomicI32 = AtomicI32::new(0);
+/// Report requests (SIGQUIT) not yet taken. They never end a run.
+static QUITS: AtomicUsize = AtomicUsize::new(0);
 /// Installed guards. A request recorded under an outer guard (a temporary
 /// build in progress) must survive an inner guard's installation (the run of
 /// the program it built), so only the outermost guard starts and ends clean.
 static GUARDS: AtomicUsize = AtomicUsize::new(0);
 
-/// Record a termination request for the wait loop to take. Child ownership and
-/// forwarding belong to the wait loop, which can safely report errors, enforce
-/// a grace period and reap the child. The handler never retains a PID that
-/// could be reused.
+/// Record a request for the wait loop to take. Child ownership and forwarding
+/// belong to the wait loop, which can safely report errors and reap the child.
+/// The handler never retains a PID that could be reused.
 extern "C" fn request_termination(signal: libc::c_int) {
-    RUN_SIGNAL.store(signal, Ordering::SeqCst);
+    if let Some(slot) = TERMINATION_SIGNALS
+        .iter()
+        .position(|&known| known == signal)
+    {
+        LAST_TERMINATION.store(signal, Ordering::SeqCst);
+        TERMINATIONS[slot].fetch_add(1, Ordering::SeqCst);
+    } else {
+        QUITS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Requests taken from the handler since the previous take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Requests {
+    /// How many of each termination request arrived, by
+    /// [`TERMINATION_SIGNALS`] position.
+    pub(crate) terminations: [usize; 3],
+    /// How many report requests (SIGQUIT) arrived.
+    pub(crate) quits: usize,
+}
+
+impl Requests {
+    /// The latest termination request's signal, when there was one.
+    pub(crate) fn termination(&self) -> Option<libc::c_int> {
+        // The handler stores the signal before counting it, so a counted
+        // request always has its signal here.
+        (self.terminations.iter().any(|&count| count > 0))
+            .then(|| LAST_TERMINATION.load(Ordering::SeqCst))
+    }
+
+    /// Each termination signal that arrived, with how many times.
+    pub(crate) fn each_termination(&self) -> impl Iterator<Item = (libc::c_int, usize)> + '_ {
+        TERMINATION_SIGNALS
+            .into_iter()
+            .zip(self.terminations)
+            .filter(|&(_, count)| count > 0)
+    }
+}
+
+fn take_terminations() -> [usize; 3] {
+    std::array::from_fn(|slot| TERMINATIONS[slot].swap(0, Ordering::SeqCst))
+}
+
+fn clear() {
+    take_terminations();
+    LAST_TERMINATION.store(0, Ordering::SeqCst);
+    QUITS.store(0, Ordering::SeqCst);
 }
 
 /// Install before spawning so a termination request cannot orphan a child in
@@ -31,7 +89,7 @@ pub(crate) struct RunSignals {
 impl RunSignals {
     pub(crate) fn install() -> Result<Self, String> {
         if GUARDS.fetch_add(1, Ordering::SeqCst) == 0 {
-            RUN_SIGNAL.store(0, Ordering::SeqCst);
+            clear();
         }
         let mut guard = Self {
             previous: Vec::new(),
@@ -57,23 +115,29 @@ impl RunSignals {
         Ok(guard)
     }
 
-    /// Take the latest request, so a later one (SIGTERM after a Ctrl-C) is
-    /// seen too.
+    /// Take every request recorded since the previous take.
     #[expect(
         clippy::unused_self,
         reason = "request reads require an installed signal guard"
     )]
-    pub(crate) fn take(&self) -> Option<libc::c_int> {
-        take_pending()
+    pub(crate) fn take(&self) -> Requests {
+        Requests {
+            terminations: take_terminations(),
+            quits: QUITS.swap(0, Ordering::SeqCst),
+        }
     }
 }
 
-/// Take the latest request recorded by an installed guard, from any thread.
+/// Take any pending request, from any thread, as the signal that should end a
+/// runner that is still building: the latest termination, else SIGQUIT.
 pub(crate) fn take_pending() -> Option<libc::c_int> {
-    match RUN_SIGNAL.swap(0, Ordering::SeqCst) {
-        0 => None,
-        signal => Some(signal),
-    }
+    let requests = Requests {
+        terminations: take_terminations(),
+        quits: QUITS.swap(0, Ordering::SeqCst),
+    };
+    requests
+        .termination()
+        .or((requests.quits > 0).then_some(libc::SIGQUIT))
 }
 
 impl Drop for RunSignals {
@@ -83,7 +147,7 @@ impl Drop for RunSignals {
             unsafe { libc::sigaction(*signal, previous, std::ptr::null_mut()) };
         }
         if GUARDS.fetch_sub(1, Ordering::SeqCst) == 1 {
-            RUN_SIGNAL.store(0, Ordering::SeqCst);
+            clear();
         }
     }
 }

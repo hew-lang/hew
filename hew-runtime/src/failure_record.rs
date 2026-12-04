@@ -12,6 +12,7 @@
 //! the process. [`format_into`] renders it into a caller buffer without
 //! allocating, locking or touching thread-locals, so the signal path can use it.
 
+use crate::pid::hew_pid_serial;
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -646,7 +647,7 @@ pub fn format_with(
             out.padded(&record.actor.actor_type);
         }
         out.bytes(b"#");
-        out.decimal(record.actor.id);
+        out.decimal(hew_pid_serial(record.actor.id));
         if record.actor.handler[0] != 0 {
             out.bytes(b" handler ");
             out.padded(&record.actor.handler);
@@ -664,7 +665,7 @@ pub fn format_with(
         }
         if record.actor.previous_id != 0 {
             out.bytes(b"hew:   restarted from actor #");
-            out.decimal(record.actor.previous_id);
+            out.decimal(hew_pid_serial(record.actor.previous_id));
             out.bytes(b"\n");
         }
     }

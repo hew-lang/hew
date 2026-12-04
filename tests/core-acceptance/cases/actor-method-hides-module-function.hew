@@ -1,0 +1,52 @@
+// Inside an actor a bare name is the actor's method before the module function
+// of the same spelling. Where the method cannot be called, the module function
+// does not stand in for it.
+fn tidy(x: i64) -> i64 {
+    x
+}
+
+fn apply(f: fn(i64) -> i64) -> i64 {
+    f(1)
+}
+
+actor Svc {
+    var count: i64 = 0;
+    fn tidy(x: i64) -> i64 {
+        count + x
+    }
+    receive fn value() {
+        count = apply(tidy);
+    }
+    receive fn closure() {
+        let add = |x: i64| -> i64 {
+            tidy(x)
+        };
+        count = add(2);
+    }
+    receive fn task() {
+        count = scope {
+            let child = fork tidy(2);
+            await child
+        };
+    }
+    receive fn raced() {
+        count = scope {
+            await race [
+                tidy(1),
+                apply(|x: i64| x),
+            ]
+        };
+    }
+    receive fn selected() {
+        count = select {
+            got from tidy(2) => got,
+            after 1s => 0,
+        };
+    }
+}
+
+fn main() {
+    println(tidy(1));
+    let svc = spawn Svc;
+    let _ = svc.value();
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-cut-shutdown-observer"
+intent = "A due shutdown cut cancels main at a sticky observation and runs its deferred cleanup."
+source = "cases/program-end-cut-shutdown-observer.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "released\n"
+exit = 1

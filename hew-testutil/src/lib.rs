@@ -815,7 +815,9 @@ fn hew_lib_name() -> &'static str {
         .archive()
 }
 
-fn test_run_no_build() -> bool {
+/// Whether the test gate supplied its build artefacts before starting tests.
+#[must_use]
+pub fn test_run_no_build() -> bool {
     std::env::var_os("NEXTEST_RUN_ID").is_some()
         || std::env::var(TEST_NO_BUILD_ENV).is_ok_and(|value| value == "1")
 }
@@ -1116,16 +1118,19 @@ fn run_cargo_build_cross_target_hew_lib(
     package: &str,
 ) -> Result<(), String> {
     let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    cmd.args(["build", "-q", "-p", package, "--target", target])
+    // Build only the archive, as `make libhew-cross-release-lib` does: linking
+    // the crate's cdylib would require a configured target linker.
+    cmd.args(["rustc", "-q", "-p", package, "--lib"])
+        .args(["--crate-type", "staticlib", "--target", target])
         .args(profile_args(profile))
         .env("CARGO_TARGET_DIR", target_dir)
         .current_dir(repo_root);
     let out = cmd
         .output()
-        .map_err(|e| format!("spawn cargo build -p hew-lib --target {target}: {e}"))?;
+        .map_err(|e| format!("spawn cargo rustc -p {package} --target {target}: {e}"))?;
     if !out.status.success() {
         return Err(describe(
-            &format!("cargo build -p hew-lib --target {target}"),
+            &format!("cargo rustc -p {package} --target {target}"),
             &out,
         ));
     }

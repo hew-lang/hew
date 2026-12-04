@@ -22,10 +22,8 @@
 //! excluding any temporary storage internal to the system allocator. Failed
 //! allocation/reallocation leaves every counter unchanged.
 //!
-//! A runtime object pool reports each block it reuses through
-//! [`record_reuse`], so the event counts are the runtime's allocations whether
-//! or not a pool served them. A block the pool keeps stays live until it is
-//! reused or returned to the allocator.
+//! Runtime object pools sit above this allocator: a block a pool retains stays
+//! live until the pool returns it, and reusing that block is not an event.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -134,17 +132,6 @@ fn sample_peak() -> u64 {
     let live = bytes_live();
     PEAK_BYTES_LIVE.fetch_max(live, Ordering::Relaxed);
     live
-}
-
-/// Count a block a runtime pool reused: the free deferred while the pool kept
-/// it, then the allocation that takes it again.
-pub(crate) fn record_reuse(size: usize) {
-    let size = size as u64;
-    let shard = ShardWriter::current();
-    shard.record_deallocation(size);
-    crate::observe::record_heap_free(size);
-    shard.record_allocation(size);
-    crate::observe::record_heap_alloc(size);
 }
 
 // ── Allocator wrapper ───────────────────────────────────────────────────

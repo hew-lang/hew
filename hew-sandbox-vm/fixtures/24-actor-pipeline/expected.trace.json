@@ -201,7 +201,7 @@
       "phase": "run",
       "seq": 20,
       "span": null,
-      "text": "{\"actor_id\":\"actor:a1\"}",
+      "text": "{\"actor_id\":\"actor:a2\"}",
       "type": "state.snapshot"
     },
     {
@@ -209,7 +209,7 @@
       "phase": "run",
       "seq": 21,
       "span": null,
-      "text": "{\"actor_id\":\"actor:a2\"}",
+      "text": "{\"actor_id\":\"actor:a1\"}",
       "type": "state.snapshot"
     },
     {

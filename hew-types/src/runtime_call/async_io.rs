@@ -16,8 +16,17 @@ pub enum IoHandleKind {
     TlsStream,
     ReadFile,
     WriteFile,
+    ReadDir,
+    WriteDir,
     WebSocketServer,
     WebSocketConnection,
+    HttpServer,
+    HttpRequest,
+    HttpResponse,
+    QuicEndpoint,
+    QuicConnection,
+    QuicStream,
+    SmtpConnection,
 }
 
 impl IoHandleKind {
@@ -29,8 +38,17 @@ impl IoHandleKind {
             Self::TlsStream => "std.net.tls.TlsStream",
             Self::ReadFile => "std.fs.ReadFile",
             Self::WriteFile => "std.fs.WriteFile",
+            Self::ReadDir => "std.fs.ReadDir",
+            Self::WriteDir => "std.fs.WriteDir",
             Self::WebSocketServer => "std.net.websocket.Server",
             Self::WebSocketConnection => "std.net.websocket.Conn",
+            Self::HttpServer => "std.net.http.server.Server",
+            Self::HttpRequest => "std.net.http.server.Request",
+            Self::HttpResponse => "std.net.http.client.Response",
+            Self::QuicEndpoint => "std.net.quic.QUICEndpoint",
+            Self::QuicConnection => "std.net.quic.QUICConnection",
+            Self::QuicStream => "std.net.quic.QUICStream",
+            Self::SmtpConnection => "std.net.smtp.Conn",
         };
         matches!(ty, ResolvedTy::Named { head, args, .. }
             if head.registry_key() == expected && args.is_empty())
@@ -44,8 +62,17 @@ impl IoHandleKind {
             Self::TlsStream,
             Self::ReadFile,
             Self::WriteFile,
+            Self::ReadDir,
+            Self::WriteDir,
             Self::WebSocketServer,
             Self::WebSocketConnection,
+            Self::HttpServer,
+            Self::HttpRequest,
+            Self::HttpResponse,
+            Self::QuicEndpoint,
+            Self::QuicConnection,
+            Self::QuicStream,
+            Self::SmtpConnection,
         ]
         .into_iter()
         .find(|kind| kind.matches(ty))
@@ -100,35 +127,88 @@ pub enum AsyncIoOp {
     TcpConnect,
     TcpConnectTimeout,
     StdinReadLine,
+    WaitForShutdown,
     SinkFinish,
     TlsConnect,
     TlsRead,
     TlsWrite,
+    FileOpenRead,
+    FileOpenWrite,
+    DirectoryOpenReadFile,
+    DirectoryOpenWriteFile,
+    StreamOpenFile,
     FileRead,
     FileWrite,
     WebSocketAccept,
     WebSocketSendText,
     WebSocketSendBinary,
+    WebSocketConnect,
+    WebSocketRecv,
+    HttpAccept,
+    HttpRequestBody,
+    HttpRespond,
+    HttpSend,
+    QuicConnect,
+    QuicAccept,
+    QuicEndpointEvent,
+    QuicOpenStream,
+    QuicAcceptStream,
+    QuicConnectionEvent,
+    QuicSend,
+    QuicRecv,
+    SmtpConnect,
+    SmtpConnectTls,
+    SmtpSend,
+    SmtpSendHtml,
+    SmtpSendOnce,
+    SmtpSendHtmlOnce,
 }
 
 impl AsyncIoOp {
     #[must_use]
     pub const fn authority(self) -> crate::runtime_call::RuntimeAuthority {
         match self {
-            Self::StdinReadLine | Self::TcpConnect | Self::TcpConnectTimeout | Self::TlsConnect => {
-                crate::runtime_call::RuntimeAuthority::Ambient
-            }
+            Self::WaitForShutdown
+            | Self::StdinReadLine
+            | Self::TcpConnect
+            | Self::TcpConnectTimeout
+            | Self::FileOpenRead
+            | Self::FileOpenWrite
+            | Self::StreamOpenFile
+            | Self::TlsConnect
+            | Self::WebSocketConnect
+            | Self::HttpSend
+            | Self::SmtpConnect
+            | Self::SmtpConnectTls
+            | Self::SmtpSendOnce
+            | Self::SmtpSendHtmlOnce => crate::runtime_call::RuntimeAuthority::Ambient,
             Self::TcpRead
             | Self::TcpWrite
             | Self::TcpAccept
             | Self::SinkFinish
             | Self::TlsRead
             | Self::TlsWrite
+            | Self::DirectoryOpenReadFile
+            | Self::DirectoryOpenWriteFile
             | Self::FileRead
             | Self::FileWrite
             | Self::WebSocketAccept
             | Self::WebSocketSendText
-            | Self::WebSocketSendBinary => crate::runtime_call::RuntimeAuthority::Service,
+            | Self::WebSocketSendBinary
+            | Self::WebSocketRecv
+            | Self::HttpAccept
+            | Self::HttpRequestBody
+            | Self::HttpRespond
+            | Self::QuicConnect
+            | Self::QuicAccept
+            | Self::QuicEndpointEvent
+            | Self::QuicOpenStream
+            | Self::QuicAcceptStream
+            | Self::QuicConnectionEvent
+            | Self::QuicSend
+            | Self::QuicRecv
+            | Self::SmtpSend
+            | Self::SmtpSendHtml => crate::runtime_call::RuntimeAuthority::Service,
         }
     }
 
@@ -138,18 +218,44 @@ impl AsyncIoOp {
             Self::TcpConnect
             | Self::TcpConnectTimeout
             | Self::StdinReadLine
+            | Self::WaitForShutdown
+            | Self::DirectoryOpenReadFile
+            | Self::DirectoryOpenWriteFile
+            | Self::FileOpenRead
+            | Self::FileOpenWrite
+            | Self::StreamOpenFile
             | Self::TlsConnect
             | Self::TlsRead
             | Self::TlsWrite
             | Self::WebSocketAccept
             | Self::WebSocketSendText
-            | Self::WebSocketSendBinary => AsyncIoLoan::UntilSubmitReturns,
+            | Self::WebSocketSendBinary
+            | Self::WebSocketConnect
+            | Self::WebSocketRecv
+            | Self::HttpAccept
+            | Self::HttpRequestBody
+            | Self::HttpRespond
+            | Self::HttpSend
+            | Self::SmtpConnect
+            | Self::SmtpConnectTls
+            | Self::SmtpSend
+            | Self::SmtpSendHtml
+            | Self::SmtpSendOnce
+            | Self::SmtpSendHtmlOnce => AsyncIoLoan::UntilSubmitReturns,
             Self::TcpRead
             | Self::TcpWrite
             | Self::TcpAccept
             | Self::SinkFinish
             | Self::FileRead
-            | Self::FileWrite => AsyncIoLoan::UntilQuiescent,
+            | Self::FileWrite
+            | Self::QuicConnect
+            | Self::QuicAccept
+            | Self::QuicEndpointEvent
+            | Self::QuicOpenStream
+            | Self::QuicAcceptStream
+            | Self::QuicConnectionEvent
+            | Self::QuicSend
+            | Self::QuicRecv => AsyncIoLoan::UntilQuiescent,
         }
     }
     #[must_use]
@@ -158,6 +264,11 @@ impl AsyncIoOp {
             Self::TlsConnect => "hew_tls_connect",
             Self::TlsRead => "hew_tls_read_result",
             Self::TlsWrite => "hew_tls_write_result",
+            Self::DirectoryOpenReadFile => "hew_dir_read_open_file",
+            Self::DirectoryOpenWriteFile => "hew_dir_write_open_file",
+            Self::FileOpenRead => "hew_file_open_read",
+            Self::FileOpenWrite => "hew_file_open_write",
+            Self::StreamOpenFile => "hew_stream_from_file_read",
             Self::FileRead => "hew_file_read_remaining",
             Self::FileWrite => "hew_file_write_handle",
             Self::SinkFinish => "hew_sink_finish",
@@ -166,10 +277,31 @@ impl AsyncIoOp {
             Self::TcpAccept => "hew_tcp_accept",
             Self::TcpConnect => "hew_tcp_connect",
             Self::TcpConnectTimeout => "hew_tcp_connect_timeout",
+            Self::WaitForShutdown => "hew_wait_for_shutdown",
             Self::StdinReadLine => "hew_stdin_read_line",
             Self::WebSocketAccept => "hew_ws_server_accept",
             Self::WebSocketSendText => "hew_ws_send_text",
             Self::WebSocketSendBinary => "hew_ws_send_binary",
+            Self::WebSocketConnect => "hew_ws_connect",
+            Self::WebSocketRecv => "hew_ws_recv_next",
+            Self::HttpAccept => "hew_http_server_recv",
+            Self::HttpRequestBody => "hew_http_request_body",
+            Self::HttpRespond => "hew_http_respond",
+            Self::HttpSend => "hew_http_request_hew",
+            Self::QuicConnect => "hew_quic_endpoint_connect",
+            Self::QuicAccept => "hew_quic_endpoint_accept",
+            Self::QuicEndpointEvent => "hew_quic_endpoint_on_event",
+            Self::QuicOpenStream => "hew_quic_conn_open_stream",
+            Self::QuicAcceptStream => "hew_quic_conn_accept_stream",
+            Self::QuicConnectionEvent => "hew_quic_conn_on_event",
+            Self::QuicSend => "hew_quic_stream_send_timeout_hew",
+            Self::QuicRecv => "hew_quic_stream_recv_timeout_hew",
+            Self::SmtpConnect => "hew_smtp_connect",
+            Self::SmtpConnectTls => "hew_smtp_connect_tls",
+            Self::SmtpSend => "hew_smtp_send",
+            Self::SmtpSendHtml => "hew_smtp_send_html",
+            Self::SmtpSendOnce => "hew_smtp_send_once",
+            Self::SmtpSendHtmlOnce => "hew_smtp_send_html_once",
         }
     }
 
@@ -181,6 +313,11 @@ impl AsyncIoOp {
             Self::TlsConnect => "hew_async_tls_connect",
             Self::TlsRead => "hew_async_tls_read",
             Self::TlsWrite => "hew_async_tls_write",
+            Self::DirectoryOpenReadFile => "hew_async_dir_read_open_file",
+            Self::DirectoryOpenWriteFile => "hew_async_dir_write_open_file",
+            Self::FileOpenRead => "hew_async_file_open_read",
+            Self::FileOpenWrite => "hew_async_file_open_write",
+            Self::StreamOpenFile => "hew_async_stream_open_file",
             Self::FileRead => "hew_async_file_read",
             Self::FileWrite => "hew_async_file_write",
             Self::SinkFinish => "hew_async_sink_finish",
@@ -189,10 +326,31 @@ impl AsyncIoOp {
             Self::TcpAccept => "hew_async_tcp_accept",
             Self::TcpConnect => "hew_async_tcp_connect",
             Self::TcpConnectTimeout => "hew_async_tcp_connect_timeout",
+            Self::WaitForShutdown => "hew_async_wait_for_shutdown",
             Self::StdinReadLine => "hew_async_stdin_read_line",
             Self::WebSocketAccept => "hew_async_ws_server_accept",
             Self::WebSocketSendText => "hew_async_ws_send_text",
             Self::WebSocketSendBinary => "hew_async_ws_send_binary",
+            Self::WebSocketConnect => "hew_async_ws_connect",
+            Self::WebSocketRecv => "hew_async_ws_recv",
+            Self::HttpAccept => "hew_async_http_server_recv",
+            Self::HttpRequestBody => "hew_async_http_request_body",
+            Self::HttpRespond => "hew_async_http_respond",
+            Self::HttpSend => "hew_async_http_send",
+            Self::QuicConnect => "hew_async_quic_connect",
+            Self::QuicAccept => "hew_async_quic_accept",
+            Self::QuicEndpointEvent => "hew_async_quic_endpoint_event",
+            Self::QuicOpenStream => "hew_async_quic_open_stream",
+            Self::QuicAcceptStream => "hew_async_quic_accept_stream",
+            Self::QuicConnectionEvent => "hew_async_quic_connection_event",
+            Self::QuicSend => "hew_async_quic_send",
+            Self::QuicRecv => "hew_async_quic_recv",
+            Self::SmtpConnect => "hew_async_smtp_connect",
+            Self::SmtpConnectTls => "hew_async_smtp_connect_tls",
+            Self::SmtpSend => "hew_async_smtp_send",
+            Self::SmtpSendHtml => "hew_async_smtp_send_html",
+            Self::SmtpSendOnce => "hew_async_smtp_send_once",
+            Self::SmtpSendHtmlOnce => "hew_async_smtp_send_html_once",
         }
     }
 
@@ -203,14 +361,44 @@ impl AsyncIoOp {
             Self::TcpAccept | Self::TcpConnect | Self::TcpConnectTimeout => {
                 AsyncIoResume::Connection
             }
+            Self::FileOpenRead | Self::DirectoryOpenReadFile => {
+                AsyncIoResume::Library("hew_async_take_read_file")
+            }
+            Self::FileOpenWrite | Self::DirectoryOpenWriteFile => {
+                AsyncIoResume::Library("hew_async_take_write_file")
+            }
+            Self::StreamOpenFile => AsyncIoResume::Library("hew_async_take_file_stream"),
             Self::TcpWrite | Self::FileWrite => AsyncIoResume::WriteCount,
-            Self::SinkFinish => AsyncIoResume::Unit,
+            Self::WaitForShutdown | Self::SinkFinish => AsyncIoResume::Unit,
             Self::TlsConnect => AsyncIoResume::Library("hew_async_tls_take_connect"),
             Self::TlsRead => AsyncIoResume::Library("hew_async_tls_take_read"),
             Self::TlsWrite => AsyncIoResume::Library("hew_async_tls_take_write"),
             Self::WebSocketAccept => AsyncIoResume::Library("hew_async_ws_take_accept"),
             Self::WebSocketSendText | Self::WebSocketSendBinary => {
                 AsyncIoResume::Library("hew_async_ws_take_send")
+            }
+            Self::WebSocketConnect => AsyncIoResume::Library("hew_async_ws_take_connect"),
+            Self::WebSocketRecv => AsyncIoResume::Library("hew_async_ws_take_recv"),
+            Self::HttpAccept => AsyncIoResume::Library("hew_async_http_take_request"),
+            Self::HttpRequestBody => AsyncIoResume::Library("hew_async_http_take_body"),
+            Self::HttpRespond => AsyncIoResume::Library("hew_async_http_take_respond"),
+            Self::HttpSend => AsyncIoResume::Library("hew_async_http_take_response"),
+            Self::QuicConnect | Self::QuicAccept => {
+                AsyncIoResume::Library("hew_async_quic_take_connection")
+            }
+            Self::QuicOpenStream | Self::QuicAcceptStream => {
+                AsyncIoResume::Library("hew_async_quic_take_stream")
+            }
+            Self::QuicEndpointEvent | Self::QuicConnectionEvent => {
+                AsyncIoResume::Library("hew_async_quic_take_event")
+            }
+            Self::QuicSend => AsyncIoResume::Library("hew_async_quic_take_send"),
+            Self::QuicRecv => AsyncIoResume::Library("hew_async_quic_take_recv"),
+            Self::SmtpConnect | Self::SmtpConnectTls => {
+                AsyncIoResume::Library("hew_async_smtp_take_connect")
+            }
+            Self::SmtpSend | Self::SmtpSendHtml | Self::SmtpSendOnce | Self::SmtpSendHtmlOnce => {
+                AsyncIoResume::Library("hew_async_smtp_take_send")
             }
         }
     }
@@ -256,6 +444,35 @@ impl AsyncIoOp {
             ty: IoHandle(IoHandleKind::WebSocketConnection),
             effect: RuntimeArgumentEffect::Borrow,
         };
+        const HTTP_REQUEST: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: IoHandle(IoHandleKind::HttpRequest),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
+        const QUIC_ENDPOINT: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: IoHandle(IoHandleKind::QuicEndpoint),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
+        const QUIC_CONNECTION: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: IoHandle(IoHandleKind::QuicConnection),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
+        const QUIC_STREAM: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: IoHandle(IoHandleKind::QuicStream),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
+        const QUIC_EVENT: RuntimeValueKind =
+            RuntimeValueKind::NamedOpaque("std.net.quic.QUICEventHandle");
+        const SMTP: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: IoHandle(IoHandleKind::SmtpConnection),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
+        const HEADERS: RuntimeArgumentContract = RuntimeArgumentContract {
+            ty: RuntimeValueKind::Applied(
+                crate::BuiltinType::Vec,
+                &[RuntimeValueKind::Tuple(&[String, String])],
+            ),
+            effect: RuntimeArgumentEffect::Borrow,
+        };
         const READ_FILE: RuntimeArgumentContract = RuntimeArgumentContract {
             ty: IoHandle(IoHandleKind::ReadFile),
             effect: RuntimeArgumentEffect::Borrow,
@@ -277,12 +494,107 @@ impl AsyncIoOp {
             Self::WebSocketSendBinary => {
                 runtime_semantic_contract(&[WEBSOCKET, DATA], BitCopy(I32), &[])
             }
+            Self::WebSocketConnect => runtime_semantic_contract(
+                &[PATH, PATH, INTEGER, DATA, TIMEOUT, TIMEOUT],
+                FreshOwned(WEBSOCKET.ty),
+                &[],
+            ),
+            Self::WebSocketRecv => {
+                runtime_semantic_contract(&[WEBSOCKET, TIMEOUT], BitCopy(I32), &[])
+            }
             Self::WebSocketAccept => runtime_semantic_contract(
                 &[RuntimeArgumentContract {
                     ty: IoHandle(IoHandleKind::WebSocketServer),
                     effect: RuntimeArgumentEffect::Borrow,
                 }],
                 FreshOwned(IoHandle(IoHandleKind::WebSocketConnection)),
+                &[],
+            ),
+            Self::HttpAccept => runtime_semantic_contract(
+                &[RuntimeArgumentContract {
+                    ty: IoHandle(IoHandleKind::HttpServer),
+                    effect: RuntimeArgumentEffect::Borrow,
+                }],
+                FreshOwned(HTTP_REQUEST.ty),
+                &[],
+            ),
+            Self::HttpRequestBody => {
+                runtime_semantic_contract(&[HTTP_REQUEST], FreshOwned(String), &[])
+            }
+            Self::HttpRespond => {
+                runtime_semantic_contract(&[HTTP_REQUEST, INTEGER, PATH, PATH], BitCopy(I32), &[])
+            }
+            Self::HttpSend => runtime_semantic_contract(
+                &[PATH, PATH, PATH, HEADERS],
+                FreshOwned(IoHandle(IoHandleKind::HttpResponse)),
+                &[],
+            ),
+            Self::QuicConnect => runtime_semantic_contract(
+                &[QUIC_ENDPOINT, PATH, PATH],
+                FreshOwned(QUIC_CONNECTION.ty),
+                &[],
+            ),
+            Self::QuicAccept => {
+                runtime_semantic_contract(&[QUIC_ENDPOINT], FreshOwned(QUIC_CONNECTION.ty), &[])
+            }
+            Self::QuicEndpointEvent => {
+                runtime_semantic_contract(&[QUIC_ENDPOINT], BitCopy(QUIC_EVENT), &[])
+            }
+            Self::QuicOpenStream | Self::QuicAcceptStream => {
+                runtime_semantic_contract(&[QUIC_CONNECTION], FreshOwned(QUIC_STREAM.ty), &[])
+            }
+            Self::QuicConnectionEvent => {
+                runtime_semantic_contract(&[QUIC_CONNECTION], BitCopy(QUIC_EVENT), &[])
+            }
+            Self::QuicSend => {
+                runtime_semantic_contract(&[QUIC_STREAM, DATA, INTEGER], BitCopy(I32), &[])
+            }
+            Self::QuicRecv => {
+                runtime_semantic_contract(&[QUIC_STREAM, INTEGER], FreshOwned(Bytes), &[])
+            }
+            Self::SmtpConnect | Self::SmtpConnectTls => {
+                runtime_semantic_contract(&[PATH, TIMEOUT, PATH, PATH], FreshOwned(SMTP.ty), &[])
+            }
+            Self::SmtpSend | Self::SmtpSendHtml => {
+                runtime_semantic_contract(&[SMTP, PATH, PATH, PATH, PATH], BitCopy(I32), &[])
+            }
+            Self::SmtpSendOnce | Self::SmtpSendHtmlOnce => runtime_semantic_contract(
+                &[PATH, TIMEOUT, PATH, PATH, PATH, PATH, PATH, PATH],
+                BitCopy(I32),
+                &[],
+            ),
+            Self::DirectoryOpenReadFile => runtime_semantic_contract(
+                &[
+                    RuntimeArgumentContract {
+                        ty: IoHandle(IoHandleKind::ReadDir),
+                        effect: RuntimeArgumentEffect::Borrow,
+                    },
+                    PATH,
+                ],
+                FreshOwned(READ_FILE.ty),
+                &[],
+            ),
+            Self::DirectoryOpenWriteFile => runtime_semantic_contract(
+                &[
+                    RuntimeArgumentContract {
+                        ty: IoHandle(IoHandleKind::WriteDir),
+                        effect: RuntimeArgumentEffect::Borrow,
+                    },
+                    PATH,
+                ],
+                FreshOwned(WRITE_FILE.ty),
+                &[],
+            ),
+            Self::FileOpenRead => runtime_semantic_contract(&[PATH], FreshOwned(READ_FILE.ty), &[]),
+            Self::FileOpenWrite => {
+                runtime_semantic_contract(&[PATH], FreshOwned(WRITE_FILE.ty), &[])
+            }
+            Self::StreamOpenFile => runtime_semantic_contract(
+                &[PATH],
+                FreshOwned(RuntimeValueKind::Applied(
+                    crate::BuiltinType::Stream,
+                    &[Bytes],
+                )),
                 &[],
             ),
             Self::FileRead => runtime_semantic_contract(&[READ_FILE], FreshOwned(Bytes), &[]),
@@ -311,6 +623,7 @@ impl AsyncIoOp {
                 &[],
             ),
             Self::TcpRead => runtime_semantic_contract(&[CONNECTION], FreshOwned(Bytes), &[]),
+            Self::WaitForShutdown => runtime_semantic_contract(&[], RuntimeResultEffect::Unit, &[]),
             Self::StdinReadLine => runtime_semantic_contract(&[], FreshOwned(Bytes), &[]),
             Self::TcpConnect => runtime_semantic_contract(
                 &[PATH],
@@ -358,13 +671,39 @@ impl RuntimeCallFamily {
             | AsyncIoOp::TcpAccept
             | AsyncIoOp::TcpConnect
             | AsyncIoOp::TcpConnectTimeout => "std.net",
+            AsyncIoOp::WaitForShutdown => "std.os",
             AsyncIoOp::StdinReadLine => "std.io",
-            AsyncIoOp::SinkFinish => "std.stream",
+            AsyncIoOp::StreamOpenFile | AsyncIoOp::SinkFinish => "std.stream",
             AsyncIoOp::TlsConnect | AsyncIoOp::TlsRead | AsyncIoOp::TlsWrite => "std.net.tls",
-            AsyncIoOp::FileRead | AsyncIoOp::FileWrite => "std.fs",
+            AsyncIoOp::DirectoryOpenReadFile
+            | AsyncIoOp::DirectoryOpenWriteFile
+            | AsyncIoOp::FileOpenRead
+            | AsyncIoOp::FileOpenWrite
+            | AsyncIoOp::FileRead
+            | AsyncIoOp::FileWrite => "std.fs",
             AsyncIoOp::WebSocketAccept
             | AsyncIoOp::WebSocketSendText
-            | AsyncIoOp::WebSocketSendBinary => "std.net.websocket",
+            | AsyncIoOp::WebSocketSendBinary
+            | AsyncIoOp::WebSocketConnect
+            | AsyncIoOp::WebSocketRecv => "std.net.websocket",
+            AsyncIoOp::HttpAccept | AsyncIoOp::HttpRequestBody | AsyncIoOp::HttpRespond => {
+                "std.net.http.server"
+            }
+            AsyncIoOp::HttpSend => "std.net.http.client",
+            AsyncIoOp::QuicConnect
+            | AsyncIoOp::QuicAccept
+            | AsyncIoOp::QuicEndpointEvent
+            | AsyncIoOp::QuicOpenStream
+            | AsyncIoOp::QuicAcceptStream
+            | AsyncIoOp::QuicConnectionEvent
+            | AsyncIoOp::QuicSend
+            | AsyncIoOp::QuicRecv => "std.net.quic",
+            AsyncIoOp::SmtpConnect
+            | AsyncIoOp::SmtpConnectTls
+            | AsyncIoOp::SmtpSend
+            | AsyncIoOp::SmtpSendHtml
+            | AsyncIoOp::SmtpSendOnce
+            | AsyncIoOp::SmtpSendHtmlOnce => "std.net.smtp",
         };
         module == owner
             && symbol == op.c_symbol()
@@ -392,6 +731,42 @@ mod tests {
         let connection = handle("std.net.Connection");
         let listener = handle("std.net.Listener");
         for (op, module, params, result) in [
+            (
+                AsyncIoOp::WaitForShutdown,
+                "std.os",
+                vec![],
+                ResolvedTy::Unit,
+            ),
+            (
+                AsyncIoOp::DirectoryOpenReadFile,
+                "std.fs",
+                vec![handle("std.fs.ReadDir"), ResolvedTy::String],
+                handle("std.fs.ReadFile"),
+            ),
+            (
+                AsyncIoOp::DirectoryOpenWriteFile,
+                "std.fs",
+                vec![handle("std.fs.WriteDir"), ResolvedTy::String],
+                handle("std.fs.WriteFile"),
+            ),
+            (
+                AsyncIoOp::FileOpenRead,
+                "std.fs",
+                vec![ResolvedTy::String],
+                handle("std.fs.ReadFile"),
+            ),
+            (
+                AsyncIoOp::FileOpenWrite,
+                "std.fs",
+                vec![ResolvedTy::String],
+                handle("std.fs.WriteFile"),
+            ),
+            (
+                AsyncIoOp::StreamOpenFile,
+                "std.stream",
+                vec![ResolvedTy::String],
+                ResolvedTy::named_builtin(crate::BuiltinType::Stream, vec![ResolvedTy::Bytes]),
+            ),
             (
                 AsyncIoOp::TcpRead,
                 "std.net",
@@ -469,7 +844,7 @@ mod tests {
                 &declaration,
                 op.c_symbol(),
                 &params,
-                &ResolvedTy::Unit,
+                &ResolvedTy::Bool,
                 &borrowed
             ));
             assert!(

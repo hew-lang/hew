@@ -1,0 +1,45 @@
+// `std.builtins` declares the compiler's callables; an imported name, an
+// alias and a qualified name each reach the same operation, and a module
+// function of the same spelling keeps its own calls.
+import std.builtins;
+import std.builtins.{
+    assert as must,
+    exit as quit,
+    print as put,
+    println as say,
+    sleep as nap,
+    sleep_until as nap_until,
+    to_string as text,
+};
+
+fn sleep(x: i64) -> i64 {
+    x * 2
+}
+
+fn println(x: i64) -> string {
+    f"module {x}"
+}
+
+fn main() {
+    say("aliased");
+    say(println(sleep(4)));
+    put("no newline\n");
+    must(1 + 1 == 2);
+    say(text(4) + "!");
+    nap(1ms);
+    nap_until(instant.now());
+    builtins.println("qualified");
+    builtins.println(5);
+    builtins.print("partial\n");
+    builtins.assert(2 > 1, "ordered");
+    builtins.println(builtins.to_string(6));
+    builtins.sleep(1ms);
+    builtins.sleep_until(instant.now());
+    let pause = builtins.sleep;
+    pause(1ms);
+    let leave = quit;
+    if sleep(1) == 3 {
+        leave(9);
+    }
+    quit(3);
+}

@@ -87,7 +87,7 @@ fn cancelled_writer(consume connection: net.Connection, during_finish: bool) -> 
     scope within 50ms {
         let writer = output;
         if !during_finish {
-            sleep(1s);
+            sleep(1h);
         }
         writer.finish();
         "finished"
@@ -127,7 +127,6 @@ fn pipe_cancellation(program: string) {
     assert(output.recv().expect("ready") == "ready");
     let input = child.stdin().expect("piped stdin");
     input.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial pipe item accepted");
-    let started = instant.now();
     let outcome = scope within 50ms {
         let writer = input;
         writer.finish();
@@ -139,7 +138,6 @@ fn pipe_cancellation(program: string) {
         }
     };
     assert(outcome == "cancelled");
-    assert(started.elapsed() < 1s);
     assert(child.try_wait().expect("poll silent child").is_none());
     child.kill().expect("stop silent child");
     child.wait().expect("reap silent child");
@@ -149,30 +147,38 @@ fn main() {
     let arguments = os.args();
     if arguments.len() > 1 && arguments[1] == "silent" {
         println("ready");
-        sleep(3s);
+        sleep(60s);
         return;
     }
     if arguments.len() > 1 {
         println("ready");
-        sleep(1s);
+        // Reading starts once the parent has seen its second item refused.
+        let parent = net.connect(arguments[1]).expect("connect to parent");
+        let (release, unused) = parent.split();
+        unused.close();
+        assert(release.recv().is_none());
         let received = io.read_all().expect("standard I/O");
         assert(received.len() == 8 * 1024 * 1024 + 4);
         assert(received.ends_with("last"));
         println("retained item then last");
         return;
     }
-    var command = process.command(arguments[0], ["child"]);
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    var command = process.command(arguments[0], [f"127.0.0.1:{listener.local_port()}"]);
     command.stdin = process.Stdio.Piped;
     command.stdout = process.Stdio.Piped;
     let child = process.start(command).expect("child starts");
     let input = child.stdin().expect("piped stdin");
     let output = child.stdout().expect("piped stdout").lines();
     assert(output.recv().expect("ready") == "ready");
+    let waiting = listener.accept().expect("child waits to read");
     input.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial item accepted");
     match input.try_send("must not arrive".to_bytes()) {
         .Err(SendError.Full) => {}
         _ => panic("pending bytes must keep the next item out"),
     }
+    waiting.close();
+    listener.close();
     input.send("last".to_bytes()).expect("ordered send");
     input.finish();
     assert(output.recv().expect("result") == "retained item then last");

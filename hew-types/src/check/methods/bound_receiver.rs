@@ -11,6 +11,8 @@ impl Checker {
         trait_id: crate::DefId,
         span: &Span,
     ) -> Option<Ty> {
+        self.commit_receiver_instance(receiver, "at");
+        let receiver = &self.subst.resolve(receiver);
         let (head, instance) = self.dispatch_receiver(receiver)?;
         let declaration = match self.dispatch.select_trait(
             head,

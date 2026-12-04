@@ -90,6 +90,9 @@ libc.workspace = true
 tracing.workspace = true
 # Most cancellation tokens have one subscriber; keep that registration inline.
 smallvec = "1.16.2"
+# Every Rc allocation and release takes its actor's membership lock, where a
+# std mutex's poison checks are measurable.
+parking_lot = "0.12"
 # Registries keyed by runtime-minted actor ids and addresses are looked up on
 # every request; those keys are not attacker-chosen, so a fast hasher is safe.
 rustc-hash = "2.1.3"
@@ -108,7 +111,7 @@ cap-std = "4.0.3"
 crossbeam-deque = "0.8"
 crossbeam-utils = "0.8"
 socket2 = "0.6.4"
-snow = "0.10"
+snow = "0.10.3"
 ed25519-dalek = "3"
 tempfile.workspace = true
 
@@ -162,6 +165,7 @@ windows-sys = { version = "0.61.2", features = [
 glob = "0.3"
 
 [dev-dependencies]
+libtest-mimic = "0.8.2"
 # For unit tests
 rand = "0.10.1"
 tempfile.workspace = true
@@ -170,6 +174,11 @@ tracing-subscriber.workspace = true
 reqwest.workspace = true
 # For profiler server JSON-escape unit tests
 serde_json.workspace = true
+
+[[test]]
+name = "pool_allocation_accounting"
+harness = false
+required-features = ["profiler"]
 
 [[bench]]
 name = "hashmap_layout_kernel"

@@ -3043,8 +3043,7 @@ impl NativeAttachment {
         data: AttachCallback,
         close: AttachCallback,
     ) -> Option<Self> {
-        let id = crate::lifetime::local_handles::resolve_current_actor(token)?;
-        let pin = crate::lifetime::live_actors::pin_actor_by_id(id)?;
+        let pin = crate::lifetime::live_actors::pin_actor(token)?;
         // SAFETY: the registry pin keeps the actor alive during capture.
         let incarnation =
             unsafe { crate::lifetime::live_actors::ActorIncarnation::of(pin.as_ptr()) };

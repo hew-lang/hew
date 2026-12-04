@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-idle-periodic-exits-at-once"
+intent = "A periodic handler does not hold a program open by itself: with only idle actors the program stops at virtual time 0 and runs the stop hook."
+source = "cases/program-end-idle-periodic-exits-at-once.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main done\nticker stop after 0 ticks at 0ms\n"
+exit = 0

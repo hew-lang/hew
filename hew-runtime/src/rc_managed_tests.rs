@@ -414,7 +414,7 @@ fn cyclic_cells_rehome_shared_descendants_without_leaving_creator_debt() {
         transfer.commit().unwrap();
         assert_eq!((source.live_bytes(), destination.live_bytes()), (0, 38));
         assert!(old.close_empty());
-        assert_eq!(new.inner.lock_or_recover().blocks.len(), 2);
+        assert_eq!(new.inner.lock().blocks.len(), 2);
         hew_release_sync(release_node(&destination, value));
         assert_eq!(destination.live_bytes(), 38);
         let cursor = new.sweep().unwrap();

@@ -1,4 +1,8 @@
 #[cfg(unix)]
+#[path = "support/parity_runner.rs"]
+mod parity_runner;
+
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -22,6 +26,23 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-reference-equality.hew",
     },
     ParityCase {
+        // One body per argument list a generic actor method's calls select, on
+        // each actor instance's own state.
+        test_name: "actor_generic_method",
+        source_rel: "tests/core-acceptance/cases/actor-generic-method.hew",
+    },
+    ParityCase {
+        // A value-less `fails` method returns `Ok(())` at the end of its body.
+        test_name: "actor_method_fails",
+        source_rel: "tests/core-acceptance/cases/actor-method-fails.hew",
+    },
+    ParityCase {
+        // Assertions, rendering and math reach the compiler's callables beside
+        // module functions that share their names.
+        test_name: "compiler_calls_beside_source_names",
+        source_rel: "tests/core-acceptance/cases/compiler-calls-beside-source-names.hew",
+    },
+    ParityCase {
         test_name: "actor_same_type_completion_chain",
         source_rel: "tests/core-acceptance/cases/actor-same-type-completion-chain.hew",
     },
@@ -36,6 +57,23 @@ const PARITY_CASES: &[ParityCase] = &[
     ParityCase {
         test_name: "lambda_actor_private_capture",
         source_rel: "tests/core-acceptance/cases/lambda-actor-private-capture.hew",
+    },
+    ParityCase {
+        // Closures, tasks, generators and lambda actors snapshot the state
+        // fields they name.
+        test_name: "actor_field_capture",
+        source_rel: "tests/core-acceptance/cases/actor-field-capture.hew",
+    },
+    ParityCase {
+        // A `move` closure empties a state seat that the handler fills again.
+        test_name: "actor_field_capture_move",
+        source_rel: "tests/core-acceptance/cases/actor-field-capture-move.hew",
+    },
+    ParityCase {
+        // A literal's width follows its first constraining use through every
+        // value built from it.
+        test_name: "literal_inference",
+        source_rel: "tests/core-acceptance/cases/literal-inference.hew",
     },
     ParityCase {
         test_name: "task_race",
@@ -825,7 +863,6 @@ fn sandbox_graduation_corpus_is_fully_covered() {
 fn timestamp_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "timestamp_values",
@@ -840,7 +877,6 @@ fn timestamp_values_match_native() {
 fn language_cohort_generic_closure_defaults_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "generic_closure_defaults",
@@ -855,7 +891,6 @@ fn language_cohort_generic_closure_defaults_match_native() {
 fn language_cohort_decimal_time_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "duration_decimals",
@@ -870,7 +905,6 @@ fn language_cohort_decimal_time_matches_native() {
 fn language_cohort_semaphore_leases_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "semaphore_leases",
@@ -885,7 +919,6 @@ fn language_cohort_semaphore_leases_match_native() {
 fn language_cohort_semaphore_waits_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "semaphore_owned_waits",
@@ -902,7 +935,6 @@ fn language_cohort_semaphore_waits_match_native() {
 fn supervisor_wiring_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "supervisor-wired-sibling-restart",
@@ -951,7 +983,6 @@ fn supervisor_wiring_matches_native() {
 fn machine_parallel_regions_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-parallel-regions",
@@ -978,12 +1009,318 @@ fn machine_parallel_regions_match_native() {
     }
 }
 
+/// What a program-end case writes to stderr natively, beyond matching the
+/// sandbox line for line.
+#[cfg(unix)]
+enum ProgramEndReport {
+    /// A healthy end writes nothing.
+    Quiet,
+    /// The case's own failure output, compared with the sandbox only.
+    Unchecked,
+    /// A cut or stall report: its exact first line, a line per listed actor
+    /// (by type prefix and an optional fragment) and the actors it must not
+    /// list. Wait reasons are not pinned here.
+    Report {
+        first: &'static str,
+        listed: &'static [(&'static str, &'static str)],
+        unlisted: &'static [&'static str],
+    },
+}
+
+/// The deterministic program-end cases that run in the sandbox VM, with what
+/// each writes to stderr natively.
+#[cfg(unix)]
+const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
+    (
+        "program-end-cut-shutdown-observer",
+        "tests/core-acceptance/cases/program-end-cut-shutdown-observer.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (0s) reached; cancelled 0 actors",
+            listed: &[("hew:   main:", "running")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-cancel-shutdown-observer",
+        "tests/core-acceptance/cases/program-end-cancel-shutdown-observer.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-observe-shutdown",
+        "tests/core-acceptance/cases/program-end-observe-shutdown.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-wide-exit-code",
+        "tests/core-acceptance/cases/program-end-wide-exit-code.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-wide-shutdown-code",
+        "tests/core-acceptance/cases/program-end-wide-shutdown-code.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-observer-with-live-fork",
+        "tests/core-acceptance/cases/program-end-observer-with-live-fork.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-select-only-observer",
+        "tests/core-acceptance/cases/program-end-select-only-observer.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-idle-observer",
+        "tests/core-acceptance/cases/program-end-idle-observer.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-data-through-close",
+        "tests/core-acceptance/cases/program-end-data-through-close.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-scope-fault-cancels-observer",
+        "tests/core-acceptance/cases/program-end-scope-fault-cancels-observer.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-queued-work-finishes",
+        "tests/core-acceptance/cases/program-end-queued-work-finishes.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-sleeping-handler-finishes",
+        "tests/core-acceptance/cases/program-end-sleeping-handler-finishes.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-due-timer-survives-close",
+        "tests/core-acceptance/cases/program-end-due-timer-survives-close.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-pending-timer-fires",
+        "tests/core-acceptance/cases/program-end-pending-timer-fires.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-idle-periodic-exits-at-once",
+        "tests/core-acceptance/cases/program-end-idle-periodic-exits-at-once.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-periodic-ticks-while-work-remains",
+        "tests/core-acceptance/cases/program-end-periodic-ticks-while-work-remains.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-deadline-cuts-work",
+        "tests/core-acceptance/cases/program-end-deadline-cuts-work.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (2s) reached; cancelled 2 actors",
+            listed: &[("hew:   Sleeper#", ""), ("hew:   Queue#", "3 queued")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-deadline-cut-stops-idle-gracefully",
+        "tests/core-acceptance/cases/program-end-deadline-cut-stops-idle-gracefully.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (2s) reached; cancelled 1 actor",
+            listed: &[("hew:   Sleeper#", "")],
+            unlisted: &["hew:   Idle#"],
+        },
+    ),
+    (
+        "program-end-deadline-cuts-running-main",
+        "tests/core-acceptance/cases/program-end-deadline-cuts-running-main.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (0s) reached; cancelled 1 actor",
+            listed: &[("hew:   main: running", ""), ("hew:   Sleeper#", "")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-cut-permanent-child",
+        "tests/core-acceptance/cases/program-end-cut-permanent-child.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (10ms) reached; cancelled 1 actor",
+            listed: &[("hew:   Worker#", "suspended")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-deadline-cuts-restart",
+        "tests/core-acceptance/cases/program-end-deadline-cuts-restart.hew",
+        ProgramEndReport::Unchecked,
+    ),
+    (
+        "program-end-request-cancels-new-timers",
+        "tests/core-acceptance/cases/program-end-request-cancels-new-timers.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stop-hook-timer-refused",
+        "tests/core-acceptance/cases/program-end-stop-hook-timer-refused.hew",
+        ProgramEndReport::Unchecked,
+    ),
+    (
+        "program-end-deadline-spares-work",
+        "tests/core-acceptance/cases/program-end-deadline-spares-work.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-zero-deadline-idle-exits-zero",
+        "tests/core-acceptance/cases/program-end-zero-deadline-idle-exits-zero.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-shutdown-code-status",
+        "tests/core-acceptance/cases/program-end-shutdown-code-status.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-shutdown-main-status",
+        "tests/core-acceptance/cases/program-end-shutdown-main-status.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stream-stall-reported",
+        "tests/core-acceptance/cases/program-end-stream-stall-reported.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Consumer#", "")],
+            unlisted: &["hew:   Producer#"],
+        },
+    ),
+    (
+        "program-end-stream-producer-finishes",
+        "tests/core-acceptance/cases/program-end-stream-producer-finishes.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-close-preserves-backoff",
+        "tests/core-acceptance/cases/program-end-close-preserves-backoff.hew",
+        ProgramEndReport::Unchecked,
+    ),
+    (
+        "program-end-restart-backoff-completes",
+        "tests/core-acceptance/cases/program-end-restart-backoff-completes.hew",
+        ProgramEndReport::Unchecked,
+    ),
+    (
+        "program-end-exit-skips-queued-work",
+        "tests/core-acceptance/cases/program-end-exit-skips-queued-work.hew",
+        ProgramEndReport::Quiet,
+    ),
+];
+
+// Program end under the deterministic driver: the same stdout, stderr and
+// exit status natively and in the sandbox VM, with the cut and stall reports
+// in the form spec §5.9.5 gives them.
+#[cfg(unix)]
+#[test]
+fn program_end_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for &(test_name, source_rel, ref report) in PROGRAM_END_CASES {
+        let case = ParityCase {
+            test_name,
+            source_rel,
+        };
+        let (native, sandbox) =
+            case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
+        assert_exit_code_parity(&case, &native, &sandbox);
+        assert_stdout_parity(&case, &native, &sandbox);
+        assert_stderr_parity(&case, &native, &sandbox);
+        assert_program_end_report(test_name, report, &String::from_utf8_lossy(&native.stderr));
+    }
+}
+
+#[cfg(unix)]
+fn assert_program_end_report(test_name: &str, report: &ProgramEndReport, stderr: &str) {
+    match report {
+        ProgramEndReport::Quiet => {
+            assert_eq!(stderr, "", "{test_name} must end without a report");
+        }
+        ProgramEndReport::Unchecked => {}
+        ProgramEndReport::Report {
+            first,
+            listed,
+            unlisted,
+        } => {
+            assert_eq!(
+                stderr.lines().next(),
+                Some(*first),
+                "{test_name} report heading\n{stderr}"
+            );
+            for (prefix, fragment) in *listed {
+                assert!(
+                    stderr
+                        .lines()
+                        .any(|line| line.starts_with(prefix) && line.contains(fragment)),
+                    "{test_name} report must list {prefix} with {fragment:?}\n{stderr}"
+                );
+            }
+            for prefix in *unlisted {
+                assert!(
+                    !stderr.lines().any(|line| line.starts_with(prefix)),
+                    "{test_name} report must not list {prefix}\n{stderr}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn crash_reports_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for (test_name, source_rel, expected) in [
+        (
+            "actor-crash-names-running-handler",
+            "tests/core-acceptance/cases/actor-crash-names-running-handler.hew",
+            &[
+                "hew:   in actor Reader#1 handler Reader.read",
+                "hew:   in actor Closer#2",
+            ][..],
+        ),
+        (
+            "actor-one-way-failure-text",
+            "tests/core-acceptance/cases/actor-one-way-failure-text.hew",
+            &[
+                "hew:   in actor Finder#2 handler Finder.find",
+                "hew:   in actor Locker#3 handler Locker.lock",
+                "hew:   in actor Plain#4 handler Plain.run",
+            ][..],
+        ),
+    ] {
+        let case = ParityCase {
+            test_name,
+            source_rel,
+        };
+        let (native, sandbox) =
+            case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
+        assert_exit_code_parity(&case, &native, &sandbox);
+        assert_stdout_parity(&case, &native, &sandbox);
+        assert_stderr_parity(&case, &native, &sandbox);
+        let stderr = String::from_utf8_lossy(&native.stderr);
+        let contexts: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("hew:   in actor "))
+            .collect();
+        assert_eq!(contexts, expected, "{stderr}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn machine_initial_constructors_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-initial-constructors",
@@ -1003,7 +1340,6 @@ fn machine_initial_constructors_match_native() {
 fn machine_shallow_history_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-history-nested-regions",
@@ -1027,7 +1363,6 @@ fn machine_shallow_history_matches_native() {
 fn machine_shallow_history_codecs_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "machine-shallow-history",
@@ -1042,7 +1377,6 @@ fn machine_shallow_history_codecs_match_native() {
 fn ordinary_and_machine_wire_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "wire-generic-values",
@@ -1062,7 +1396,6 @@ fn ordinary_and_machine_wire_values_match_native() {
 fn finite_value_shapes_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "phantom-recursive-argument",
@@ -1086,7 +1419,6 @@ fn finite_value_shapes_match_native() {
 fn lexical_path_helpers_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "path_value_copies",
@@ -1101,7 +1433,6 @@ fn lexical_path_helpers_match_native() {
 fn playground_sources_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     let mut failures = Vec::new();
     for case in PARITY_CASES {
@@ -1121,7 +1452,6 @@ fn playground_sources_match_native() {
 fn actor_completion_ring_reports_failure_without_deadlocking() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let case = ParityCase {
         test_name: "actor_same_type_completion_ring",
         source_rel: "tests/core-acceptance/cases/actor-same-type-completion-ring.hew",
@@ -1154,7 +1484,6 @@ fn actor_completion_ring_reports_failure_without_deadlocking() {
 fn stack_overflow_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "stack_overflow_supervised_restart",
@@ -1173,12 +1502,32 @@ fn stack_overflow_matches_native() {
     }
 }
 
+/// Both engines number actors by spawn order, so a program prints the same
+/// identities, and crash reports name the same actors.
+#[cfg(unix)]
+#[test]
+fn actor_identities_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "actor_identity_spawn_order",
+            source_rel: "tests/core-acceptance/cases/actor-identity-spawn-order.hew",
+        },
+        ParityCase {
+            test_name: "actor_identity_wait_cycle",
+            source_rel: "tests/core-acceptance/cases/actor-identity-wait-cycle.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn authored_error_sources_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in ERROR_PARITY_CASES {
         assert_case(case, "");
     }
@@ -1189,7 +1538,6 @@ fn authored_error_sources_match_native() {
 fn frontend_completion_forms_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "irrefutable-iteration-bindings",
@@ -1249,7 +1597,6 @@ fn frontend_completion_forms_match_native() {
 fn bounded_range_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "bounded-range-values",
@@ -1269,7 +1616,6 @@ fn bounded_range_values_match_native() {
 fn qualified_record_bindings_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "qualified_record_support/models.hew",
@@ -1290,7 +1636,6 @@ fn qualified_record_bindings_match_native() {
 fn generic_sort_and_reverse_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "float_sort_values",
@@ -1310,7 +1655,6 @@ fn generic_sort_and_reverse_match_native() {
 fn impl_method_ownership_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "impl_method_ownership",
@@ -1325,7 +1669,6 @@ fn impl_method_ownership_matches_native() {
 fn checked_for_loops_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "checked_for_loops",
@@ -1347,7 +1690,6 @@ fn checked_for_loops_match_native() {
 fn implicit_iterator_suspension_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "implicit_iterator_suspension",
@@ -1369,7 +1711,6 @@ fn implicit_iterator_suspension_matches_native() {
 fn actor_state_iterator_snapshots_and_explicit_drains_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "actor_state_vec_seat",
@@ -1389,7 +1730,6 @@ fn actor_state_iterator_snapshots_and_explicit_drains_match_native() {
 fn http_codec_identity_and_hardening_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "http_codec_module_identity",
@@ -1409,7 +1749,6 @@ fn http_codec_identity_and_hardening_match_native() {
 fn numeric_iterator_terminals_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "numeric_iterator_terminals",
@@ -1424,7 +1763,6 @@ fn numeric_iterator_terminals_match_native() {
 fn vec_iter_owned_slots_match_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "owning_call_value_semantics",
@@ -1460,7 +1798,6 @@ fn vec_iter_owned_slots_match_native_and_vm() {
 fn hashset_iteration_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "hashset_iteration",
@@ -1475,7 +1812,6 @@ fn hashset_iteration_matches_native() {
 fn utf8_decode_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "utf8-decode-loop",
@@ -1495,7 +1831,6 @@ fn utf8_decode_matches_native() {
 fn associated_fields_and_index_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "associated-index-dispatch",
@@ -1510,7 +1845,6 @@ fn associated_fields_and_index_match_native() {
 fn encoding_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "sir-json-value-collections",
@@ -1551,7 +1885,6 @@ fn encoding_values_match_native() {
 fn user_codec_stream_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "user_codec_stream",
@@ -1559,6 +1892,25 @@ fn user_codec_stream_matches_native() {
         },
         "",
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn forwarded_streams_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "stream-forward-owned",
+            source_rel: "tests/core-acceptance/cases/stream-forward-owned.hew",
+        },
+        ParityCase {
+            test_name: "stream-adaptors-consume",
+            source_rel: "tests/core-acceptance/cases/stream-adaptors-consume.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
 }
 
 /// Standard input reaches both engines as the same bytes: the VM serves the
@@ -1569,7 +1921,6 @@ fn user_codec_stream_matches_native() {
 fn stdin_reads_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     let case = ParityCase {
         test_name: "stdin_lines",
@@ -1585,7 +1936,6 @@ fn stdin_reads_match_native() {
 fn concurrent_stdin_reads_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     let case = ParityCase {
         test_name: "stdin_concurrent",
@@ -1646,7 +1996,6 @@ fn signed_min_div_neg_one_matches_native() {
     ];
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     for case in TRAPPING {
         let name = case.test_name;
@@ -1691,7 +2040,6 @@ fn signed_min_div_neg_one_matches_native() {
 fn identity_w7_record_resource_does_not_join_runtime_admission() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     // The root record renders like the runtime admission record, while both
     // programs perform the same actor request and print the same answer.
@@ -1719,7 +2067,6 @@ fn assert_case(case: &ParityCase, stdin: &str) {
 fn postfix_chain_owned_values_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case(
         &ParityCase {
             test_name: "postfix_chain_owned_values",
@@ -1734,7 +2081,6 @@ fn postfix_chain_owned_values_match_native() {
 fn quoted_file_import_aliases_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "codecs/rle.hew",
@@ -1763,7 +2109,6 @@ fn contextual_macros_native_and_vm() {
     assert!(!whole.contains("add!"), "{whole}");
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "contextual_macros_support.hew",
@@ -1788,7 +2133,6 @@ fn contextual_macros_native_and_vm() {
 fn attribute_macros_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "attribute_macros_library.hew",
@@ -1824,7 +2168,6 @@ fn attribute_macros_native_and_vm() {
 fn compile_time_inputs_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert_bytes(
         "compile-time-inputs-data/message.txt",
@@ -1884,7 +2227,6 @@ fn compile_time_inputs_native_and_vm() {
 fn typed_embedding_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     for (name, text) in [
         (
@@ -1936,7 +2278,6 @@ fn typed_embedding_native_and_vm() {
 fn aggregate_constants_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     assert_case_with_inputs(
         &ParityCase {
             test_name: "aggregate_constants",
@@ -1952,7 +2293,6 @@ fn aggregate_constants_native_and_vm() {
 fn package_coherence_native_and_vm() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let root = repo_root().join("tests/core-acceptance/cases/package-coherence");
     let mut inputs = hew_compile::SourceSet::in_memory();
     for path in [
@@ -2090,10 +2430,17 @@ fn comparable_stderr(stderr: &str) -> Vec<String> {
                 return None;
             }
             if let Some(context) = line.strip_prefix("hew:   in actor ") {
+                // The sandbox names the actor of a handler's fault only.
+                if !context.contains(" handler ") {
+                    return None;
+                }
                 if let Some((actor, handler)) = context.split_once(" handler ") {
-                    if let (Some((_, id)), Some((handler, _))) =
-                        (actor.rsplit_once('#'), handler.split_once(" (thread "))
-                    {
+                    // The deterministic driver runs every turn on one thread,
+                    // which it does not name.
+                    let handler = handler
+                        .split_once(" (thread ")
+                        .map_or(handler, |part| part.0);
+                    if let Some((_, id)) = actor.rsplit_once('#') {
                         return Some(format!("hew: actor crash in {handler} (actor {id})"));
                     }
                 }
@@ -2149,6 +2496,10 @@ user stderr\nhew: exiting 1: 1 unrecovered actor crashes\n";
     let sandbox = "hew: failure: UserPanic (212): bad: value\n\
 hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
     assert_eq!(comparable_stderr(native), comparable_stderr(sandbox));
+    assert_eq!(
+        comparable_stderr(&native.replace(" (thread hew-worker-1)", "")),
+        comparable_stderr(sandbox)
+    );
     assert_ne!(
         comparable_stderr(native),
         comparable_stderr(&sandbox.replace("bad: value", "different"))
@@ -2328,13 +2679,7 @@ fn run_sandbox(
     stdin_path: &Path,
     environment: &BTreeMap<String, String>,
 ) -> Output {
-    Command::new("npm")
-        .arg("--prefix")
-        .arg(repo_root().join("hew-sandbox-vm"))
-        .arg("run")
-        .arg("-s")
-        .arg("parity:run")
-        .arg("--")
+    parity_runner::command()
         .arg(bytecode_path)
         .arg("--seed")
         .arg(HEW_SEED)
@@ -2356,48 +2701,6 @@ fn ensure_native_toolchain() {
         hew_testutil::ensure_hew_bin_built().expect("build the hew binary");
         hew_testutil::ensure_hew_lib_built().expect("build libhew.a");
     });
-}
-
-#[cfg(unix)]
-fn ensure_parity_runner_built() {
-    static PARITY_RUNNER: OnceLock<()> = OnceLock::new();
-    PARITY_RUNNER.get_or_init(|| {
-        let vm_dir = repo_root().join("hew-sandbox-vm");
-        assert!(
-            vm_dir.join("node_modules").is_dir(),
-            "hew-sandbox-vm dependencies are not installed; run `npm --prefix hew-sandbox-vm ci` or `make sandbox-parity`"
-        );
-        run_bootstrap_command(
-            "npm --prefix hew-sandbox-vm run -s build",
-            std::process::Command::new("npm")
-                .arg("--prefix")
-                .arg(&vm_dir)
-                .arg("run")
-                .arg("-s")
-                .arg("build")
-                .current_dir(repo_root()),
-        );
-        assert!(
-            vm_dir
-                .join("dist")
-                .join("interpreter")
-                .join("parity-runner.js")
-                .is_file(),
-            "sandbox parity runner was not built at hew-sandbox-vm/dist/interpreter/parity-runner.js"
-        );
-    });
-}
-
-#[cfg(unix)]
-fn run_bootstrap_command(label: &str, command: &mut std::process::Command) {
-    let output = command
-        .output()
-        .unwrap_or_else(|err| panic!("failed to invoke `{label}`: {err}"));
-    assert!(
-        output.status.success(),
-        "`{label}` failed\n{}",
-        describe_output(&output)
-    );
 }
 
 #[cfg(unix)]
@@ -2453,7 +2756,6 @@ fn describe_output(output: &Output) -> String {
 #[test]
 fn doc_fence_imports_its_package_outside_the_working_directory() {
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("greet")).unwrap();
     std::fs::write(
@@ -2475,20 +2777,22 @@ fn doc_fence_imports_its_package_outside_the_working_directory() {
     )
     .unwrap();
     for engine in ["native", "vm"] {
-        let output = Command::new(hew_binary())
-            .current_dir(dir.path())
-            .timeout(std::time::Duration::from_secs(30))
-            .args([
-                "test",
-                "--doc",
-                "greet/greet.hew",
-                "--engine",
-                engine,
-                "--format",
-                "json",
-            ])
-            .output()
-            .unwrap();
+        let output = hew_testutil::run_command_bounded(
+            std::process::Command::new(hew_binary())
+                .current_dir(dir.path())
+                .args([
+                    "test",
+                    "--doc",
+                    "greet/greet.hew",
+                    "--engine",
+                    engine,
+                    "--format",
+                    "json",
+                ]),
+            format!("test package documentation on {engine}"),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
         assert!(
             output.status.success(),
             "{engine}: stdout: {}\nstderr: {}",
@@ -2506,7 +2810,6 @@ fn doc_fence_imports_its_package_outside_the_working_directory() {
 fn machine_internal_reactions_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-internal-reactions",
@@ -2530,7 +2833,6 @@ fn machine_internal_reactions_match_native() {
 fn machine_deep_history_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "machine-deep-history",
@@ -2554,7 +2856,6 @@ fn machine_deep_history_matches_native() {
 fn recovered_and_actor_fault_messages_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "scope-failure-helper-match",
@@ -2578,7 +2879,6 @@ fn recovered_and_actor_fault_messages_match_native() {
 fn language_cohort_default_arguments() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     for case in [
         ParityCase {
             test_name: "default-argument-constructors",
@@ -2627,7 +2927,6 @@ fn language_cohort_default_arguments() {
 fn language_cohort_default_argument_authority() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
         "default_argument_support/authority.hew",
@@ -2723,7 +3022,6 @@ fn assert_inline_source_parity(test_name: &str, source: &str) {
 fn wasm_bridges_match_native_unicode_crypto_and_url() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
 
     assert_case(
         &ParityCase {

@@ -12,7 +12,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use crate::actor::HewActor;
 use crate::internal::types::HewActorState;
-use crate::lifetime::live_actors::pin_actor_by_id;
+use crate::lifetime::live_actors::{pin_actor_by_id, pin_incarnation};
 use crate::lifetime::local_handles::{resolve_current_actor, HewLocalPidId};
 use crate::lifetime::PoisonSafeRw;
 #[cfg(test)]
@@ -176,11 +176,12 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
     // SAFETY: the current activation owns its actor allocation.
     let current = unsafe { &*current };
     match target {
-        crate::lifetime::local_handles::ObservedActorTarget::Actor(target_id) => {
+        crate::lifetime::local_handles::ObservedActorTarget::Actor(target) => {
+            let target_id = target.actor_id();
             if current.id == target_id {
                 return (0, None);
             }
-            let Some(target) = pin_actor_by_id(target_id) else {
+            let Some(target) = pin_incarnation(target) else {
                 // A clean free retires an incarnation without a terminal
                 // sweep; its identity still answers with a normal exit.
                 send_exit_signal(current.id, target_id, 0);
@@ -194,7 +195,7 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
             for _ in 0..2 {
-                let Some(target_id) = crate::supervisor::current_actor_role_identity(token) else {
+                let Some(target) = crate::supervisor::current_actor_role_identity(token) else {
                     // An empty role reports its stable identity immediately.
                     // It does not subscribe the caller to a future occupant.
                     send_exit_notification(
@@ -205,7 +206,8 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
                     );
                     return (0, None);
                 };
-                let linked = crate::lifetime::live_actors::with_actor_pin(target_id, |pin| {
+                let target_id = target.actor_id();
+                let linked = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
                     if current.id == target_id {
                         return (0, None);
                     }
@@ -238,14 +240,14 @@ pub extern "C" fn hew_native_actor_unlink(target: HewLocalPidId) {
     }
     match crate::lifetime::local_handles::resolve_current_observed_target(target) {
         Some(crate::lifetime::local_handles::ObservedActorTarget::Actor(target)) => {
-            unlink_by_ids(current, target);
+            unlink_by_ids(current, target.actor_id());
         }
         Some(crate::lifetime::local_handles::ObservedActorTarget::Role {
-            incarnation: Some(target_id),
+            incarnation: Some(target),
             ..
         }) => {
-            let _ = crate::lifetime::live_actors::with_actor_pin(target_id, |_| {
-                unlink_by_ids(current, target_id);
+            let _ = crate::lifetime::live_actors::with_live_incarnation(target, |_| {
+                unlink_by_ids(current, target.actor_id());
             });
         }
         Some(crate::lifetime::local_handles::ObservedActorTarget::Role {
@@ -304,16 +306,13 @@ pub(crate) fn unlink_by_ids(a: u64, b: u64) {
 /// Create a bidirectional link between two stable local actor identities.
 #[no_mangle]
 pub extern "C" fn hew_local_pid_link(a: HewLocalPidId, b: HewLocalPidId) {
-    let (Some(id_a), Some(id_b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
+    let (Some(a), Some(b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
         return;
     };
-    if id_a == id_b {
+    if a == b {
         return;
     }
-    let Some(pin_a) = pin_actor_by_id(id_a) else {
-        return;
-    };
-    let Some(pin_b) = pin_actor_by_id(id_b) else {
+    let (Some(pin_a), Some(pin_b)) = (pin_incarnation(a), pin_incarnation(b)) else {
         return;
     };
     #[cfg(test)]
@@ -366,16 +365,13 @@ impl Drop for LocalPidLinkRegistrationHookGuard {
 /// Remove a bidirectional link between two stable local actor identities.
 #[no_mangle]
 pub extern "C" fn hew_local_pid_unlink(a: HewLocalPidId, b: HewLocalPidId) {
-    let (Some(id_a), Some(id_b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
+    let (Some(a), Some(b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
         return;
     };
-    if id_a == id_b {
+    if a == b {
         return;
     }
-    let Some(pin_a) = pin_actor_by_id(id_a) else {
-        return;
-    };
-    let Some(pin_b) = pin_actor_by_id(id_b) else {
+    let (Some(pin_a), Some(pin_b)) = (pin_incarnation(a), pin_incarnation(b)) else {
         return;
     };
     // SAFETY: both actor allocations stay pinned for the complete operation.
@@ -754,10 +750,12 @@ mod tests {
         std::ptr::null_mut()
     }
 
-    fn create_test_actor(id: u64) -> HewActor {
+    /// A stub actor whose id no spawn issues, so its link-table entries never
+    /// meet a real actor's.
+    fn create_test_actor(n: u64) -> HewActor {
         HewActor {
             sched_link_next: AtomicPtr::new(std::ptr::null_mut()),
-            id,
+            id: crate::lifetime::live_actors::never_issued_actor_id_for_test(n),
             state: std::ptr::null_mut(),
             state_size: 0,
             dispatch: None,
@@ -799,7 +797,7 @@ mod tests {
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            native_completion: None,
+            native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: crate::actor::ActorStateLock::new(),
         }
@@ -809,6 +807,7 @@ mod tests {
     fn test_link_creation_and_removal() {
         let mut actor_a = create_test_actor(100);
         let mut actor_b = create_test_actor(200);
+        let (id_a, id_b) = (actor_a.id, actor_b.id);
 
         let a_ptr = &raw mut actor_a;
         let b_ptr = &raw mut actor_b;
@@ -820,23 +819,23 @@ mod tests {
         }
 
         // Verify links exist
-        let shard_a = get_shard_index(100);
-        let shard_b = get_shard_index(200);
+        let shard_a = get_shard_index(id_a);
+        let shard_b = get_shard_index(id_b);
 
         LINK_TABLE[shard_a].read_access(|table_a| {
             assert!(table_a
                 .links
-                .get(&100)
+                .get(&id_a)
                 .is_some_and(|v| v.contains(&LinkedActorEntry {
-                    linked_actor_id: 200,
+                    linked_actor_id: id_b,
                 })));
         });
         LINK_TABLE[shard_b].read_access(|table_b| {
             assert!(table_b
                 .links
-                .get(&200)
+                .get(&id_b)
                 .is_some_and(|v| v.contains(&LinkedActorEntry {
-                    linked_actor_id: 100,
+                    linked_actor_id: id_a,
                 })));
         });
 
@@ -850,14 +849,14 @@ mod tests {
         LINK_TABLE[shard_a].read_access(|table_a| {
             assert!(!table_a
                 .links
-                .get(&100)
-                .is_some_and(|v| v.iter().any(|entry| entry.linked_actor_id == 200)));
+                .get(&id_a)
+                .is_some_and(|v| v.iter().any(|entry| entry.linked_actor_id == id_b)));
         });
         LINK_TABLE[shard_b].read_access(|table_b| {
             assert!(!table_b
                 .links
-                .get(&200)
-                .is_some_and(|v| v.iter().any(|entry| entry.linked_actor_id == 100)));
+                .get(&id_b)
+                .is_some_and(|v| v.iter().any(|entry| entry.linked_actor_id == id_a)));
         });
     }
 
@@ -998,8 +997,8 @@ mod tests {
             hew_actor_link(actor_ptr, actor_ptr);
         }
 
-        let shard = get_shard_index(300);
-        LINK_TABLE[shard].read_access(|table| assert!(!table.links.contains_key(&300)));
+        let shard = get_shard_index(actor.id);
+        LINK_TABLE[shard].read_access(|table| assert!(!table.links.contains_key(&actor.id)));
     }
 
     /// Link operations survive a poisoned `RwLock` shard.
@@ -1030,9 +1029,9 @@ mod tests {
 
     #[test]
     fn remove_all_links_clears_both_directions() {
-        // Use unique IDs (30xxx) to avoid collisions with parallel tests.
         let mut actor_a = create_test_actor(30_100);
         let mut actor_b = create_test_actor(30_200);
+        let (id_a, id_b) = (actor_a.id, actor_b.id);
         let a_ptr = &raw mut actor_a;
         let b_ptr = &raw mut actor_b;
 
@@ -1040,28 +1039,28 @@ mod tests {
         unsafe { hew_actor_link(a_ptr, b_ptr) };
 
         // Precondition: both directions exist.
-        assert!(has_links_for_actor(30_100, a_ptr));
-        assert!(has_links_for_actor(30_200, b_ptr));
+        assert!(has_links_for_actor(id_a, a_ptr));
+        assert!(has_links_for_actor(id_b, b_ptr));
 
         // Act: remove all links for actor A (simulating hew_actor_free).
-        remove_all_links_for_actor(30_100, a_ptr);
+        remove_all_links_for_actor(id_a, a_ptr);
 
         // Actor A's own entry and its address in B's list should both be gone.
         assert!(
-            !has_links_for_actor(30_100, a_ptr),
+            !has_links_for_actor(id_a, a_ptr),
             "actor A should have no link entries after cleanup"
         );
 
         // Actor B's own entry that pointed to A should also be gone.
-        let shard_b = get_shard_index(30_200);
+        let shard_b = get_shard_index(id_b);
         LINK_TABLE[shard_b].read_access(|table_b| {
-            let b_links = table_b.links.get(&30_200);
+            let b_links = table_b.links.get(&id_b);
             assert!(
                 b_links.is_none()
                     || !b_links
                         .unwrap()
                         .iter()
-                        .any(|entry| entry.linked_actor_id == 30_100),
+                        .any(|entry| entry.linked_actor_id == id_a),
                 "actor B's link list should no longer reference actor A"
             );
         });
@@ -1072,8 +1071,8 @@ mod tests {
         // An actor with no links — cleanup should be a no-op.
         let actor = create_test_actor(30_300);
         let ptr = (&raw const actor).cast_mut();
-        remove_all_links_for_actor(30_300, ptr);
-        assert!(!has_links_for_actor(30_300, ptr));
+        remove_all_links_for_actor(actor.id, ptr);
+        assert!(!has_links_for_actor(actor.id, ptr));
     }
 
     #[test]
@@ -1082,6 +1081,7 @@ mod tests {
         let _rt = crate::runtime_test_guard();
         let mut survivor = create_test_actor(30_400);
         let mut terminal = create_test_actor(30_401);
+        let (survivor_id, terminal_id) = (survivor.id, terminal.id);
         let survivor_ptr = &raw mut survivor;
         let terminal_ptr = &raw mut terminal;
 
@@ -1092,30 +1092,30 @@ mod tests {
         terminal
             .error_code
             .store(77, std::sync::atomic::Ordering::Release);
-        propagate_exit_to_links(30_401, 77);
+        propagate_exit_to_links(terminal_id, 77);
 
         // SAFETY: Both are valid stack-allocated test actors.
         unsafe { hew_actor_link(survivor_ptr, terminal_ptr) };
 
         assert!(
-            !has_links_for_actor(30_400, survivor_ptr),
+            !has_links_for_actor(survivor_id, survivor_ptr),
             "late link should not create survivor-side stale entries"
         );
         assert!(
-            !has_links_for_actor(30_401, terminal_ptr),
+            !has_links_for_actor(terminal_id, terminal_ptr),
             "late link should not recreate terminal-side stale entries"
         );
 
-        let terminal_shard = get_shard_index(30_401);
+        let terminal_shard = get_shard_index(terminal_id);
         LINK_TABLE[terminal_shard].read_access(|shard| {
-            assert_eq!(shard.terminal_exits.get(&30_401), Some(&77));
+            assert_eq!(shard.terminal_exits.get(&terminal_id), Some(&77));
         });
 
-        remove_all_links_for_actor(30_401, terminal_ptr);
+        remove_all_links_for_actor(terminal_id, terminal_ptr);
 
         LINK_TABLE[terminal_shard].read_access(|shard| {
             assert!(
-                !shard.terminal_exits.contains_key(&30_401),
+                !shard.terminal_exits.contains_key(&terminal_id),
                 "actor cleanup must clear terminal EXIT tombstones"
             );
         });

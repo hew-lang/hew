@@ -1,0 +1,27 @@
+// A cut reaches a `main` that never waits: it is cancelled at its next
+// safepoint, its deferred action runs, and the report lists it as running,
+// before the actors it counts.
+//
+// Negative control: without the deadline the loop ends and "main finished" is
+// printed.
+actor Sleeper {
+    receive fn nap() {
+        sleep(10s);
+        println("sleeper woke");
+    }
+}
+
+fn main() {
+    let sleeper = spawn Sleeper;
+    let _ = mailbox(sleeper).nap();
+    sleep(1s);
+    defer {
+        println("main deferred");
+    }
+    shutdown(within: 0s);
+    var total = 0;
+    for i in 0..100000000 {
+        total += i % 7;
+    }
+    println(f"main finished {total}");
+}

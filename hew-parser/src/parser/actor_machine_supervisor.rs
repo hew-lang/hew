@@ -264,7 +264,7 @@ impl Parser<'_> {
             }
         }
 
-        self.expect(&Token::RightBrace)?;
+        self.close_body()?;
 
         Some(ActorDecl {
             visibility,
@@ -497,7 +497,7 @@ impl Parser<'_> {
             }
         }
 
-        self.expect(&Token::RightBrace)?;
+        self.close_body()?;
 
         Some(MachineDecl {
             visibility,
@@ -1659,7 +1659,7 @@ impl Parser<'_> {
             }
         }
 
-        self.expect(&Token::RightBrace)?;
+        self.close_body()?;
 
         Some(SupervisorDecl {
             visibility,

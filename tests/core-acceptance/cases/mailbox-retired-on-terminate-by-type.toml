@@ -1,0 +1,14 @@
+[[case]]
+id = "mailbox-retired-on-terminate-by-type"
+intent = "Requests still queued when a mailbox-64 drop_new pool is terminated are counted on the pool's actor type, and the scrape reports the count after the incarnations are freed."
+source = "cases/mailbox-retired-on-terminate-by-type.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "1"
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "15\n"
+exit = 0

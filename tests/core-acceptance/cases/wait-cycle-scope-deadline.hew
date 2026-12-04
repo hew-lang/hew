@@ -1,0 +1,61 @@
+// A scope's deadline does not delay the report of a wait cycle: the call that
+// closes one inside `scope within` fails at once, for a plain call and for a
+// selection of calls.
+actor A {
+    receive fn asks(b: B) -> string {
+        scope within 5s {
+            match b.call_back(self) {
+                .Ok(v) => f"asks {v}",
+                .Err(_) => "asks: b failed",
+            }
+        } handle failure {
+            match failure {
+                .Fault { message: _ } => "asks: fault",
+                .Deadline { message: _ } => "asks: deadline",
+            }
+        }
+    }
+
+    receive fn selects(b: B, c: B) -> string {
+        scope within 5s {
+            select {
+                first from b.call_back(self) => if first.is_ok() {
+                    "selects b"
+                } else {
+                    "selects: one failed"
+                }
+                second from c.call_back(self) => if second.is_ok() {
+                    "selects c"
+                } else {
+                    "selects: one failed"
+                }
+            }
+        } handle failure {
+            match failure {
+                .Fault { message: _ } => "selects: fault",
+                .Deadline { message: _ } => "selects: deadline",
+            }
+        }
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor B {
+    receive fn call_back(a: A) -> i64 {
+        match a.ping() {
+            .Ok(v) => v,
+            .Err(_) => -2,
+        }
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    println(a.asks(spawn B).expect("asks"));
+    println(a.selects(spawn B, spawn B).expect("selects"));
+    stop(a);
+    stopped(a);
+}

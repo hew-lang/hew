@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-identity-spawn-order"
+intent = "An actor's identity is its place in spawn order: freed and reused identity slots, stops nobody waits for, supervisors, pools, replacements and refused spawns all count the same way in every run."
+source = "cases/actor-identity-spawn-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "caller task\ncaller 2\ncaller 3\ncaller 4\nstopping: caller 5\nstopping: caller 6\nstopping: caller 7\nstopping: caller 8\ncaller 9\ncaller 10\ncaller 12\nafter the supervisors: caller 14\ncaller 15\ncaller 16\nafter the replacements: caller 18\ncaller 20\nafter the pool: caller 23\ncaller 24\nafter a refused spawn: caller 27\n"
+exit = 1

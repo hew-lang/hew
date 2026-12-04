@@ -9,3 +9,6 @@ pub const HEW_FAULT_DEADLINE: i32 = -2;
 pub(crate) const HEW_FAULT_RACE_LOST: i32 = -3;
 /// Delivery completion used only by a compiled interceptor wrapper.
 pub const HEW_FAULT_REFUSED: i32 = -4;
+/// Token reason for cooperative cancellation caused by a fault in a fork.
+/// Source code observes Cancelled until the scope collects the original fault.
+pub(crate) const CHILD_FAULT_CANCELS_SCOPE: i32 = -5;

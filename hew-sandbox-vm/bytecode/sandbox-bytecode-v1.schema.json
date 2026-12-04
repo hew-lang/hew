@@ -145,6 +145,13 @@
           "format": "int64",
           "type": ["integer", "null"]
         },
+        "failure_display": {
+          "description": "The `Display::fmt` that renders a declared failure no caller receives.\nAbsent when the error is its own text, or the handler cannot fail.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
+        },
         "fallible": {
           "type": "boolean"
         },
@@ -650,15 +657,41 @@
         "TcpConnect",
         "TcpConnectTimeout",
         "StdinReadLine",
+        "WaitForShutdown",
         "SinkFinish",
         "TlsConnect",
         "TlsRead",
         "TlsWrite",
+        "FileOpenRead",
+        "FileOpenWrite",
+        "DirectoryOpenReadFile",
+        "DirectoryOpenWriteFile",
+        "StreamOpenFile",
         "FileRead",
         "FileWrite",
         "WebSocketAccept",
         "WebSocketSendText",
-        "WebSocketSendBinary"
+        "WebSocketSendBinary",
+        "WebSocketConnect",
+        "WebSocketRecv",
+        "HttpAccept",
+        "HttpRequestBody",
+        "HttpRespond",
+        "HttpSend",
+        "QuicConnect",
+        "QuicAccept",
+        "QuicEndpointEvent",
+        "QuicOpenStream",
+        "QuicAcceptStream",
+        "QuicConnectionEvent",
+        "QuicSend",
+        "QuicRecv",
+        "SmtpConnect",
+        "SmtpConnectTls",
+        "SmtpSend",
+        "SmtpSendHtml",
+        "SmtpSendOnce",
+        "SmtpSendHtmlOnce"
       ],
       "type": "string"
     },
@@ -1046,7 +1079,6 @@
         "IsValid",
         "Collect",
         "Close",
-        "StreamOpen",
         "StreamIsValid",
         "HasError",
         "LastErrorKind",
@@ -1686,6 +1718,13 @@
       "properties": {
         "operation": {
           "$ref": "#/$defs/AsyncIoOp"
+        },
+        "result_resource": {
+          "description": "Exact owning slot for a capability-relative file acquisition.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
         }
       },
       "required": ["operation"],
@@ -5082,6 +5121,16 @@
               "type": "null"
             },
             "family": {
+              "const": "WatchStateReader"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
               "const": "StreamSendLayout"
             }
           }
@@ -6251,16 +6300,6 @@
               "type": "null"
             },
             "family": {
-              "const": "StreamForward"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
               "const": "StreamPairSink"
             }
           }
@@ -6344,6 +6383,26 @@
               "const": "ProcessExit"
             }
           }
+        },
+        {
+          "properties": {
+            "detail": {
+              "properties": {
+                "code": {
+                  "type": "boolean"
+                },
+                "within": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["within", "code"],
+              "type": "object"
+            },
+            "family": {
+              "const": "ProcessShutdown"
+            }
+          },
+          "required": ["detail"]
         },
         {
           "properties": {

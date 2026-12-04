@@ -249,7 +249,7 @@ pub const HEW_CTX_FLAG_UNWIND_BOUNDARY_INSTALLED: u32 = 1 << 1;
 /// and every subsequent field moves 4 bytes earlier on wasm32.
 /// Use [`HEW_CTX_OFFSET_TRACE`] and [`HEW_CTX_SIZE`] for portable access.
 #[repr(C)]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct HewExecutionContext {
     /// Actor currently being dispatched.
     pub actor: *mut HewActor,
@@ -295,10 +295,43 @@ pub struct HewExecutionContext {
     /// Borrowed explicit account during typed release. A null pointer leaves
     /// dispatch lookup active; a pointer to `None` is explicitly unbounded.
     pub value_owner: *const Option<crate::owned_value_budget::ValueOwner>,
-    /// Message identity of this actor turn, including after suspension.
+    /// Message identity of this actor turn, including after suspension, or
+    /// [`NO_MESSAGE`] in a hook.
     pub actor_message_type: i32,
     /// Linked peer whose exit is being delivered in this turn, if any.
     pub actor_link_target: Option<crate::monitor::HewNotificationTarget>,
+    /// Wait record of the task being polled, or null outside a task.
+    pub task_wait: *const crate::actor_native::wait_graph::TaskWait,
+}
+
+/// The message type of an execution that handles no message. Declared handlers
+/// number theirs from zero.
+pub(crate) const NO_MESSAGE: i32 = -1;
+
+impl Default for HewExecutionContext {
+    fn default() -> Self {
+        Self {
+            actor: std::ptr::null_mut(),
+            actor_id: 0,
+            parent_supervisor: std::ptr::null_mut(),
+            supervisor_child_index: 0,
+            flags: 0,
+            cancel_token: std::ptr::null_mut(),
+            task_scope: std::ptr::null_mut(),
+            trace: HewTraceContext::default(),
+            partition_policy: std::ptr::null_mut(),
+            prev_context: std::ptr::null_mut(),
+            lock_seat: std::ptr::null_mut(),
+            reply_channel: std::ptr::null_mut(),
+            checked_fault: crate::actor_native::CheckedActorFault::default(),
+            caller: crate::actor_caller::HewCallerStamp::default(),
+            request_deadline: crate::request_deadline::RequestDeadline::default(),
+            value_owner: std::ptr::null(),
+            actor_message_type: NO_MESSAGE,
+            actor_link_target: None,
+            task_wait: std::ptr::null(),
+        }
+    }
 }
 
 thread_local! {
@@ -350,6 +383,28 @@ pub(crate) fn current_context_is_actor_dispatch() -> bool {
     }
     // SAFETY: a non-null current context is live until its matching restore.
     unsafe { !(*ctx).actor.is_null() }
+}
+
+/// Whether the running code is work the program accepted: an actor's turn, a
+/// task such a turn started, or the child construction a supervisor's turn
+/// drives. `main`, its tasks, and code outside every invocation are not.
+#[must_use]
+pub(crate) fn current_work_is_accepted() -> bool {
+    let mut current = current_context();
+    // SAFETY: the installed context, and each one it replaced, is live until
+    // its matching restore.
+    while let Some(context) = unsafe { current.as_ref() } {
+        if !context.actor.is_null() || context.actor_id != 0 {
+            return true;
+        }
+        if !context.task_scope.is_null() {
+            // A task carries its owner; whatever this thread ran before is
+            // not it.
+            return false;
+        }
+        current = context.prev_context;
+    }
+    false
 }
 
 #[must_use]
@@ -718,6 +773,44 @@ mod tests {
     impl Drop for ContextResetGuard {
         fn drop(&mut self) {
             let _ = set_current_context(ptr::null_mut());
+        }
+    }
+
+    /// Accepted work is an actor's turn, a task of one, and what a supervisor's
+    /// turn constructs. `main`, its tasks, and code outside every invocation
+    /// are not, whatever the driver ran before them on this thread.
+    #[test]
+    fn accepted_work_is_a_turn_and_whatever_runs_for_it() {
+        let _guard = ContextResetGuard::new();
+        let actor = ptr::dangling_mut::<HewActor>();
+        let scope = ptr::dangling_mut::<HewTaskScope>();
+        assert!(!current_work_is_accepted(), "no invocation");
+        {
+            let _main = TestExecutionContext::install(HewExecutionContext::default());
+            assert!(!current_work_is_accepted(), "`main`");
+            {
+                let _turn = TestExecutionContext::install(HewExecutionContext {
+                    actor,
+                    actor_id: 7,
+                    ..HewExecutionContext::default()
+                });
+                assert!(current_work_is_accepted(), "a turn the driver runs");
+                {
+                    let _child = TestExecutionContext::install(HewExecutionContext::default());
+                    assert!(current_work_is_accepted(), "what it constructs");
+                }
+                let _task = TestExecutionContext::install(HewExecutionContext {
+                    task_scope: scope,
+                    ..HewExecutionContext::default()
+                });
+                assert!(!current_work_is_accepted(), "a task of `main`");
+            }
+            let _task = TestExecutionContext::install(HewExecutionContext {
+                actor_id: 7,
+                task_scope: scope,
+                ..HewExecutionContext::default()
+            });
+            assert!(current_work_is_accepted(), "a turn's task");
         }
     }
 

@@ -97,6 +97,8 @@ pub(crate) use platform::{ignore_sigpipe, init_crash_handling, init_worker_recov
 pub(crate) use frames::capture_current;
 #[cfg(any(unix, windows))]
 pub(crate) use platform::describe_fault;
+#[cfg(unix)]
+pub(crate) use platform::end_by_sigpipe;
 
 /// The name of a fault signal and whether a process sent it.
 #[cfg(not(any(unix, windows)))]

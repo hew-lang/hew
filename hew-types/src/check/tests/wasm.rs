@@ -178,6 +178,53 @@ mod wasm_rejects {
         );
     }
 
+    /// Lines of `source` the checker warned about, in order.
+    fn timer_warning_lines(source: &str) -> Vec<usize> {
+        let mut lines: Vec<_> = check_wasm_with_registry(source)
+            .warnings
+            .iter()
+            .filter(|warning| warning.kind == TypeErrorKind::PlatformLimitation)
+            .map(|warning| source[..warning.span.start].matches('\n').count() + 1)
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    #[test]
+    fn every_spelling_of_a_timer_wait_warns() {
+        let source = "import std.builtins;
+import std.builtins.{sleep as nap, sleep_until as nap_until};
+fn main() {
+    nap(1ms);
+    builtins.sleep(1ms);
+    sleep(1ms);
+    nap_until(instant.now());
+    builtins.sleep_until(instant.now());
+    let wait = nap;
+    wait(1ms);
+}
+";
+        assert_eq!(timer_warning_lines(source), [4, 5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn a_source_function_named_sleep_does_not_stand_in_for_the_timer() {
+        let source = "import std.builtins;
+import std.builtins.{sleep as nap};
+fn sleep(x: i64) -> i64 { x }
+actor Clock {
+    fn sleep_until(x: i64) -> i64 { x }
+    receive fn run() -> i64 { sleep_until(1) }
+}
+fn main() {
+    println(sleep(1));
+    builtins.sleep(1ms);
+    nap(1ms);
+}
+";
+        assert_eq!(timer_warning_lines(source), [10, 11]);
+    }
+
     /// `sleep_ms` was removed in the `sleep(duration)` migration. Calling it
     /// must produce an undefined-function error, not silently compile.
     #[test]
@@ -253,40 +300,6 @@ mod wasm_rejects {
             !has_platform_limitation_error(&output),
             "stream.pipe should not emit PlatformLimitation on native target; got: {:?}",
             output.errors
-        );
-    }
-
-    #[test]
-    fn native_stream_receive_does_not_warn_worker_blocking() {
-        let source = concat!(
-            "import std.stream;\n",
-            "actor Worker {\n",
-            "    receive fn run() {\n",
-            "        let (_tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(error), };\n",
-            "        let _ = rx.recv();\n",
-            "        rx.close();\n",
-            "    }\n",
-            "}\n",
-            "fn main() {\n",
-            "    let w = spawn Worker;\n",
-            "    w.run();\n",
-            "}\n",
-        );
-        let result = hew_parser::parse(source);
-        assert!(
-            result.errors.is_empty(),
-            "parse errors: {:?}",
-            result.errors
-        );
-        let mut checker = Checker::new(test_registry());
-        let output = checker.check_program(&result.program);
-        assert!(
-            !output
-                .warnings
-                .iter()
-                .any(|w| w.kind == TypeErrorKind::BlockingCallInReceiveFn),
-            "native rx.recv() suspends without blocking a worker: {:?}",
-            output.warnings
         );
     }
 
@@ -714,6 +727,40 @@ mod wasm_rejects {
             output.errors
         );
         assert!(platform_error_contains(&output, "std.net.websocket"));
+    }
+
+    #[test]
+    fn wasm_admits_shutdown_observation_and_refuses_signal_subscriptions() {
+        for (imports, observer, subscription) in [
+            (
+                "import std.os;",
+                "os.wait_for_shutdown",
+                "os.shutdown_signal",
+            ),
+            (
+                "import std.os as system;",
+                "system.wait_for_shutdown",
+                "system.shutdown_signal",
+            ),
+            (
+                "import std.os.{wait_for_shutdown as closing, shutdown_signal as signals};",
+                "closing",
+                "signals",
+            ),
+        ] {
+            let allowed = check_wasm_with_registry(&format!(
+                "{imports} fn main() {{ shutdown(); {observer}(); }}"
+            ));
+            assert!(allowed.errors.is_empty(), "{imports}: {:?}", allowed.errors);
+            let refused = check_wasm_with_registry(&format!(
+                "{imports} fn main() {{ let _ = {subscription}(); }}"
+            ));
+            assert!(
+                platform_error_contains(&refused, "Termination signal"),
+                "{imports}: {:?}",
+                refused.errors
+            );
+        }
     }
 
     #[test]

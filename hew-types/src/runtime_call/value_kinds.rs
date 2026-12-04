@@ -786,8 +786,7 @@ impl RuntimeSemanticContract {
             .iter()
             .zip(params)
             .map(|(expected, actual)| {
-                // An actor handle and a pipe half bind to their own argument:
-                // `stream.forward(from, to)` names both halves in one contract.
+                // An actor handle and a pipe half bind to their own argument.
                 // A rendered operand binds to itself the same way: `:?` has no
                 // canonical receiver, only the value the call site carries.
                 let binding = if expected.ty == RuntimeValueKind::ActorHandle

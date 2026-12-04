@@ -11,6 +11,7 @@ use crate::await_cancel::{
 };
 use crate::await_cancel::{hew_await_cancel_status, AwaitCancelStatus, HewAwaitCancel};
 use crate::lifetime::live_actors::ActorIncarnation;
+use crate::lifetime::local_handles::HewLocalPidId;
 use crate::util::{CondvarExt, MutexExt};
 use std::ffi::c_void;
 use std::ptr;
@@ -101,6 +102,8 @@ pub struct HewReplyChannel {
     /// [`hew_reply_channel_set_parked_waiter`], with `Release`, and read with
     /// `Acquire`.
     caller_actor_id: AtomicU64,
+    /// The token that locates `caller_actor_id`, published by its store.
+    caller_token: AtomicUsize,
     /// Mutex protecting the condvar wait.
     lock: Mutex<()>,
     /// Condvar signalled by [`hew_reply`].
@@ -142,13 +145,6 @@ impl std::fmt::Debug for HewReplyChannel {
 
 // ── Constructors ────────────────────────────────────────────────────────
 
-use crate::util::TlsBoxPoolKey as _;
-
-std::thread_local! {
-    static REPLY_CHANNEL_POOL: crate::util::TlsBoxPool<HewReplyChannel> =
-        const { crate::util::TlsBoxPool::new() };
-}
-
 /// Create a new reply channel.
 ///
 /// # Safety
@@ -158,7 +154,7 @@ std::thread_local! {
 pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    REPLY_CHANNEL_POOL.alloc(HewReplyChannel {
+    Box::into_raw(Box::new(HewReplyChannel {
         refs: AtomicUsize::new(1),
         ready: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
@@ -173,6 +169,7 @@ pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
         fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
         failure: Mutex::new(None),
         caller_actor_id: AtomicU64::new(0),
+        caller_token: AtomicUsize::new(0),
         lock: Mutex::new(()),
         cond: Condvar::new(),
         await_cancel: AtomicPtr::new(ptr::null_mut()),
@@ -183,7 +180,7 @@ pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
         native_request: None,
         native_layout: ptr::null(),
         native_code: None,
-    })
+    }))
 }
 
 /// Construct a native reply channel with its initial owner state populated
@@ -197,7 +194,7 @@ fn new_native_channel(
 ) -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    REPLY_CHANNEL_POOL.alloc(HewReplyChannel {
+    Box::into_raw(Box::new(HewReplyChannel {
         refs: AtomicUsize::new(1),
         ready: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
@@ -212,6 +209,7 @@ fn new_native_channel(
         fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
         failure: Mutex::new(None),
         caller_actor_id: AtomicU64::new(0),
+        caller_token: AtomicUsize::new(0),
         lock: Mutex::new(()),
         cond: Condvar::new(),
         await_cancel: AtomicPtr::new(ptr::null_mut()),
@@ -222,7 +220,7 @@ fn new_native_channel(
         native_request: None,
         native_layout,
         native_code,
-    })
+    }))
 }
 
 /// Construct the complete immutable request state before publishing either owner.
@@ -311,6 +309,9 @@ pub unsafe extern "C" fn hew_reply_channel_set_parked_waiter(
     // `actor` - when non-null - is the live actor parking on this ask.
     unsafe {
         let target = ActorIncarnation::of(actor);
+        (*ch)
+            .caller_token
+            .store(target.token().as_usize(), Ordering::Relaxed);
         (*ch)
             .caller_actor_id
             .store(target.actor_id(), Ordering::Release);
@@ -534,7 +535,11 @@ unsafe fn publish_reply_from_sender_ref(
         // Acquire-paired with the Release store in
         // `hew_reply_channel_set_parked_waiter`, which happens-before the ask
         // submission and therefore before any reply can fire.
-        let caller_actor = ActorIncarnation::from_id((*ch).caller_actor_id.load(Ordering::Acquire));
+        let caller_id = (*ch).caller_actor_id.load(Ordering::Acquire);
+        let caller_actor = ActorIncarnation::from_parts(
+            caller_id,
+            HewLocalPidId::from_usize((*ch).caller_token.load(Ordering::Relaxed)),
+        );
         let native_waker = if (*ch).has_native_waker.load(Ordering::Acquire) {
             (*ch).native.lock_or_recover().waker.take()
         } else {
@@ -1073,7 +1078,7 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_free(ch: *mut HewReplyChannel)
         }
         #[cfg(test)]
         ACTIVE_CHANNELS.fetch_sub(1, Ordering::Relaxed);
-        REPLY_CHANNEL_POOL.free(ch);
+        drop(Box::from_raw(ch));
     }
 }
 
@@ -1367,46 +1372,6 @@ mod tests {
     // every module.  The only exempt test is
     // `select_first_null_returns_negative_one`, which never allocates.
 
-    /// A destructor that runs after its thread's runtime pools are gone,
-    /// as an `atexit` or later thread-local drop does, still allocates and
-    /// frees channels and envelopes through the global allocator.
-    #[test]
-    fn pooled_objects_outlive_their_threads_pools() {
-        struct LateRelease;
-        impl Drop for LateRelease {
-            fn drop(&mut self) {
-                // SAFETY: each object is created and released exactly once here.
-                unsafe {
-                    hew_reply_channel_free(hew_reply_channel_new());
-                    crate::cow_envelope::release(crate::mailbox::hew_msg_envelope_new(
-                        ptr::null_mut(),
-                        0,
-                        None,
-                    ));
-                }
-            }
-        }
-        std::thread_local! {
-            static LATE: LateRelease = const { LateRelease };
-        }
-        let _guard = crate::runtime_test_guard();
-        std::thread::spawn(|| {
-            // Registered first, so dropped after the pools first used below.
-            LATE.with(|_| {});
-            // SAFETY: as above.
-            unsafe {
-                hew_reply_channel_free(hew_reply_channel_new());
-                crate::cow_envelope::release(crate::mailbox::hew_msg_envelope_new(
-                    ptr::null_mut(),
-                    0,
-                    None,
-                ));
-            }
-        })
-        .join()
-        .unwrap();
-    }
-
     #[test]
     fn cancel_then_owner_release_leaves_sender_reference_for_late_reply() {
         let _guard = crate::runtime_test_guard();
@@ -1695,7 +1660,7 @@ mod tests {
                 #[cfg(not(target_arch = "wasm32"))]
                 pending_external_trap_code: AtomicI32::new(0),
                 #[cfg(not(target_arch = "wasm32"))]
-                native_completion: None,
+                native: None,
                 parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
                 state_lock: crate::actor::ActorStateLock::new(),
             })

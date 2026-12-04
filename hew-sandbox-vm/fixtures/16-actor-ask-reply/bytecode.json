@@ -8,6 +8,7 @@
           "message_id": 0,
           "name": "echo",
           "params": 1,
+          "reply": 2,
           "result_shape": null,
           "streams": false
         }
@@ -6412,7 +6413,7 @@
     "Closed: the sink or connection is closed",
     "StaleRef: the pid refers to an old session or actor incarnation",
     "LocalShutdown: the local node is shutting down before the send could complete",
-    "Cancelled: the caller cancelled the send before it completed",
+    "Cancelled: the send was cancelled before it completed",
     "VersionMismatch: the peer rejected the send because protocol or schema versions differ",
     "Backpressure: the destination or route is applying flow control",
     "Dead: the destination actor accepts no more messages",

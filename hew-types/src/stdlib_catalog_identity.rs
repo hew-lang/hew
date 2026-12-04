@@ -10,6 +10,14 @@
 /// The catalog identity of the `assert` builtin, which HIR desugars.
 pub const ASSERT: &str = "assert";
 pub const PANIC: &str = "panic";
+pub const SLEEP: &str = "sleep";
+pub const SLEEP_UNTIL: &str = "sleep_until";
+
+/// Whether an endpoint parks its caller on the runtime clock.
+#[must_use]
+pub fn is_timer_wait(endpoint: &str) -> bool {
+    endpoint == SLEEP || endpoint == SLEEP_UNTIL
+}
 
 /// Authority of catalogue surfaces which HIR realizes without a runtime row.
 /// Runtime operations retain their summaries on `RuntimeOpRow`.
@@ -49,8 +57,9 @@ pub const MONOMORPHIC_CALLABLE_IDENTITIES: &[&str] = &[
     "println_f64",
     "println_i64",
     "println_str",
-    "sleep",
-    "sleep_until",
+    "shutdown",
+    SLEEP,
+    SLEEP_UNTIL,
 ];
 
 /// Return the exact catalog identity for a checker-registered executable

@@ -617,6 +617,18 @@ impl Builder<'_, '_> {
         Ok(true)
     }
 
+    /// Remember a seat this body owes a value: an actor state field, or a
+    /// place a `var self` method hands back. The next store re-initializes it.
+    pub(super) fn note_taken_seat(&mut self, place: PlaceId) {
+        if matches!(
+            self.places[place.0 as usize].origin,
+            PlaceOrigin::ActorState { .. }
+        ) || self.in_var_self_receiver(place)
+        {
+            self.state_taken.insert(place);
+        }
+    }
+
     /// Whether a place is a `var self` method's receiver seat or lies beneath
     /// it. Its method hands that seat back when it fails, so the seat must be
     /// whole wherever the method can fail.
@@ -669,13 +681,7 @@ impl Builder<'_, '_> {
             let kind = if self.state_field_leaves_as_copy(place, expression)? {
                 SemOpKind::LoadCopy { place }
             } else {
-                if matches!(
-                    self.places[place.0 as usize].origin,
-                    crate::PlaceOrigin::ActorState { .. }
-                ) || self.in_var_self_receiver(place)
-                {
-                    self.state_taken.insert(place);
-                }
+                self.note_taken_seat(place);
                 SemOpKind::LoadTake { place }
             };
             return self.emit(expression, kind).map(Some);
@@ -1029,15 +1035,18 @@ impl Builder<'_, '_> {
         site: hew_hir::SiteId,
     ) -> Result<SemCallable, SirLoweringError> {
         if let SemCallableKind::HewActor(actor) = self.callable.kind {
-            if let Some(method) = self.service.actors[actor.0 as usize]
-                .methods
-                .iter()
-                .find_map(|id| {
-                    self.service
-                        .callable(*id)
-                        .filter(|method| method.declaration == declaration)
-                        .cloned()
-                })
+            let type_args = self
+                .service
+                .module
+                .call_site_type_args
+                .get(&site)
+                .into_iter()
+                .flatten()
+                .map(|argument| self.substitution.apply(argument))
+                .collect();
+            if let Some(method) =
+                self.service
+                    .request_actor_method(actor, declaration, type_args)?
             {
                 return Ok(method);
             }

@@ -74,7 +74,7 @@ fn safe_action() -> i64 {
 }
 
 impl ActionFactory for SafeFactory {
-    fn action(self) -> fn() -> i64 {
+    fn action(self) -> fn[suspends]() -> i64 {
         safe_action
     }
 }

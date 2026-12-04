@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-data-through-close"
+intent = "Pipe and actor-stream bytes split across Close reach the forwarder intact, including a split UTF-8 character."
+source = "cases/program-end-data-through-close.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "complete\n"
+exit = 0

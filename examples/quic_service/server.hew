@@ -46,14 +46,21 @@ fn main() {
     println(f"[server] listening on :{port}");
 
     // Accept one incoming connection.
-    let conn = ep.accept().expect("QUIC operation succeeds");
+    let conn = match ep.accept() {
+        .Ok(conn) => conn,
+        .Err(.Cancelled(_)) => return,
+        .Err(error) => panic(f"QUIC accept failed: {error}"),
+    };
     let connected = ep.on_event();
     assert(connected.kind() == 0);
     connected.close();
     println("[server] accepted connection");
 
     // Accept a stream on that connection.
-    let stream = conn.accept_stream().expect("QUIC operation succeeds");
+    let stream = select {
+        incoming from conn.accept_stream() => incoming.expect("accept stream"),
+        _ from os.wait_for_shutdown() => return,
+    };
     let opened = conn.on_event();
     assert(opened.kind() == 2);
     opened.close();

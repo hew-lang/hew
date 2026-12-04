@@ -7,7 +7,6 @@
 use std::alloc::Layout;
 use std::cell::Cell;
 use std::io::Write as _;
-use std::marker::PhantomData;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -240,20 +239,16 @@ impl ShardedGauge {
     }
 }
 
-/// Released blocks a runtime object pool retains per thread.
-pub(crate) const TLS_POOL_CAP: u32 = 128;
-
 /// One thread's cache of released blocks of a single layout, linked through
 /// each block's first word.
 ///
-/// Every runtime object pool is a `TlsPool` in a `thread_local!`, reached only
-/// through [`alloc_block`] and [`free_block`] (or [`TlsBoxPoolKey`] for a
-/// typed pool). Those use the global allocator instead once the thread's
-/// storage is torn down, and on every call in a sanitizer build, so a use
-/// after free or double free still reaches the sanitizer. A reused block is
-/// reported to allocator accounting as the free deferred when the pool kept
-/// it and the allocation that takes it again, so the totals match a run
-/// without pools.
+/// Coroutine frames and message envelopes are pooled this way, in a
+/// `thread_local!` reached only through [`alloc_block`] and [`free_block`].
+/// Those use the global allocator instead once the thread's storage is torn
+/// down, and on every call in a sanitizer build, so a use after free or double
+/// free still reaches the sanitizer. Allocator accounting
+/// sees the blocks a pool takes from the allocator and returns to it, so a
+/// retained block stays live and its reuse is no heap event.
 pub(crate) struct TlsPool {
     head: Cell<*mut u8>,
     count: Cell<u32>,
@@ -353,7 +348,6 @@ pub(crate) fn alloc_block<K>(
 ) -> *mut u8 {
     if !cfg!(hew_sanitized) {
         if let Some(block) = key.try_with(|pools| select(pools).pop()).ok().flatten() {
-            crate::profiler::allocator::record_reuse(layout.size());
             return block;
         }
     }
@@ -378,56 +372,6 @@ pub(crate) unsafe fn free_block<K>(
     }
     // SAFETY: the caller hands over a live `layout` block from the allocator.
     unsafe { std::alloc::dealloc(block, layout) }; // ALLOCATOR-PAIRING: GlobalAlloc
-}
-
-/// A thread's pool of released `T` allocations, used through [`TlsBoxPoolKey`].
-pub(crate) struct TlsBoxPool<T> {
-    pool: TlsPool,
-    _marker: PhantomData<*mut T>,
-}
-
-impl<T> TlsBoxPool<T> {
-    pub(crate) const fn new() -> Self {
-        Self {
-            pool: TlsPool::new(Layout::new::<T>(), TLS_POOL_CAP),
-            _marker: PhantomData,
-        }
-    }
-}
-
-/// Allocation of `T` values through a thread's [`TlsBoxPool`].
-pub(crate) trait TlsBoxPoolKey<T> {
-    /// Move `value` into a reused or fresh allocation, aborting when the
-    /// allocator refuses, as `Box::new` does.
-    fn alloc(&'static self, value: T) -> *mut T;
-
-    /// Drop the value and release its allocation.
-    ///
-    /// # Safety
-    /// `ptr` is an exclusively owned value from [`TlsBoxPoolKey::alloc`] or
-    /// `Box::into_raw`, and is not used again.
-    unsafe fn free(&'static self, ptr: *mut T);
-}
-
-impl<T: 'static> TlsBoxPoolKey<T> for LocalKey<TlsBoxPool<T>> {
-    fn alloc(&'static self, value: T) -> *mut T {
-        let layout = Layout::new::<T>();
-        let block = alloc_block(self, |pools| &pools.pool, layout).cast::<T>();
-        if block.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
-        // SAFETY: `block` is a fresh exclusively owned `T` allocation.
-        unsafe { block.write(value) };
-        block
-    }
-
-    unsafe fn free(&'static self, ptr: *mut T) {
-        // SAFETY: the caller hands over the value. Dropping it before the pool
-        // is touched lets `T::drop` release nested values into this pool.
-        unsafe { ptr::drop_in_place(ptr) };
-        // SAFETY: the allocation has `T`'s layout and its value is dropped.
-        unsafe { free_block(self, |pools| &pools.pool, ptr.cast(), Layout::new::<T>()) };
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -748,93 +692,57 @@ mod tests {
         assert_eq!(parsed, "hew");
     }
 
+    /// Blocks a test pool retains at most.
+    const TEST_POOL_CAP: u32 = 8;
+
+    /// A pool hands blocks back newest first and, once full, releases each
+    /// further block to the allocator with the pool's layout.
     #[test]
-    fn tls_box_pool_recycles_lifo_caps_depth_and_handles_reentrant_drop() {
-        static DROPS: AtomicUsize = AtomicUsize::new(0);
-
-        struct Item {
-            word0: usize,
-            nested: Option<*mut Item>,
-        }
-
+    fn a_pool_reuses_newest_first_and_releases_what_it_cannot_keep() {
         std::thread_local! {
-            static POOL: TlsBoxPool<Item> = const { TlsBoxPool::new() };
+            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TEST_POOL_CAP) };
         }
 
-        impl Drop for Item {
-            fn drop(&mut self) {
-                DROPS.fetch_add(1, Ordering::Relaxed);
-                if let Some(child) = self.nested.take() {
-                    // SAFETY: `child` was uniquely allocated from `POOL`; this
-                    // re-enters the pool from inside `T::drop`.
-                    unsafe { POOL.free(child) };
-                }
-            }
-        }
-
-        let cached = || POOL.with(|pool| pool.pool.cached());
-        DROPS.store(0, Ordering::Relaxed);
-        let leaf = POOL.alloc(Item {
-            word0: 0xDEAD_BEEF,
-            nested: None,
-        });
-        let root = POOL.alloc(Item {
-            word0: 0xCAFE_BABE,
-            nested: Some(leaf),
-        });
-        // SAFETY: `root` owns `leaf` and both came from `POOL.alloc`.
-        unsafe { POOL.free(root) };
-        assert_eq!(DROPS.load(Ordering::Relaxed), 2);
+        let cached = || POOL.with(TlsPool::cached);
+        let alloc = || alloc_block(&POOL, |pool| pool, TEARDOWN_BLOCK);
+        // SAFETY: every block below came from `alloc` and is released once.
+        let free = |block| unsafe { free_block(&POOL, |pool| pool, block, TEARDOWN_BLOCK) };
 
         if !cfg!(hew_sanitized) {
+            let first = alloc();
+            let second = alloc();
+            free(first);
+            free(second);
             assert_eq!(cached(), 2);
-            // `free(root)` runs `root.drop()` first (caching `leaf`), then
-            // caches `root`, so LIFO reuse returns `root` and then `leaf`.
-            let reused_root = POOL.alloc(Item {
-                word0: 42,
-                nested: None,
-            });
-            assert_eq!(reused_root, root);
-            let reused_leaf = POOL.alloc(Item {
-                word0: 43,
-                nested: None,
-            });
-            assert_eq!(reused_leaf, leaf);
-            // SAFETY: both values are uniquely owned and freed once.
-            unsafe {
-                assert_eq!((*reused_root).word0, 42);
-                POOL.free(reused_leaf);
-                POOL.free(reused_root);
-            }
+            assert_eq!(alloc(), second);
+            assert_eq!(alloc(), first);
+            assert_eq!(cached(), 0);
+            free(first);
+            free(second);
         }
 
-        // Releases beyond the cap return to the allocator.
-        let cap = TLS_POOL_CAP as usize;
-        let mut items: Vec<_> = (0..cap + 16)
-            .map(|word0| {
-                POOL.alloc(Item {
-                    word0,
-                    nested: None,
-                })
-            })
-            .collect();
-        for item in items.drain(..cap) {
-            // SAFETY: each pointer came from `POOL.alloc` and is freed once.
-            unsafe { POOL.free(item) };
+        let cap = TEST_POOL_CAP as usize;
+        let mut blocks: Vec<_> = (0..cap + 4).map(|_| alloc()).collect();
+        for block in blocks.drain(..cap) {
+            free(block);
         }
+        let kept = if cfg!(hew_sanitized) {
+            0
+        } else {
+            TEST_POOL_CAP
+        };
         let _watch = WATCH.lock_or_recover();
-        for item in items {
-            assert_eq!(cached(), if cfg!(hew_sanitized) { 0 } else { TLS_POOL_CAP });
-            test_allocator::watch_release(item.cast());
-            // SAFETY: as above.
-            unsafe { POOL.free(item) };
+        for block in blocks {
+            assert_eq!(cached(), kept);
+            test_allocator::watch_release(block);
+            free(block);
             assert_eq!(
                 test_allocator::watched_release(),
-                Some(Layout::new::<Item>()),
+                Some(TEARDOWN_BLOCK),
                 "a full pool kept or leaked a released block"
             );
         }
-        assert_eq!(cached(), if cfg!(hew_sanitized) { 0 } else { TLS_POOL_CAP });
+        assert_eq!(cached(), kept);
     }
 
     /// Pooled blocks the teardown tests watch; any layout a pool accepts.
@@ -843,27 +751,10 @@ mod tests {
     /// The allocator's release watch is one per process.
     static WATCH: Mutex<()> = Mutex::new(());
 
-    /// Drops of [`Boxed`] values, which only the teardown test makes.
-    static TYPED_DROPS: AtomicUsize = AtomicUsize::new(0);
-
-    /// A typed pool value the teardown test watches, whose layout differs
-    /// from [`TEARDOWN_BLOCK`].
-    struct Boxed {
-        _words: [usize; 5],
-    }
-
-    impl Drop for Boxed {
-        fn drop(&mut self) {
-            TYPED_DROPS.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
     /// Freeing pooled storage from a thread-local destructor that runs after
-    /// the thread's pools are torn down reaches the allocator with the block's
+    /// the thread's pool is torn down reaches the allocator with the block's
     /// layout, and neither that free nor a fresh allocation consults the dead
-    /// pool, through [`free_block`] and through a typed [`TlsBoxPool`], which
-    /// also drops the value. The pool's own teardown returns the block it
-    /// cached.
+    /// pool. The pool's own teardown returns the block it cached.
     #[test]
     fn a_release_after_its_pool_is_torn_down_reaches_the_allocator() {
         static CACHED_RETURNED: AtomicBool = AtomicBool::new(false);
@@ -871,14 +762,10 @@ mod tests {
         static FRESH: AtomicBool = AtomicBool::new(false);
         static RELEASED: AtomicUsize = AtomicUsize::new(0);
         static SELECTED: AtomicUsize = AtomicUsize::new(0);
-        static TYPED_RELEASED: AtomicUsize = AtomicUsize::new(0);
 
         std::thread_local! {
-            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TLS_POOL_CAP) };
-            static BOXES: TlsBoxPool<Boxed> = const { TlsBoxPool::new() };
-            static HOLDER: Holder = const {
-                Holder(Cell::new(ptr::null_mut()), Cell::new(ptr::null_mut()))
-            };
+            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TEST_POOL_CAP) };
+            static HOLDER: Holder = const { Holder(Cell::new(ptr::null_mut())) };
         }
 
         fn counted(pool: &TlsPool) -> &TlsPool {
@@ -886,7 +773,7 @@ mod tests {
             pool
         }
 
-        struct Holder(Cell<*mut u8>, Cell<*mut Boxed>);
+        struct Holder(Cell<*mut u8>);
 
         impl Drop for Holder {
             fn drop(&mut self) {
@@ -894,19 +781,7 @@ mod tests {
                     test_allocator::watched_release() == Some(TEARDOWN_BLOCK),
                     Ordering::SeqCst,
                 );
-                TORN_DOWN.store(
-                    POOL.try_with(|_| ()).is_err() && BOXES.try_with(|_| ()).is_err(),
-                    Ordering::SeqCst,
-                );
-                TYPED_DROPS.store(0, Ordering::SeqCst);
-                for value in [self.1.get(), BOXES.alloc(Boxed { _words: [0; 5] })] {
-                    test_allocator::watch_release(value.cast());
-                    // SAFETY: each value came from `BOXES` and is freed once.
-                    unsafe { BOXES.free(value) };
-                    if test_allocator::watched_release() == Some(Layout::new::<Boxed>()) {
-                        TYPED_RELEASED.fetch_add(1, Ordering::SeqCst);
-                    }
-                }
+                TORN_DOWN.store(POOL.try_with(|_| ()).is_err(), Ordering::SeqCst);
                 SELECTED.store(0, Ordering::SeqCst);
                 let fresh = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
                 FRESH.store(!fresh.is_null(), Ordering::SeqCst);
@@ -927,14 +802,12 @@ mod tests {
 
         let _watch = WATCH.lock_or_recover();
         std::thread::spawn(|| {
-            // Register the holder's destructor first, then the pools': thread
-            // locals are destroyed in reverse order, so the pools go first.
-            // A sanitized build never touches them, so they are touched here.
+            // Register the holder's destructor first, then the pool's: thread
+            // locals are destroyed in reverse order, so the pool goes first.
+            // A sanitized build never touches it, so it is touched here.
             HOLDER.with(|holder| {
                 POOL.with(|_| ());
-                BOXES.with(|_| ());
                 holder.0.set(alloc_block(&POOL, counted, TEARDOWN_BLOCK));
-                holder.1.set(BOXES.alloc(Boxed { _words: [1; 5] }));
             });
             let cached = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
             test_allocator::watch_release(cached);
@@ -949,7 +822,7 @@ mod tests {
         );
         assert!(
             TORN_DOWN.load(Ordering::SeqCst),
-            "the holder is destroyed after the pools"
+            "the holder is destroyed after the pool"
         );
         assert!(
             FRESH.load(Ordering::SeqCst),
@@ -965,14 +838,6 @@ mod tests {
             0,
             "nothing after teardown consults the dead pool"
         );
-        assert_eq!(
-            (
-                TYPED_DROPS.load(Ordering::SeqCst),
-                TYPED_RELEASED.load(Ordering::SeqCst)
-            ),
-            (2, 2),
-            "each late typed free drops its value and releases it with the value's layout"
-        );
     }
 
     /// A block freed from a thread-local destructor while its pool still
@@ -985,7 +850,7 @@ mod tests {
         static SELECTED: AtomicUsize = AtomicUsize::new(0);
 
         std::thread_local! {
-            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TLS_POOL_CAP) };
+            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TEST_POOL_CAP) };
             static HOLDER: Holder = const { Holder(Cell::new(ptr::null_mut())) };
         }
 
@@ -1053,7 +918,7 @@ mod tests {
         static SELECTED: AtomicUsize = AtomicUsize::new(0);
 
         std::thread_local! {
-            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TLS_POOL_CAP) };
+            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TEST_POOL_CAP) };
         }
 
         fn counted(pool: &TlsPool) -> &TlsPool {

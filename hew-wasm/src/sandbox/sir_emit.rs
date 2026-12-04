@@ -908,6 +908,12 @@ impl<'m> Walker<'m> {
                                 params: table_index(handler.params.len()),
                                 streams: handler.stream.is_some(),
                                 fallible: handler.declared_failure,
+                                failure_display: match handler.failure_display {
+                                    Some(hew_sir::SemFailureDisplay::Callable(id)) => {
+                                        Some(self.function_id(id)?)
+                                    }
+                                    Some(hew_sir::SemFailureDisplay::Identity) | None => None,
+                                },
                                 result_shape: self
                                     .module
                                     .variant_shape_for_type(&handler.return_ty)
@@ -2052,7 +2058,7 @@ impl<'m> Walker<'m> {
                 cancel,
                 unwind,
             } => {
-                let (name, detail) = suspend_shape(kind);
+                let (name, detail) = suspend_shape(kind, self.result_resource(result));
                 self.suspend_kind_id(name);
                 wire::TermKind::Suspend {
                     suspension: detail,
@@ -2534,7 +2540,10 @@ const fn trap_kind(kind: TrapKind) -> wire::TrapName {
     clippy::too_many_lines,
     reason = "exhaustive suspension-to-wire mapping has one authoritative match"
 )]
-fn suspend_shape(kind: &SuspendKind) -> (&'static str, wire::Suspension) {
+fn suspend_shape(
+    kind: &SuspendKind,
+    result_resource: Option<u32>,
+) -> (&'static str, wire::Suspension) {
     use wire::Suspension as S;
     match kind {
         SuspendKind::Sleep => ("Sleep", S::Sleep { detail: Some(None) }),
@@ -2570,6 +2579,13 @@ fn suspend_shape(kind: &SuspendKind) -> (&'static str, wire::Suspension) {
             "NativeIo",
             S::NativeIo {
                 detail: wire::NativeIoDetail {
+                    result_resource: match operation {
+                        hew_types::runtime_call::AsyncIoOp::DirectoryOpenReadFile
+                        | hew_types::runtime_call::AsyncIoOp::DirectoryOpenWriteFile => {
+                            result_resource
+                        }
+                        _ => None,
+                    },
                     operation: *operation,
                 },
             },
@@ -2637,5 +2653,58 @@ fn suspend_shape(kind: &SuspendKind) -> (&'static str, wire::Suspension) {
                 },
             },
         ),
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::super::{bytecode::TermKind, compile_to_sandbox_bytecode};
+    use hew_types::RuntimeCallFamily;
+
+    #[test]
+    fn a_shutdown_request_is_a_runtime_call_carrying_its_written_shape() {
+        for (call, within, code, operands) in [
+            ("shutdown()", false, false, 0),
+            ("shutdown(within: 1s)", true, false, 1),
+            ("shutdown(code: 2, within: 1s)", true, true, 2),
+            ("finish(code: 2)", false, true, 1),
+            ("builtins.shutdown(within: 1s)", true, false, 1),
+        ] {
+            let source = format!(
+                "import std.builtins; import std.builtins.{{shutdown as finish}};
+                 fn main() {{ {call}; }}"
+            );
+            let output = compile_to_sandbox_bytecode(&source, None).unwrap();
+            assert!(
+                output
+                    .diagnostics
+                    .iter()
+                    .all(|diagnostic| diagnostic.severity != "error"),
+                "{call}: {:#?}",
+                output.diagnostics
+            );
+            let package = output.bytecode.expect("the source emits bytecode");
+            let family = package
+                .runtime_families
+                .iter()
+                .find(|entry| entry.identity == RuntimeCallFamily::ProcessShutdown { within, code })
+                .unwrap_or_else(|| panic!("{call}: {:?}", package.runtime_families));
+            let entry = serde_json::to_value(family).unwrap();
+            assert_eq!(entry["family"], "ProcessShutdown", "{call}");
+            assert_eq!(entry["detail"]["within"], within, "{call}");
+            assert_eq!(entry["detail"]["code"], code, "{call}");
+            let args: Vec<_> = package
+                .functions
+                .iter()
+                .flat_map(|function| &function.blocks)
+                .filter_map(|block| match &block.term.kind {
+                    TermKind::RuntimeCall {
+                        family: id, args, ..
+                    } if *id == family.id => Some(args.len()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(args, [operands], "{call}");
+        }
     }
 }

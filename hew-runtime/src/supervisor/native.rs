@@ -103,7 +103,7 @@ impl NativeInvocation {
                 prev_context: previous,
                 ..crate::execution_context::HewExecutionContext::default()
             };
-            let owner = execution.actor_turn.actor_id();
+            let owner = execution.actor_turn;
             let _restore = RestoreExecutionContext(previous);
             let _ = crate::execution_context::set_current_context(&raw mut context);
             crate::fault::with_owning_actor(owner, || {
@@ -185,9 +185,7 @@ pub(super) unsafe fn discard_native_result(
         if kind == ROLE_KIND_SUPERVISOR {
             retain_nested_completion(sup, token);
             stop_local_supervisor(token, true);
-        } else if let Some(pin) = local_handles::resolve_current_actor(token)
-            .and_then(crate::lifetime::live_actors::pin_actor_by_id)
-        {
+        } else if let Some(pin) = crate::lifetime::live_actors::pin_actor(token) {
             // The unadopted actor stays runtime-owned: the runtime frees it
             // once the stop below finishes its terminal cleanup.
             if let Some(completion) = pin.actor().native_completion().cloned() {
@@ -626,9 +624,7 @@ impl NativePublication {
                     revision,
                     template,
                 } => {
-                    let Some(pin) = local_handles::resolve_current_actor(token)
-                        .and_then(crate::lifetime::live_actors::pin_actor_by_id)
-                    else {
+                    let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
                         return false;
                     };
                     // The pin keeps the child live until the publication below
@@ -745,7 +741,9 @@ impl NativeReconstruction {
         // SAFETY: This execution owner serializes the live invocation frame, state, result and fault slots through final cleanup.
         unsafe {
             loop {
-                if (*sup).cancelled.load(Ordering::Acquire) {
+                if (*sup).cancelled.load(Ordering::Acquire)
+                    || !crate::program_end::permits_restart()
+                {
                     return self.drain_cancelled(sup).then_some(false);
                 }
                 if self.invocation.is_none() {

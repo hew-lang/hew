@@ -5,12 +5,13 @@ use hew_types::actor_protocol::{CoalesceFallback, OverflowContract};
 use crate::SirLoweringError;
 
 use super::{
-    function_source_origin, lower_initial_value_transfer, Binding, BindingTarget, BlockArg,
-    BodySource, Builder, CallResult, CallUnwind, CallableId, CallableInstance, CallableState,
-    DefId, Edge, HirBinding, HirBlock, HirExpr, HirExprKind, HirFn, HirItem, HirModule,
-    InstanceService, OpId, Operand, OwnKind, OwnedBindingUse, PlaceId, PlaceOrigin, Provenance,
-    ResolvedTy, SemAbiParam, SemCallConv, SemCallable, SemCallableKind, SemOpKind, SemParamPassing,
-    SemSignature, SemTerminator, TypeSubstitution, ValueDef, ValueId,
+    function_source_origin, is_supported_instance_type_arg, lower_initial_value_transfer, Binding,
+    BindingTarget, BlockArg, BodySource, Builder, CallResult, CallUnwind, CallableId,
+    CallableInstance, CallableState, DefId, Edge, HirBinding, HirBlock, HirExpr, HirExprKind,
+    HirFn, HirItem, HirModule, InstanceService, OpId, Operand, OwnKind, OwnedBindingUse, PlaceId,
+    PlaceOrigin, Provenance, ResolvedTy, SemAbiParam, SemCallConv, SemCallable, SemCallableKind,
+    SemOpKind, SemParamPassing, SemSignature, SemTerminator, TypeSubstitution, ValueDef, ValueId,
+    SIR_GENERIC_INSTANCE_CAP,
 };
 
 pub(super) fn declaration<'a>(
@@ -340,6 +341,10 @@ impl InstanceService<'_> {
         }
         self.register_actor_lifecycle(id, source, substitution)?;
         for method in &source.methods {
+            // A generic method has one body per argument list its calls select.
+            if !method.type_params.is_empty() {
+                continue;
+            }
             let body = self.register_actor_body(
                 id,
                 source,
@@ -506,6 +511,112 @@ impl InstanceService<'_> {
         Ok(())
     }
 
+    /// The body a call in `actor` selects for one of the actor's own methods,
+    /// and `None` for a callee the actor does not declare. `type_args` are the
+    /// call's arguments for the method's own parameters.
+    pub(super) fn request_actor_method(
+        &mut self,
+        actor: crate::ActorId,
+        declaration: DefId,
+        type_args: Vec<ResolvedTy>,
+    ) -> Result<Option<SemCallable>, SirLoweringError> {
+        let owner = &self.actors[actor.0 as usize];
+        let existing = owner
+            .methods
+            .iter()
+            .filter_map(|id| self.callable(*id))
+            .find(|method| {
+                method.declaration == declaration
+                    && matches!(
+                        &method.instance,
+                        CallableInstance::ActorMember { type_args: args } if *args == type_args
+                    )
+            });
+        if existing.is_some() {
+            return Ok(existing.cloned());
+        }
+        if type_args.is_empty() {
+            return Ok(None);
+        }
+        let source = self.module.items.iter().find_map(|item| match item {
+            HirItem::Actor(source) if source.declaration == owner.declaration => Some(source),
+            _ => None,
+        });
+        let Some((source, method)) = source.and_then(|source| {
+            let mut methods = source.methods.iter();
+            let method = methods.find(|method| method.declaration == declaration)?;
+            Some((source.clone(), method.clone()))
+        }) else {
+            return Ok(None);
+        };
+        let mut substitution =
+            actor_substitution(&self.module.defs, &source, &owner.handle_ty.clone())?;
+        let name = self.module.defs.path(declaration);
+        if method.type_params.len() != type_args.len() {
+            return Err(format!(
+                "generic actor method `{name}` expects {} type argument(s), HIR supplied {}",
+                method.type_params.len(),
+                type_args.len()
+            )
+            .into());
+        }
+        for (index, argument) in type_args.iter().enumerate() {
+            if !is_supported_instance_type_arg(self.module, &self.checked_facts, argument) {
+                return Err(format!(
+                    "generic actor method `{name}` type argument {index} is `{}`; SIR generic \
+                     instances require a concrete semantic value contract",
+                    argument.user_facing()
+                )
+                .into());
+            }
+            if !matches!(argument, ResolvedTy::Unit | ResolvedTy::Never) {
+                self.require_type_facts(argument)?;
+            }
+        }
+        let instances = self
+            .table
+            .callables
+            .iter()
+            .filter(|callable| {
+                matches!(
+                    &callable.instance,
+                    CallableInstance::ActorMember { type_args } if !type_args.is_empty()
+                )
+            })
+            .count();
+        if instances >= SIR_GENERIC_INSTANCE_CAP {
+            return Err(SirLoweringError::Limit(format!(
+                "SIR generic instance cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing \
+                 `{name}`; refuse unbounded semantic specialization"
+            )));
+        }
+        substitution
+            .params
+            .extend(method.type_params.iter().copied());
+        substitution.args.extend(type_args.iter().cloned());
+        let symbol = hew_hir::monomorph::function_monomorph_symbol(
+            &format!("method_{}", method.name),
+            &type_args,
+        );
+        let body = self.register_actor_body(
+            actor,
+            &source,
+            &substitution,
+            declaration,
+            &method.state_bindings,
+            &method.params,
+            substitution.apply(&method.return_ty),
+            &method.body,
+            &symbol,
+            false,
+            None,
+        )?;
+        self.table.callables[body.0 as usize].instance =
+            CallableInstance::ActorMember { type_args };
+        self.actors[actor.0 as usize].methods.push(body);
+        Ok(self.callable(body).cloned())
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "one checked actor body supplies its complete callable contract"
@@ -585,7 +696,9 @@ impl InstanceService<'_> {
             id,
             function: source.id,
             declaration,
-            instance: CallableInstance::ActorMember,
+            instance: CallableInstance::ActorMember {
+                type_args: Vec::new(),
+            },
             symbol: format!("__hew_actor_{}_{}", actor.0, symbol),
             source_origin: function_source_origin(self.module, &function),
             signature,

@@ -1,0 +1,23 @@
+// A one-shot timer armed before main returns is work: its message is
+// delivered when it comes due and the handler runs before the program ends.
+//
+// Negative control: an engine that cancels pending timers when main returns
+// never prints "rang".
+actor Alarm {
+    var started: instant = instant.now();
+
+    receive fn arm() {
+        let _ = mailbox(self, after: 30s).ring();
+    }
+
+    receive fn ring() {
+        let elapsed = instant.now().duration_since(started);
+        println(f"rang after {elapsed.millis()}ms");
+    }
+}
+
+fn main() {
+    let alarm = spawn Alarm;
+    alarm.arm().expect("armed");
+    println("main done");
+}

@@ -40,6 +40,7 @@ pub struct OneShot {
     registry_key: usize,
     message: i32,
     wheel: *mut HewTimerWheel,
+    pub(crate) due_at: Deadline,
     overdue_ns: Option<u64>,
     request: Mutex<Request>,
 }
@@ -343,17 +344,20 @@ unsafe fn timer_new_with_envelope(
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
     };
-    let result = crate::timer_periodic::admit_timer(|| {
-        let id = crate::lifetime::local_handles::resolve_current_actor(token)?;
+    let schedule = |arm: bool| {
+        let target = crate::lifetime::local_handles::resolve_current_actor(token)?;
         // SAFETY: generated code retains this checked invocation through scheduling.
-        if unsafe { invocation.as_ref() }
-            .is_none_or(|state| state.execution().actor_turn.actor_id() != id)
+        if unsafe { invocation.as_ref() }.is_none_or(|state| state.execution().actor_turn != target)
         {
             return None;
         }
-        crate::lifetime::live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the send guard pins the actor through registration.
-            let target = unsafe { &*actor };
+        crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
+            let actor = pin.as_ptr();
+            let target = pin.actor();
+            // SAFETY: the pinned actor keeps its mailbox live.
+            if !arm && unsafe { crate::mailbox::mailbox_is_closed(target.mailbox.cast()) } {
+                return None;
+            }
             let wheel = crate::timer_periodic::global_wheel();
             if wheel.is_null() {
                 return None;
@@ -371,12 +375,17 @@ unsafe fn timer_new_with_envelope(
                 registry_key: actor as usize,
                 message,
                 wheel,
+                due_at: deadline,
                 overdue_ns: has_overdue.then(|| u64::try_from(overdue_ns).unwrap_or(0)),
                 request: Mutex::new(Request {
                     protocol: Protocol::new(NonNull::new(envelope)?),
                     pending: None,
                 }),
             });
+            if !arm {
+                timer.cancel();
+                return Some(Arc::into_raw(timer));
+            }
             let mut request = timer
                 .request
                 .lock()
@@ -398,8 +407,11 @@ unsafe fn timer_new_with_envelope(
             }
         })
         .flatten()
-    })
-    .flatten();
+    };
+    // Timer admission closes with the program. Return a cancelled handle for
+    // a new request on a live actor. A stopping actor refuses the request.
+    let result =
+        crate::timer_periodic::admit_timer(|| schedule(true)).unwrap_or_else(|| schedule(false));
     if let Some(timer) = result {
         timer
     } else {

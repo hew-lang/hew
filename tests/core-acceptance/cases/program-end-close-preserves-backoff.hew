@@ -1,0 +1,28 @@
+import std.restart;
+
+actor Worker {
+    #[on(start)]
+    fn announce() {
+        println("started");
+    }
+
+    receive fn crash() {
+        panic("worker crashed");
+    }
+    receive fn ping() {}
+}
+
+supervisor Tree {
+    backoff: restart.exponential(initial: 250ms);
+    child worker: Worker;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let worker = tree.worker;
+    let _ = worker.crash();
+    match worker.ping() {
+        .Err(ActorError.Restarting) => shutdown(),
+        _ => panic("expected a pending restart"),
+    }
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-scope-fault-cancels-observer"
+intent = "A child fault interrupts a scope body waiting for Close and preserves the original fault after cleanup."
+source = "cases/program-end-scope-fault-cancels-observer.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "cleaned\nchild failed\n"
+exit = 0

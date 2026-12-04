@@ -80,16 +80,20 @@
 //! [`final_exit_code`] is the one place the status becomes a number:
 //!
 //! ```text
-//! final = user_code            if user_code != 0
-//!       = 1                    if any record is Open or Unrecovered
-//!       = 0                    otherwise
+//! user_code = main's code, else the first non-zero shutdown(code:), else 0
+//! final     = user_code    if user_code != 0
+//!           = 1            if any record is Open or Unrecovered, the program
+//!                          stalled, a shutdown deadline cancelled work, or a
+//!                          cancelled actor never yielded
+//!           = 0            otherwise
 //! ```
 //!
 //! A deliberate non-zero code the program chose is never overwritten — it is
 //! already a failure and carries more information than `1`. A `0` never masks a
-//! fault.
+//! fault or a program that could not finish its work.
 
 use std::ffi::c_int;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use crate::util::MutexExt as _;
 
@@ -133,9 +137,43 @@ pub(crate) fn open_pending_fault() -> FaultRecord {
 /// under a role" structural rather than a rule each of the six settle sites
 /// has to remember.
 pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) {
-    if AUTHORITY.settle(record, ruling) {
+    let settled = AUTHORITY.settle(record, ruling);
+    if settled {
         ROLE_FAULTS.release(record);
     }
+    let mut armed = ARMED_RESTARTS.lock_or_recover();
+    armed.retain(|restart| *restart != record);
+    // A record settled while its restart was being armed has nothing left to
+    // wait for, so it is only added while it is open.
+    if ruling == FaultRuling::ArmedForRestart && AUTHORITY.is_open(record) {
+        armed.push(record);
+    }
+}
+
+/// Bounded by [`state::MAX_OPEN_RECORDS`], since a record is settled once.
+static ARMED_RESTARTS: std::sync::Mutex<Vec<FaultRecord>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a crashed child's restart is armed and has yet to take effect.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_armed_restarts() -> bool {
+    !ARMED_RESTARTS.lock_or_recover().is_empty()
+}
+
+/// The role path of each child whose armed restart holds the program, as its
+/// crash report names it.
+pub(crate) fn armed_restart_roles() -> Vec<String> {
+    let records = ARMED_RESTARTS.lock_or_recover().clone();
+    let mut roles: Vec<String> = records
+        .into_iter()
+        .filter_map(|record| {
+            let role = ROLE_FAULTS.role(record)?;
+            let pin = crate::lifetime::local_handles::pin_current_supervisor(role.owner)?;
+            let slot = i32::try_from(role.slot).ok()?;
+            Some(crate::supervisor::role_path(pin.supervisor(), slot))
+        })
+        .collect();
+    roles.sort();
+    roles
 }
 
 /// Whether ONE named record is still awaiting a ruling.
@@ -195,6 +233,16 @@ impl RoleFaultIndex {
             .lock_or_recover()
             .open
             .retain(|(id, _)| *id != record.as_raw());
+    }
+
+    /// The declared role `record`'s crash occupied.
+    fn role(&self, record: FaultRecord) -> Option<RoleKey> {
+        self.state
+            .lock_or_recover()
+            .open
+            .iter()
+            .find(|(id, _)| *id == record.as_raw())
+            .and_then(|(_, roles)| roles.first().copied())
     }
 
     fn pending(state: &RoleFaultState, role: RoleKey) -> bool {
@@ -269,42 +317,112 @@ pub(crate) fn unrecovered_actor_fault() -> bool {
     AUTHORITY.faulted()
 }
 
+/// How the run ended, apart from its actor faults: the code a shutdown request
+/// asked for and whether the program failed to finish its accepted work.
+struct RunOutcome {
+    /// The first non-zero `shutdown(code:)`; zero while no request named one.
+    requested_code: AtomicI64,
+    /// The program stalled, a shutdown deadline cancelled work, or a cancelled
+    /// actor never yielded.
+    unfinished: AtomicBool,
+}
+
+impl RunOutcome {
+    const fn new() -> Self {
+        Self {
+            requested_code: AtomicI64::new(0),
+            unfinished: AtomicBool::new(false),
+        }
+    }
+
+    fn request_code(&self, code: i64) {
+        if code != 0 {
+            let _ =
+                self.requested_code
+                    .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    fn user_code(&self, main_code: i64) -> i64 {
+        if main_code != 0 {
+            main_code
+        } else {
+            self.requested_code.load(Ordering::Acquire)
+        }
+    }
+
+    fn reset(&self) {
+        self.requested_code.store(0, Ordering::Release);
+        self.unfinished.store(false, Ordering::Release);
+    }
+}
+
+static OUTCOME: RunOutcome = RunOutcome::new();
+
+/// Record the code a `shutdown(code:)` request named. The first non-zero code
+/// wins; a zero code leaves the status to `main` and the fault record.
+pub(crate) fn record_requested_code(code: i64) {
+    OUTCOME.request_code(code);
+}
+
+/// Record that the program ended without finishing its accepted work: it
+/// stalled, a shutdown deadline cancelled turns, or a cancelled actor never
+/// yielded.
+pub(crate) fn record_unfinished_work() {
+    OUTCOME.unfinished.store(true, Ordering::Release);
+}
+
+/// Whether the program ended without finishing its accepted work.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn unfinished_work() -> bool {
+    OUTCOME.unfinished.load(Ordering::Acquire)
+}
+
 /// The exit-code rule, as a pure function of its two inputs. See the module
 /// docs; this is the only place the two are combined.
-pub(crate) const fn exit_code_rule(user_code: i64, faulted: bool) -> i64 {
+pub(crate) const fn exit_code_rule(user_code: i64, failed: bool) -> i64 {
     if user_code != 0 {
         user_code
-    } else if faulted {
+    } else if failed {
         1
     } else {
         0
     }
 }
 
-/// Apply [`exit_code_rule`] against the installed authority.
-pub(crate) fn final_exit_code(user_code: i64) -> i64 {
+/// Apply [`exit_code_rule`] against the installed authority. `main_code` is
+/// the code `main` returned or `exit()` named; a zero defers to the first
+/// non-zero shutdown request code.
+pub(crate) fn final_exit_code(main_code: i64) -> i64 {
+    let user_code = OUTCOME.user_code(main_code);
     let faulted = unrecovered_actor_fault();
     if faulted && user_code == 0 {
         crate::crash::report_unrecovered_exit();
     }
-    exit_code_rule(user_code, faulted)
+    exit_code_rule(
+        user_code,
+        faulted || OUTCOME.unfinished.load(Ordering::Acquire),
+    )
 }
 
 /// Truncate a final exit code to the portable process-exit byte range
-/// (0-255), the one place every native process-exit path (the `exit()`
-/// builtin, the native `main`-return epilogue) applies this rule.
+/// (0-255), the one place every process-exit path (the `exit()` builtin, a
+/// `shutdown(code:)` request, the `main`-return epilogue) applies this rule.
 ///
-/// POSIX already does this at the OS level: `waitpid` masks whatever value
-/// `exit(3)` is given, so a code outside 0-255 already reads back truncated
-/// on Linux and macOS regardless of what Hew does. Windows keeps the full
-/// 32-bit exit code instead, so the same program previously reported a
-/// different exit status depending on the host. Applying the truncation here
-/// makes it a portable runtime rule rather than a POSIX kernel accident: the
-/// observed status is one byte on every target, `wasm32-wasip1` included --
-/// wasmtime hands `proc_exit`'s code to the host process, which masks it the
-/// same way.
+/// POSIX does this at the OS level: `waitpid` masks whatever value `exit(3)`
+/// is given. Windows keeps the full 32-bit exit code, and wasmtime hands
+/// `proc_exit`'s code to a host that masks it. Applying the truncation here
+/// makes it a portable rule: the observed status is one byte on every target.
+///
+/// A non-zero code never reads as success: one whose low byte is zero
+/// (`exit(256)`) becomes 1.
 pub(crate) fn to_process_exit_byte(code: i64) -> i32 {
-    to_process_exit_byte_impl(code)
+    let byte = i32::try_from(code.rem_euclid(256)).expect("a remainder of 256 fits");
+    if byte == 0 && code != 0 {
+        1
+    } else {
+        byte
+    }
 }
 
 /// C ABI: apply [`to_process_exit_byte`] directly.
@@ -316,55 +434,40 @@ pub(crate) fn to_process_exit_byte(code: i64) -> i32 {
 /// this symbol on that return value unconditionally, on every target.
 #[no_mangle]
 pub extern "C" fn hew_process_exit_byte(code: i32) -> i32 {
-    let status = to_process_exit_byte_impl(i64::from(code));
+    crate::program_end::leave();
+    let status = to_process_exit_byte(final_exit_code(i64::from(code)));
     crate::output::flush();
     crate::test_report::finish(status);
     status
-}
-
-fn to_process_exit_byte_impl(code: i64) -> i32 {
-    // Intentional wraparound truncation to the low byte, matching what
-    // `waitpid` already does on unix regardless of the value `exit(3)` is
-    // given: `code.rem_euclid(256)` for any i64 (negative included) always
-    // lands in 0..256, so the `as` narrowing here can't lose information
-    // clippy would otherwise want guarded.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "rem_euclid(256) provably lands in 0..256, so this cast can't truncate or misread sign"
-    )]
-    let byte = code.rem_euclid(256) as u8;
-    i32::from(byte)
 }
 
 /// Clear the authority for a freshly initialized runtime, so a previous
 /// runtime's fault cannot colour a new one.
 pub fn reset_process_exit_status() {
     AUTHORITY.reset();
+    OUTCOME.reset();
     ROLE_FAULTS.state.lock_or_recover().open.clear();
+    ARMED_RESTARTS.lock_or_recover().clear();
 }
 
-/// C ABI: the process exit status a Hew `main` must report.
+/// C ABI: the process exit status of a `main` that returned zero.
 ///
-/// `0` when every actor fault (if any) was recovered, `1` when at least one
-/// went unrecovered or is still unsettled. Codegen calls this on every native
-/// `main` return path, after that program's drain/shutdown epilogue has joined
-/// the scheduler, so faults raised during the drain are included.
+/// The [`final_exit_code`] of a zero `main` code, as a process exit byte: the
+/// first non-zero shutdown request code, else `1` when an actor fault went
+/// unrecovered or the program did not finish its accepted work, else `0`.
+/// The native `main` return path reads this after its program-end epilogue
+/// has joined the scheduler, so faults raised while stopping are included.
 ///
 /// Safe to call on a runtime that was never initialized: no actor ever crashed,
-/// so the answer is `0`.
+/// so the answer is the requested code or `0`.
 #[no_mangle]
 pub extern "C" fn hew_runtime_exit_status() -> c_int {
-    let faulted = unrecovered_actor_fault();
-    if faulted {
-        crate::crash::report_unrecovered_exit();
-    }
-    c_int::from(faulted)
+    to_process_exit_byte(final_exit_code(0))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code_rule, ExitStatusAuthority, FaultRecord, FaultRuling};
+    use super::{exit_code_rule, ExitStatusAuthority, FaultRecord, FaultRuling, RunOutcome};
 
     /// A crash counts as failing from the instant its teardown begins, not from
     /// the instant its record is opened. The teardown wakes other threads in
@@ -517,5 +620,60 @@ mod tests {
         assert_eq!(exit_code_rule(0, true), 1);
         assert_eq!(exit_code_rule(7, false), 7);
         assert_eq!(exit_code_rule(7, true), 7);
+    }
+
+    /// An armed restart is work from the ruling that arms it until the ruling
+    /// that settles it; a record settled before it was armed never is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_armed_restart_is_work_until_it_is_settled() {
+        use super::{has_armed_restarts, open_supervised_fault, settle_supervised_fault};
+        let _runtime = crate::runtime_test_guard();
+        super::reset_process_exit_status();
+        let record = open_supervised_fault();
+        assert!(!has_armed_restarts(), "a ruling is still to come");
+        settle_supervised_fault(record, FaultRuling::ArmedForRestart);
+        assert!(has_armed_restarts());
+        assert!(crate::shutdown::work_remains());
+        settle_supervised_fault(record, FaultRuling::Handled);
+        assert!(!has_armed_restarts());
+        assert!(!crate::shutdown::work_remains());
+        settle_supervised_fault(record, FaultRuling::ArmedForRestart);
+        assert!(!has_armed_restarts(), "the record was already settled");
+        super::reset_process_exit_status();
+    }
+
+    /// The observed status is the code's low byte, except that a code whose
+    /// low byte is zero still reads as a failure.
+    #[test]
+    fn a_non_zero_code_never_reads_as_success() {
+        for (code, status) in [
+            (0, 0),
+            (1, 1),
+            (255, 255),
+            (256, 1),
+            (257, 1),
+            (-1, 255),
+            (-256, 1),
+            (512, 1),
+            (i64::from(i32::MIN), 1),
+        ] {
+            assert_eq!(super::to_process_exit_byte(code), status, "exit({code})");
+        }
+    }
+
+    /// `main`'s non-zero code wins; otherwise the first non-zero shutdown
+    /// code does, and a zero request code never claims the slot.
+    #[test]
+    fn the_first_non_zero_request_code_stands_in_for_a_zero_main_code() {
+        let outcome = RunOutcome::new();
+        assert_eq!(outcome.user_code(0), 0);
+        outcome.request_code(0);
+        outcome.request_code(3);
+        outcome.request_code(5);
+        assert_eq!(outcome.user_code(0), 3);
+        assert_eq!(outcome.user_code(4), 4, "main returning 4 wins");
+        outcome.reset();
+        assert_eq!(outcome.user_code(0), 0);
     }
 }

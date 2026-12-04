@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::command::{requests, run_command, CommandResult};
 use crate::workspace_root;
 
 type Result<T> = std::result::Result<T, String>;
@@ -209,19 +210,6 @@ impl Profile {
     }
 }
 
-#[derive(Debug)]
-enum CommandResult {
-    Completed {
-        status: ExitStatus,
-        stdout: String,
-        stderr: String,
-    },
-    TimedOut {
-        stdout: String,
-        stderr: String,
-    },
-}
-
 pub(crate) fn run(args: &[String]) -> Result<()> {
     if matches!(args, [flag] if flag == "--help" || flag == "-h") {
         println!("{}", usage());
@@ -285,12 +273,23 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         run_dir: run_dir.path(),
         instrumentation_request,
     };
+    requests::install()?;
     let verdicts = run_selected(&runner, &selected, options.jobs);
+    if let Some(signal) = requests::latest() {
+        println!("core-acceptance: ended by signal {signal}");
+        drop(run_dir);
+        requests::end_by(signal);
+    }
+    report(&verdicts, &ratchet)
+}
+
+/// Report the verdicts against the ledger: an unlisted failure is an error.
+fn report(verdicts: &[(&str, bool)], ratchet: &BTreeMap<String, String>) -> Result<()> {
     let Ratchet {
         failed,
         known,
         now_passing,
-    } = classify(&verdicts, &ratchet);
+    } = classify(verdicts, ratchet);
 
     println!(
         "core-acceptance results: {} passed, {} known-failing, {} failed",
@@ -352,6 +351,10 @@ fn run_selected<'a>(
                 };
                 let mut log = String::new();
                 let passed = runner.run_case(case, &mut log);
+                // A request that ended the run reached this case too.
+                if requests::latest().is_some() {
+                    return;
+                }
                 let mut reported = verdicts.lock().expect("verdict lock");
                 print!("{log}");
                 reported.push((case.id.as_str(), passed));
@@ -1382,64 +1385,6 @@ fn configure_safety_environment(command: &mut Command) {
         .env("LSAN_OPTIONS", "exitcode=99");
 }
 
-fn run_command(command: &mut Command, timeout: Duration) -> Result<CommandResult> {
-    let output_dir =
-        tempfile::tempdir().map_err(|err| format!("create command output directory: {err}"))?;
-    let stdout_path = output_dir.path().join("stdout");
-    let stderr_path = output_dir.path().join("stderr");
-    let stdout_file = fs::File::create(&stdout_path)
-        .map_err(|err| format!("create command stdout capture: {err}"))?;
-    let stderr_file = fs::File::create(&stderr_path)
-        .map_err(|err| format!("create command stderr capture: {err}"))?;
-    command.stdout(Stdio::from(stdout_file));
-    command.stderr(Stdio::from(stderr_file));
-    command.stdin(Stdio::null());
-    let mut child = command
-        .spawn()
-        .map_err(|err| format!("start command: {err}"))?;
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|err| format!("wait for command: {err}"))?
-        {
-            break Some(status);
-        }
-        if started.elapsed() >= timeout {
-            child
-                .kill()
-                .map_err(|err| format!("kill timed out command: {err}"))?;
-            child
-                .wait()
-                .map_err(|err| format!("wait for timed out command: {err}"))?;
-            break None;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    let stdout = read_capture(&stdout_path, "stdout")?;
-    let stderr = read_capture(&stderr_path, "stderr")?;
-    Ok(match status {
-        Some(status) => CommandResult::Completed {
-            status,
-            stdout,
-            stderr,
-        },
-        None => CommandResult::TimedOut { stdout, stderr },
-    })
-}
-
-fn read_capture(path: &Path, stream: &str) -> Result<String> {
-    let bytes = fs::read(path)
-        .map_err(|err| format!("read command {stream} capture {}: {err}", path.display()))?;
-    String::from_utf8(bytes).map_err(|err| {
-        format!(
-            "read command {stream} capture {}: {err}; captured bytes: {}",
-            path.display(),
-            err.as_bytes().escape_ascii()
-        )
-    })
-}
-
 /// The slice of `hew check --format json`'s `JsonDiagnostic` this runner
 /// needs. Serde ignores the rest of the object (message, channel, source,
 /// notes, fixes) — the JSON diagnostics array is the one authority, read
@@ -1804,13 +1749,6 @@ mod tests {
         let mut manifest = load_manifest(root, &[]).expect("checked-in case schema");
         resolve_stdout_files(&mut manifest, root).expect("authored output files");
         validate_manifest(&manifest, root).expect("checked-in case contracts");
-    }
-
-    #[test]
-    fn missing_capture_is_an_environment_error() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let _ = read_capture(&directory.path().join("missing"), "stdout")
-            .expect_err("missing command output must not masquerade as program output");
     }
 
     fn ledger(rows: &[(&str, &str)]) -> BTreeMap<String, String> {

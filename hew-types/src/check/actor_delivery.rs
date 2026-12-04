@@ -18,6 +18,7 @@ impl Checker {
             .into_iter()
             .find(|view| *view == name.name.as_str())?;
         (self.env.lookup_ref(*name).is_none()
+            && self.enclosing_actor_method(*name).is_none()
             && !self.fn_def_spans.contains_key(name.name.as_str())
             && !scoped_module_item_name(self.canonical_fn_owner(), name.name.as_str())
                 .is_some_and(|owner| self.fn_def_spans.contains_key(&owner))
@@ -61,12 +62,13 @@ impl Checker {
             [CallArg::Positional(target), CallArg::Named { name, value }] => {
                 self.named_argument_calls
                     .insert(SpanKey::in_module(span, self.current_module_idx));
+                let (name, label) = name;
                 if name.name.as_str() == "on_full" {
                     Some((target, Some(value)))
                 } else {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,
-                        span,
+                        label,
                         "the delivery view option is named `on_full`".to_string(),
                     );
                     None
@@ -206,10 +208,14 @@ impl Checker {
         let mut overdue = None;
         let mut on_full = None;
         for (index, arg) in args.iter().enumerate().skip(1) {
-            let CallArg::Named { name, value } = arg else {
+            let CallArg::Named {
+                name: (name, label),
+                value,
+            } = arg
+            else {
                 self.report_error(
                     TypeErrorKind::InvalidOperation,
-                    span,
+                    &arg.expr().1,
                     "timer options must be named after, overdue or on_full".into(),
                 );
                 return Ty::Error;
@@ -221,7 +227,7 @@ impl Checker {
                 _ => {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,
-                        &value.1,
+                        label,
                         "timer options are after, overdue and on_full".into(),
                     );
                     return Ty::Error;
@@ -230,7 +236,7 @@ impl Checker {
             if slot.replace(index).is_some() {
                 self.report_error(
                     TypeErrorKind::InvalidOperation,
-                    &value.1,
+                    label,
                     "a timer option cannot be repeated".into(),
                 );
                 return Ty::Error;

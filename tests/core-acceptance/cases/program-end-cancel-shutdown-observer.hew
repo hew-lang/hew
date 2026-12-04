@@ -1,0 +1,20 @@
+import std.os;
+
+fn main() {
+    scope within 5ms {
+        defer println("observer released");
+        let chosen = select {
+            _ from os.wait_for_shutdown() => 1,
+            after 1h => 2,
+        };
+        println(chosen);
+    } handle failure {
+        match failure {
+            .Deadline { message } => println("deadline"),
+            .Fault { message } => panic(message),
+        }
+    };
+    shutdown();
+    os.wait_for_shutdown();
+    println("observed");
+}

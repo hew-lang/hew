@@ -1,9 +1,9 @@
 //! HTTP server for handling web requests.
 //!
-//! Provides a blocking HTTP server that listens on a TCP address,
-//! accepts incoming requests, and sends responses. Request-body reads time out
-//! after 30 seconds by default so slow trickle-feed clients cannot hold the
-//! server indefinitely.
+//! Provides an HTTP server that listens on a TCP address, accepts incoming
+//! requests, and sends responses. Its waits suspend their task. Request-body
+//! reads time out after 30 seconds by default so slow trickle-feed clients
+//! cannot hold the server indefinitely.
 //!
 //! # Examples
 //!
@@ -29,9 +29,9 @@ import std.net;
 /// An HTTP server bound to a TCP address.
 ///
 /// Created by calling `http.listen(addr)`, which returns `Err` when the
-/// address cannot be bound. Use `accept()` to wait for
-/// incoming requests in a loop, then call `close()` before the value goes
-/// out of scope.
+/// address cannot be bound. Use `accept()` to wait for incoming requests in a
+/// loop. Closing the server stops it listening; requests it accepted, and their
+/// responses, go on.
 #[resource]
 #[opaque]
 pub type Server {
@@ -53,11 +53,23 @@ pub type Request {
 trait ServerMethods {
     /// Return the TCP port selected for this listener.
     fn port(self) -> i64;
-    /// Block until a client connects and return the next `Request`.
+    /// Wait until a client connects and return the next `Request`. A shutdown
+    /// request ends the wait, and refuses later ones, with `Cancelled`.
     fn accept(self) -> Request fails net.NetError;
 
     /// Set a positive per-request body read deadline.
     fn set_request_timeout(self, timeout: duration) fails net.NetError;
+}
+
+/// Why this actor's last call failed.
+fn last_error() -> net.NetError {
+    unsafe {
+        let errno = hew_http_last_listen_errno();
+        if errno != 0 {
+            return net.net_error_from_errno(errno);
+        }
+        net.NetError.Protocol(hew_http_last_error())
+    }
 }
 
 impl ServerMethods for Server {
@@ -76,9 +88,7 @@ impl ServerMethods for Server {
         } {
             request
         } else {
-            return error net.NetError.Protocol(unsafe {
-                hew_http_last_error()
-            });
+            return error last_error();
         }
     }
     /// Set a positive per-request body read deadline.
@@ -131,7 +141,8 @@ trait RequestMethods {
 
     /// Consume this request and send a full HTTP response.
     ///
-    /// The `Content-Length` header is derived from `body` automatically.
+    /// The `Content-Length` header is derived from `body` automatically. Waits
+    /// until the client's connection has taken the response.
     fn respond(consume self, status: i64, content_type: string, body: string) -> Result<(), net.NetError>;
 
     /// Send a plain-text HTTP response.
@@ -159,8 +170,12 @@ trait RequestMethods {
 
     /// Consume this request and return a `Sink` for chunked response output.
     ///
-    /// Each `sink.send(chunk)` sends data to the client immediately.
-    /// Call `sink.close()` to finish the response.
+    /// Each `sink.send(chunk)` sends data to the client immediately. Call
+    /// `sink.finish()` or `sink.close()` to end the response, which waits until
+    /// the client's connection has taken it. A sink that a crash or a cancelled
+    /// turn releases leaves the
+    /// response unfinished: the connection closes before the body's end, so the
+    /// client can tell.
     ///
     /// # Examples
     ///
@@ -228,13 +243,13 @@ impl RequestMethods for Request {
             return error net.NetError.InvalidArgument(f"unsupported HTTP body encoding: {encoding}");
         }
         let value = unsafe {
-            hew_http_request_body_string(self, encoding)
+            hew_http_request_body(self)
         };
-        let detail = unsafe {
-            hew_http_last_error()
+        let failed = unsafe {
+            !hew_http_last_error().is_empty()
         };
-        if !detail.is_empty() {
-            return error net.NetError.Protocol(detail);
+        if failed {
+            return error last_error();
         }
         value
     }
@@ -244,12 +259,10 @@ impl RequestMethods for Request {
             return error net.NetError.InvalidArgument(f"HTTP response status {status} must be in 100..=599");
         }
         let result = unsafe {
-            hew_http_respond_bridge(self, status as i32, content_type, body)
+            hew_http_respond(self, status as i32, content_type, body)
         };
         if result < 0 {
-            return error net.NetError.Protocol(unsafe {
-                hew_stream_last_error()
-            });
+            return error last_error();
         }
     }
     /// Send a plain-text HTTP response.
@@ -356,12 +369,10 @@ extern "C" {
     fn hew_http_request_has_header(req: Request, name: string) -> bool;
     fn hew_http_request_method(req: Request) -> string;
     fn hew_http_request_path(req: Request) -> string;
-    fn hew_http_request_body_string(req: Request, encoding: string) -> string;
+    fn hew_http_request_body(req: Request) -> string;
     fn hew_http_request_header(req: Request, name: string) -> string;
     fn hew_http_request_headers(req: Request) -> Vec<(string, string)>;
-    fn hew_http_respond_bridge(req: Request, status: i32, content_type: string, body: string) -> i32;
-    fn hew_http_respond_text(req: Request, status: i32, body: string) -> i32;
-    fn hew_http_respond_json(req: Request, status: i32, json: string) -> i32;
+    fn hew_http_respond(req: Request, status: i32, content_type: string, body: string) -> i32;
     fn hew_http_respond_stream(req: Request, status: i32, content_type: string) -> Sink<string>;
     fn hew_http_server_close(consume server: Server);
     fn hew_http_request_free(consume req: Request);

@@ -1,0 +1,13 @@
+[[case]]
+id = "driver-main-stall-reported"
+intent = "A deterministic run whose main waits on work nothing can do is a stall: main is cancelled, its cleanup runs and the run exits 1."
+source = "cases/driver-main-stall-reported.hew"
+suites = ["acceptance"]
+timeout_seconds = 10
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "main cleaned up\n"
+exit = 1

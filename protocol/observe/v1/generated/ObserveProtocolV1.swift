@@ -372,7 +372,6 @@ public struct Memory: Codable, Sendable {
 
 public struct ActorInfo: Codable, Sendable {
     public let id: UInt64
-    public let label: String?
     public let pid: UInt64
     public let actorType: String
     public let state: String
@@ -385,7 +384,6 @@ public struct ActorInfo: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id
-        case label
         case pid
         case actorType = "actor_type"
         case state
@@ -399,7 +397,6 @@ public struct ActorInfo: Codable, Sendable {
 
     public init(
         id: UInt64 = 0,
-        label: String? = nil,
         pid: UInt64 = 0,
         actorType: String = "",
         state: String = "",
@@ -411,7 +408,6 @@ public struct ActorInfo: Codable, Sendable {
         mailbox: MailboxStats? = nil
     ) {
         self.id = id
-        self.label = label
         self.pid = pid
         self.actorType = actorType
         self.state = state
@@ -426,11 +422,6 @@ public struct ActorInfo: Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try decodeUInt64Decimal(from: values, forKey: .id)
-        if values.contains(.label) {
-            label = try values.decode(String?.self, forKey: .label)
-        } else {
-            label = nil
-        }
         pid = try decodeUInt64Decimal(from: values, forKey: .pid)
         actorType = try values.decode(String.self, forKey: .actorType)
         state = try values.decode(String.self, forKey: .state)
@@ -453,7 +444,6 @@ public struct ActorInfo: Codable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(String(id), forKey: .id)
-        try values.encode(label, forKey: .label)
         try values.encode(String(pid), forKey: .pid)
         try values.encode(actorType, forKey: .actorType)
         try values.encode(state, forKey: .state)
@@ -854,25 +844,21 @@ public struct ActorIdentity: Codable, Sendable {
     public let actorId: UInt64
     public let spawnSerial: UInt64?
     public let actorType: String?
-    public let label: String?
 
     enum CodingKeys: String, CodingKey {
         case actorId = "actor_id"
         case spawnSerial = "spawn_serial"
         case actorType = "actor_type"
-        case label
     }
 
     public init(
         actorId: UInt64 = 0,
         spawnSerial: UInt64? = nil,
-        actorType: String? = nil,
-        label: String? = nil
+        actorType: String? = nil
     ) {
         self.actorId = actorId
         self.spawnSerial = spawnSerial
         self.actorType = actorType
-        self.label = label
     }
 
     public init(from decoder: Decoder) throws {
@@ -880,11 +866,6 @@ public struct ActorIdentity: Codable, Sendable {
         actorId = try decodeUInt64Decimal(from: values, forKey: .actorId)
         spawnSerial = try decodeOptionalUInt64Decimal(from: values, forKey: .spawnSerial)
         actorType = try values.decode(String?.self, forKey: .actorType)
-        if values.contains(.label) {
-            label = try values.decode(String?.self, forKey: .label)
-        } else {
-            label = nil
-        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -892,7 +873,6 @@ public struct ActorIdentity: Codable, Sendable {
         try values.encode(String(actorId), forKey: .actorId)
         try values.encode(spawnSerial.map(String.init), forKey: .spawnSerial)
         try values.encode(actorType, forKey: .actorType)
-        try values.encode(label, forKey: .label)
     }
 }
 
@@ -1569,7 +1549,6 @@ public struct SupervisorRow: Codable, Sendable {
 public struct CrashEntry: Codable, Sendable {
     public let timeS: Double
     public let actorId: UInt64
-    public let actorLabel: String?
     public let signal: Int32
     public let trapKind: String
     public let msgType: Int32
@@ -1586,7 +1565,6 @@ public struct CrashEntry: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case timeS = "time_s"
         case actorId = "actor_id"
-        case actorLabel = "actor_label"
         case signal
         case trapKind = "trap_kind"
         case msgType = "msg_type"
@@ -1604,7 +1582,6 @@ public struct CrashEntry: Codable, Sendable {
     public init(
         timeS: Double = 0,
         actorId: UInt64 = 0,
-        actorLabel: String? = nil,
         signal: Int32 = 0,
         trapKind: String = "",
         msgType: Int32 = 0,
@@ -1620,7 +1597,6 @@ public struct CrashEntry: Codable, Sendable {
     ) {
         self.timeS = timeS
         self.actorId = actorId
-        self.actorLabel = actorLabel
         self.signal = signal
         self.trapKind = trapKind
         self.msgType = msgType
@@ -1639,11 +1615,6 @@ public struct CrashEntry: Codable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         timeS = try values.decode(Double.self, forKey: .timeS)
         actorId = try decodeUInt64Decimal(from: values, forKey: .actorId)
-        if values.contains(.actorLabel) {
-            actorLabel = try values.decode(String?.self, forKey: .actorLabel)
-        } else {
-            actorLabel = nil
-        }
         signal = try values.decode(Int32.self, forKey: .signal)
         trapKind = try values.decode(String.self, forKey: .trapKind)
         msgType = try values.decode(Int32.self, forKey: .msgType)
@@ -1694,7 +1665,6 @@ public struct CrashEntry: Codable, Sendable {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(timeS, forKey: .timeS)
         try values.encode(String(actorId), forKey: .actorId)
-        try values.encode(actorLabel, forKey: .actorLabel)
         try values.encode(signal, forKey: .signal)
         try values.encode(trapKind, forKey: .trapKind)
         try values.encode(msgType, forKey: .msgType)

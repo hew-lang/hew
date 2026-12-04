@@ -631,7 +631,12 @@ mod tests {
         std::thread::spawn(|| {
             // Register the holder's destructor first, then the pool's: thread
             // locals are destroyed in reverse order, so the pool goes first.
-            HOLDER.with(|holder| holder.0.set(alloc_block(&POOL, |pool| pool, BLOCK)));
+            HOLDER.with(|holder| {
+                // Sanitized allocations bypass the pool, so initialize its
+                // destructor explicitly in both configurations.
+                POOL.with(|_| ());
+                holder.0.set(alloc_block(&POOL, |pool| pool, BLOCK));
+            });
             let warm = alloc_block(&POOL, |pool| pool, BLOCK);
             // SAFETY: `warm` came from `alloc_block` and is freed once.
             unsafe { free_block(&POOL, |pool| pool, warm, BLOCK) };

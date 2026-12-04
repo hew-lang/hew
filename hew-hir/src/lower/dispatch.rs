@@ -521,7 +521,7 @@ impl LowerCtx<'_> {
         let Some(entry) = self.fn_registry.get(symbol) else {
             return;
         };
-        if entry.linkage.is_some() || entry.type_params.is_empty() {
+        if entry.type_params.is_empty() {
             return;
         }
         if entry.type_params.len() != type_args.len() {

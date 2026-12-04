@@ -97,7 +97,10 @@ fn run(
         crate::process::run_command_interactive(&mut command, Some(timeout), true).map(|outcome| {
             match outcome {
                 crate::process::ChildWaitOutcome::Timeout => {
-                    crate::process::BinaryRunOutcome::Timeout
+                    crate::process::BinaryRunOutcome::Timeout {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    }
                 }
                 crate::process::ChildWaitOutcome::Exited(status) if status.success() => {
                     crate::process::BinaryRunOutcome::Success {
@@ -129,7 +132,7 @@ fn run(
             exit_code,
             signal,
         }),
-        crate::process::BinaryRunOutcome::Timeout => Err(CliEvalError::Message(format!(
+        crate::process::BinaryRunOutcome::Timeout { .. } => Err(CliEvalError::Message(format!(
             "line processing timed out after {}",
             crate::process::format_timeout(timeout)
         ))),

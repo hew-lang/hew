@@ -27,7 +27,7 @@ if (bytecode) {
 Initialize the Wasm compiler using its generated default export before calling
 it. `runProgram(source, stdin)` is also available for existing page bridges;
 install `globalThis.compileToSandboxBytecode` first. Both entrypoints return a Promise. The page result includes
-`stdout`, `exit_code`, `diagnostics`, `status`, `sandbox_rejections`,
+`stdout`, `stderr`, `exit_code`, `diagnostics`, `status`, `sandbox_rejections`,
 `compiler_version` and `hew_version`.
 
 To grant filesystem authority, pass only the directories the program needs:

@@ -1,0 +1,35 @@
+// A sleeping handler wakes at its own deadline while a periodic timer keeps
+// firing around it. The 1025ms sleep lands between the 20th tick (1000ms)
+// and the 21st (1050ms), so the worker sees 20 flushes.
+//
+// Negative control: a timer wheel that reports the deadline of its first
+// non-empty level, rather than the earliest across levels, wakes the worker
+// at the 1050ms tick with 21 flushes.
+actor Flusher {
+    var flushes: i64 = 0;
+
+    #[every(50ms)]
+    receive fn flush() {
+        flushes += 1;
+    }
+
+    receive fn count() -> i64 {
+        flushes
+    }
+}
+
+actor Worker {
+    var started: instant = instant.now();
+
+    receive fn work(flusher: Flusher) -> i64 {
+        sleep(1025ms);
+        println(f"worker woke at {instant.now().duration_since(started).millis()}ms");
+        flusher.count().expect("count")
+    }
+}
+
+fn main() {
+    let flusher = spawn Flusher;
+    let worker = spawn Worker;
+    println(f"flushes {worker.work(flusher).expect("work")}");
+}

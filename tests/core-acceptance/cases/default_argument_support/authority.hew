@@ -16,4 +16,4 @@ pub supervisor ChildDefault {
     child counter: Counter;
 }
 pub fn run(tag: i64, callback: fn() -> i64 = || 9) -> i64 { tag + callback() }
-pub fn run_ambient(callback: fn() -> i64 = || ambient()) -> i64 { callback() }
+pub fn run_ambient(callback: fn[suspends]() -> i64 = || ambient()) -> i64 { callback() }

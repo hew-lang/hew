@@ -955,8 +955,14 @@ impl Checker {
         self.named_item_declaration(declaration.name)
     }
 
-    /// Select the callable a source operand names in the current file.
+    /// The callable a bare name denotes among the module's declarations, its
+    /// imports and the prelude.
     pub(super) fn visible_fn_declaration(&self, ident: Ident) -> Option<crate::DefId> {
+        self.visible_fn_item(ident)
+            .map(|declaration| self.defs.callable(declaration))
+    }
+
+    fn visible_fn_item(&self, ident: Ident) -> Option<crate::DefId> {
         let name = ident.name.as_str();
         let has_signature = |id: &crate::DefId| self.fn_sigs.contains_key(id);
         if ident.ctx != hew_parser::ast::SyntaxContext::ROOT {
@@ -2459,6 +2465,7 @@ impl Checker {
                         false,
                     );
                 }
+                self.report_actor_member_collisions(module, decl);
             }
             Item::Supervisor(decl) => {
                 let name = decl.name;
@@ -4725,6 +4732,9 @@ impl Checker {
                 }
             }
             Item::Actor(actor) => {
+                if let Some(init) = &actor.init {
+                    lints::lint_block(&ctx, levels, &init.body, out);
+                }
                 for method in &actor.methods {
                     lints::lint_block(&ctx, levels, &method.body, out);
                 }

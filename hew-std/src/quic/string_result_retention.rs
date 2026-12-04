@@ -213,7 +213,8 @@ fn loopback_handle_string_results_are_transferred_and_sources_remain_usable() {
 
     let probe = bytes_triple_from_slice(b"retention-probe");
     // SAFETY: stream/probe are live and the call only borrows the triple.
-    let send_status = unsafe { hew_quic_stream_send(client_stream, &raw const probe) };
+    let send_status =
+        unsafe { hew_quic_stream_send_timeout_hew(client_stream, &raw const probe, 0) };
     assert_eq!(
         send_status, 0,
         "stream must remain usable after caller releases error results"
@@ -240,7 +241,7 @@ fn loopback_handle_string_results_are_transferred_and_sources_remain_usable() {
         EVENT_STREAM_OPENED
     );
     // SAFETY: the client sent one non-empty probe.
-    let received = unsafe { hew_quic_stream_recv(server_stream) };
+    let received = unsafe { hew_quic_stream_recv_timeout_hew(server_stream, 0) };
     assert_eq!(received.len as usize, b"retention-probe".len());
     // SAFETY: non-empty receive results are caller-owned runtime bytes.
     unsafe { hew_bytes_drop(received.ptr) };
@@ -248,7 +249,7 @@ fn loopback_handle_string_results_are_transferred_and_sources_remain_usable() {
     // SAFETY: finishing the client send side makes server receive observe EOF.
     assert_eq!(unsafe { hew_quic_stream_finish(client_stream) }, 0);
     // SAFETY: server stream remains live until EOF.
-    let eof = unsafe { hew_quic_stream_recv(server_stream) };
+    let eof = unsafe { hew_quic_stream_recv_timeout_hew(server_stream, 0) };
     assert_eq!(eof.len, 0);
     // SAFETY: both stream handles are released exactly once.
     assert_eq!(unsafe { hew_quic_stream_close(client_stream) }, 0);

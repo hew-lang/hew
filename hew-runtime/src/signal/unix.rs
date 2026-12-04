@@ -362,6 +362,24 @@ pub(crate) fn ignore_sigpipe() {
     }
 }
 
+/// Standard output's reader has gone. End the process by SIGPIPE, as a
+/// program that never ignored the signal would, so `| head -1` stops the
+/// writer instead of leaving it printing into a closed pipe. Sockets keep
+/// their typed `EPIPE`: only this write restores the default.
+pub(crate) fn end_by_sigpipe() -> ! {
+    // SAFETY: the set is initialized before use, and every call is
+    // async-signal-safe. The mask an ancestor left may block the signal.
+    unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut mask);
+        libc::sigaddset(&raw mut mask, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const mask, std::ptr::null_mut());
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        libc::raise(libc::SIGPIPE);
+        libc::_exit(128 + libc::SIGPIPE)
+    }
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
     use super::*;

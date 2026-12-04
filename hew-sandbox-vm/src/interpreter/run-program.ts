@@ -25,6 +25,7 @@ export interface RunProgramResult {
   hew_version: string | null;
   sandbox_rejections: SandboxRejection[];
   stdout: string;
+  stderr: string;
   exit_code: number;
   diagnostics: Diagnostic[];
 }
@@ -68,15 +69,18 @@ export async function runProgram(
       hew_version: compileOutput.bytecode?.hew_version ?? null,
       sandbox_rejections: [],
       stdout: "",
+      stderr: "",
       exit_code: SandboxExitCode.CompileError,
       diagnostics: compileOutput.diagnostics,
     };
   }
 
   const bytecode = compileOutput.bytecode;
+  const fixtureId = options.fixtureId ?? "page-run";
   const trace = await runBytecode(bytecode, {
     ...options,
-    fixtureId: "page-run",
+    fixtureId,
+    traceId: options.traceId ?? `trace:${fixtureId}`,
     codecBridge: options.codecBridge ?? globalThis.__hewSandboxExecuteCodec,
     regexBridge: options.regexBridge ?? globalThis.__hewSandboxCompileRegex,
     calendarBridge:
@@ -84,8 +88,15 @@ export async function runProgram(
     unicodeBridge: options.unicodeBridge ?? globalThis.__hewSandboxUnicode,
     cryptoBridge: options.cryptoBridge ?? globalThis.__hewSandboxExecuteCrypto,
     urlBridge: options.urlBridge ?? globalThis.__hewSandboxExecuteUrl,
-    traceId: "trace:page-run",
-    replay: { inputs: [{ kind: "stdin", data: stdin }] },
+    replay: {
+      ...options.replay,
+      inputs: [
+        ...(options.replay?.inputs ?? []).filter(
+          (input) => input.kind !== "stdin",
+        ),
+        { kind: "stdin", data: stdin },
+      ],
+    },
   });
 
   return {
@@ -94,6 +105,7 @@ export async function runProgram(
     hew_version: bytecode.hew_version,
     sandbox_rejections: trace.final_state.sandbox_rejections,
     stdout: trace.final_state.stdout.join(""),
+    stderr: trace.final_state.stderr.join(""),
     exit_code: exitCodeForTrace(trace),
     diagnostics: [...compileOutput.diagnostics, ...runtimeDiagnostics(trace)],
   };

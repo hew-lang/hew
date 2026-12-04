@@ -220,7 +220,10 @@ fn positional_after_named_arg_is_skipped() {
     };
     assert_eq!(args.len(), 1, "expected only named args, got {args:?}");
     match &args[0] {
-        CallArg::Named { name, .. } => assert_eq!(*name, Ident::new("a")),
+        CallArg::Named { name, .. } => {
+            assert_eq!(name.0, Ident::new("a"));
+            assert_eq!(&source[name.1.clone()], "a");
+        }
         CallArg::Positional(_) => panic!("expected named argument"),
     }
 }
@@ -557,4 +560,94 @@ fn statement_and_expression_spans_exclude_trailing_whitespace() {
     assert_eq!(&source[pattern.1.clone()], "sum");
     assert_eq!(&source[value.as_ref().unwrap().1.clone()], "1 + 2");
     assert_eq!(&source[second_span.clone()], "let sum = 1 + 2 ;");
+}
+
+/// A call still being written is one report, and the declarations around it
+/// stay in the tree with the call in its body.
+#[test]
+fn an_unfinished_call_keeps_the_declarations_around_it() {
+    for (statement, reports) in [
+        ("tidy(", 1),
+        ("tidy(1, ", 1),
+        ("tidy(name: ", 1),
+        ("tidy(1, count: 2", 1),
+        ("tidy(1;", 1),
+        ("let held = tidy(", 1),
+        ("return tidy(", 1),
+        ("held = tidy(", 1),
+        ("held.push(tidy(", 1),
+        ("let held = [1, tidy(", 1),
+        ("let held = (tidy(2) + tidy(", 1),
+        ("tidy<i64>(", 1),
+        ("if held { tidy( }", 1),
+        ("tidy(\n        let next = 1;", 1),
+        ("let held = tidy(1,\n        var next = 1;", 1),
+        ("tidy(1 + ", 2),
+    ] {
+        let source = format!(
+            "fn before() {{}}
+actor Svc {{
+    var held: i64 = 0;
+    receive fn go() {{
+        {statement}
+    }}
+    fn tidy(name: i64, count: i64) -> i64 {{ name + count }}
+}}
+fn after() {{}}
+"
+        );
+        let parsed = hew_parser::parse(&source);
+        assert_eq!(
+            parsed.errors.len(),
+            reports,
+            "{statement}: {:?}",
+            parsed.errors
+        );
+        let [Item::Function(before), Item::Actor(actor), Item::Function(after)] = &parsed
+            .program
+            .items
+            .iter()
+            .map(|(item, _)| item)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{statement}: {:?}", parsed.program.items);
+        };
+        assert_eq!(
+            (before.name, after.name),
+            (Ident::new("before"), Ident::new("after"))
+        );
+        assert_eq!(
+            (actor.methods.len(), actor.receive_fns.len()),
+            (1, 1),
+            "{statement}"
+        );
+        let body = format!("{:?}", actor.receive_fns[0].body);
+        assert!(body.contains("tidy"), "{statement}: {body}");
+    }
+}
+
+#[test]
+fn a_call_the_input_ends_in_keeps_its_open_bodies() {
+    for (source, kind) in [
+        ("fn go() { tidy(", "Function"),
+        ("fn go() { if held { let x = tidy(1, ", "Function"),
+        ("actor Svc { fn tidy() {} receive fn go() { tidy(", "Actor"),
+        ("impl Svc { fn go(self) { self.tidy(", "Impl"),
+        ("trait Svc { fn go(self) { self.tidy(", "Trait"),
+    ] {
+        let parsed = hew_parser::parse(source);
+        assert_eq!(parsed.errors.len(), 1, "{source}: {:?}", parsed.errors);
+        let items = format!("{:?}", parsed.program.items);
+        assert!(items.starts_with(&format!("[({kind}")), "{source}: {items}");
+        assert!(items.contains("tidy"), "{source}: {items}");
+    }
+}
+
+/// An unfinished call waives the end of its own statement alone.
+#[test]
+fn an_unfinished_call_does_not_excuse_a_later_statement() {
+    let source = "fn go() {\n    tidy(\n    let a = 1\n    let b = 2;\n}\nfn after() {}\n";
+    let parsed = hew_parser::parse(source);
+    assert_eq!(parsed.errors.len(), 2, "{:?}", parsed.errors);
+    assert!(parsed.errors[1].message.contains("expected `;`"));
 }

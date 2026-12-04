@@ -261,8 +261,6 @@ pub(crate) struct Slot {
     closed: AtomicBool,
     nonblocking: AtomicBool,
     state: Mutex<SlotState>,
-    #[cfg(test)]
-    readiness_dispatch: Mutex<()>,
     /// The poll buffers the kernel writes while an AFD poll is in flight.
     /// Touched only under `state` while no poll is in flight, or by the
     /// reactor after it dequeued the completion.
@@ -288,22 +286,28 @@ impl std::fmt::Debug for Slot {
 }
 
 /// Operations stored as a reader or writer, including those the reactor has
-/// taken but not yet woken, that hold shutdown's drain open. Shutdown's idle
-/// probe reads this. A process root's waits are not counted: the root resumes
-/// on its own thread, needs no worker and is not drained work.
+/// taken but not yet woken, that the process root did not start. The program's
+/// work probe reads this: a root's wait is its own, and the root resumes on
+/// its own thread.
 static WAITERS: AtomicUsize = AtomicUsize::new(0);
+/// The same count for the process root's own waits.
+static ROOT_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+fn waiters_of(operation: &HewAsyncIo) -> &'static AtomicUsize {
+    if operation.started_by_root() {
+        &ROOT_WAITERS
+    } else {
+        &WAITERS
+    }
+}
 
 fn waiter_added(operation: &HewAsyncIo) {
-    if operation.holds_drain() {
-        WAITERS.fetch_add(1, Ordering::SeqCst);
-    }
+    waiters_of(operation).fetch_add(1, Ordering::SeqCst);
     crate::observe::record_reactor_registration();
 }
 
 fn waiter_removed(operation: &HewAsyncIo) {
-    if operation.holds_drain() {
-        WAITERS.fetch_sub(1, Ordering::SeqCst);
-    }
+    waiters_of(operation).fetch_sub(1, Ordering::SeqCst);
     crate::observe::record_reactor_unregistration(1);
 }
 
@@ -399,16 +403,6 @@ impl Slot {
 
     pub(crate) fn is_stdin(&self) -> bool {
         matches!(self.object, IoObject::Stdin)
-    }
-
-    /// Whether the slot holds a child process's pipe or exit watch.
-    fn is_child_process(&self) -> bool {
-        match self.object {
-            IoObject::Pipe(_) => true,
-            #[cfg(unix)]
-            IoObject::ChildExit(_) => true,
-            _ => false,
-        }
     }
 
     /// What the slot holds, as its failures name it.
@@ -508,12 +502,8 @@ impl Slot {
         if state.closed {
             return Err(cancelled_failure("wait on closed I/O handle"));
         }
-        // Shutdown closes admission before sweeping under this same slot lock.
-        // An accept that just returned WouldBlock must not register behind it.
         if self.listener().is_some() && listener_admission_closed() {
-            drop(state);
-            operation.cancel_and_wake();
-            return Ok(false);
+            return Err(IoFailure::shutting_down("accept"));
         }
         // Completion publishes the terminal operation state before withdrawing
         // from this slot. Checking it under the slot lock closes the only gap
@@ -695,8 +685,6 @@ impl Slot {
     /// Hand a readiness report to the waiters it can unblock and re-arm for
     /// any waiter it cannot. Runs on the reactor thread.
     fn fire(self: &Arc<Self>, events: c_int) {
-        #[cfg(test)]
-        let _dispatch = self.readiness_dispatch.lock_or_recover();
         let (ready, turn) = {
             let mut state = self.state.lock_or_recover();
             #[cfg(windows)]
@@ -745,12 +733,6 @@ impl Slot {
         }
     }
 
-    /// Keep this slot's waits parked while a test exercises a shutdown sweep.
-    #[cfg(test)]
-    pub(crate) fn pause_readiness_for_test(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.readiness_dispatch.lock_or_recover()
-    }
-
     /// Mark the slot closed and complete its waiters with `ECANCELED`. The OS
     /// object closes when the last operation holding the slot releases it.
     fn close(&self) {
@@ -780,25 +762,6 @@ impl Slot {
             operation.complete(Err(cancelled_failure("I/O handle closed while waiting")));
             waiter_removed(&operation);
         }
-    }
-
-    /// Snapshot drained work and listener waits. A process-root accept does not
-    /// hold the drain open, but it must still wake when listener admission
-    /// closes. Established root reads and writes remain registered.
-    /// Cancellation withdraws each selected operation through `forget`,
-    /// including passing a cancelled standard-input reader's turn to the next.
-    fn shutdown_waiters(&self) -> Vec<Arc<HewAsyncIo>> {
-        let listener = self.listener().is_some();
-        let state = self.state.lock_or_recover();
-        state
-            .readers
-            .queue
-            .iter()
-            .chain(state.reader.iter())
-            .chain(state.writer.iter())
-            .filter(|operation| listener || operation.holds_drain())
-            .cloned()
-            .collect()
     }
 
     fn take_waiters(&self) -> Vec<Arc<HewAsyncIo>> {
@@ -875,8 +838,6 @@ fn new_slot(handle: c_int, object: IoObject) -> Slot {
         closed: AtomicBool::new(false),
         nonblocking: AtomicBool::new(false),
         state: Mutex::new(SlotState::default()),
-        #[cfg(test)]
-        readiness_dispatch: Mutex::new(()),
         #[cfg(windows)]
         afd,
     }
@@ -968,6 +929,14 @@ static LISTENER_ADMISSION_CLOSED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn close_listener_admission() {
     LISTENER_ADMISSION_CLOSED.store(true, Ordering::SeqCst);
+    for slot in slots().into_iter().filter(|slot| slot.listener().is_some()) {
+        // A concurrent accept either appears here or observes the closed gate
+        // when it attempts to park under the same lock.
+        let reader = slot.state.lock_or_recover().reader.clone();
+        if let Some(operation) = reader {
+            operation.complete(Err(IoFailure::shutting_down("accept")));
+        }
+    }
 }
 
 pub(crate) fn reset_listener_admission() {
@@ -978,9 +947,24 @@ pub(crate) fn listener_admission_closed() -> bool {
     LISTENER_ADMISSION_CLOSED.load(Ordering::SeqCst)
 }
 
-/// Whether no operation waits on readiness or is being handed its readiness.
+/// Whether no operation of the program's actors and tasks waits on readiness
+/// or is being handed its readiness.
 pub(crate) fn drain_is_idle() -> bool {
     WAITERS.load(Ordering::SeqCst) == 0
+}
+
+/// Whether any operation, the process root's included, waits on readiness.
+pub(crate) fn has_waiters() -> bool {
+    !drain_is_idle() || ROOT_WAITERS.load(Ordering::SeqCst) != 0
+}
+
+/// The reactor is ticking the process wheel: a timer it collected may still
+/// have its callback to run.
+static FIRES_TIMERS: AtomicBool = AtomicBool::new(false);
+
+/// Whether a due timer's callback may still run on the reactor.
+pub(crate) fn fires_timers() -> bool {
+    FIRES_TIMERS.load(Ordering::SeqCst)
 }
 
 /// Start the reactor thread if it is not running. Returns false when the
@@ -1063,8 +1047,10 @@ impl crate::reactor_wait::Driver for ReactorDriver<'_> {
 
     fn tick(&mut self) {
         if !self.wheel.is_null() {
+            FIRES_TIMERS.store(true, Ordering::SeqCst);
             // SAFETY: the wheel stays live until the reactor has joined.
             unsafe { crate::timer_wheel::hew_timer_wheel_tick(self.wheel) };
+            FIRES_TIMERS.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -1140,23 +1126,6 @@ pub(crate) fn cancel_all() -> usize {
         for operation in slot.take_waiters() {
             cancelled += usize::from(operation.cancel_and_wake());
             waiter_removed(&operation);
-        }
-    }
-    cancelled
-}
-
-/// Resolve drained work and listener waits parked when shutdown began,
-/// preserving established process-root waits and existing child process pipes
-/// and exit watches. Capture must drain the child's output to EOF alongside
-/// its exit; cancelling either pipe would fault an admitted run.
-pub(crate) fn reactor_cancel_parked_waits_for_shutdown() -> usize {
-    let mut cancelled = 0;
-    for slot in slots() {
-        if slot.is_child_process() {
-            continue;
-        }
-        for operation in slot.shutdown_waiters() {
-            cancelled += usize::from(operation.cancel_and_wake());
         }
     }
     cancelled

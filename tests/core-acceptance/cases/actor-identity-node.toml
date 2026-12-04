@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-identity-node"
+intent = "A running node leaves every actor identity a program sees unchanged, and registers actors spawned before it started or under an earlier start."
+source = "cases/actor-identity-node.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "caller 2\nearly actor:1\nlate actor:2\ndown 2\nearly actor:1\nearlier actor:4\ncaller 5\n"
+exit = 0

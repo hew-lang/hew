@@ -1,6 +1,9 @@
 // The only test executes the Node sandbox VM, which is unix-only (see below).
 #![cfg(unix)]
 
+#[path = "support/parity_runner.rs"]
+mod parity_runner;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -96,7 +99,6 @@ struct IosCase {
 fn ios_runnable_corpus_is_sandbox_safe() {
     set_test_hewpath();
     ensure_native_toolchain();
-    ensure_parity_runner_built();
     let cases = load_cases();
     let unique_ids: BTreeSet<_> = cases.iter().map(|case| case.id.as_str()).collect();
 
@@ -250,13 +252,7 @@ fn run_sandbox(bytecode: &SandboxPackage, id: &str) -> Output {
     std::fs::write(&bytecode_path, bytecode_json)
         .unwrap_or_else(|err| panic!("failed to write bytecode for {id}: {err}"));
 
-    Command::new("npm")
-        .arg("--prefix")
-        .arg(repo_root().join("hew-sandbox-vm"))
-        .arg("run")
-        .arg("-s")
-        .arg("parity:run")
-        .arg("--")
+    parity_runner::command()
         .arg(bytecode_path)
         .arg("--seed")
         .arg(HEW_SEED)
@@ -274,38 +270,6 @@ fn ensure_native_toolchain() {
         hew_testutil::ensure_hew_bin_built().expect("build the hew binary");
         hew_testutil::ensure_hew_lib_built().expect("build libhew.a");
     });
-}
-
-fn ensure_parity_runner_built() {
-    static PARITY_RUNNER: OnceLock<()> = OnceLock::new();
-    PARITY_RUNNER.get_or_init(|| {
-        let vm_dir = repo_root().join("hew-sandbox-vm");
-        assert!(
-            vm_dir.join("node_modules").is_dir(),
-            "hew-sandbox-vm dependencies are not installed; run `npm --prefix hew-sandbox-vm ci` or `make sandbox-parity`"
-        );
-        run_bootstrap_command(
-            "npm --prefix hew-sandbox-vm run -s build",
-            std::process::Command::new("npm")
-                .arg("--prefix")
-                .arg(&vm_dir)
-                .arg("run")
-                .arg("-s")
-                .arg("build")
-                .current_dir(repo_root()),
-        );
-    });
-}
-
-fn run_bootstrap_command(label: &str, command: &mut std::process::Command) {
-    let output = command
-        .output()
-        .unwrap_or_else(|err| panic!("failed to invoke `{label}`: {err}"));
-    assert!(
-        output.status.success(),
-        "`{label}` failed\n{}",
-        describe_output(&output)
-    );
 }
 
 fn hew_binary() -> PathBuf {

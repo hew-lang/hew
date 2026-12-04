@@ -1,0 +1,38 @@
+// Periodic handlers keep ticking after main returns while other work
+// remains. The worker finishes at 1025ms, between the 20th tick (1000ms) and
+// the 21st (1050ms), so exactly 20 flushes run before the program stops.
+//
+// Negative control: periodic timers that stop when main returns leave the
+// flusher at 0 flushes.
+actor Flusher {
+    var started: instant = instant.now();
+    var flushes: i64 = 0;
+
+    #[every(50ms)]
+    receive fn flush() {
+        flushes += 1;
+    }
+
+    #[on(stop)]
+    fn finish() {
+        let elapsed = instant.now().duration_since(started);
+        println(f"flusher stop after {flushes} flushes at {elapsed.millis()}ms");
+    }
+}
+
+actor Worker {
+    var started: instant = instant.now();
+
+    receive fn work() {
+        sleep(1025ms);
+        let elapsed = instant.now().duration_since(started);
+        println(f"work done at {elapsed.millis()}ms");
+    }
+}
+
+fn main() {
+    let _flusher = spawn Flusher;
+    let worker = spawn Worker;
+    let _ = mailbox(worker).work();
+    println("main done");
+}

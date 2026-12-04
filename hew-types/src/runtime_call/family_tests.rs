@@ -228,23 +228,31 @@ fn scalar_vec_result_ownership_is_family_keyed_and_total() {
 
 /// `from_c_symbol` reads the row table's symbol column backwards, so a
 /// shared symbol silently costs an operation its reverse lookup. The print
-/// operations are the one sanctioned sharing: their element type and
-/// newline flag ride beside the symbol. Anything else sharing a symbol is
-/// a table defect.
+/// and shutdown operations are the sanctioned sharing: the print element
+/// type and newline flag, and the written shutdown labels, ride beside the
+/// symbol. Anything else sharing a symbol is a table defect.
 #[test]
-fn only_the_print_operations_share_a_c_symbol() {
+fn only_detail_carrying_operations_share_a_c_symbol() {
     let mut seen: HashMap<&'static str, RuntimeCallFamily> = HashMap::new();
     for family in all_runtime_call_families() {
         let symbol = family.row().symbol;
         if let Some(previous) = seen.insert(symbol, family) {
             assert!(
-                matches!(family, RuntimeCallFamily::Print { .. })
-                    && matches!(previous, RuntimeCallFamily::Print { .. }),
+                shares_its_symbol(family)
+                    && std::mem::discriminant(&family) == std::mem::discriminant(&previous),
                 "{previous:?} and {family:?} both claim {symbol:?}, so neither \
                  lifts back out of a C symbol"
             );
         }
     }
+}
+
+/// Operations whose symbol cannot name them without the detail beside it.
+fn shares_its_symbol(family: RuntimeCallFamily) -> bool {
+    matches!(
+        family,
+        RuntimeCallFamily::Print { .. } | RuntimeCallFamily::ProcessShutdown { .. }
+    )
 }
 
 #[test]
@@ -265,10 +273,10 @@ fn runtime_call_family_round_trips_through_from_c_symbol() {
     for family in all_runtime_call_families() {
         let sym = family.c_symbol();
         let back = RuntimeCallFamily::from_c_symbol(sym);
-        if matches!(family, RuntimeCallFamily::Print { .. }) {
+        if shares_its_symbol(family) {
             assert_eq!(
                 back, None,
-                "a print ABI symbol cannot infer its type or newline flag"
+                "a shared ABI symbol cannot infer the detail beside it"
             );
             continue;
         }
@@ -369,7 +377,7 @@ fn symbol_lifting_respects_codegen_partitions_and_required_attributes() {
     for family in all_runtime_call_families() {
         assert_eq!(
             RuntimeCallFamily::from_mir_builtin_symbol(family.c_symbol()).is_none(),
-            expected.contains(&family) || matches!(family, F::Print { .. }),
+            expected.contains(&family) || shares_its_symbol(family),
             "MIR carrier classification drifted for {family:?}"
         );
     }
@@ -613,15 +621,6 @@ fn drop_descriptor_name_round_trips() {
     assert!(RuntimeDropDescriptor::from_drop_fn_name("hew_duplex_close").is_none());
     assert!(RuntimeDropDescriptor::from_drop_fn_name("").is_none());
 }
-
-// The allowlist-coverage parity tests
-// (`allowlist_subset_round_trips`, `every_allowlist_symbol_has_a_family`,
-// `drop_descriptor_symbols_in_allowlist_or_pre_staged`, and
-// `every_c_symbol_resolves_to_a_real_symbol`) require
-// `hew_mir::runtime_symbols::is_known_runtime_symbol`, which lives
-// in `hew-mir`. They moved to `hew-mir/tests/runtime_call_allowlist.rs`
-// alongside the re-export shim and run as integration tests against
-// the same substrate.
 
 #[test]
 fn deque_pop_contract_preserves_nominal_facts_and_rejects_foreign_lookalikes() {

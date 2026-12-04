@@ -122,7 +122,9 @@ trait ConnMethods {
     /// Send a binary message. After an error the connection is unusable.
     fn send_binary(self, data: bytes) -> Result<(), net.NetError>;
 
-    /// Wait for the next message; `.None` once the peer has closed.
+    /// Wait for the next message. An accepted server session finishes its
+    /// current message at shutdown, starts the closing handshake and returns
+    /// `.None` on the next receive. A peer close also returns `.None`.
     fn recv(self) -> Result<Option<Message>, net.NetError>;
 
     /// Wait at most `timeout` for the next message: `Err(TimedOut(0))` when

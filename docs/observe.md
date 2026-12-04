@@ -83,7 +83,7 @@ heap_live_bytes 32
 # TYPE actors_attributed_turns_by_handler_total counter
 actors_attributed_turns_by_handler_total{dispatch="0x...",msg_type="...",handler="Counter.increment"} 2
 # TYPE supervisor_restarts_by_child_total counter
-supervisor_restarts_by_child_total{supervisor="supervisor:1.1",child="store"} 1
+supervisor_restarts_by_child_total{supervisor="supervisor:1",child="store"} 1
 ```
 
 ## Getting started: read and scrape a small workload
@@ -257,13 +257,12 @@ How to read the labelled series:
   is not meant to be hand-decoded.
 - `dispatch` is the dispatch function pointer rendered as hex. Treat it as a
   process-local grouping key, not a stable cross-run identifier.
-- `actor` names one actor incarnation as `slot.generation`, the form crash
-  reports, traces and `hew-observe` also use: `Worker#7.2` is the second actor
-  to occupy identity slot 7. A slot is reused once its previous actor is freed
-  and nothing refers to it, so the generation tells incarnations apart.
+- `actor` names one actor incarnation by its serial, its place in the
+  process's spawn order: `Worker#7` in a crash report, trace or `hew-observe`
+  is the same actor. No other actor of the process takes that number.
 - `child` is the declared child slot name (e.g. `store`), not the actor type.
-  `supervisor` identifies the owning supervisor as `supervisor:` and its actor
-  label, a process-local grouping key like `dispatch`, not a stable cross-run
+  `supervisor` identifies the owning supervisor as `supervisor:` and its own
+  serial, a process-local grouping key like `dispatch`, not a stable cross-run
   identifier.
 - The labelled series are scrape-only. Use the aggregate scalar metrics when you
   need `observe.read`.

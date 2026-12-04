@@ -62,12 +62,21 @@ fn main() {
     let empty: HashMap<string, string> = HashMap.new();
     let store = spawn KeyValue { store: empty };
     Node.register("kv", store);
-    let peer = authenticated_peer();
+    let peer = select {
+        peer from authenticated_peer() => peer,
+        _ from os.wait_for_shutdown() => {
+            Node.shutdown();
+            return;
+        }
+    };
     let export = peer.export(store).expect("client accepts KeyValue service");
     println("[kv-server] KeyValue service offered to authenticated client");
 
     // Keep the export alive while the client performs its round trips.
-    sleep(30s);
+    select {
+        _ from os.wait_for_shutdown() => {}
+        after 30s => {}
+    };
     export.close();
     Node.shutdown();
     println("[kv-server] shutdown complete");

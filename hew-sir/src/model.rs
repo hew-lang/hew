@@ -77,9 +77,12 @@ pub struct SirInstanceKey {
 pub enum CallableInstance {
     Monomorphic,
     /// A private member of the concrete actor named by `SemCallableKind::HewActor`.
-    /// Source declaration plus that actor owner distinguishes its body, including
-    /// when multiple actor instances share the same generic source declaration.
-    ActorMember,
+    /// Source declaration, that actor owner and the arguments of the member's
+    /// own type parameters distinguish its body, including when multiple actor
+    /// instances share the same generic source declaration.
+    ActorMember {
+        type_args: Vec<ResolvedTy>,
+    },
     /// The delivery wrapper for one receive protocol member.
     ActorInterceptEntry {
         handler: u32,

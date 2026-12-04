@@ -1,0 +1,72 @@
+// A `fails` handler submitted one way has no caller for its error, which
+// becomes the actor's own fault: its text is the error's `Display`, or the
+// error itself when that is a string. The error is released once it is
+// rendered.
+//
+// Negative control: a call receives the error and no actor fails.
+enum Trouble {
+    Missing(string);
+}
+
+impl Display for Trouble {
+    fn fmt(self) -> string {
+        match self {
+            .Missing(name) => f"{name} is missing",
+        }
+    }
+}
+
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(f"lease {self.id} closed");
+    }
+}
+
+type Busy {
+    lease: Lease;
+}
+
+impl Display for Busy {
+    fn fmt(self) -> string {
+        f"lease {self.lease.id} is busy"
+    }
+}
+
+actor Locker {
+    receive fn lock() fails Busy {
+        return error Busy { lease: Lease { id: 1 } };
+    }
+}
+
+actor Finder {
+    receive fn find(name: string) fails Trouble {
+        return error Trouble.Missing(name);
+    }
+}
+
+actor Plain {
+    receive fn run() fails string {
+        return error "nothing to do";
+    }
+}
+
+fn main() {
+    let called = spawn Finder;
+    match called.find("wrench") {
+        .Ok(_) => println("found"),
+        .Err(error) => println(f"{error}"),
+    }
+    let finder = spawn Finder;
+    let _ = mailbox(finder).find("hammer");
+    sleep(1s);
+    let locker = spawn Locker;
+    let _ = mailbox(locker).lock();
+    sleep(1s);
+    let plain = spawn Plain;
+    let _ = mailbox(plain).run();
+}

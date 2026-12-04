@@ -1,10 +1,11 @@
 [[case]]
 id = "listener-accept-shutdown-refusal"
-intent = "A held listener takes task cancellation and runs cleanup when shutdown closes accept admission, without fabricating a connection or reporting a fault."
+intent = "An actor waiting to accept holds the program open after main returns; a SIGTERM shutdown request closes accept admission, and the accept reports Cancelled to the turn, which releases its listener without a fabricated connection or a fault."
+platforms = ["linux", "macos", "freebsd"]
 source = "cases/listener-accept-shutdown-refusal.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 
 [case.expected]
-stdout = "accept admission cancelled\n"
+stdout = "accept cancelled\nlistener released\n"
 exit = 0

@@ -76,11 +76,17 @@ lettre = { version = "0.11.24", default-features = false, features = [
   "smtp-transport",
   "rustls-tls",
 ] }
+bytes = "1"
+http-body = "1"
+hyper = { version = "1", default-features = false, features = [
+  "http1",
+  "server",
+] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 parking_lot = "0.12"
 quinn = "0.11"
 rcgen = "0.14.8"
 rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
-tiny_http = "0.12"
 tokio = { version = "1", default-features = false, features = [
   "rt",
   "rt-multi-thread",
@@ -94,7 +100,9 @@ reqwest.workspace = true
 webpki-roots = "1.0.10"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+reqwest = { workspace = true, features = ["blocking"] }
 ring = "0.17"
+tiny_http = "0.12"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock"] }

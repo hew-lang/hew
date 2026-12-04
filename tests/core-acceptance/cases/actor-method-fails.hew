@@ -1,0 +1,35 @@
+// A method whose declared failure carries no value returns `Ok(())` when its
+// body falls off the end, as a function and a handler do.
+enum Bad {
+    Big;
+}
+
+actor A {
+    var n: i64 = 0;
+    fn check(x: i64) fails Bad {
+        if x > 3 {
+            return error .Big;
+        }
+        n = n + x;
+    }
+    fn twice(x: i64) -> i64 fails Bad {
+        check(x)?;
+        check(x)?;
+        n
+    }
+    receive fn go(x: i64) -> i64 fails Bad {
+        twice(x)?
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    match a.go(1) {
+        .Ok(v) => println(v),
+        .Err(_) => println("err"),
+    }
+    match a.go(5) {
+        .Ok(v) => println(v),
+        .Err(_) => println("err"),
+    }
+}

@@ -621,10 +621,6 @@
             "$ref": "#/components/schemas/UInt64Decimal",
             "description": "Packed actor id: high 16 bits are the route slot and low 48 bits are the local serial."
           },
-          "label": {
-            "type": ["string", "null"],
-            "description": "The actor id as diagnostics show it, `slot.generation`; absent from producers that predate it."
-          },
           "pid": { "$ref": "#/components/schemas/UInt64Decimal" },
           "actor_type": { "type": "string" },
           "state": {
@@ -863,10 +859,6 @@
           "actor_type": {
             "type": ["string", "null"],
             "description": "Actor type resolved from the event's captured process-local dispatch key; null when unavailable."
-          },
-          "label": {
-            "type": ["string", "null"],
-            "description": "The actor id as diagnostics show it, `slot.generation`; absent from producers that predate it."
           }
         }
       },
@@ -1456,10 +1448,6 @@
             "x-clock": "monotonic-relative"
           },
           "actor_id": { "$ref": "#/components/schemas/UInt64Decimal" },
-          "actor_label": {
-            "type": ["string", "null"],
-            "description": "The actor id as diagnostics show it, `slot.generation`; absent from producers that predate it."
-          },
           "signal": { "$ref": "#/components/schemas/Int32" },
           "trap_kind": {
             "type": "string",

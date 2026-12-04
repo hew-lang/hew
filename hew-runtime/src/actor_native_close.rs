@@ -336,7 +336,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
         unsafe { notice.publish_terminal_notification(completion.close_fault_payload().as_ref()) };
     } else if state == HewActorState::Stopped as i32 {
         crate::actor::notify_monitors_on_death(
-            actor_id,
+            live_actors::ActorIncarnation::from_parts(actor_id, actor.local_pid_id),
             state,
             0,
             crate::internal::types::ActorEndReason::from_terminal(
@@ -381,41 +381,19 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
 /// Request cooperative stop through a stable actor identity.
 #[no_mangle]
 pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
-    if let Some(id) = local_handles::resolve_current_actor(token) {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the guard pins the actor while admission closes.
-            unsafe { crate::actor::hew_actor_request_stop(actor) };
-        });
-        return;
-    }
-    {
-        if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_id(id, |actor| {
-                // SAFETY: the guard pins the selected incarnation.
-                unsafe { crate::actor::hew_actor_request_stop(actor) };
-            });
-        }
-    }
+    local_handles::with_current_actor(token, |actor| {
+        // SAFETY: the guard pins the actor while admission closes.
+        unsafe { crate::actor::hew_actor_request_stop(actor) };
+    });
 }
 
 /// Request forceful termination through a stable actor identity.
 #[no_mangle]
 pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId) {
-    if let Some(id) = local_handles::resolve_current_actor(token) {
-        live_actors::with_actor_send_by_id(id, |actor| {
-            // SAFETY: the guard pins the actor while cancellation is latched.
-            unsafe { crate::actor::hew_actor_terminate(actor) };
-        });
-        return;
-    }
-    {
-        if let Some(id) = crate::supervisor::current_actor_role_identity(token) {
-            live_actors::with_actor_send_by_id(id, |actor| {
-                // SAFETY: the guard pins the selected incarnation.
-                unsafe { crate::actor::hew_actor_terminate(actor) };
-            });
-        }
-    }
+    local_handles::with_current_actor(token, |actor| {
+        // SAFETY: the guard pins the actor while cancellation is latched.
+        unsafe { crate::actor::hew_actor_terminate(actor) };
+    });
 }
 
 #[derive(Debug)]

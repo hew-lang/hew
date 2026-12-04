@@ -1,0 +1,11 @@
+[[case]]
+id = "program-end-sigint-finishes-then-reraises"
+intent = "A SIGINT-requested shutdown with work remaining prints the stopping line, finishes the work with no deadline, runs the stop hook and ends by re-raising SIGINT."
+source = "cases/program-end-sigint-finishes-then-reraises.hew"
+platforms = ["linux", "macos", "freebsd"]
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "child: ready\nstopping line: true\nchild: reader woke at 10000ms\nchild: reader stop at 10000ms\nchild Signalled(2)\n"
+exit = 0

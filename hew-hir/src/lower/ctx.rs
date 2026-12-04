@@ -51,7 +51,6 @@ impl<'checked> LowerCtx<'checked> {
             fn_registry: HashMap::new(),
             source_fn_entries: HashMap::new(),
             fn_symbol_overrides: HashMap::new(),
-            extern_fn_names: HashSet::new(),
             imported_actor_rewrites: None,
             imported_module_consts: None,
             type_classes,
@@ -417,17 +416,15 @@ impl<'checked> LowerCtx<'checked> {
         span: &Span,
     ) -> IntentKind {
         let borrows_resource = symbol.is_some_and(|symbol| {
-            self.extern_fn_names.contains(symbol)
-                && self
-                    .checked_span_user_resource_type(span)
-                    .is_some_and(|resource_type| {
-                        hew_types::ffi_contracts::extern_resource_param_is_audited_borrow(
-                            symbol,
-                            index,
-                            self.current_module_name.as_deref(),
-                            &resource_type,
-                        )
-                    })
+            self.checked_span_user_resource_type(span)
+                .is_some_and(|resource_type| {
+                    hew_types::ffi_contracts::extern_resource_param_is_audited_borrow(
+                        symbol,
+                        index,
+                        self.current_module_name.as_deref(),
+                        &resource_type,
+                    )
+                })
         });
         if borrows_resource && self.checked_span_is_user_resource(span) {
             IntentKind::Read

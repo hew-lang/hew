@@ -106,6 +106,8 @@ use environment::actor;
 use environment::bytes;
 #[cfg(any(feature = "semaphore", feature = "vector"))]
 use environment::internal;
+#[cfg(feature = "channel")]
+use environment::pid;
 #[cfg(any(
     feature = "timer",
     feature = "await_race",

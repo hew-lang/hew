@@ -7,8 +7,6 @@ pub struct TraceActorKey {
     pub producer_instance_id: String,
     pub actor_id: u64,
     pub spawn_serial: Option<u64>,
-    /// How the actor reads on screen; matching uses the identity fields.
-    pub label: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,7 +384,6 @@ pub fn trace_event_actor_key(
         producer_instance_id: producer_instance_id.to_owned(),
         actor_id: actor.actor_id,
         spawn_serial: actor.spawn_serial,
-        label: actor.display_label().into_owned(),
     })
 }
 
@@ -446,7 +443,6 @@ mod tests {
                     actor_id,
                     spawn_serial: None,
                     actor_type: Some("Counter".to_owned()),
-                    label: None,
                 }),
             }),
             ..TraceEvent::default()
@@ -455,7 +451,6 @@ mod tests {
             producer_instance_id: producer.to_owned(),
             actor_id,
             spawn_serial: Some(7),
-            label: "42.1".to_owned(),
         };
 
         assert!(trace_event_matches_actor(
@@ -472,7 +467,6 @@ mod tests {
                     actor_id,
                     spawn_serial: Some(8),
                     actor_type: Some("Counter".to_owned()),
-                    label: None,
                 }),
             }),
             ..TraceEvent::default()

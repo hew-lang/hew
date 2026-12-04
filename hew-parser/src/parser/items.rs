@@ -1302,7 +1302,7 @@ impl Parser<'_> {
             }
         }
 
-        self.expect(&Token::RightBrace)?;
+        self.close_body()?;
 
         let lang_item = attrs
             .iter()
@@ -1567,7 +1567,7 @@ impl Parser<'_> {
             }
         }
 
-        self.expect(&Token::RightBrace)?;
+        self.close_body()?;
 
         Some(ImplDecl {
             type_params,

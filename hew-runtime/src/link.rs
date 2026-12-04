@@ -12,7 +12,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use crate::actor::HewActor;
 use crate::internal::types::HewActorState;
-use crate::lifetime::live_actors::pin_actor_by_id;
+use crate::lifetime::live_actors::{pin_actor_by_id, pin_incarnation};
 use crate::lifetime::local_handles::{resolve_current_actor, HewLocalPidId};
 use crate::lifetime::PoisonSafeRw;
 #[cfg(test)]
@@ -176,11 +176,12 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
     // SAFETY: the current activation owns its actor allocation.
     let current = unsafe { &*current };
     match target {
-        crate::lifetime::local_handles::ObservedActorTarget::Actor(target_id) => {
+        crate::lifetime::local_handles::ObservedActorTarget::Actor(target) => {
+            let target_id = target.actor_id();
             if current.id == target_id {
                 return (0, None);
             }
-            let Some(target) = pin_actor_by_id(target_id) else {
+            let Some(target) = pin_incarnation(target) else {
                 // A clean free retires an incarnation without a terminal
                 // sweep; its identity still answers with a normal exit.
                 send_exit_signal(current.id, target_id, 0);
@@ -194,7 +195,7 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
             for _ in 0..2 {
-                let Some(target_id) = crate::supervisor::current_actor_role_identity(token) else {
+                let Some(target) = crate::supervisor::current_actor_role_identity(token) else {
                     // An empty role reports its stable identity immediately.
                     // It does not subscribe the caller to a future occupant.
                     send_exit_notification(
@@ -205,7 +206,8 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
                     );
                     return (0, None);
                 };
-                let linked = crate::lifetime::live_actors::with_actor_pin(target_id, |pin| {
+                let target_id = target.actor_id();
+                let linked = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
                     if current.id == target_id {
                         return (0, None);
                     }
@@ -238,14 +240,14 @@ pub extern "C" fn hew_native_actor_unlink(target: HewLocalPidId) {
     }
     match crate::lifetime::local_handles::resolve_current_observed_target(target) {
         Some(crate::lifetime::local_handles::ObservedActorTarget::Actor(target)) => {
-            unlink_by_ids(current, target);
+            unlink_by_ids(current, target.actor_id());
         }
         Some(crate::lifetime::local_handles::ObservedActorTarget::Role {
-            incarnation: Some(target_id),
+            incarnation: Some(target),
             ..
         }) => {
-            let _ = crate::lifetime::live_actors::with_actor_pin(target_id, |_| {
-                unlink_by_ids(current, target_id);
+            let _ = crate::lifetime::live_actors::with_live_incarnation(target, |_| {
+                unlink_by_ids(current, target.actor_id());
             });
         }
         Some(crate::lifetime::local_handles::ObservedActorTarget::Role {
@@ -304,16 +306,13 @@ pub(crate) fn unlink_by_ids(a: u64, b: u64) {
 /// Create a bidirectional link between two stable local actor identities.
 #[no_mangle]
 pub extern "C" fn hew_local_pid_link(a: HewLocalPidId, b: HewLocalPidId) {
-    let (Some(id_a), Some(id_b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
+    let (Some(a), Some(b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
         return;
     };
-    if id_a == id_b {
+    if a == b {
         return;
     }
-    let Some(pin_a) = pin_actor_by_id(id_a) else {
-        return;
-    };
-    let Some(pin_b) = pin_actor_by_id(id_b) else {
+    let (Some(pin_a), Some(pin_b)) = (pin_incarnation(a), pin_incarnation(b)) else {
         return;
     };
     #[cfg(test)]
@@ -366,16 +365,13 @@ impl Drop for LocalPidLinkRegistrationHookGuard {
 /// Remove a bidirectional link between two stable local actor identities.
 #[no_mangle]
 pub extern "C" fn hew_local_pid_unlink(a: HewLocalPidId, b: HewLocalPidId) {
-    let (Some(id_a), Some(id_b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
+    let (Some(a), Some(b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
         return;
     };
-    if id_a == id_b {
+    if a == b {
         return;
     }
-    let Some(pin_a) = pin_actor_by_id(id_a) else {
-        return;
-    };
-    let Some(pin_b) = pin_actor_by_id(id_b) else {
+    let (Some(pin_a), Some(pin_b)) = (pin_incarnation(a), pin_incarnation(b)) else {
         return;
     };
     // SAFETY: both actor allocations stay pinned for the complete operation.

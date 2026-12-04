@@ -11,7 +11,7 @@ use tower_lsp_server::ls_types::{CodeLens, Command, Location, SymbolInformation,
 
 use super::analysis::{frontend_options, open_document_uri, source_for_path};
 use super::convert::analysis_symbol_kind_to_lsp;
-use super::uri::FileUriExt;
+use super::uri::{resolved_physical_path, FileUriExt};
 use super::{offset_range_to_lsp, span_to_range, DocumentState};
 
 // ── Code lens helpers ───────────────────────────────────────────────
@@ -588,5 +588,5 @@ fn editor_uri(path: &Path, documents: &DashMap<Url, DocumentState>) -> Option<Ur
 }
 
 pub(super) fn normalize_workspace_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    resolved_physical_path(path).unwrap_or_else(|_| path.to_path_buf())
 }

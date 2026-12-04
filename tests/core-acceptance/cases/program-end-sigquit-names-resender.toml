@@ -1,0 +1,11 @@
+[[case]]
+id = "program-end-sigquit-names-resender"
+intent = "Self-perpetuating work after main returns is visible through the held-open report: SIGQUIT prints it, naming the actor that keeps the program running."
+source = "cases/program-end-sigquit-names-resender.hew"
+platforms = ["linux", "macos", "freebsd"]
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "child: ready\nreport held open: true\nreport names Resender: true\nchild Exited(42)\n"
+exit = 0

@@ -96,18 +96,8 @@ impl DiskStamp {
 
 #[derive(Debug, Clone)]
 enum FileOrigin {
-    Open {
-        /// `true` when updated directly by LSP editor lifecycle notifications
-        /// (`didOpen`/`didChange`/`didSave`); `false` when populated from a
-        /// standalone `DashMap` fallback. Prevents debounced `DocumentState`
-        /// snapshots from downgrading fresher `didChange` buffers.
-        managed: bool,
-        content_hash: u64,
-        source: Arc<str>,
-    },
-    Disk {
-        stamp: DiskStamp,
-    },
+    Open { content_hash: u64, source: Arc<str> },
+    Disk { stamp: DiskStamp },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +179,9 @@ struct IndexState {
     definitions: HashMap<String, BTreeMap<String, (Url, Url, Range)>>,
     /// Inverted identifier index: `ident -> canonical URIs containing ident`.
     identifiers: HashMap<String, HashSet<Url>>,
+    /// Canonical keys of every file the editor has opened. Its open, change and
+    /// close notifications alone decide what the index holds for them.
+    editor_files: HashSet<Url>,
     #[cfg(test)]
     stats: WorkspaceIndexStats,
 }
@@ -251,11 +244,11 @@ impl WorkspaceIndex {
                 if matches!(
                     existing.origin,
                     FileOrigin::Open {
-                        managed: true,
                         content_hash: existing_hash,
                         ..
                     } if existing_hash == hash
                 ) && existing.uri == *uri
+                    && state.editor_files.contains(&key)
                 {
                     return;
                 }
@@ -270,7 +263,6 @@ impl WorkspaceIndex {
             &line_offsets,
             &parse_result,
             FileOrigin::Open {
-                managed: true,
                 content_hash: hash,
                 source: Arc::from(source),
             },
@@ -278,6 +270,7 @@ impl WorkspaceIndex {
         );
 
         if let Ok(mut state) = self.state.write() {
+            state.editor_files.insert(key.clone());
             let was_present = state.files.contains_key(&key);
             state.insert_file(indexed);
             #[cfg(test)]
@@ -293,6 +286,8 @@ impl WorkspaceIndex {
     /// Ensure any document present in `documents` that is not managed via LSP
     /// open/change notifications is indexed and up to date (supports standalone
     /// tests that insert into or update `DashMap<Url, DocumentState>` directly).
+    /// An analysis in progress can keep a document the editor has closed in
+    /// `documents`, so a file the editor has ever opened is never taken from it.
     ///
     /// Snapshots existing open state and releases `self.state` BEFORE iterating
     /// `documents` so the lock order never inverts against callers that hold a
@@ -301,26 +296,19 @@ impl WorkspaceIndex {
         if documents.is_empty() {
             return;
         }
-        // Value is `None` for LSP-managed buffers (never overwrite from
-        // debounced `DocumentState`) and `Some(hash)` for unmanaged fallback
-        // entries (refresh if the `DashMap` entry's content hash changed).
-        let existing_open: HashMap<Url, Option<u64>> = {
+        let (editor_files, existing) = {
             let Ok(state) = self.state.read() else {
                 return;
             };
-            state
+            let existing: HashMap<Url, u64> = state
                 .files
                 .iter()
                 .filter_map(|(key, file)| match file.origin {
-                    FileOrigin::Open { managed: true, .. } => Some((key.clone(), None)),
-                    FileOrigin::Open {
-                        managed: false,
-                        content_hash,
-                        ..
-                    } => Some((key.clone(), Some(content_hash))),
+                    FileOrigin::Open { content_hash, .. } => Some((key.clone(), content_hash)),
                     FileOrigin::Disk { .. } => None,
                 })
-                .collect()
+                .collect();
+            (state.editor_files.clone(), existing)
         };
 
         let open_uris: Vec<Url> = documents.iter().map(|entry| entry.key().clone()).collect();
@@ -328,14 +316,13 @@ impl WorkspaceIndex {
         for entry in documents {
             let uri = entry.key();
             let key = source_file_key(uri);
+            if editor_files.contains(&key) {
+                continue;
+            }
             let doc = entry.value();
             let doc_hash = content_hash(&doc.source);
-            if let Some(tracked) = existing_open.get(&key) {
-                match tracked {
-                    None => continue,
-                    Some(prev_hash) if *prev_hash == doc_hash => continue,
-                    Some(_) => {}
-                }
+            if existing.get(&key) == Some(&doc_hash) {
+                continue;
             }
             to_insert.push(build_indexed_file(
                 uri,
@@ -343,7 +330,6 @@ impl WorkspaceIndex {
                 &doc.line_offsets,
                 &doc.parse_result,
                 FileOrigin::Open {
-                    managed: false,
                     content_hash: doc_hash,
                     source: Arc::from(doc.source.as_str()),
                 },
@@ -355,9 +341,7 @@ impl WorkspaceIndex {
         }
         if let Ok(mut state) = self.state.write() {
             for file in to_insert {
-                if state.files.get(&file.key).is_some_and(|existing| {
-                    matches!(existing.origin, FileOrigin::Open { managed: true, .. })
-                }) {
+                if state.editor_files.contains(&file.key) {
                     continue;
                 }
                 state.insert_file(file);
@@ -1816,6 +1800,25 @@ mod tests {
         assert!(index
             .find_definition_in_root(&root, "v1_a", &HashSet::new(), &[])
             .is_none());
+
+        // A closed b.hew stays in `documents` until its analysis ends; the
+        // index answers from disk and follows later edits there.
+        index.close_document(&b_uri, std::slice::from_ref(&a_uri));
+        index.sync_untracked_open_documents(&documents);
+        let definition = |name| {
+            index
+                .find_definition_in_root(&root, name, &HashSet::new(), &[])
+                .is_some()
+        };
+        assert!(definition("disk_b"));
+        assert!(!definition("stale_b"));
+        std::fs::write(
+            b_uri.to_checked_file_path().expect("file path"),
+            "pub fn edited_on_disk_b() -> i64 { 10 }\n",
+        )
+        .expect("edit b.hew on disk");
+        assert!(definition("edited_on_disk_b"));
+        assert!(!definition("disk_b"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

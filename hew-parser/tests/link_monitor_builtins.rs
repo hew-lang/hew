@@ -80,7 +80,9 @@ fn main() {
             // Verify the single positional argument is our handle identifier.
             let arg_expr = match &args[0] {
                 CallArg::Positional((e, _)) => e,
-                CallArg::Named { name, .. } => {
+                CallArg::Named {
+                    name: (name, _), ..
+                } => {
                     panic!("expected positional arg; got named arg `{name}`")
                 }
             };
@@ -137,7 +139,9 @@ fn main() {
             );
             let arg_expr = match &args[0] {
                 CallArg::Positional((e, _)) => e,
-                CallArg::Named { name, .. } => {
+                CallArg::Named {
+                    name: (name, _), ..
+                } => {
                     panic!("expected positional arg; got named arg `{name}`")
                 }
             };

@@ -42,13 +42,13 @@ impl ImportedWaitOperation {
 }
 
 #[inline]
-pub(crate) fn cancelled_by_shutdown(_code: i32) -> bool {
-    false
+pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
+    code == crate::fault::HEW_FAULT_CANCELLED && crate::program_end::is_ending()
 }
 
 #[inline]
 pub(crate) fn normalize_main_status(source_status: i32) -> i32 {
-    source_status
+    crate::exit_status::to_process_exit_byte(i64::from(source_status))
 }
 
 #[inline]

@@ -91,6 +91,26 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
         wrongOwner.final_state.step_count === 0,
       "incompatible compiler owner release must reject before effects",
     );
+    const invalidFile = structuredClone(package_);
+    const fileOpen = invalidFile.functions
+      .flatMap((fn) => fn.blocks)
+      .map((block) => block.term)
+      .find(
+        (term) =>
+          term.kind === "NativeIo" &&
+          term.detail.operation === "DirectoryOpenReadFile",
+      );
+    assert(fileOpen, "directory file acquisition must suspend");
+    fileOpen.detail.result_resource = invalidFile.resources.findIndex(
+      (owner) =>
+        owner.kind === "nominal" && owner.release === "hew_dir_read_close",
+    );
+    const invalidOpen = await vm.runBytecode(invalidFile, options);
+    assert(
+      invalidOpen.result === "sandbox_rejected" &&
+        invalidOpen.final_state.step_count === 0,
+      "a suspended file acquisition must verify its release before effects",
+    );
     const cancellations = [];
     for (const access of ["read", "write"]) {
       const type = access === "read" ? "ReadDir" : "WriteDir";

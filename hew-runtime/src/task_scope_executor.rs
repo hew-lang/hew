@@ -19,6 +19,11 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+thread_local! {
+    /// The checked task whose poll owns the current execution context.
+    static POLLING_TASK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 static LIVE_TASKS: AtomicUsize = AtomicUsize::new(0);
 
 /// Readiness owns this allocation independently of the generated frame.
@@ -57,8 +62,13 @@ unsafe impl Send for TaskExecution {}
 unsafe impl Sync for TaskExecution {}
 
 impl TaskExecution {
+    pub(crate) fn current_task() -> Option<usize> {
+        let (context, task) = POLLING_TASK.get();
+        (task != 0 && context == current_context() as usize).then_some(task)
+    }
+
     pub(crate) fn has_live_tasks() -> bool {
-        LIVE_TASKS.load(Ordering::Acquire) != 0
+        LIVE_TASKS.load(Ordering::Acquire) > crate::program_end::observing_tasks()
     }
 
     /// Caller transfers one execution reference, independent of scope/handle.
@@ -217,10 +227,13 @@ impl ReadyWork for TaskExecution {
             ..HewExecutionContext::default()
         };
         let _ = set_current_context(&raw mut context);
-        let finished = crate::fault::with_owning_actor(driver.actor_turn.actor_id(), || {
+        let previous_task =
+            POLLING_TASK.replace(((&raw mut context) as usize, driver.task as usize));
+        let finished = crate::fault::with_owning_actor(driver.actor_turn, || {
             // SAFETY: this worker exclusively drives the retained continuation.
             unsafe { driver.poll(&self) }
         });
+        POLLING_TASK.set(previous_task);
         let _ = set_current_context(previous);
         let requeue = self.phase.finish(finished);
         self.wake_frozen_owner();

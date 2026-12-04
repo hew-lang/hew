@@ -26,33 +26,24 @@ impl LowerCtx<'_> {
             span,
         )
     }
-    pub(super) fn make_direct_method_call(
+    /// A call of a checker-selected impl method on its receiver alone.
+    fn make_direct_method_call(
         &mut self,
+        target: CallTarget,
         callee_name: String,
         receiver: HirExpr,
         ret_ty: &ResolvedTy,
         span: Span,
     ) -> HirExpr {
-        // Mirror `lower_identifier`: a registry entry carrying a typed
-        // builtin family resolves to `ResolvedRef::Builtin(family)` so the
-        // for-await recv desugar's layout-witness callees reach MIR with
-        // their family (the codegen `Terminator::Call` intercepts dispatch
-        // on it — a bare Item resolution here is the producer gap the
-        // intercept backstop refuses).
-        let resolved_ref =
-            self.fn_registry
-                .get(&callee_name)
-                .map_or(ResolvedRef::Unresolved, |entry| {
-                    entry
-                        .builtin_family
-                        .map_or(ResolvedRef::Item(entry.id), ResolvedRef::Builtin)
-                });
+        let resolved_ref = self
+            .fn_registry
+            .get(&callee_name)
+            .map_or(ResolvedRef::Unresolved, |entry| ResolvedRef::Item(entry.id));
         let callee_ty = ResolvedTy::Function {
             capabilities: hew_types::CallableCapabilities::FUNCTION_ITEM,
             params: Vec::new(),
             ret: Box::new(ret_ty.clone()),
         };
-        let target = self.registered_symbol_target(&callee_name);
         let callee = HirExpr {
             node: self.ids.node(),
             site: self.ids.site(),
@@ -163,11 +154,13 @@ impl LowerCtx<'_> {
                     receiver_ty: receiver_ty.clone(),
                 }
             } else {
-                let mut direct =
-                    self.make_direct_method_call(symbol.clone(), receiver, &ret_ty, span.clone());
-                if let HirExprKind::Call { target, .. } = &mut direct.kind {
-                    *target = call.target.clone();
-                }
+                let direct = self.make_direct_method_call(
+                    call.target.clone(),
+                    symbol.clone(),
+                    receiver,
+                    &ret_ty,
+                    span.clone(),
+                );
                 self.record_method_call_type_args(
                     &symbol,
                     &call.target,
@@ -614,12 +607,8 @@ impl LowerCtx<'_> {
                 let elem_ty = args[0].clone();
                 // Stream is an affine resource: `for x in stream` drains it;
                 // the source binding is consumed.
-                // The layout-witness recv (`hew_stream_next_layout`) carries
-                // every describable element type; MIR's `lower_direct_call`
-                // suspendable-caller flip turns it into
-                // `Terminator::SuspendingStreamNext` in actor/task execution
-                // contexts, non-context callers keep the blocking call via
-                // the codegen `Terminator::Call` intercept.
+                // The layout-witness receive carries every describable
+                // element type.
                 lowered_iterable.intent = IntentKind::Consume;
                 let iter_ty = lowered_iterable.ty.clone();
                 (
@@ -717,11 +706,7 @@ impl LowerCtx<'_> {
             }
             ForIterNextCall::StreamRecv => {
                 // Borrow the stream binding (Read) and emit the layout-witness
-                // recv runtime call directly. MIR's `lower_direct_call` flips
-                // it to `Terminator::SuspendingStreamNext` in actor/task
-                // execution contexts; non-context callers keep the blocking
-                // call routed through the codegen `Terminator::Call` intercept
-                // on `hew_stream_next_layout`.
+                // receive, which SIR lowers as a suspension.
                 let stream = self.make_binding_ref(
                     iter_binding.name.clone(),
                     iter_binding.id,
@@ -731,12 +716,13 @@ impl LowerCtx<'_> {
                 );
                 let option_ty = Self::resolved_option_ty(elem_ty.clone());
 
-                self.make_direct_method_call(
-                    "hew_stream_next_layout".to_string(),
-                    stream,
+                let kind = self.collection_call_kind(
+                    hew_types::RuntimeCallFamily::StreamNextLayout,
+                    vec![stream],
                     &option_ty,
-                    iterable.1.clone(),
-                )
+                    &iterable.1,
+                );
+                self.make_expr(kind, option_ty, IntentKind::Read, iterable.1.clone())
             }
             ForIterNextCall::Generator => {
                 // Borrow the generator binding (Read) and emit the dedicated

@@ -63,9 +63,12 @@ impl Actors {
     }
 }
 
-/// An incarnation of `actor`'s identity that is not live.
+/// An incarnation that `actor`'s identity slot no longer holds.
 fn retired(actor: ActorIncarnation) -> ActorIncarnation {
-    ActorIncarnation::from_id(live_actors::successor_id_for_test(actor.actor_id()))
+    ActorIncarnation::from_parts(
+        live_actors::never_issued_actor_id_for_test(actor.actor_id()),
+        actor.token(),
+    )
 }
 
 /// One continuation with an invocation of its own, polled on this thread.
@@ -253,7 +256,7 @@ fn stable_knot_is_reported_with_its_path() {
     assert!(!at_y.pend(&mut y_on_z));
     assert!(!at_z.pend(&mut z_on_x));
     assert!(at_x.pend(&mut x_on_y));
-    let ids = [x, y, z, x].map(|actor| live_actors::ActorLabel::of(actor.actor_id()).to_string());
+    let ids = [x, y, z, x].map(|actor| crate::pid::hew_pid_serial(actor.actor_id()).to_string());
     assert_eq!(
         x_on_y.diagnostic().unwrap(),
         format!("local actor wait cycle at ask: {}", ids.join(" -> "))

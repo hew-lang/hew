@@ -82,7 +82,7 @@ impl RaceGroup {
     ) -> Self {
         // Keep the original owning member storage throughout the group. Each
         // readiness observation borrows it through a separate runtime reference.
-        let tasks = members
+        let tasks: Vec<_> = members
             .iter()
             // SAFETY: the group retains every checked member until this ownership traversal completes.
             .map(|member| unsafe {
@@ -100,6 +100,7 @@ impl RaceGroup {
                 .value_owner
                 .clone(),
             wait: Box::new(HewCheckedScopeWait {
+                _join: crate::program_end::TaskJoin::new(tasks.iter().map(|wait| wait.task)),
                 // SAFETY: executor retains the group and its live parent scope.
                 scope: unsafe { (*task).scope },
                 tasks,

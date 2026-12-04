@@ -89,7 +89,7 @@ impl Checker {
                 &actor.fields,
                 Some(method.name.name.as_str()),
             );
-            if let Some(declaration) = self.enclosing_actor_method(method.name.name.as_str()) {
+            if let Some(declaration) = self.enclosing_actor_method(method.name) {
                 let owner = self
                     .defs
                     .owner(declaration)
@@ -115,7 +115,7 @@ impl Checker {
         loop {
             let mut changed = false;
             for method in &actor.methods {
-                let Some(id) = self.enclosing_actor_method(method.name.name.as_str()) else {
+                let Some(id) = self.enclosing_actor_method(method.name) else {
                     continue;
                 };
                 let Some(state) = self.actor_callbacks.methods.get(&id) else {

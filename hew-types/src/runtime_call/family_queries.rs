@@ -338,11 +338,7 @@ impl RuntimeCallFamily {
         }
         matches!(
             self,
-            Self::StreamClose
-                | Self::SinkClose
-                | Self::StreamForward
-                | Self::ActorRequestRelease
-                | Self::ActorCallFree
+            Self::StreamClose | Self::SinkClose | Self::ActorRequestRelease | Self::ActorCallFree
         )
     }
 
@@ -712,11 +708,11 @@ impl RuntimeCallFamily {
             | F::StreamTake
             | F::StreamTryNextLayout
             | F::StreamTrySendLayout
-            | F::StreamForward
             | F::StreamPipe
             | F::StreamFromGenerator
             | F::SinkFromEncoder
             | F::StreamPairSink
+            | F::WatchStateReader
             | F::StreamPairStream
             | F::SinkClone
             | F::SinkClose
@@ -888,6 +884,7 @@ impl RuntimeCallFamily {
             | F::StringByteLen
             | F::StringConcat
             | F::ProcessExit
+            | F::ProcessShutdown { .. }
             | F::StderrWrite
             | F::BoolToString
             | F::StringEquals

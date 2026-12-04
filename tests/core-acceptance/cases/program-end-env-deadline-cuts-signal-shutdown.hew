@@ -1,0 +1,126 @@
+// HEW_SHUTDOWN_WITHIN is the operator's deadline for signal-requested
+// shutdowns. With it set to 2s, SIGTERM leaves the reader (10s) and the
+// follower (11s) unfinished at virtual 2 000 ms: both are cancelled without
+// output, the idle actor stops at that instant, the cut report is printed
+// and the status is 1. Run again without the variable, the same request has
+// no deadline: both turns finish, the idle actor stops at 11 000 ms and the
+// SIGTERM-requested shutdown exits with the final status, 0.
+//
+// The harness runs itself as the child under the deterministic driver. The
+// reader parks on stdin, which holds the program open on the host clock
+// without moving virtual time, so the request lands at virtual 0 and the
+// deadline is measured from there. The parent releases stdin once the
+// stopping line arrives, or once the child has ended.
+//
+// Negative control: a runtime that ignores the variable and drains for a
+// fixed window neither cuts at 2s nor finishes the 11s turn.
+import std.io;
+
+import std.os;
+
+import std.process;
+
+import std.stream;
+
+actor Reader {
+    var started: instant = instant.now();
+    let wake: Sink<i64>;
+
+    receive fn hold() {
+        println("ready");
+        let _ = io.read_line();
+        let _ = wake.send(1);
+        sleep(10s);
+        println(f"reader woke at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+actor Follower {
+    var started: instant = instant.now();
+    let wake: Stream<i64>;
+
+    receive fn follow() {
+        let _ = wake.recv();
+        sleep(11s);
+        println(f"follower woke at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+actor Idle {
+    var started: instant = instant.now();
+
+    #[on(stop)]
+    fn finish() {
+        println(f"idle stop at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+fn serve() {
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let follower = spawn Follower { wake: rx };
+    let reader = spawn Reader { wake: tx };
+    let _idle = spawn Idle;
+    let _ = mailbox(follower).follow();
+    let _ = mailbox(reader).hold();
+}
+
+fn terminate_child(env: Vec<process.EnvVar>) {
+    let command = process.Command {
+        program: os.args()[0],
+        args: ["serve"],
+        stdin: .Piped,
+        stdout: .Piped,
+        stderr: .Piped,
+    };
+    let options = process.SpawnOptions { environment: .Inherit(env), cwd: .None };
+    let child = process.start_with_options(command, options).expect("start child");
+    let input = child.stdin().expect("child stdin");
+    let out = child.stdout().expect("child stdout").lines();
+    let err = child.stderr().expect("child stderr").lines();
+    if let .Some(line) = out.recv() {
+        println(f"child: {line}");
+    }
+    let _ = process.run(f"kill -TERM {child.id()}").expect("signal child");
+    var reports: Vec<string> = Vec.new();
+    var stopping = false;
+    var open = true;
+    while open && !stopping {
+        match err.recv() {
+            .Some(line) => {
+                stopping = line.starts_with("hew: stopping");
+                reports.push(line);
+            }
+            .None => {
+                open = false;
+            }
+        }
+    }
+    input.finish();
+    for line in out {
+        println(f"child: {line}");
+    }
+    for line in err {
+        reports.push(line);
+    }
+    for line in reports {
+        if line.starts_with("hew: shutdown deadline") {
+            println(f"child err: {line}");
+        }
+    }
+    match child.wait() {
+        .Ok(status) => println(f"child {status}"),
+        .Err(e) => println(f"child wait failed {e}"),
+    }
+}
+
+fn main() {
+    if !os.args_tail().is_empty() {
+        serve();
+        return;
+    }
+    let deterministic = process.EnvVar { name: "HEW_DETERMINISTIC", value: "" };
+    println("with HEW_SHUTDOWN_WITHIN=2s");
+    terminate_child([deterministic.clone(), process.EnvVar { name: "HEW_SHUTDOWN_WITHIN", value: "2s" }]);
+    println("without a deadline");
+    terminate_child([deterministic]);
+}

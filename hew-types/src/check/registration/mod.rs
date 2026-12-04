@@ -242,6 +242,7 @@ const INTRINSIC_FLOOR_MODULES: &[&str] = &[
     "std.encoding.toml",
     "std.encoding.msgpack",
     "std.stream",
+    "std.machine.watch",
 ];
 
 #[must_use]

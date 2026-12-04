@@ -12,7 +12,7 @@
 //! the process. [`format_into`] renders it into a caller buffer without
 //! allocating, locking or touching thread-locals, so the signal path can use it.
 
-use crate::lifetime::live_actors::ActorLabel;
+use crate::pid::hew_pid_serial;
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -332,14 +332,11 @@ impl FailureRecord {
             "worker_id": (self.worker_id != 0).then(|| self.worker_id - 1),
             "actor": (self.actor.id != 0).then(|| serde_json::json!({
                 "id": self.actor.id,
-                "label": ActorLabel::of(self.actor.id).to_string(),
                 "spawn_serial": self.actor.spawn_serial,
                 "type": padded_str(&self.actor.actor_type),
                 "handler": padded_str(&self.actor.handler),
                 "msg_type": self.actor.msg_type,
                 "previous_id": (self.actor.previous_id != 0).then_some(self.actor.previous_id),
-                "previous_label": (self.actor.previous_id != 0)
-                    .then(|| ActorLabel::of(self.actor.previous_id).to_string()),
                 "previous_spawn_serial": (self.actor.previous_id != 0)
                     .then_some(self.actor.previous_spawn_serial),
             })),
@@ -517,17 +514,6 @@ impl Cursor<'_> {
         self.bytes(crate::trap_code::fmt_decimal_u64(value, &mut digits));
     }
 
-    /// Write an actor id as its label, `slot.generation`.
-    fn actor(&mut self, actor_id: u64) {
-        if let Some((slot, generation)) = ActorLabel::of(actor_id).parts() {
-            self.decimal(slot);
-            self.bytes(b".");
-            self.decimal(generation);
-        } else {
-            self.decimal(actor_id);
-        }
-    }
-
     fn signed(&mut self, value: i64) {
         let mut digits = [0u8; 20];
         self.bytes(crate::trap_code::fmt_decimal_i64(value, &mut digits));
@@ -570,7 +556,7 @@ impl Cursor<'_> {
 ///
 /// ```text
 /// hew: failure: DivideByZero (202) at app.hew:10:15
-/// hew:   in actor Fragile#1.1 handler Fragile.bad (thread hew-worker-1)
+/// hew:   in actor Fragile#1 handler Fragile.bad (thread hew-worker-1)
 /// hew:   at Fragile.bad (app.hew:10)
 /// hew:   ... 6 runtime frames
 /// hew:   build 7f3a... hew 0.10.0
@@ -661,7 +647,7 @@ pub fn format_with(
             out.padded(&record.actor.actor_type);
         }
         out.bytes(b"#");
-        out.actor(record.actor.id);
+        out.decimal(hew_pid_serial(record.actor.id));
         if record.actor.handler[0] != 0 {
             out.bytes(b" handler ");
             out.padded(&record.actor.handler);
@@ -679,7 +665,7 @@ pub fn format_with(
         }
         if record.actor.previous_id != 0 {
             out.bytes(b"hew:   restarted from actor #");
-            out.actor(record.actor.previous_id);
+            out.decimal(hew_pid_serial(record.actor.previous_id));
             out.bytes(b"\n");
         }
     }
@@ -1371,7 +1357,7 @@ mod tests {
             render(&record, Backtrace::Hew),
             format!(
                 "hew: failure: DivideByZero (202) at app.hew:10:15\n\
-                 hew:   in actor Fragile#1.1 handler Fragile.bad (thread hew-worker-1)\n\
+                 hew:   in actor Fragile#1 handler Fragile.bad (thread hew-worker-1)\n\
                  hew:   supervised as App/fragile\n\
                  hew:   ... 1 runtime frame\n\
                  hew:   at Fragile.bad (app.hew:10)\n\
@@ -1483,8 +1469,6 @@ mod tests {
         assert_eq!(value["thread"], "hew-worker-0");
         assert_eq!(value["worker_id"], 0);
         assert_eq!(value["actor"]["id"], 4);
-        assert_eq!(value["actor"]["label"], "4.1");
-        assert_eq!(value["actor"]["previous_label"], "3.1");
         assert_eq!(value["actor"]["spawn_serial"], 44);
         assert_eq!(value["actor"]["type"], "Store");
         assert_eq!(value["actor"]["handler"], "Store.get");

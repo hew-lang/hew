@@ -428,8 +428,8 @@ fn write_span_json(out: &mut String, span: &ReconstructedSpan, epoch_offset_ns: 
     // Attributes
     let _ = write!(
         out,
-        r#""attributes":[{{"key":"hew.actor","value":{{"stringValue":"{}"}}}},{{"key":"hew.msg_type","value":{{"intValue":"{}"}}}}],"#,
-        crate::lifetime::live_actors::ActorLabel::of(span.actor_id),
+        r#""attributes":[{{"key":"hew.actor_id","value":{{"intValue":"{}"}}}},{{"key":"hew.msg_type","value":{{"intValue":"{}"}}}}],"#,
+        crate::pid::hew_pid_serial(span.actor_id),
         span.msg_type,
     );
 
@@ -668,7 +668,7 @@ mod tests {
 
         // Attributes.
         assert!(
-            json.contains(r#"{"key":"hew.actor","value":{"stringValue":"99.1"}}"#),
+            json.contains(r#"{"key":"hew.actor_id","value":{"intValue":"99"}}"#),
             "missing actor attribute: {json}"
         );
         assert!(json.contains("hew.msg_type"), "missing msg_type attribute");

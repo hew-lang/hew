@@ -100,9 +100,9 @@ pub const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// (`EX_SOFTWARE`).
 const RUNTIME_MISMATCH_STATUS: i32 = 70;
 
-/// Register the executable's debug tables and check that the runtime it
-/// loaded is the one it was compiled for. Every native entry calls this before
-/// anything else.
+/// Register the executable's debug tables, check that the runtime it loaded is
+/// the one it was compiled for, and start answering report requests. Every
+/// native entry calls this before anything else.
 ///
 /// A statically linked program always carries its own runtime, so the check
 /// only fails for a program linked against the shared runtime that found a
@@ -131,6 +131,8 @@ pub unsafe extern "C" fn hew_image_register(
         let _ = std::io::stderr().write_all(message.as_bytes());
         std::process::exit(RUNTIME_MISMATCH_STATUS);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::shutdown_signal::process_start();
 }
 
 /// [`hew_image_register`] without the exit: the diagnostic for a runtime from

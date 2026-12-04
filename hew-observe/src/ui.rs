@@ -14,6 +14,7 @@ use crate::app::{App, SortColumn, Tab};
 use crate::client::{ConnectionInfo, ConnectionStatus, RouteEntry};
 use crate::events::{trace_event_lane_label, trace_event_matches_actor, trace_event_meta};
 use crate::theme;
+use hew_observe_protocol::actor_serial;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
@@ -629,7 +630,10 @@ fn make_vertical_lane_bar(segment_width: usize) -> String {
 )]
 fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
     let subtitle = if let Some(actor) = app.trace_filter_actor.as_ref() {
-        format!(" Messages  [filtered: actor {}] ", actor.label)
+        format!(
+            " Messages  [filtered: actor {}] ",
+            actor_serial(actor.actor_id)
+        )
     } else {
         " Messages ".to_owned()
     };
@@ -789,7 +793,7 @@ fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
 fn draw_message_controls(f: &mut Frame, app: &App, area: Rect) {
     let paused_str = if app.trace_paused { "yes" } else { "no" };
     let filter_str = if let Some(actor) = app.trace_filter_actor.as_ref() {
-        format!("  │  Filter: actor {}", actor.label)
+        format!("  │  Filter: actor {}", actor_serial(actor.actor_id))
     } else {
         String::new()
     };
@@ -1305,7 +1309,7 @@ fn draw_overview_top_actors(f: &mut Frame, app: &App, area: Rect) {
                 .label(Line::from(format!(
                     "{}:{}",
                     a.type_label(),
-                    a.display_label()
+                    actor_serial(a.id)
                 )))
                 .value(a.msgs)
                 .style(Style::default().fg(theme::ACCENT))
@@ -1379,7 +1383,7 @@ fn draw_actors(f: &mut Frame, app: &mut App, area: Rect) {
                 Style::default()
             };
             Row::new(vec![
-                Cell::from(a.display_label().into_owned()),
+                Cell::from(actor_serial(a.id).to_string()),
                 Cell::from(a.type_label().to_owned()),
                 Cell::from(a.state_name()).style(Style::default().fg(state_colour)),
                 Cell::from(format!("{}", a.msgs)),
@@ -1432,7 +1436,7 @@ fn draw_supervisors(f: &mut Frame, app: &App, area: Rect) {
     let text = if let Some(details) = details {
         let actor = details.actor.as_ref().map_or_else(
             || "unavailable".to_owned(),
-            |actor| actor.display_label().into_owned(),
+            |actor| actor_serial(actor.actor_id).to_string(),
         );
         let mailbox = details
             .actor
@@ -1547,7 +1551,7 @@ fn draw_crashes(f: &mut Frame, app: &App, area: Rect) {
             let sig_raw = format!("{}", c.signal);
             Row::new(vec![
                 Cell::from(format!("{:.1}s", c.time_s)),
-                Cell::from(format!("actor:{}", c.actor_label)),
+                Cell::from(format!("actor:{}", actor_serial(c.actor_id))),
                 Cell::from(cause).style(Style::default().fg(theme::STATE_ERROR)),
                 Cell::from(sig_raw),
                 Cell::from(format!("{}", c.msg_type)),

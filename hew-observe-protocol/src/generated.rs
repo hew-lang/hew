@@ -235,8 +235,6 @@ pub struct Memory {
 pub struct ActorInfo {
     #[serde(with = "uint64_decimal")]
     pub id: u64,
-    #[serde(default)]
-    pub label: Option<String>,
     #[serde(with = "uint64_decimal")]
     pub pid: u64,
     pub actor_type: String,
@@ -378,8 +376,6 @@ pub struct ActorIdentity {
     pub spawn_serial: Option<u64>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub actor_type: Option<String>,
-    #[serde(default)]
-    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -737,8 +733,6 @@ pub struct CrashEntry {
     pub time_s: f64,
     #[serde(with = "uint64_decimal")]
     pub actor_id: u64,
-    #[serde(default)]
-    pub actor_label: Option<String>,
     pub signal: i32,
     pub trap_kind: String,
     pub msg_type: i32,

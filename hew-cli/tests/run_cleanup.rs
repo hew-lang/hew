@@ -100,7 +100,7 @@ fn every_exit_path_removes_the_runs_own_directory() {
     let output = fixture.run(&spin, &["--timeout", "1s"]);
     assert_eq!(
         output.status.code(),
-        Some(124),
+        Some(1),
         "{}",
         describe_output(&output)
     );

@@ -445,7 +445,6 @@ pub fn snapshot_crashes_json() -> String {
             serde_json::json!({
                 "time_s": time_s,
                 "actor_id": crash.actor.id.to_string(),
-                "actor_label": crate::lifetime::live_actors::ActorLabel::of(crash.actor.id).to_string(),
                 "signal": crash.code,
                 "trap_kind": crash.kind_name(),
                 "msg_type": crash.actor.msg_type,

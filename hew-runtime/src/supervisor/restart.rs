@@ -295,6 +295,9 @@ fn stop_detached_nested_supervisor(
 unsafe fn restart_group(sup: *mut HewSupervisor, roles: &[RestartChildRole]) -> bool {
     let mut complete = true;
     for &role in roles {
+        if !crate::program_end::permits_restart() {
+            return false;
+        }
         complete &= match role {
             RestartChildRole::Actor(identity) => {
                 // SAFETY: the stable identity refuses any concurrent retirement.

@@ -81,19 +81,6 @@ fn child_name(name: *const c_char, fallback: &str) -> String {
     }
 }
 
-/// A supervisor's tree row: its actor label and restart strategy.
-#[cfg(feature = "profiler")]
-fn supervisor_row_label(
-    owner: Option<&hew_observe_protocol::ActorIdentity>,
-    strategy: &str,
-) -> String {
-    let actor = owner.map_or(
-        "0".into(),
-        hew_observe_protocol::ActorIdentity::display_label,
-    );
-    format!("⊞ supervisor:{actor} [{strategy}]")
-}
-
 #[cfg(feature = "profiler")]
 fn append_supervisor_rows(
     rows: &mut Vec<hew_observe_protocol::SupervisorRow>,
@@ -110,8 +97,9 @@ fn append_supervisor_rows(
     let (self_actor, strategy) = unsafe { ((*sup).self_actor, (*sup).strategy) };
     // SAFETY: the supervisor pin retains its self actor.
     let owner = unsafe { self_actor.as_ref() }.map(crate::profiler::actor_registry::actor_identity);
+    let self_serial = crate::pid::hew_pid_serial(owner.as_ref().map_or(0, |actor| actor.actor_id));
     let strategy = supervisor_strategy_name(strategy);
-    let label = supervisor_row_label(owner.as_ref(), strategy);
+    let label = format!("⊞ supervisor:{self_serial} [{strategy}]");
     rows.push(SupervisorRow {
         depth,
         label,
@@ -237,8 +225,6 @@ pub fn snapshot_tree_json() -> String {
 /// `roster.restart_times` history used only for the restart-budget window.
 #[cfg(feature = "profiler")]
 fn append_restart_rows(rows: &mut Vec<(String, String, u64)>, sup: *mut HewSupervisor) {
-    use crate::lifetime::live_actors::ActorLabel;
-
     if sup.is_null() {
         return;
     }
@@ -251,7 +237,7 @@ fn append_restart_rows(rows: &mut Vec<(String, String, u64)>, sup: *mut HewSuper
         // SAFETY: self_actor belongs to the live supervisor.
         unsafe { (*self_actor).id }
     };
-    let supervisor_label = format!("supervisor:{}", ActorLabel::of(self_actor_id));
+    let supervisor_label = format!("supervisor:{}", crate::pid::hew_pid_serial(self_actor_id));
 
     // Snapshot restart counts and nested pins under this node's roster, then
     // release it before recursive descent — same discipline as
@@ -705,7 +691,7 @@ impl ConstructionReadiness {
 
     fn wait(&self, deadline: Instant) {
         if crate::driver::active() {
-            crate::driver::drain_poll(Duration::ZERO, false);
+            crate::driver::drain_poll(Duration::ZERO, || !*self.ready.lock_or_recover());
         } else {
             let ready = self.ready.lock_or_recover();
             if !*ready {

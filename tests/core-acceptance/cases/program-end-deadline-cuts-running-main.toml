@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-deadline-cuts-running-main"
+intent = "A deadline cancels a main that only computes at its next safepoint: its deferred action runs, the report lists it as running and the run exits 1."
+source = "cases/program-end-deadline-cuts-running-main.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main deferred\n"
+exit = 1

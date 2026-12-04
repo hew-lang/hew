@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-shutdown-main-status"
+intent = "A non-zero value returned by main wins over an earlier shutdown(code:) request."
+source = "cases/program-end-shutdown-main-status.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "call rejected: LocalShutdown\nmain done\n"
+exit = 4

@@ -803,6 +803,7 @@ pub(crate) struct SavedPos {
     /// Preserves `last_token_end` so a backtracking restore does not leave a
     /// stale end position that would corrupt EOF-based span calculations.
     last_token_end: usize,
+    unfinished_call: Option<usize>,
 }
 
 /// Parser state wrapping a token stream.
@@ -820,6 +821,9 @@ pub struct Parser<'src> {
     /// Past the limit every nested construct fails, so later failures add
     /// nothing; an index past `errors.len()` was rolled back with them.
     pub(crate) depth_error: Option<usize>,
+    /// The token an unfinished call was reported at. Its arguments stand, so
+    /// the list and statement around it end there without a further report.
+    pub(crate) unfinished_call: Option<usize>,
     /// Stack of token mutations performed by `eat_closing_angle`, so they can
     /// be rolled back on speculative-parse backtrack.
     pub(crate) angle_mutations: Vec<(usize, (Token<'src>, Span))>,

@@ -1,0 +1,29 @@
+// Returning from main ends the root task, not the program: every one-way
+// message already queued runs, then the actor stops and its hook reports the
+// total. 100 turns of 200ms finish at virtual 20 000 ms.
+//
+// Negative control: a fixed shutdown drain window cuts this program short,
+// with fewer than 100 handled, no stop hook and exit 1.
+actor Resizer {
+    var started: instant = instant.now();
+    var done: i64 = 0;
+
+    receive fn resize() {
+        sleep(200ms);
+        done += 1;
+    }
+
+    #[on(stop)]
+    fn report() {
+        let elapsed = instant.now().duration_since(started);
+        println(f"resized {done} after {elapsed.millis()}ms");
+    }
+}
+
+fn main() {
+    let resizer = spawn Resizer;
+    for _ in 0..100 {
+        let _ = mailbox(resizer).resize();
+    }
+    println("submitted");
+}

@@ -151,7 +151,7 @@
       "phase": "run",
       "seq": 15,
       "span": null,
-      "text": "hew: actor crash in Worker.fail (actor 1.1): UserPanic\n",
+      "text": "hew: actor crash in Worker.fail (actor 1): UserPanic\n",
       "type": "io.stderr"
     },
     {
@@ -274,7 +274,7 @@
     "status": "ok",
     "stderr": [
       "hew: failure: UserPanic (212): boom\n",
-      "hew: actor crash in Worker.fail (actor 1.1): UserPanic\n"
+      "hew: actor crash in Worker.fail (actor 1): UserPanic\n"
     ],
     "stdout": [
       "killed\n"

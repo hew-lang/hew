@@ -53,6 +53,7 @@ enum SelectSource {
 /// Independently retained observations of the source handles and optional timer.
 #[derive(Debug)]
 pub struct HewCheckedTaskSelect {
+    join: Option<crate::program_end::TaskJoin>,
     sources: Vec<SelectSource>,
     timer: *mut HewCoroSleep,
     waker: *const HewWaker,
@@ -92,6 +93,7 @@ pub unsafe extern "C" fn hew_checked_task_select_new(
     waker: *const HewWaker,
 ) -> *mut HewCheckedTaskSelect {
     Box::into_raw(Box::new(HewCheckedTaskSelect {
+        join: None,
         sources: Vec::new(),
         timer: ptr::null_mut(),
         waker,
@@ -279,6 +281,21 @@ unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> 
     if selection.wait.is_null() || unsafe { hew_coro_state_is_cancelled(selection.invocation) } != 0
     {
         return -1;
+    }
+    if selection.join.is_none()
+        && selection.timer.is_null()
+        && selection
+            .sources
+            .iter()
+            .all(|source| matches!(source, SelectSource::Task(_)))
+    {
+        selection.join =
+            crate::program_end::TaskJoin::new(selection.sources.iter().filter_map(|source| {
+                match source {
+                    SelectSource::Task(wait) => Some(wait.task),
+                    _ => None,
+                }
+            }));
     }
     // SAFETY: all alternatives are still pending after the matching prepare.
     match unsafe { hew_actor_wait_edge_pending(selection.wait) } {

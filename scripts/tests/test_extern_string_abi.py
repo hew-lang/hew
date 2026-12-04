@@ -87,6 +87,34 @@ class CheckedEncodingAbi(unittest.TestCase):
         )
         self.assertIn("hew_json_parse_checked", str(failures))
 
+    def test_suspending_operation_is_checked_at_its_submission(self):
+        declaration = {"hew_send": ("send.hew", 1, ["Conn", "string"], "string")}
+        submissions = {"hew_send": "hew_async_send"}
+
+        def definition(text):
+            return {
+                "hew_async_send": (
+                    "send.rs",
+                    ["*const HewConn", text, "*const HewWaker"],
+                    "*const HewAsyncIo",
+                )
+            }
+
+        self.assertEqual(
+            VERIFIER.check_signatures(
+                declaration, definition("*const HewString"), submissions
+            ),
+            {},
+        )
+        self.assertIn(
+            "param1 is *const c_char",
+            str(
+                VERIFIER.check_signatures(
+                    declaration, definition("*const c_char"), submissions
+                )
+            ),
+        )
+
     def test_in_place_mutation_requires_void_result(self):
         self.assertTrue(
             self.check(

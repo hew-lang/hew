@@ -96,13 +96,13 @@ struct ExportedActor(ActorIncarnation);
 
 impl ExportedActor {
     fn retain(target: ActorIncarnation) -> Option<Self> {
-        live_actors::retain_identity(target.actor_id()).then_some(Self(target))
+        live_actors::retain_identity(target).then_some(Self(target))
     }
 }
 
 impl Drop for ExportedActor {
     fn drop(&mut self) {
-        live_actors::release_identity(self.0.actor_id());
+        live_actors::release_identity(self.0);
     }
 }
 
@@ -139,13 +139,10 @@ impl ExportAuthority {
     }
 }
 
-fn export_metadata(
-    local_route: u16,
-    location: Location,
-) -> Result<(ExportAuthority, usize), AskError> {
+fn export_metadata(location: Location) -> Result<(ExportAuthority, usize), AskError> {
     match location.target() {
         Target::Direct(_) => {
-            local_handles::with_current_target_actor(location.target(), local_route, |actor| {
+            local_handles::with_current_target_actor(location.target(), |actor| {
                 // SAFETY: the target helper pins this exact actor during the borrow.
                 let dispatch = unsafe { (*actor).dispatch }.ok_or(AskError::Unauthorized)? as usize;
                 // SAFETY: the same send pin retains this incarnation.
@@ -442,14 +439,13 @@ impl ServiceExports {
 
     pub(super) fn export(
         self: &Arc<Self>,
-        local_route: u16,
         recipient: NodeSessionIdentity,
         request_id: u64,
         location: Location,
         mut handlers: Vec<String>,
     ) -> Result<(ExportLease, ServiceOfferPayload), AskError> {
         handlers.sort();
-        let (authority, dispatch) = export_metadata(local_route, location)?;
+        let (authority, dispatch) = export_metadata(location)?;
         let mut state = self.state.lock_or_recover();
         if state.closed {
             return Err(AskError::LocalShutdown);

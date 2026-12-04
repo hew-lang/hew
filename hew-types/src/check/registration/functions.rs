@@ -371,8 +371,11 @@ impl Checker {
                 let actor_decl = self
                     .named_item_declaration(ad.name)
                     .or_else(|| self.lookup_declaration(&identity));
-                for rf in &ad.receive_fns {
-                    self.register_receive_fn(actor_decl, &identity, rf);
+                for (index, rf) in ad.receive_fns.iter().enumerate() {
+                    let kind = crate::DeclarationKind::ActorReceive;
+                    if let Some(handler) = self.actor_member_at(actor_decl, rf.name, kind, index) {
+                        self.register_receive_fn(handler, &identity, rf);
+                    }
                 }
                 let actor_parameters = self
                     .declaration_parameter_heads(ad.name)
@@ -386,16 +389,15 @@ impl Checker {
                 let previous_self = self
                     .current_self_type
                     .replace((identity.clone(), actor_self));
-                for method in &ad.methods {
+                for (index, method) in ad.methods.iter().enumerate() {
+                    let kind = crate::DeclarationKind::ActorMethod;
+                    let Some(declaration) =
+                        self.actor_member_at(actor_decl, method.name, kind, index)
+                    else {
+                        continue;
+                    };
                     let method_name = format!("{identity}::{}", method.name);
-                    let method_decl = actor_decl.and_then(|owner| {
-                        self.defs.member_of_kind(
-                            owner,
-                            method.name.name,
-                            crate::DeclarationKind::ActorMethod,
-                        )
-                    });
-                    self.register_fn_sig_with_name(&method_name, method, method_decl);
+                    self.register_fn_sig_with_name(&method_name, method, Some(declaration));
                     // An actor-body plain `fn` is a callable declaration, so it
                     // needs the same declaration row every other source-declared
                     // callable has: `call_target_for_signature` reads
@@ -1088,6 +1090,7 @@ impl Checker {
                 .map(|parameter| parameter.spelling.as_str())
                 .eq(family.source_intrinsic_type_params().iter().copied())
                 && !fd.is_generator
+                && (family != crate::RuntimeCallFamily::WatchStateReader || !fd.visibility.is_pub())
                 // A parameter is consumed exactly when the contract moves it.
                 && fd.params.len() == contract.arguments.len()
                 && fd.params.iter().zip(contract.arguments).all(|(param, argument)| {
@@ -2075,7 +2078,7 @@ impl Checker {
 
     pub(in crate::check) fn register_receive_fn(
         &mut self,
-        actor_decl: Option<crate::DefId>,
+        handler: crate::DefId,
         actor_name: &str,
         rf: &ReceiveFnDecl,
     ) {
@@ -2137,18 +2140,6 @@ impl Checker {
             ..FnSig::default()
         };
 
-        let method_name = format!("{}::{}", actor_name, rf.name);
-        let Some(handler) = actor_decl.and_then(|actor| {
-            self.defs
-                .member_of_kind(actor, rf.name.name, crate::DeclarationKind::ActorReceive)
-        }) else {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                &rf.span,
-                format!("internal: receive handler `{method_name}` has no declaration"),
-            );
-            return;
-        };
         if rf.is_generator {
             self.receive_generator_methods.insert(handler);
         }

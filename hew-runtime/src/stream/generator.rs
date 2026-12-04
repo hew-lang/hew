@@ -7,14 +7,21 @@ use crate::vec::HewValueLayout;
 use std::ffi::c_void;
 use std::ptr;
 
+#[derive(Debug, PartialEq)]
+enum Progress {
+    Running,
+    /// It published an item that nothing has taken.
+    Yielded,
+    Done,
+}
+
 #[derive(Debug)]
 pub(super) struct GeneratorStream {
     pub(super) generator: *mut HewCheckedGenerator,
     layout: HewValueLayout,
     polling: *mut HewCoroState,
     released: bool,
-    done: bool,
-    yield_ready: bool,
+    progress: Progress,
     owner: Option<crate::owned_value_budget::ValueOwner>,
     _code: crate::code_owner::CodeRoot,
 }
@@ -24,7 +31,7 @@ unsafe impl Send for GeneratorStream {}
 
 impl GeneratorStream {
     pub(super) unsafe fn poll_native(&mut self, parent: *mut HewCoroState) -> i32 {
-        if self.yield_ready {
+        if self.progress == Progress::Yielded {
             return 1;
         }
         let parent = if parent.is_null() {
@@ -36,10 +43,10 @@ impl GeneratorStream {
         let status =
             unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, false) };
         if status == CoroStatus::Yielded as i32 {
-            self.yield_ready = true;
+            self.progress = Progress::Yielded;
             1
         } else if status == CoroStatus::Complete as i32 {
-            self.done = true;
+            self.progress = Progress::Done;
             2
         } else if status == CoroStatus::Pending as i32 {
             0
@@ -49,12 +56,12 @@ impl GeneratorStream {
     }
 
     pub(super) unsafe fn take_native(&mut self, out: *mut c_void) -> bool {
-        if !self.yield_ready {
+        if self.progress != Progress::Yielded {
             return false;
         }
         // SAFETY: the published generator output moves directly into its caller's exact typed slot.
         unsafe { generator_checked::hew_checked_generator_take(self.generator, out) };
-        self.yield_ready = false;
+        self.progress = Progress::Running;
         true
     }
 
@@ -177,7 +184,7 @@ impl StreamBacking for GeneratorStream {
     }
 
     fn is_closed(&self) -> bool {
-        self.done
+        self.progress == Progress::Done
     }
 }
 
@@ -238,8 +245,7 @@ pub unsafe extern "C" fn hew_stream_from_generator(
         layout: unsafe { *layout },
         polling,
         released: false,
-        done: false,
-        yield_ready: false,
+        progress: Progress::Running,
         owner,
     });
     if let Some(reservation) = reservation {

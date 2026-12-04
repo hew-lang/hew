@@ -343,7 +343,7 @@ impl Checker {
             } => {
                 let ty = self.check_call(function, type_args.as_deref(), args, span);
                 if !matches!(&ty, Ty::Error) {
-                    self.record_value_path_resolution(&function.0, &function.1);
+                    self.record_callee_path_resolution(&function.0, &function.1);
                     let (callee_span, method_like) = match &function.0 {
                         Expr::FieldAccess { field, .. } => (&field.1, true),
                         _ => (&function.1, false),
@@ -1634,6 +1634,14 @@ impl Checker {
         }
         if let Some(ty) = self.read_lexical_binding(ident, None, span) {
             ty
+        } else if self.enclosing_actor_method(ident).is_some() {
+            self.report_error_with_suggestions(
+                TypeErrorKind::InvalidOperation,
+                span,
+                format!("actor method `{name}` cannot be used as a value"),
+                vec!["call it by name from the actor's own body".to_string()],
+            );
+            Ty::Error
         } else if let Some(declaration) = self.visible_fn_declaration(ident) {
             // Function name used as a value (e.g., variant constructor)
             if let Some(source_identity) = self

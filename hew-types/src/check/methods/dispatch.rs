@@ -538,6 +538,17 @@ impl Checker {
                 // Call and value-position references share the manifest's
                 // canonical member/module capability selection.
                 self.reject_wasm_native_only_module_function(name.name.as_str(), method, span);
+                if let Some(result) = declaration.and_then(|id| {
+                    self.check_documented_callable_call(
+                        id,
+                        method_span.unwrap_or(span),
+                        None,
+                        args,
+                        span,
+                    )
+                }) {
+                    return result;
+                }
                 if let Some((declaration, sig)) =
                     declaration.and_then(|id| Some((id, self.fn_sigs.get(&id)?.clone())))
                 {
@@ -781,13 +792,6 @@ impl Checker {
             };
         }
         self.reject_if_wasm_native_only_handle(&resolved, span);
-        if let Some(receiver) = match &resolved {
-            Ty::Named { head, .. } => head.nominal(),
-            _ => None,
-        } {
-            let name = self.defs.path(receiver.declaration()).to_string();
-            self.warn_if_blocking_handle_method(&name, method, span);
-        }
         // Structural clone admission is member-wise for tuples and built-in
         // value enums and ranges. Collection clones keep their runtime rewrites,
         // but pass through the same affine/member gate first.

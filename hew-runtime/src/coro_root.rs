@@ -24,7 +24,6 @@ thread_local! {
 
 /// Whether the running code is a process root task's own body, which this
 /// thread resumes directly: no scheduler worker is needed to wake it.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn current_context_is_process_root() -> bool {
     let context = current_context();
     !context.is_null() && ROOT_CONTEXT.with(Cell::get) == context
@@ -194,6 +193,12 @@ unsafe fn drive_root(
     state: *mut HewCoroState,
     readiness: &Readiness,
 ) -> i32 {
+    // SAFETY: the driver keeps the invocation and its token live throughout.
+    let token = unsafe { crate::coro_state::hew_coro_state_token(state) };
+    // The process's outermost root is `main`, which a shutdown deadline can
+    // cancel at its suspensions and safepoints.
+    // SAFETY: as above.
+    let main = unsafe { crate::program_end::MainRoot::enter(token, readiness) };
     // SAFETY: caller supplies the generated adapter and correctly typed slots.
     let mut frame = unsafe { start(arguments, result_out, fault_out, state) };
     let mut ready = false;
@@ -203,9 +208,15 @@ unsafe fn drive_root(
         // Each poll returns with no Hew frame live on the process thread.
         crate::stack_limit::rearm();
         if let Some(status) = polled {
+            if let Some(main) = main {
+                main.finish(status != 0);
+            }
             return status;
         }
-        readiness.wait();
+        match &main {
+            Some(main) => main.park(readiness),
+            None => readiness.wait(),
+        }
         ready = true;
     }
 }

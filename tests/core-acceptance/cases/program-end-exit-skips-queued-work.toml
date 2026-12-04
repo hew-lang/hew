@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-exit-skips-queued-work"
+intent = "exit(0) ends the program at once with queued work outstanding: no handler or stop hook runs and the status is 0."
+source = "cases/program-end-exit-skips-queued-work.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "exiting\n"
+exit = 0

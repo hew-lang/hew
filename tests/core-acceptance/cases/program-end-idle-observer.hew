@@ -1,0 +1,18 @@
+import std.os;
+
+actor Observer {
+    receive fn observe() {
+        os.wait_for_shutdown();
+        println("closed");
+    }
+
+    #[on(stop)]
+    fn stopped() {
+        println("stopped");
+    }
+}
+
+fn main() {
+    let observer = spawn Observer;
+    let _ = mailbox(observer).observe();
+}

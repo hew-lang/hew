@@ -1,14 +1,13 @@
 //! Executed regression for #3146: a blocking pipe send that is still full
-//! when the runtime enters shutdown must fail closed with `Err(SendError.Closed)`
-//! instead of parking its handler until the drain deadline.
+//! when its reader leaves must fail closed with `Err(SendError.Closed)`
+//! instead of holding the program open.
 //!
 //! The fixture spawns a periodic handler that sends into a one-slot pipe
 //! whose only reader is a `main` local that reads once and never closes.
 //! `main` returns after a short sleep, dropping its `Stream` half; the third
 //! send is still parked on the full pipe at that point (`#3380`'s bound: a
 //! periodic handler's send does observe the pipe's capacity), and the drop
-//! must resolve it as `Closed` rather than stranding the drain until it kills
-//! the process 5s later.
+//! must resolve it as `Closed` so the program is done.
 //!
 //! `sink.send()` returns a typed `Result` on the pipe surface (unlike the old
 //! `std.channel` API, whose blocking send had no return value and whose
@@ -54,8 +53,8 @@ fn main() {
 }
 "#;
 
-/// A send parked on a full pipe when shutdown starts fails closed instead of
-/// surfacing as an unattributed drain timeout.
+/// A send parked on a full pipe when its reader leaves fails closed, and the
+/// program ends cleanly.
 #[test]
 fn full_send_at_shutdown_fails_closed_with_named_pipe() {
     require_codegen();
@@ -76,8 +75,8 @@ fn full_send_at_shutdown_fails_closed_with_named_pipe() {
         "main must reach its end; stdout:\n{stdout}\nstderr:\n{stderr}",
     );
     assert!(
-        !stderr.contains("shutdown drain timed out"),
-        "a full send must not strand the drain; stdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status.success() && stderr.is_empty(),
+        "a full send must not hold or fail the program; stdout:\n{stdout}\nstderr:\n{stderr}",
     );
     assert!(
         stdout.contains("send abandoned:"),

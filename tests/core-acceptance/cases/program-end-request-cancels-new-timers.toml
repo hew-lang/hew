@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-request-cancels-new-timers"
+intent = "A timer that an accepted turn arms after a shutdown request is cancelled at once, without a fault: its payload is released and the actor stops with its hook."
+source = "cases/program-end-request-cancels-new-timers.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "poll 1\narmed\nlease 1 closed\npoller stop\n"
+exit = 0

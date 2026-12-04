@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-main-first-turn"
+intent = "Main can give each actor it publishes during Finish one handler turn."
+source = "cases/program-end-main-first-turn.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "served\n"
+exit = 0

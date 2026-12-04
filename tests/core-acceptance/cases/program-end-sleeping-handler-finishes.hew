@@ -1,0 +1,21 @@
+// A handler suspended on a sleep is work: the program waits for it however
+// long it sleeps. Under the deterministic driver the hour passes in virtual
+// time at once.
+//
+// Negative control: a fixed shutdown drain window abandons the sleeper, so
+// "woke" never prints and the run exits 1.
+actor Sleeper {
+    var started: instant = instant.now();
+
+    receive fn nap() {
+        sleep(1h);
+        let elapsed = instant.now().duration_since(started);
+        println(f"woke after {elapsed.millis()}ms");
+    }
+}
+
+fn main() {
+    let sleeper = spawn Sleeper;
+    let _ = mailbox(sleeper).nap();
+    println("main done");
+}

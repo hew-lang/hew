@@ -39,6 +39,18 @@ fn main() {
 }
 `;
 
+const bridged = `
+import std.crypto.hash;
+import std.net.url;
+fn main() {
+    println('é'.is_letter());
+    let digest = hash.sha256("abc".to_bytes());
+    println(digest[0]);
+    let parsed = url.parse("https://hew.example/path").expect("valid URL");
+    println(parsed.host());
+}
+`;
+
 const analysis = await loadPackage("wasm", true);
 const compiler = analysis;
 const vm = await loadPackage("sandbox-vm");
@@ -56,6 +68,7 @@ assert.ok(invalid.diagnostics.length > 0, "staged browser analysis accepted inva
 for (const [name, source, stdout] of [
   ["hello", hello, "Hello, npm!\n"],
   ["stateful actor", counter, "5\n8\n"],
+  ["Unicode, SHA-256 and URL", bridged, "true\n186\nhew.example\n"],
 ]) {
   const compiled = JSON.parse(
     compiler.module.compileToSandboxBytecode(source, "sandbox-vm-export"),
@@ -65,17 +78,7 @@ for (const [name, source, stdout] of [
   assert.equal(compiled.bytecode.schema_version, "hew.sandbox.bytecode.v1");
   const trace = await vm.module.runBytecode(compiled.bytecode, {
     replay: { step_budget: 1000 },
-    codecBridge: compiler.module.executeCodec,
-    calendarBridge: compiler.module.executeCalendar,
-    regexBridge: compiler.module.compileSandboxRegex,
-    unicodeBridge: {
-      charProperties: compiler.module.charProperties,
-      charToUpper: compiler.module.charToUpper,
-      charToLower: compiler.module.charToLower,
-      charToTitle: compiler.module.charToTitle,
-    },
-    cryptoBridge: compiler.module.executeCrypto,
-    urlBridge: compiler.module.executeUrl,
+    ...vm.module.bridgesFromWasmModule(compiler.module),
   });
   assert.equal(trace.result, "ok", `${name}: ${JSON.stringify(trace.final_state)}`);
   assert.equal(trace.final_state.exit_code, 0, `${name}: unsuccessful exit`);

@@ -666,6 +666,8 @@ pub struct DefTable {
     /// id `Scope::resolve` returned instead of a rendered path.
     by_path: HashMap<String, DefId>,
     builtin_callables: HashMap<Symbol, DefId>,
+    /// The compiler callable each `std.builtins` declaration documents.
+    documented_callables: HashMap<DefId, DefId>,
     default_bodies: HashMap<DefaultBodyKey, DefId>,
     /// The shared sourceless protocol selected for lambda actor calls.
     lambda_actor_protocol: Option<DefId>,
@@ -721,6 +723,7 @@ impl DefTable {
             private_record_fields: HashMap::new(),
             by_path: HashMap::new(),
             builtin_callables: HashMap::new(),
+            documented_callables: HashMap::new(),
             default_bodies: HashMap::new(),
             lambda_actor_protocol: None,
             builtin_declarations: HashMap::new(),
@@ -810,6 +813,22 @@ impl DefTable {
     /// Enumerate callable catalogue declarations for name completion.
     pub fn builtin_callables(&self) -> impl Iterator<Item = (Symbol, DefId)> + '_ {
         self.builtin_callables.iter().map(|(&name, &id)| (name, id))
+    }
+
+    /// Record that a `std.builtins` source declaration documents a compiler
+    /// callable.
+    pub(crate) fn document_callable(&mut self, source: DefId, callable: DefId) {
+        self.documented_callables.insert(source, callable);
+    }
+
+    /// The callable a declaration names: the compiler callable a
+    /// `std.builtins` declaration documents, or the declaration itself.
+    #[must_use]
+    pub fn callable(&self, declaration: DefId) -> DefId {
+        self.documented_callables
+            .get(&declaration)
+            .copied()
+            .unwrap_or(declaration)
     }
 
     pub(crate) fn is_builtin_callable(&self, id: DefId) -> bool {

@@ -1,0 +1,53 @@
+// Children that crash while accepted work finishes are restarted after their
+// backoff, which is work. A deadline that arrives first cuts it: the report
+// counts each pending restart and names the role that crashed, also when its
+// own supervisor gave up and is what restarts, and the run exits 1.
+//
+// Negative control: with `within: 4s` both restarts take effect at 3s and the
+// run exits 0.
+import std.restart;
+
+actor Worker {
+    let name: string;
+
+    #[on(start)]
+    fn begin() {
+        println(f"{name} started");
+    }
+
+    receive fn fail() {
+        panic(f"{name} failed");
+    }
+}
+
+supervisor Group {
+    strategy: one_for_one;
+    intensity: 0 within 60s;
+
+    child member: Worker { name: "member" };
+}
+
+supervisor App {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child worker: Worker { name: "worker" } backoff: restart.exponential(initial: 2s, maximum: 2s);
+    child group: Group backoff: restart.exponential(initial: 2s, maximum: 2s);
+}
+
+actor Caller {
+    let app: App;
+
+    receive fn run() {
+        sleep(1s);
+        let _ = mailbox(self.app.worker).fail();
+        let _ = mailbox(self.app.group.member).fail();
+    }
+}
+
+fn main() {
+    let app = spawn App;
+    let caller = spawn Caller { app: app };
+    let _ = mailbox(caller).run();
+    shutdown(within: 2s);
+}

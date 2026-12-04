@@ -9,8 +9,6 @@
 #[path = "common/mod.rs"]
 mod common;
 
-#[path = "actor/actor_blocking_warn.rs"]
-mod actor_blocking_warn;
 #[path = "actor/actor_identity_qualified.rs"]
 mod actor_identity_qualified;
 #[path = "actor/actor_init_typecheck.rs"]

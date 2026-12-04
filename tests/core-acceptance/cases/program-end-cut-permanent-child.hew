@@ -1,0 +1,16 @@
+actor Worker {
+    #[on(start)]
+    fn begin() { println("started"); }
+
+    receive fn work() { sleep(1h); }
+}
+
+supervisor Tree {
+    child worker: Worker;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = mailbox(tree.worker).work();
+    shutdown(within: 10ms);
+}

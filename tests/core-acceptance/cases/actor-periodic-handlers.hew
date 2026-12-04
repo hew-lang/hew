@@ -46,9 +46,16 @@ fn wait_for_ticks(ticker: Ticker) {
     panic("periodic child did not fire");
 }
 
+// A periodic registration between ticks is idle. A queued or suspended tick
+// is still work, just like the turns exercised by Ticker above.
+actor IdleTicker {
+    #[every(1h)]
+    receive fn tick() {}
+}
+
 actor Factory {
     receive fn create() {
-        let _ = spawn Ticker;
+        let _ = spawn IdleTicker;
     }
 }
 
@@ -77,7 +84,7 @@ fn main() {
     wait_for_ticks(role);
     stop(tree);
     stopped(tree);
-    let _ = spawn Ticker;
+    let _ = spawn IdleTicker;
     let factory = spawn Factory;
     mailbox(factory, on_full: .Reject).create().expect("accepted construction");
     println("periodic direct and restarted child");

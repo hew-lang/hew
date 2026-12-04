@@ -1,0 +1,14 @@
+[[case]]
+id = "program-end-env-deadline-ignores-code-request"
+intent = "HEW_SHUTDOWN_WITHIN does not bound a shutdown() the program requests itself: the remaining turn finishes and the run exits 0."
+source = "cases/program-end-env-deadline-ignores-code-request.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+HEW_SHUTDOWN_WITHIN = "2s"
+
+[case.expected]
+stdout = "shutdown requested\nsleeper woke at 10000ms\n"
+exit = 0

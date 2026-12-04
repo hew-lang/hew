@@ -618,6 +618,33 @@ impl LowerCtx<'_> {
         (state_bindings, params, body)
     }
 
+    /// Lower a handler's or method's body. A `fails` body that falls off its end
+    /// with unit returns the declared `Ok(())`, exactly as a `fails` fn does.
+    fn lower_actor_fn_body(
+        &mut self,
+        state_fields: &[HirField],
+        params: &[Param],
+        body: &Block,
+        annotation: Option<&Spanned<hew_parser::ast::TypeExpr>>,
+        return_ty: &ResolvedTy,
+    ) -> (Vec<HirBinding>, Vec<HirBinding>, HirBlock) {
+        let (state_bindings, params, mut body) =
+            self.lower_actor_body(state_fields, params, body, return_ty);
+        if let Some(annotation) = annotation.filter(|annotation| {
+            self.result_return_coercions
+                .contains_key(&self.mk_key(&annotation.1))
+        }) {
+            let span = annotation.1.clone();
+            let value = self.make_unit_expr(span.clone());
+            body.tail = Some(Box::new(
+                self.with_current_return_type(return_ty.clone(), |ctx| {
+                    ctx.wrap_tail_ok(value, &span)
+                }),
+            ));
+        }
+        (state_bindings, params, body)
+    }
+
     pub(super) fn lower_actor_receive_fn(
         &mut self,
         rf: &ReceiveFnDecl,
@@ -628,38 +655,23 @@ impl LowerCtx<'_> {
             .return_type
             .as_ref()
             .map_or(ResolvedTy::Unit, |ty| self.lower_type(ty));
-        let body_expected_ty = if rf.is_generator {
-            ResolvedTy::Unit
-        } else {
-            return_ty.clone()
-        };
         let (state_bindings, params, body) = if rf.is_generator {
             // A producer is an exclusive actor turn. Its body uses the same
             // live state bindings as an ordinary receive; yields send through
             // the turn's sink instead of constructing a capture environment.
             self.generator_yield_tys.push(return_ty.clone());
             let lowered =
-                self.lower_actor_body(state_fields, &rf.params, &rf.body, &body_expected_ty);
+                self.lower_actor_body(state_fields, &rf.params, &rf.body, &ResolvedTy::Unit);
             self.generator_yield_tys.pop();
             lowered
         } else {
-            let (state_bindings, params, mut body) =
-                self.lower_actor_body(state_fields, &rf.params, &rf.body, &body_expected_ty);
-            // A `fails` handler whose body falls off the end with unit returns
-            // the declared `Ok(())`, exactly as a `fails` fn does.
-            if let Some(annotation) = rf.return_type.as_ref().filter(|annotation| {
-                self.result_return_coercions
-                    .contains_key(&self.mk_key(&annotation.1))
-            }) {
-                let span = annotation.1.clone();
-                let value = self.make_unit_expr(span.clone());
-                body.tail = Some(Box::new(
-                    self.with_current_return_type(return_ty.clone(), |ctx| {
-                        ctx.wrap_tail_ok(value, &span)
-                    }),
-                ));
-            }
-            (state_bindings, params, body)
+            self.lower_actor_fn_body(
+                state_fields,
+                &rf.params,
+                &rf.body,
+                rf.return_type.as_ref(),
+                &return_ty,
+            )
         };
         let state_guard = match self
             .actor_handler_state_guards
@@ -713,12 +725,25 @@ impl LowerCtx<'_> {
         let mut plain = Vec::new();
         let mut hooks = Vec::new();
         for (method, declaration) in methods.iter().zip(declarations) {
+            let type_params = self
+                .source_fn_entries
+                .get(declaration)
+                .map_or_else(Vec::new, |(_, entry)| entry.type_params.clone());
+            let actor_type_params = self.current_fn_type_params.clone();
+            self.current_fn_type_params
+                .extend(type_params.iter().copied());
             let return_ty = method
                 .return_type
                 .as_ref()
                 .map_or(ResolvedTy::Unit, |ty| self.lower_type(ty));
-            let (state_bindings, params, body) =
-                self.lower_actor_body(state_fields, &method.params, &method.body, &return_ty);
+            let (state_bindings, params, body) = self.lower_actor_fn_body(
+                state_fields,
+                &method.params,
+                &method.body,
+                method.return_type.as_ref(),
+                &return_ty,
+            );
+            self.current_fn_type_params = actor_type_params;
             let hook_attr = method.attributes.iter().find(|a| a.name == "on");
             let hook_kind = hook_attr
                 .and_then(|a| a.args.first())
@@ -776,6 +801,7 @@ impl LowerCtx<'_> {
                 (None, inputs) => plain.push(HirActorMethod {
                     state_inputs: inputs.map(|inputs| inputs.fields().to_vec()),
                     declaration: *declaration,
+                    type_params,
                     state_bindings,
                     name: method.name.to_string(),
                     params,

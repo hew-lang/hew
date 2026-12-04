@@ -426,7 +426,7 @@ pub(crate) use native_test_hooks::{
 
 thread_local! {
     /// Error discriminant for the most recent `hew_actor_ask` /
-    /// `hew_actor_ask_timeout` / `hew_actor_ask_by_id` call on this thread.
+    /// `hew_actor_ask_timeout` / `ask_incarnation` call on this thread.
     ///
     /// Set to an [`AskError`] value on every NULL return; reset to
     /// `AskError::None` on every non-NULL return and after being read via
@@ -1497,9 +1497,8 @@ impl HewActor {
         self.native.as_ref().map(|native| &native.completion)
     }
 
-    /// The serial naming this incarnation's identity slot and generation
-    /// (`live_actors`): the serial half of `id`, never issued twice in a
-    /// process.
+    /// The place this incarnation's spawn took in the process: the serial half
+    /// of `id`, never issued twice.
     #[inline]
     #[must_use]
     pub fn spawn_serial(&self) -> u64 {

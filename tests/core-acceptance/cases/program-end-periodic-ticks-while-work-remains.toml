@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-periodic-ticks-while-work-remains"
+intent = "A periodic handler keeps ticking after main returns while another actor's turn is still running, and stops with the program when that work is done."
+source = "cases/program-end-periodic-ticks-while-work-remains.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main done\nwork done at 1025ms\nflusher stop after 20 flushes at 1025ms\n"
+exit = 0

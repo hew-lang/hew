@@ -2065,6 +2065,7 @@ impl Checker {
         self.loop_value_candidates.extend(exit.value_candidates);
         self.report_deferred_init_conflicts(&exit.deferred_init_conflicts);
         self.report_uneven_actor_state_moves(&exit.uneven_moves, span);
+        self.env.note_partial_stores(&exit.partial_stores, span);
         self.report_loop_carried_moves(&exit.carried_moves);
     }
 

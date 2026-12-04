@@ -1,9 +1,9 @@
 //! Production callback ownership and admission gates without hosting APIs.
 #[path = "../../../hew-runtime/src/waker_target.rs"]
 mod target;
-pub use target::{HewWaker, OwnedWaker};
 #[cfg(feature = "channel")]
 pub(crate) use target::WakeTarget;
+pub use target::{HewWaker, OwnedWaker};
 
 #[path = "../../../hew-runtime/src/ready_state.rs"]
 mod state;
@@ -66,6 +66,11 @@ pub mod blocking {
 }
 
 #[cfg(feature = "channel")]
-pub(crate) fn wait_for_peer<'a, T>(_: &'a crate::runtime_sync::Mutex<T>, _: &crate::runtime_sync::Condvar, _: crate::runtime_sync::MutexGuard<'a,T>, _: std::time::Duration) -> crate::runtime_sync::MutexGuard<'a,T> {
+pub(crate) fn wait_for_peer<'a, T>(
+    _: &'a crate::runtime_sync::Mutex<T>,
+    _: &crate::runtime_sync::Condvar,
+    _: crate::runtime_sync::MutexGuard<'a, T>,
+    _: std::time::Duration,
+) -> crate::runtime_sync::MutexGuard<'a, T> {
     panic!("channel: blocking driver path outside this model")
 }

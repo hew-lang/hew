@@ -2358,6 +2358,7 @@ dependencies = [
  "hew-codec",
  "hew-debug-abi",
  "hew-observe-protocol",
+ "hew-runtime-protocol-verification",
  "hew-runtime-testkit",
  "http-body-util",
  "hyper",
@@ -2387,6 +2388,13 @@ dependencies = [
  "tracing-subscriber",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "hew-runtime-protocol-verification"
+version = "0.1.0"
+dependencies = [
+ "loom",
 ]
 
 [[package]]

@@ -341,7 +341,7 @@
     "id": "language/f64_nonfinite_render",
     "category": "language",
     "name": "F64 Non-Finite Render",
-    "description": "f64 non-finite values (inf, -inf, nan) render identically to native printf %g",
+    "description": "f64 non-finite values render as inf, -inf and nan",
     "source_path": "language/f64_nonfinite_render.hew",
     "expected_path": "language/f64_nonfinite_render.expected",
     "capabilities": {
@@ -354,7 +354,7 @@
     "id": "language/f64_finite_render",
     "category": "language",
     "name": "F64 Finite Render",
-    "description": "Finite f64 values render identically to native printf %g (6 sig figs, %g thresholds)",
+    "description": "Finite f64 values render with six significant digits, in exponent form below 1e-4 and from 1e6",
     "source_path": "language/f64_finite_render.hew",
     "expected_path": "language/f64_finite_render.expected",
     "capabilities": {

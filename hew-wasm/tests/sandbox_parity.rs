@@ -395,21 +395,20 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "examples/playground/language/compound_assign.hew",
     },
     ParityCase {
-        // Non-finite f64 values (inf, -inf, nan) render identically to native.
-        // Native uses printf("%g") which produces lowercase `inf`, `-inf`, `nan`;
-        // the sandbox VM's renderF64 must match exactly — not JavaScript's
-        // `String(Infinity)` which produces `Infinity` / `NaN` (capitalised).
+        // Non-finite f64 values render as the spec's float display rule
+        // spells them, lowercase `inf`, `-inf` and `nan`, on both engines:
+        // not JavaScript's `String(Infinity)`, which gives `Infinity` and
+        // `NaN`.
         test_name: "f64_nonfinite_render",
         source_rel: "examples/playground/language/f64_nonfinite_render.hew",
     },
     ParityCase {
-        // Finite f64 values render identically to native printf("%g"): negative
-        // zero prints as `-0`, large/small values use scientific notation at the
-        // %g thresholds (exp < -4 or >= 6), and 6 significant digits are used
-        // with trailing zeros removed. JavaScript's `String()` uses Ryu
-        // shortest-round-trip digits and different notation thresholds, so the
-        // sandbox VM's renderF64 must implement %g-equivalent logic rather than
-        // delegating to `String()` for finite values.
+        // Finite f64 values follow the spec's float display rule on both
+        // engines: six significant digits rounded with ties to even, trailing
+        // zeros dropped, `-0` for negative zero, and exponent form when the
+        // rounded exponent is below -4 or at least 6. JavaScript's `String()`
+        // gives shortest round-trip digits with other thresholds, so the
+        // sandbox VM's `renderF64` implements the rule rather than calling it.
         test_name: "f64_finite_render",
         source_rel: "examples/playground/language/f64_finite_render.hew",
     },
@@ -438,7 +437,7 @@ const PARITY_CASES: &[ParityCase] = &[
         // f-string interpolation (`{x}`) for integer and char types that gained
         // Display impls: i8/i16/i32, u8/u16/u32, u64, isize, usize, char. The
         // VM stores all integers as i64/u64 BigInt and renders them via
-        // renderStdout, so the interpolated output matches native printf output.
+        // renderStdout, so the interpolated output matches native output.
         test_name: "display_scalars",
         source_rel: "examples/playground/basics/display_scalars.hew",
     },

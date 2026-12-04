@@ -1,16 +1,16 @@
 //! @name F64 Finite Render
-//! @description Finite f64 values render identically to native printf %g (6 sig figs, %g thresholds)
+//! @description Finite f64 values render with six significant digits, in exponent form below 1e-4 and from 1e6
 
 fn main() {
     // Negative zero: -0.0 renders as "-0", not "0".
     let neg_zero: f64 = -0.0;
     println(neg_zero);
 
-    // Large finite: %g uses scientific notation above 1e6.
+    // Large finite: exponent form from 1e6.
     let large: f64 = 123456789000000000000.0;
     println(large);
 
-    // Small finite: %g uses scientific notation below 1e-4.
+    // Small finite: exponent form below 1e-4.
     let small: f64 = 0.00000123456789;
     println(small);
 

@@ -331,15 +331,20 @@ impl TypeError {
         )
     }
 
-    /// Create a mutability error.
+    /// Create a mutability error. A consuming parameter keeps its mode, so
+    /// its suggestion is `consume var`.
     #[must_use]
-    pub fn mutability_error(span: Span, name: &str) -> Self {
+    pub fn mutability_error(span: Span, name: &str, ownership: crate::ParameterOwnership) -> Self {
+        let declaration = match ownership {
+            crate::ParameterOwnership::Borrow => format!("var {name}"),
+            crate::ParameterOwnership::Consume => format!("consume var {name}"),
+        };
         Self::new(
             TypeErrorKind::MutabilityError,
             span,
             format!("cannot assign to immutable variable `{name}`"),
         )
-        .with_suggestion(format!("consider changing this to `var {name}`"))
+        .with_suggestion(format!("consider changing this to `{declaration}`"))
     }
 
     /// Create a mutability error for an assignment to an immutable actor
@@ -1897,7 +1902,7 @@ mod tests {
 
     #[test]
     fn test_mutability_error_display() {
-        let err = TypeError::mutability_error(0..10, "count");
+        let err = TypeError::mutability_error(0..10, "count", crate::ParameterOwnership::Borrow);
         assert_eq!(
             err.to_string(),
             "cannot assign to immutable variable `count`\n  help: consider changing this to `var count`"

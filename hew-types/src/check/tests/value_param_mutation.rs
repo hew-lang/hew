@@ -320,6 +320,18 @@ fn immutable_value_param_assignment_suggests_var() {
 }
 
 #[test]
+fn immutable_consume_param_assignment_keeps_its_mode() {
+    let suggestions = mutability_suggestions(
+        "fn take(consume x: i64) -> i64 { x += 1; x }\nfn main() { println(take(1)); }\n",
+        "x",
+    );
+    assert_eq!(
+        suggestions,
+        vec!["consider changing this to `consume var x`".to_string()]
+    );
+}
+
+#[test]
 fn local_assignment_still_suggests_var() {
     let suggestions = mutability_suggestions("fn main() { let x = 1; x = 2; println(x); }\n", "x");
     assert_eq!(

@@ -1,5 +1,5 @@
 [[case]]
-id = "lazy-values-example"
+id = "example-lazy-values"
 intent = "The public lazy configuration example initializes on first demand and preserves independent record values."
 source = "../../examples/lazy_values.hew"
 suites = ["acceptance"]

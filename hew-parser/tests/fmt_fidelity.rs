@@ -715,8 +715,8 @@ fn main() {
 }
 
 #[test]
-fn comment_before_supervisor_strategy() {
-    assert_faithful(
+fn supervisor_clauses_keep_their_place_and_comments() {
+    for source in [
         r"actor Ping {
     receive fn ping() {}
 }
@@ -730,7 +730,27 @@ supervisor App {
 
 fn main() {}
 ",
-    );
+        r"actor Ping {
+    receive fn ping() {}
+}
+
+/// The application tree.
+supervisor App {
+    /// The first worker.
+    child a: Ping;
+    /// Restart every child together.
+    strategy: one_for_all;
+    intensity: 3 within 5s; // a tight budget
+    child b: Ping;
+}
+
+fn main() {}
+",
+    ] {
+        assert_faithful(source);
+        let formatted = format_source(source, &parse(source).program);
+        assert_eq!(formatted, source, "a formatted supervisor changes");
+    }
 }
 
 #[test]

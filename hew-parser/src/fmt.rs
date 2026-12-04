@@ -2309,11 +2309,13 @@ impl<'a> Formatter<'a> {
         let mut members: Vec<(usize, MachineMember<'_>)> = Vec::new();
         // A section written empty (`events {}`) still prints: dropping it
         // would change the source's tokens.
-        let events_at = self.machine_section(span_start, span_end, "events");
+        let events_at =
+            self.body_section(span_start, span_end, "events", &hew_lexer::Token::LeftBrace);
         if !decl.events.is_empty() || events_at > 0 {
             members.push((events_at, MachineMember::Events));
         }
-        let emits_at = self.machine_section(span_start, span_end, "emits");
+        let emits_at =
+            self.body_section(span_start, span_end, "emits", &hew_lexer::Token::LeftBrace);
         if !decl.emits.is_empty() || emits_at > 0 {
             members.push((emits_at, MachineMember::Emits));
         }
@@ -2335,7 +2337,12 @@ impl<'a> Formatter<'a> {
                 .map(|t| (t.span.start, MachineMember::Transition(t))),
         );
         if decl.has_default {
-            let at = self.machine_section(span_start, span_end, "default");
+            let at = self.body_section(
+                span_start,
+                span_end,
+                "default",
+                &hew_lexer::Token::LeftBrace,
+            );
             members.push((at, MachineMember::Default));
         }
         // Without source the section keywords have no position, so keep the
@@ -2387,10 +2394,18 @@ impl<'a> Formatter<'a> {
         self.writeln("}");
     }
 
-    /// Start of the machine-body section keyword `word` (`events`, `emits`,
-    /// `default`) directly inside the machine's braces and opening a `{`
-    /// body, so a state of that name is not taken for it; 0 without source.
-    fn machine_section(&self, start: usize, end: usize, word: &str) -> usize {
+    /// Start of the body section keyword `word` directly inside the
+    /// declaration's braces: a machine's `events`, `emits` and `default`
+    /// open a `{` body, so a state of that name is not taken for one; a
+    /// supervisor's `strategy` and `intensity` are followed by `:`. 0 without
+    /// source.
+    fn body_section(
+        &self,
+        start: usize,
+        end: usize,
+        word: &str,
+        follower: &hew_lexer::Token<'_>,
+    ) -> usize {
         let mut depth = 0usize;
         let first = self.token_at_or_after(start);
         for (index, (token, span)) in self.tokens.iter().enumerate().skip(first) {
@@ -2402,10 +2417,10 @@ impl<'a> Formatter<'a> {
                 hew_lexer::Token::RightBrace => depth = depth.saturating_sub(1),
                 _ if depth == 1
                     && self.source[span.clone()] == *word
-                    && matches!(
-                        self.tokens.get(index + 1),
-                        Some((hew_lexer::Token::LeftBrace, _))
-                    ) =>
+                    && self
+                        .tokens
+                        .get(index + 1)
+                        .is_some_and(|(next, _)| next == follower) =>
                 {
                     return span.start;
                 }
@@ -2974,13 +2989,13 @@ impl<'a> Formatter<'a> {
         let mut clauses: Vec<(usize, Member<'_>)> = Vec::new();
         if decl.strategy.is_some() {
             clauses.push((
-                self.machine_section(span_start, span_end, "strategy"),
+                self.body_section(span_start, span_end, "strategy", &hew_lexer::Token::Colon),
                 Member::Strategy,
             ));
         }
         if decl.intensity.is_some() {
             clauses.push((
-                self.machine_section(span_start, span_end, "intensity"),
+                self.body_section(span_start, span_end, "intensity", &hew_lexer::Token::Colon),
                 Member::Intensity,
             ));
         }

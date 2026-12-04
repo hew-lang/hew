@@ -551,6 +551,18 @@ impl<'src> Parser<'src> {
         self.error_at_with_hint(message, span, hint);
     }
 
+    /// A tuple has no one-element form: `(x,)` would otherwise read as `x`
+    /// while looking like a tuple whose `.0` does not exist.
+    pub(crate) fn refuse_one_element_tuple(&mut self, trailing_comma: Option<Span>, what: &str) {
+        if let Some(span) = trailing_comma {
+            self.error_at_with_hint(
+                "a tuple has two or more elements; there is no one-element tuple".to_string(),
+                span,
+                format!("remove the `,` to write the {what} in parentheses"),
+            );
+        }
+    }
+
     pub(crate) fn error_at_with_hint(
         &mut self,
         message: String,

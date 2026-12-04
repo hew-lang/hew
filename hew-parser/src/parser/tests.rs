@@ -406,6 +406,34 @@ fn range_patterns_need_two_bounds_of_one_kind() {
 }
 
 #[test]
+fn there_is_no_one_element_tuple() {
+    for (source, hint) in [
+        ("fn main() { let t = (5,); }", "value"),
+        ("fn f(t: (i64,)) {}", "type"),
+        ("fn f(n: i64) { match n { (x,) => {} } }", "pattern"),
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(&source[errors[0].span.clone()], ",", "{source}");
+        assert!(
+            errors[0].message.contains("no one-element tuple"),
+            "{source}"
+        );
+        assert_eq!(
+            errors[0].hint.as_deref(),
+            Some(format!("remove the `,` to write the {hint} in parentheses").as_str()),
+            "{source}"
+        );
+    }
+    for source in [
+        "fn main() { let t = (5, 6,); let u = (5); }",
+        "fn f(t: (i64, bool,)) {}",
+    ] {
+        assert!(parse(source).errors.is_empty(), "{source}");
+    }
+}
+
+#[test]
 fn body_refusals_name_the_token_found() {
     for (source, found) in [
         (

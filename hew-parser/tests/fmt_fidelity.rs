@@ -1179,8 +1179,8 @@ fn adjacent_block_comments_share_the_closing_line() {
 #[test]
 fn grouped_operands_and_types_keep_their_source_delimiters() {
     for source in [
-        "const N: i64 = 3 * (1 + 2,);",
-        "const N: i64 = ((1 + 2, /* grouped */),) * 3;",
+        "const N: i64 = 3 * (1 + 2);",
+        "const N: i64 = ((1 + 2 /* grouped */)) * 3;",
         "type Scalar = (i64);",
         "fn echo(x: (i64)) -> ((i64)) { x }",
         "type Holder { values: Vec<(i64)>; }",

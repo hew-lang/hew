@@ -12,7 +12,8 @@ impl Token {
 fn fail() -> Token {
     let local = Token { id: 2 };
     let words: [string; 1] = ["live".to_upper()];
-    words[-1];
+    let past = words.len();
+    words[past];
     local
 }
 

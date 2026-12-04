@@ -1182,8 +1182,14 @@ impl Parser<'_> {
                 } else {
                     // Parenthesized expression or tuple
                     let mut exprs = vec![self.parse_expr()?];
-                    while self.eat(&Token::Comma) {
+                    let mut trailing_comma = None;
+                    loop {
+                        let comma = self.peek_span();
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
                         if self.peek() == Some(&Token::RightParen) {
+                            trailing_comma = Some(comma);
                             break;
                         }
                         exprs.push(self.parse_expr()?);
@@ -1191,6 +1197,7 @@ impl Parser<'_> {
                     self.expect(&Token::RightParen)?;
 
                     if exprs.len() == 1 {
+                        self.refuse_one_element_tuple(trailing_comma, "value");
                         // Safe: len == 1 guarantees next() yields one element.
                         return Some(exprs.into_iter().next().unwrap());
                     }

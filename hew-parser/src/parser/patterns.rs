@@ -250,8 +250,14 @@ impl Parser<'_> {
                     Pattern::Tuple(Vec::new())
                 } else {
                     let mut patterns = vec![self.parse_pattern()?];
-                    while self.eat(&Token::Comma) {
+                    let mut trailing_comma = None;
+                    loop {
+                        let comma = self.peek_span();
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
                         if self.peek() == Some(&Token::RightParen) {
+                            trailing_comma = Some(comma);
                             break;
                         }
                         patterns.push(self.parse_pattern()?);
@@ -259,6 +265,7 @@ impl Parser<'_> {
                     self.expect(&Token::RightParen)?;
 
                     if patterns.len() == 1 {
+                        self.refuse_one_element_tuple(trailing_comma, "pattern");
                         // Safe: len == 1 guarantees next() yields one element.
                         return Some(patterns.into_iter().next().unwrap());
                     }

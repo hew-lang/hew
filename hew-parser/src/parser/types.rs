@@ -134,8 +134,14 @@ impl Parser<'_> {
                     TypeExpr::Tuple(Vec::new())
                 } else {
                     let mut types = vec![self.parse_type_with_context(context)?];
-                    while self.eat(&Token::Comma) {
+                    let mut trailing_comma = None;
+                    loop {
+                        let comma = self.peek_span();
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
                         if self.peek() == Some(&Token::RightParen) {
+                            trailing_comma = Some(comma);
                             break;
                         }
                         types.push(self.parse_type_with_context(context)?);
@@ -143,6 +149,7 @@ impl Parser<'_> {
                     self.expect(&Token::RightParen)?;
 
                     if types.len() == 1 {
+                        self.refuse_one_element_tuple(trailing_comma, "type");
                         // Safe: len == 1 guarantees next() yields one element.
                         return Some(types.into_iter().next().unwrap());
                     }

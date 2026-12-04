@@ -558,11 +558,9 @@ impl Checker {
                 }
             }
         }
-        // Integer width mismatch: emit a targeted diagnostic that names both
-        // widths and directs the user to an explicit `as` cast.  This covers
-        // same-sign widening (i32 → i64) and narrowing alike.  Neither is
-        // allowed implicitly; the LLVM IR verifier rejects the silent widen.
-        if actual_resolved.is_integer() && expected_resolved.is_integer() {
+        // A numeric mismatch names both types and the cast that converts
+        // between them. No numeric conversion is implicit, widening included.
+        if expected_resolved.is_numeric() && actual_resolved.is_numeric() {
             self.report_error(
                 TypeErrorKind::Mismatch {
                     expected: expected_resolved.user_facing().to_string(),
@@ -576,21 +574,6 @@ impl Checker {
                     expected_resolved.user_facing(),
                 ),
             );
-            return;
-        }
-        if expected_resolved.is_numeric() && actual_resolved.is_numeric() {
-            self.report_error(
-                    TypeErrorKind::Mismatch {
-                        expected: expected_resolved.user_facing().to_string(),
-                        actual: actual_resolved.user_facing().to_string(),
-                    },
-                    span,
-                    format!(
-                        "implicit numeric coercion from `{}` to `{}` is not allowed; use an explicit conversion",
-                        actual_resolved.user_facing(),
-                        expected_resolved.user_facing()
-                    ),
-                );
             return;
         }
         self.report_type_mismatch(&expected_resolved, &actual_resolved, span);

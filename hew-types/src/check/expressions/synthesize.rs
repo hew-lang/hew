@@ -2039,7 +2039,27 @@ impl Checker {
                 }
                 Ty::Error
             }
-            Ty::Array(elem, _) => {
+            Ty::Array(elem, length) => {
+                // A literal index is known now, so a fixed array's length
+                // refuses it here rather than at run time.
+                if let Some(value) = Self::literal_integer_value(&index.0) {
+                    let length = i128::from(*length);
+                    if value < 0 || value >= length {
+                        let valid = if length == 0 {
+                            "it has no elements".to_string()
+                        } else {
+                            format!("its indexes are 0 to {}", length - 1)
+                        };
+                        self.report_error(
+                            TypeErrorKind::InvalidOperation,
+                            &index.1,
+                            format!(
+                                "index {value} is out of range for `{}`; {valid}",
+                                resolved_obj.user_facing(),
+                            ),
+                        );
+                    }
+                }
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
                     (

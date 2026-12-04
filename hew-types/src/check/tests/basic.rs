@@ -988,7 +988,7 @@ fn concrete_integer_float_comparison_stays_rejected() {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("explicit conversion")),
+            .any(|e| e.message.contains("convert one operand with `as`")),
         "expected i32 vs f64 comparison to require an explicit conversion: {:#?}",
         output.errors
     );
@@ -1707,7 +1707,7 @@ fn typecheck_rejects_implicit_integer_to_float_in_call() {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("implicit numeric coercion")),
+            .any(|e| e.message.contains("use an explicit `as f64` cast")),
         "expected explicit coercion diagnostic, got: {:?}",
         output.errors
     );

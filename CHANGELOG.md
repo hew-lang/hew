@@ -18,6 +18,16 @@
 - The sandbox orders `char` values by Unicode scalar, as native code does;
   characters outside the Basic Multilingual Plane compared wrongly before.
 
+### Tuples, arrays and conversions
+
+- `(x,)` is refused in a type, value or pattern; it read silently as `x`,
+  whose `.0` then failed. There is no one-element tuple.
+- A literal index outside a fixed array's length, such as `a[3]` on
+  `[i64; 3]`, is a compile error instead of a run-time fault.
+- Numeric conversion errors name the cast to write: "cannot implicitly convert
+  `i32` to `f64`; use an explicit `as f64` cast", and "cannot mix `i32` and
+  `u32` in arithmetic; convert one operand with `as`".
+
 ### Lexical rules
 
 - Refuse `\xHH` above `\x7F` outside `b"..."`, with a hint to write the

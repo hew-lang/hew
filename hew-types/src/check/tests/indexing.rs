@@ -567,3 +567,30 @@ fn range_slice_of_an_errored_receiver_reports_only_the_receiver() {
         output.errors
     );
 }
+
+#[test]
+fn a_literal_index_outside_a_fixed_array_is_refused() {
+    for (index, needle) in [
+        (
+            "3",
+            "index 3 is out of range for `[i64; 3]`; its indexes are 0 to 2",
+        ),
+        ("-1", "index -1 is out of range for `[i64; 3]`"),
+    ] {
+        let output = check_source(&format!(
+            "fn main() {{\n    let a: [i64; 3] = [1, 2, 3];\n    let _x = a[{index}];\n}}\n"
+        ));
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains(needle)),
+            "{index}: {:#?}",
+            output.errors
+        );
+    }
+    let output = check_source(
+        "fn main() {\n    let a: [i64; 3] = [1, 2, 3];\n    let i = 3;\n    let _x = a[2];\n    let _y = a[i];\n}\n",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}

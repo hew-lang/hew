@@ -1917,7 +1917,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit conversion",
+                                "cannot mix `{}` and `{}` in arithmetic; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -1934,7 +1934,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit conversion",
+                                "cannot mix `{}` and `{}` in arithmetic; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -1955,7 +1955,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit conversion",
+                                "cannot mix `{}` and `{}` in arithmetic; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2071,7 +2071,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit conversion",
+                                "cannot compare `{}` with `{}`; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2087,7 +2087,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit conversion",
+                                "cannot compare `{}` with `{}`; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2107,7 +2107,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit conversion",
+                                "cannot compare `{}` with `{}`; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),

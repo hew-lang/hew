@@ -208,8 +208,8 @@ impl LowerCtx<'_> {
                             (Pattern::Identifier(name), field.span.clone())
                         }
                         hew_types::PlanSub::Wildcard => (Pattern::Wildcard, field.span.clone()),
-                        hew_types::PlanSub::Literal(literal) => {
-                            (Pattern::Literal(literal), field.span.clone())
+                        hew_types::PlanSub::Literal(test) => {
+                            (test.to_pattern(&field.span), field.span.clone())
                         }
                         hew_types::PlanSub::Nested(_) => {
                             let Some(source_pattern) = source_fields

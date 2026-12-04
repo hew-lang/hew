@@ -224,7 +224,7 @@ fn expr_block_has_any_named_binding(expr: &Expr) -> bool {
 fn pattern_introduces_binding(pat: &Pattern) -> bool {
     match pat {
         // Non-binding leaf patterns.
-        Pattern::Wildcard | Pattern::Literal(_) => false,
+        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => false,
         // A single named binding.
         Pattern::Identifier(_) => true,
         // Composite patterns: any sub-pattern may bind.

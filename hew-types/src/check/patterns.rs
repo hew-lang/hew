@@ -38,6 +38,27 @@ fn sorted_pattern_bound_names(names: &HashSet<String>) -> Vec<String> {
     names
 }
 
+/// The numeric value of a range-pattern bound: an integer, or a `char` as its
+/// scalar value.
+pub(super) fn range_bound_value(literal: &Literal) -> Option<i128> {
+    match literal {
+        Literal::Integer { value, .. } => Some(*value),
+        Literal::Char(ch) => Some(i128::from(u32::from(*ch))),
+        _ => None,
+    }
+}
+
+/// A range pattern as written, for diagnostics.
+pub(super) fn range_pattern_spelling(start: &Literal, end: &Literal, inclusive: bool) -> String {
+    let bound = |literal: &Literal| match literal {
+        Literal::Integer { value, .. } => value.to_string(),
+        Literal::Char(ch) => format!("{ch:?}"),
+        _ => String::new(),
+    };
+    let operator = if inclusive { "..=" } else { ".." };
+    format!("{}{operator}{}", bound(start), bound(end))
+}
+
 fn literal_pattern_label(literal: &Literal) -> &'static str {
     match literal {
         Literal::Integer { .. } => "integer literal",
@@ -133,7 +154,10 @@ fn unsupported_payload_subpattern_label(
         }
         // Plain binding (bare identifier), wildcard and literal predicates are
         // supported or deferred to the call site.
-        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Identifier(_) => None,
+        Pattern::Wildcard
+        | Pattern::Literal(_)
+        | Pattern::Range { .. }
+        | Pattern::Identifier(_) => None,
         // Named aggregate payload destructures are supported when they cannot
         // fail: HIR binds the aggregate slot to a temp and destructures it into
         // plain bindings, so every leaf inside must be a binding or wildcard.
@@ -175,6 +199,7 @@ fn nested_constructor_payload_label(checker: &mut Checker, pattern: &Pattern) ->
         }
         Pattern::Wildcard => "wildcard",
         Pattern::Literal(_) => "literal",
+        Pattern::Range { .. } => "range",
     }
 }
 
@@ -199,6 +224,7 @@ fn refutable_destructure_leaf_label(
         }
         Pattern::RecordShorthand { .. } => Some("record shorthand"),
         Pattern::Literal(_) => Some("literal inside a destructure"),
+        Pattern::Range { .. } => Some("range inside a destructure"),
         Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => {
             Some("constructor inside a destructure")
         }
@@ -228,7 +254,10 @@ fn unsupported_project_subpattern_label(
             Some("nested constructor")
         }
         // Wildcard and bare identifiers: allowed or deferred to call site.
-        Pattern::Wildcard | Pattern::Identifier(_) | Pattern::Literal(_) => None,
+        Pattern::Wildcard
+        | Pattern::Identifier(_)
+        | Pattern::Literal(_)
+        | Pattern::Range { .. } => None,
         Pattern::Tuple(pats) if pats.is_empty() => None,
         Pattern::NominalPath {
             path,
@@ -279,6 +308,7 @@ impl Checker {
                     .then_some("enum variant pattern")
             }
             Pattern::Literal(_) => return Some("literal pattern"),
+            Pattern::Range { .. } => return Some("range pattern"),
             Pattern::Regex { .. } => return Some("regex pattern"),
             Pattern::Or(_) => return Some("or-pattern"),
             Pattern::Tuple(elements) => {
@@ -876,83 +906,42 @@ impl Checker {
             vec![]
         };
         let short_name = pattern_name.rsplit("::").next().unwrap_or(pattern_name);
-        let (canonical_fields, requires_rest_for_omission): (Vec<(String, Ty)>, bool) =
-            match pattern {
-                Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => {
-                    if let Some(VariantDef::Struct(variant_fields)) = td.variants.get(short_name) {
-                        (
-                            variant_fields
-                                .iter()
-                                .map(|(name, field_ty)| {
-                                    (
-                                        name.clone(),
-                                        substitute_pattern_field_ty(
-                                            field_ty,
-                                            &td.type_params,
-                                            &type_args,
-                                        ),
-                                    )
-                                })
-                                .collect(),
-                            false,
-                        )
-                    } else {
-                        let order = if td.field_order.is_empty() {
-                            let mut names: Vec<String> = td.fields.keys().cloned().collect();
-                            names.sort();
-                            names
-                        } else {
-                            td.field_order.clone()
-                        };
-                        (
-                            order
-                                .into_iter()
-                                .filter_map(|name| {
-                                    td.fields.get(&name).map(|field_ty| {
-                                        (
-                                            name,
-                                            substitute_pattern_field_ty(
-                                                field_ty,
-                                                &td.type_params,
-                                                &type_args,
-                                            ),
-                                        )
-                                    })
-                                })
-                                .collect(),
-                            true,
-                        )
-                    }
+        // A struct variant lists its own fields; a record, written by name
+        // or as shorthand, lists the type's fields in declaration order.
+        let variant_fields = match pattern {
+            Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => {
+                match td.variants.get(short_name) {
+                    Some(VariantDef::Struct(variant_fields)) => Some(variant_fields.clone()),
+                    _ => None,
                 }
-                Pattern::RecordShorthand { .. } => {
-                    let order = if td.field_order.is_empty() {
-                        let mut names: Vec<String> = td.fields.keys().cloned().collect();
-                        names.sort();
-                        names
-                    } else {
-                        td.field_order.clone()
-                    };
-                    (
-                        order
-                            .into_iter()
-                            .filter_map(|name| {
-                                td.fields.get(&name).map(|field_ty| {
-                                    (
-                                        name,
-                                        substitute_pattern_field_ty(
-                                            field_ty,
-                                            &td.type_params,
-                                            &type_args,
-                                        ),
-                                    )
-                                })
-                            })
-                            .collect(),
-                        true,
-                    )
-                }
-                _ => unreachable!("only record-shaped patterns reach the field plan"),
+            }
+            Pattern::RecordShorthand { .. } => None,
+            _ => unreachable!("only record-shaped patterns reach the field plan"),
+        };
+        let declared: Vec<(String, Ty)> = variant_fields.unwrap_or_else(|| {
+            let order = if td.field_order.is_empty() {
+                let mut names: Vec<String> = td.fields.keys().cloned().collect();
+                names.sort();
+                names
+            } else {
+                td.field_order.clone()
             };
+            order
+                .into_iter()
+                .filter_map(|name| {
+                    td.fields
+                        .get(&name)
+                        .map(|field_ty| (name, field_ty.clone()))
+                })
+                .collect()
+        });
+        let canonical_fields: Vec<(String, Ty)> = declared
+            .into_iter()
+            .map(|(name, field_ty)| {
+                let field_ty = substitute_pattern_field_ty(&field_ty, &td.type_params, &type_args);
+                (name, field_ty)
+            })
+            .collect();
 
         if canonical_fields.is_empty() && !fields.is_empty() {
             return;
@@ -999,17 +988,34 @@ impl Checker {
             .iter()
             .map(|field| field.name.name.as_str())
             .collect();
+        // A field the compiler adds to a variant, such as a machine's saved
+        // history, is not written in source and so is never named.
+        let implicit: HashSet<usize> = td
+            .implicit_variant_fields
+            .get(short_name)
+            .into_iter()
+            .flatten()
+            .map(|field| field.field_index)
+            .collect();
         let missing: Vec<&str> = canonical_fields
             .iter()
-            .map(|(name, _)| name.as_str())
-            .filter(|name| !specified.contains(name))
+            .enumerate()
+            .filter(|(index, (name, _))| {
+                !implicit.contains(index) && !specified.contains(name.as_str())
+            })
+            .map(|(_, (name, _))| name.as_str())
             .collect();
-        if requires_rest_for_omission && rest.is_none() && !missing.is_empty() {
+        if rest.is_none() && !missing.is_empty() {
+            let shape = if scrutinee_is_record {
+                "record"
+            } else {
+                "variant"
+            };
             self.report_error(
                 TypeErrorKind::InvalidOperation,
                 span,
                 format!(
-                    "record pattern `{pattern_name}` omits field(s) {}; add `..` to ignore them",
+                    "{shape} pattern `{pattern_name}` omits field(s) {}; name them, or end the pattern with `..` to ignore them",
                     missing.join(", ")
                 ),
             );
@@ -1035,8 +1041,13 @@ impl Checker {
                         Some((Pattern::Wildcard, sub_span)) => {
                             (PlanSub::Wildcard, sub_span.clone())
                         }
-                        Some((Pattern::Literal(literal), sub_span)) => {
-                            (PlanSub::Literal(literal.clone()), sub_span.clone())
+                        Some((
+                            pattern @ (Pattern::Literal(_) | Pattern::Range { .. }),
+                            sub_span,
+                        )) => {
+                            let test = LiteralTest::of_pattern(pattern)
+                                .expect("a literal or range pattern makes a literal test");
+                            (PlanSub::Literal(test), sub_span.clone())
                         }
                         Some((Pattern::Identifier(binding), sub_span)) => {
                             let resolved_field =
@@ -1140,9 +1151,9 @@ impl Checker {
                 // A wildcard field names nothing, so it takes nothing: the
                 // field stays owned by the place the pattern destructures.
                 PlanSub::Wildcard => {}
-                PlanSub::Literal(literal) => {
+                PlanSub::Literal(test) => {
                     self.bind_pattern(
-                        &Pattern::Literal(literal.clone()),
+                        &test.to_pattern(&field.span),
                         &field.ty,
                         is_mutable,
                         &field.span,
@@ -1187,6 +1198,53 @@ impl Checker {
     /// Nested sub-pattern binds re-enter through `bind_pattern` but the
     /// `bind_pattern_recording` guard keeps them part of the one top-level
     /// delta.
+    /// Check a range pattern: each bound as a literal pattern of the
+    /// scrutinee type, which must be an integer or `char`, and a range that
+    /// holds at least one value.
+    fn check_range_pattern(
+        &mut self,
+        start: &Spanned<Literal>,
+        end: &Spanned<Literal>,
+        inclusive: bool,
+        ty: &Ty,
+        span: &Span,
+    ) {
+        let resolved = self.subst.resolve(ty);
+        let ranged = matches!(resolved, Ty::Char | Ty::Var(_) | Ty::Error) || resolved.is_integer();
+        if !ranged {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                span,
+                format!(
+                    "a range pattern matches an integer or `char`, not `{}`",
+                    resolved.user_facing()
+                ),
+            );
+            return;
+        }
+        let errors = self.errors.len();
+        for (literal, bound_span) in [start, end] {
+            self.bind_pattern_inner(&Pattern::Literal(literal.clone()), ty, false, bound_span);
+        }
+        if self.errors.len() > errors {
+            return;
+        }
+        let (Some(low), Some(high)) = (range_bound_value(&start.0), range_bound_value(&end.0))
+        else {
+            return;
+        };
+        if low > high || (!inclusive && low == high) {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                span,
+                format!(
+                    "range pattern `{}` matches no value; its start must be below its end",
+                    range_pattern_spelling(&start.0, &end.0, inclusive)
+                ),
+            );
+        }
+    }
+
     pub(super) fn bind_pattern(
         &mut self,
         pattern: &Pattern,
@@ -1491,6 +1549,11 @@ impl Checker {
                     }
                 }
             }
+            Pattern::Range {
+                start,
+                end,
+                inclusive,
+            } => self.check_range_pattern(start, end, *inclusive, ty, span),
             Pattern::Identifier(name) => {
                 if self
                     .canonicalize_source_lifecycle_value_path(name.name.as_str(), span)
@@ -2134,7 +2197,7 @@ impl Checker {
                 payload_bindings: vec![],
                 payload_variant_patterns: vec![],
             },
-            Pattern::Literal(_) => ArmResolution {
+            Pattern::Literal(_) | Pattern::Range { .. } => ArmResolution {
                 pattern_kind: PatternKind::Literal,
                 variant_match: None,
                 payload_bindings: vec![],
@@ -2628,11 +2691,14 @@ impl Checker {
             match sub_pat {
                 Pattern::Wildcard => {}
                 Pattern::Tuple(pats) if pats.is_empty() => {}
-                Pattern::Literal(literal) => literals.push(PayloadLiteralPattern {
-                    field_idx: inner_idx,
-                    literal: literal.clone(),
-                    ty: resolved_inner,
-                }),
+                Pattern::Literal(_) | Pattern::Range { .. } => {
+                    literals.push(PayloadLiteralPattern {
+                        field_idx: inner_idx,
+                        literal: LiteralTest::of_pattern(sub_pat)
+                            .expect("a literal or range pattern makes a literal test"),
+                        ty: resolved_inner,
+                    });
+                }
                 Pattern::Identifier(binding_name) => {
                     // All plain identifiers (including uppercase ones that did
                     // not resolve as constructors above) are plain bindings.

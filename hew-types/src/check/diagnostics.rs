@@ -812,6 +812,7 @@ impl Checker {
         if matches!(scrutinee_ty, Ty::Error | Ty::Var(_)) {
             return;
         }
+        self.warn_unreachable_arms(arms, &scrutinee_ty);
         let missing = self.missing_match_shapes(arms, &scrutinee_ty);
         if !missing.is_empty() {
             self.error_non_exhaustive(

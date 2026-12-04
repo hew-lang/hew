@@ -2404,6 +2404,14 @@ pub enum HirMatchArmPredicate {
     /// constant local at the same integer width as the scrutinee before
     /// emitting `IntCmp Eq`.
     Literal { lit: HirLiteral, ty: ResolvedTy },
+    /// A top-level integer or `char` range arm (`1..=5`, `'a'..='z'`,
+    /// `0..10`), with both bounds at the scrutinee type `ty`.
+    Range {
+        start: HirLiteral,
+        end: HirLiteral,
+        inclusive: bool,
+        ty: ResolvedTy,
+    },
     /// A plain record match-arm project pattern (e.g. `Point { x, y }`).
     ///
     /// The resolved scrutinee type is carried so HIR verification can guard the
@@ -2426,10 +2434,24 @@ pub enum HirMatchArmPredicate {
 pub struct HirPayloadPredicate {
     /// 0-based payload slot within the matched variant.
     pub field_idx: u32,
-    /// Literal value that the payload slot must equal.
-    pub literal: HirLiteral,
+    /// The value the payload slot must equal, or the range it must fall in.
+    pub test: HirLiteralTest,
     /// Checker-resolved payload type for diagnostics and future MIR lowering.
     pub ty: ResolvedTy,
+}
+
+/// What a literal subpattern tests its slot for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HirLiteralTest {
+    /// The slot equals this literal.
+    Equal(HirLiteral),
+    /// The slot lies from `start` up to `end`, including `end` when
+    /// `inclusive`. Only integer and `char` slots carry a range.
+    Range {
+        start: HirLiteral,
+        end: HirLiteral,
+        inclusive: bool,
+    },
 }
 
 /// Nested constructor subpattern check on one slot of a match arm's shape:

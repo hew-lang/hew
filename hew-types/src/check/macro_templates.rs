@@ -285,7 +285,7 @@ impl TemplateNames<'_> {
                     self.bind(group.name);
                 }
             }
-            Pattern::Wildcard | Pattern::Literal(_) => {}
+            Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => {}
         }
         Ok(())
     }

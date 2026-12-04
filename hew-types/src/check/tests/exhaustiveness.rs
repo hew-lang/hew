@@ -523,7 +523,6 @@ fn typecheck_or_pattern_uppercase_binders_consistent_ok() {
         "    let x = 5;\n",
         "    match x {\n",
         "        FOO | FOO => FOO,\n",
-        "        _ => 0,\n",
         "    }\n",
         "}\n",
     ));

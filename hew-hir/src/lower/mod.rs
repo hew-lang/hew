@@ -37,11 +37,11 @@ use crate::node::{
     HirActorStateGuard, HirBinding, HirBlock, HirCaptureKind, HirClosureCapture,
     HirDestructureField, HirDestructureSelector, HirExpr, HirExprKind, HirField, HirFn,
     HirGenCapture, HirItem, HirLambdaCapture, HirLifecycleHook, HirLifecycleHookKind, HirLiteral,
-    HirMatchArm, HirMatchArmBinding, HirMatchArmPredicate, HirModule, HirPayloadPredicate,
-    HirPayloadVariantPredicate, HirRangeAdapter, HirRecordDecl, HirRegexLiteral, HirRestartPolicy,
-    HirSelect, HirSelectArm, HirSelectArmKind, HirStmt, HirStmtKind, HirSupervisorChild,
-    HirSupervisorDecl, HirSupervisorStrategy, HirTypeDecl, HirTypeDeclKind, HirVarSelfMethodTarget,
-    HirVariant, HirVariantKind,
+    HirLiteralTest, HirMatchArm, HirMatchArmBinding, HirMatchArmPredicate, HirModule,
+    HirPayloadPredicate, HirPayloadVariantPredicate, HirRangeAdapter, HirRecordDecl,
+    HirRegexLiteral, HirRestartPolicy, HirSelect, HirSelectArm, HirSelectArmKind, HirStmt,
+    HirStmtKind, HirSupervisorChild, HirSupervisorDecl, HirSupervisorStrategy, HirTypeDecl,
+    HirTypeDeclKind, HirVarSelfMethodTarget, HirVariant, HirVariantKind,
 };
 use crate::stdlib_catalog::{self, BuiltinEntry};
 use crate::{IntentKind, ResourceMarker};

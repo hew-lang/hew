@@ -1,6 +1,6 @@
 // A variant written without its payload matches that variant whatever it
 // carries and covers it; a written payload follows the declaration, and a
-// struct variant's braces name only the fields an arm needs.
+// struct variant's braces name every field or end with `..`.
 
 enum Move {
     Hop(i64, i64);
@@ -25,7 +25,7 @@ fn kind(m: Move) -> string {
 fn reach(m: Move) -> i64 {
     match m {
         .Hop(a, _) => a,
-        .Slide { dy } => dy,
+        .Slide { dy, .. } => dy,
         Move.Stay => 0,
     }
 }
@@ -48,7 +48,7 @@ fn describe(n: Note) -> string {
 fn label(n: Note) -> string {
     match n {
         .Text(body) => body,
-        .Tagged { name } => name,
+        .Tagged { name, .. } => name,
         .Blank => "-",
     }
 }

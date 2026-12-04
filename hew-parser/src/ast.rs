@@ -970,6 +970,13 @@ pub enum Pattern {
         rest: Option<Span>,
     },
     Tuple(Vec<Spanned<Pattern>>),
+    /// An integer or character range, `1..=5`, `'a'..='z'` or `0..10`. Both
+    /// bounds are literals; the exclusive form leaves out `end`.
+    Range {
+        start: Spanned<Literal>,
+        end: Spanned<Literal>,
+        inclusive: bool,
+    },
     /// Two or more alternatives in source order, `a | b | c`. A flat list, so
     /// a long alternation is one level of nesting rather than one per `|`.
     Or(Vec<Spanned<Pattern>>),

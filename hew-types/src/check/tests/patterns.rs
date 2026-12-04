@@ -678,7 +678,7 @@ fn foo(p: Point) -> i64 {
             output.errors.iter().any(|error| {
                 error.kind == TypeErrorKind::InvalidOperation
                     && error.message.contains("omits field(s) y")
-                    && error.message.contains("add `..`")
+                    && error.message.contains("end the pattern with `..`")
             }),
             "expected omitted-field diagnostic, got: {:#?}",
             output.errors
@@ -960,7 +960,7 @@ fn foo(opt: Option<i64>) -> i64 {
 
 fn foo(t: Tri) -> i64 {
     match t {
-        Tri.Bar { a } => a,
+        Tri.Bar { a, .. } => a,
     }
 }
 ",

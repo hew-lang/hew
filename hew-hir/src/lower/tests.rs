@@ -92,7 +92,7 @@ fn read(state: State<i64>) -> i64 {
     match state { .Idle => 0, .Active { value } => value }
 }
 fn saved(state: State<i64>) -> Option<i64> {
-    match state { .Idle { history } => history, .Active { history } => history }
+    match state { .Idle { history } => history, .Active { history, .. } => history }
 }
 ";
     let mut parsed = hew_parser::parse(source);

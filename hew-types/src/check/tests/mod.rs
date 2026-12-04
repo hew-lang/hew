@@ -47,6 +47,7 @@ mod pattern_conditions;
 mod patterns;
 mod projection_bounds;
 mod race;
+mod range_patterns;
 mod records;
 mod result_drop;
 mod supervisor;

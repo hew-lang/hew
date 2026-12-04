@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+### Patterns
+
+- Add integer and `char` range patterns, `lo..=hi` and `lo..hi`, in `match`,
+  `if let` and `while let`, at the top of a pattern and inside tuples,
+  records, variant payloads and or-patterns. Ranges that together cover a
+  type's every value make a match exhaustive, and a gap is named in the error,
+  as in `missing 6..=255`. An empty range such as `5..=1` is refused.
+- Warn about a `match` arm written after an unguarded wildcard or binding arm,
+  which can never run.
+- A struct-variant pattern now follows the record rule: it names every field
+  or ends with `..`. `.Moved { tint }` on a variant with other fields is
+  refused; write `.Moved { tint, .. }`. A machine state's pattern still names
+  only the fields the state declares.
+- The sandbox orders `char` values by Unicode scalar, as native code does;
+  characters outside the Basic Multilingual Plane compared wrongly before.
+
+### Lexical rules
+
+- Refuse `\xHH` above `\x7F` outside `b"..."`, with a hint to write the
+  character as `\u{HH}` or the byte in a byte string.
+- Skip a leading UTF-8 byte-order mark.
+- `////` and longer runs of slashes, and `///` inside a function body, are
+  plain comments rather than misplaced documentation comments.
+- `.5` and `5.` are refused with a hint to write `0.5` or `5.0`.
+
 ## [0.11.3] - 2026-12-02
 
 ### Program lifetime and shutdown

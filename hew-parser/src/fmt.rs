@@ -5526,6 +5526,15 @@ impl<'a> Formatter<'a> {
                 self.write(&escape_regex_pattern(pattern));
                 self.write("\"");
             }
+            Pattern::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                self.format_literal(&start.0, &start.1);
+                self.write(if *inclusive { "..=" } else { ".." });
+                self.format_literal(&end.0, &end.1);
+            }
         }
     }
 

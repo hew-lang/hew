@@ -777,6 +777,10 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "match_whole_collection",
         source_rel: "tests/core-acceptance/cases/match-whole-collection.hew",
     },
+    ParityCase {
+        test_name: "range_patterns",
+        source_rel: "tests/core-acceptance/cases/range-patterns.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[

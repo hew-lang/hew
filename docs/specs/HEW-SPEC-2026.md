@@ -9752,18 +9752,38 @@ fn describe_chain(first: Option<i64>, second: Result<string, string>) {
 }
 ```
 
+**Value and scope (normative).** An `if let` with an `else` arm has the
+type both arms share, like `if … else`. Without `else` it has type `()`: when
+the pattern does not match nothing runs, and a value left at the end of its
+block is discarded, so `let v = if let .Some(n) = o { n };` binds `()`. Write
+the `else` arm, or `o ?? fallback`, to get a value either way. The names a
+pattern binds are in scope only in the block it guards: the then block of
+`if let` and the body of `while let`, never the `else` arm or the code after
+the statement.
+
 **`while let`** — loop as long as the condition holds; the same chaining rules
-apply:
+apply. The scrutinee is evaluated again before every iteration, and the loop
+ends the first time the pattern does not match:
 
 ```hew
-fn main() {
-    let m: HashMap<string, i64> = {"a": 1, "b": 2};
+fn next(count: i64) -> Option<i64> {
+    println(f"check {count}");
+    if count < 2 { .Some(count * 10) } else { .None }
+}
 
-    while let .Some(v) = m.get("a") {
-        println(f"{v}");
-        break;
+fn main() {
+    var count = 0;
+    while let .Some(value) = next(count) {
+        println(f"got {value}");
+        count += 1;
     }
 }
+// Output:
+// check 0
+// got 0
+// check 1
+// got 10
+// check 2
 ```
 
 **`let … else` (normative).** A `let` statement with a refutable pattern takes
@@ -9787,7 +9807,7 @@ fn port(config: HashMap<string, string>) -> Result<i64, string> {
 ```
 
 **Patterns (normative).** Every pattern `match` accepts is accepted here:
-payload and unit variants, records, tuples, literals, or-patterns and `_`, with
+payload and unit variants, records, tuples, literals, ranges, or-patterns and `_`, with
 the variant spelling rule of §3.1 (a bare `Some(x)` pattern is
 `E_BARE_VARIANT_PATTERN`). A refutable pattern in a plain `let` without `else`
 is `E_REFUTABLE_LET`. All three forms lower through the same pattern path as
@@ -10176,9 +10196,10 @@ fn main() {
 tests the arms from top to bottom and runs the first arm whose pattern
 matches and whose guard, if any, is true. A guard is evaluated only when its
 arm's pattern matches, at most once, and a false guard moves on to the next
-arm. No later arm is tested once one is selected. Patterns may overlap, and a
-wildcard or binding arm may appear in any position; an arm that an earlier
-arm always takes first is never run.
+arm. No later arm is tested once one is selected. Patterns may overlap; where
+a literal and a range, or two ranges, both match a value, the earlier arm
+takes it. An arm written after an unguarded wildcard or binding arm can never
+be selected, and the compiler warns that it is unreachable.
 
 ```hew
 fn note(value: i64) -> i64 {
@@ -10214,6 +10235,11 @@ fn main() {
   anything and binds it;
 - a literal: an integer (including a negative one), float, `bool`, `char`,
   string or duration literal;
+- a range of integers or `char`s: `lo..=hi` includes both bounds and
+  `lo..hi` stops before `hi`, as in `1..=5`, `-10..0` and `'a'..='z'`. Both
+  bounds are literals of the scrutinee's type and the range must hold at least
+  one value, so `5..=1` and `3..3` are errors; `1..` and `..5` are not
+  patterns. A range stands wherever a literal may;
 - an enum variant, `.Variant`, `.Variant(p, ...)` or `.Variant { field: p, ... }`,
   or the same qualified by its type (§3.1), as described below;
 - a tuple `(p, ...)` or a record `Type { field: p, ... }`, with the nesting
@@ -10222,8 +10248,42 @@ fn main() {
   bind the same names;
 - a regex literal `re"..."` against a `string`.
 
-There are no range patterns; test a range with a guard such as
-`n if n >= 1 && n <= 5`.
+```hew
+fn grade(score: u8) -> string {
+    match score {
+        90..=100 => "A",
+        80..90 => "B",
+        0..80 => "C",
+        _ => "invalid",
+    }
+}
+
+fn class(c: char) -> string {
+    match c {
+        'a'..='z' | 'A'..='Z' => "letter",
+        '0'..='9' => "digit",
+        _ => "other",
+    }
+}
+
+fn main() {
+    println(grade(95));
+    println(grade(80));
+    println(grade(200));
+    println(class('q'));
+    println(class('7'));
+    if let 1..=9 = 4 {
+        println("one digit");
+    }
+}
+// Output:
+// A
+// B
+// invalid
+// letter
+// digit
+// one digit
+```
 
 **Variant and record patterns (normative).** A variant written without a
 payload, `.Hop`, matches that variant whatever it carries and binds nothing.
@@ -10233,10 +10293,12 @@ A written payload follows the variant's declaration:
   variant carries. On `Hop(i64, i64)`, `.Hop(a, _)` matches, while `.Hop(a)`
   and `.Hop(a, b, c)` are errors.
 - A unit variant takes no payload: `.Stay(_)` is an error.
-- A struct variant's `.Moved { field: p, ... }` names declared fields and may
-  leave the rest out, with or without `..`: `.Moved { tint }` matches every
-  `Moved` and binds its `tint`. Naming a field the variant does not declare is
-  an error.
+- A struct variant's `.Moved { field: p, ... }` names every declared field or
+  ends with `..`, as a record pattern does: on `Moved { to: i64; tint: Tint; }`,
+  `.Moved { tint, .. }` matches every `Moved` and binds its `tint`, while
+  `.Moved { tint }` is an error. Naming a field the variant does not declare is
+  an error. A machine state's pattern names only the fields the state
+  declares; state the compiler keeps for `history` is not part of it.
 - Braces on a tuple or unit variant, and parentheses on a struct variant, are
   errors.
 
@@ -10251,10 +10313,14 @@ scrutinee's type; a match that does not is a compile error naming a missing
 case. `bool` is covered by `true` and `false`, an enum by each of its
 variants, `Option` by `.Some(_)` and `.None`, and `Result` by `.Ok(_)` and
 `.Err(_)`. Integer, float, `char` and string scrutinees have too many values
-to list, so their matches need a wildcard or binding arm. Tuples, records and
-variant payloads are covered position by position; a variant written without
-a payload, an omitted struct-variant field and a `..` rest cover every value
-in their place. An arm with a guard
+to list. A float or string match needs a wildcard or binding arm. An integer
+or `char` match is also covered by literals and ranges that together span
+every value of the type, as `0..=127` and `128..=255` do for `u8`; when they
+leave a gap, the error names it, as in `missing 6..=255`. The values of `char`
+are the Unicode scalars, `'\u{0}'..='\u{D7FF}'` and `'\u{E000}'..='\u{10FFFF}'`.
+Tuples, records and variant payloads are covered position by position; a
+variant written without a payload and a `..` rest cover every value in their
+place. An arm with a guard
 covers nothing, because its guard may be false. Since every match is
 exhaustive, a compiled program never reaches a `match` that no arm takes.
 

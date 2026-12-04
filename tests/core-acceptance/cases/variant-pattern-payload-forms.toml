@@ -1,6 +1,6 @@
 [[case]]
 id = "variant-pattern-payload-forms"
-intent = "A variant written without its payload matches and covers it whatever it carries, a tuple variant's payload lists every value, and a struct variant's braces name only the fields an arm needs, in match, if let and let-else, over owned payloads as well as scalars."
+intent = "A variant written without its payload matches and covers it whatever it carries, a tuple variant's payload lists every value, and a struct variant's braces name the fields an arm needs and end with `..` for the rest, in match, if let and let-else, over owned payloads as well as scalars."
 source = "cases/variant-pattern-payload-forms.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

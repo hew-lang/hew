@@ -317,6 +317,95 @@ fn float_literals_without_a_digit_on_one_side_get_a_hint() {
 }
 
 #[test]
+fn range_patterns_parse_with_both_bounds() {
+    let source = "fn f(n: i64, c: char) {\n    match n { -5..=-1 => 0, 0..10 => 1, _ => 2 }\n    match c { 'a'..='z' => 0, _ => 1 }\n}";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut ranges = Vec::new();
+    for (item, _) in &parsed.program.items {
+        let Item::Function(function) = item else {
+            continue;
+        };
+        let statements = function
+            .body
+            .stmts
+            .iter()
+            .filter_map(|(stmt, _)| match stmt {
+                Stmt::Match { arms, .. } => Some(arms),
+                _ => None,
+            });
+        let trailing = function
+            .body
+            .trailing_expr
+            .iter()
+            .filter_map(|expr| match &expr.0 {
+                Expr::Match { arms, .. } => Some(arms),
+                _ => None,
+            });
+        for arms in statements.chain(trailing) {
+            for arm in arms {
+                if let Pattern::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = &arm.pattern.0
+                {
+                    ranges.push((start.0.clone(), end.0.clone(), *inclusive));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        ranges,
+        vec![
+            (
+                Literal::Integer {
+                    value: -5,
+                    radix: IntRadix::Decimal
+                },
+                Literal::Integer {
+                    value: -1,
+                    radix: IntRadix::Decimal
+                },
+                true
+            ),
+            (
+                Literal::Integer {
+                    value: 0,
+                    radix: IntRadix::Decimal
+                },
+                Literal::Integer {
+                    value: 10,
+                    radix: IntRadix::Decimal
+                },
+                false
+            ),
+            (Literal::Char('a'), Literal::Char('z'), true),
+        ]
+    );
+}
+
+#[test]
+fn range_patterns_need_two_bounds_of_one_kind() {
+    for (source, message) in [
+        (
+            "fn f(n: i64) -> i64 { match n { 1.. => 0, _ => 1 } }",
+            "needs an end bound",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 1..='z' => 0, _ => 1 } }",
+            "both integers or both characters",
+        ),
+    ] {
+        let errors = parse(source).errors;
+        assert!(
+            errors.iter().any(|error| error.message.contains(message)),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn body_refusals_name_the_token_found() {
     for (source, found) in [
         (

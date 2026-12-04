@@ -356,8 +356,71 @@ impl Parser<'_> {
             }
         };
 
+        if let Pattern::Literal(start_literal @ (Literal::Integer { .. } | Literal::Char(_))) =
+            &pattern
+        {
+            if let Some(inclusive) = match self.peek() {
+                Some(Token::DotDot) => Some(false),
+                Some(Token::DotDotEqual) => Some(true),
+                _ => None,
+            } {
+                let start_literal = (start_literal.clone(), start..self.last_token_end);
+                return self.parse_range_pattern_end(start, start_literal, inclusive);
+            }
+        }
+
         let end = self.last_token_end;
         Some((pattern, start..end))
+    }
+
+    /// The rest of a range pattern after its first bound: the `..` or `..=`
+    /// and a literal end bound of the same kind.
+    fn parse_range_pattern_end(
+        &mut self,
+        start: usize,
+        start_literal: Spanned<Literal>,
+        inclusive: bool,
+    ) -> Option<Spanned<Pattern>> {
+        let operator = self.peek_span();
+        self.advance();
+        let bound_starts = matches!(
+            self.peek(),
+            Some(Token::Integer(_) | Token::CharLit(_) | Token::Minus)
+        );
+        let end_bound = if bound_starts {
+            self.parse_base_pattern()?
+        } else {
+            (Pattern::Wildcard, operator.clone())
+        };
+        let end_literal = match end_bound.0 {
+            Pattern::Literal(literal @ (Literal::Integer { .. } | Literal::Char(_)))
+                if std::mem::discriminant(&literal) == std::mem::discriminant(&start_literal.0) =>
+            {
+                (literal, end_bound.1)
+            }
+            _ => {
+                let message = if bound_starts {
+                    "a range pattern's bounds are both integers or both characters"
+                } else {
+                    "a range pattern needs an end bound; `1..` and `..5` are not patterns"
+                };
+                self.error_at_with_hint(
+                    message.to_string(),
+                    start..end_bound.1.end.max(operator.end),
+                    "write both bounds as integer or character literals, as in `1..=5` or `'a'..='z'`",
+                );
+                return None;
+            }
+        };
+        let end = self.last_token_end;
+        Some((
+            Pattern::Range {
+                start: start_literal,
+                end: end_literal,
+                inclusive,
+            },
+            start..end,
+        ))
     }
 
     pub(crate) fn parse_match_arm(&mut self) -> Option<MatchArm> {

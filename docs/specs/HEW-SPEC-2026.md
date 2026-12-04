@@ -2032,6 +2032,12 @@ imported file is one of those private items; only the root file's `main` is the
 program entry. The file is also reachable as a module named by its file stem
 (`helpers.name`).
 
+The path is a string literal: `"..."` with the escapes listed under *Lexical
+structure* (§12), or `r"..."` taken as written. `/` separates directories on
+every platform, so `import "codecs/huffman.hew";` names the same file on
+Linux, macOS and Windows. A `\` in the path is refused with
+`E_IMPORT_PATH_SEPARATOR`, whose message gives the `/` spelling.
+
 An aliased quoted import (`import "codecs/huffman.hew" as huffman;`) binds the
 file only as the module `huffman`, like `import path as alias;`; none of its
 items are bound unqualified. Two files that publish the same name can then be
@@ -4911,6 +4917,26 @@ fn main() {
 ```
 
 F-strings are the sole string interpolation syntax in Hew.
+
+**Number display.** `print`, `println` and `{}` in an f-string show an
+integer in decimal, with a leading `-` when it is negative. A float, `f32` or
+`f64`, shows at most six significant digits, with trailing zeros and a
+trailing point dropped. It takes exponent form, such as `1e+06` or
+`1.5e-05`, when its magnitude rounded to six digits is below `0.0001` or at
+least `1000000`. `{x:?}` shows a float the same way.
+
+```hew
+fn main() {
+    println(f"{1.0} {2.5} {0.1 + 0.2} {1000.0005} {123456789.125}");
+    println(f"{100000.0} {1000000.0} {0.0001} {0.000015} {-0.0}");
+    let zero = 0.0;
+    println(f"{1.0 / zero} {-1.0 / zero} {zero / zero}");
+}
+// Output:
+// 1 2.5 0.3 1000 1.23457e+08
+// 100000 1e+06 0.0001 1.5e-05 -0
+// inf -inf nan
+```
 
 **One string surface (normative).** String operations are methods on `string`.
 The `string_*` builtin family — the `string_*`-prefixed names, `substring`,
@@ -8999,15 +9025,25 @@ Directly bound closure literals can infer generic signatures, as in `let identit
 
 ### Lexical structure
 
-**Source text (normative).** A source file is UTF-8. Spaces, tabs, carriage
+**Source text (normative).** A source file is UTF-8 with no byte-order mark;
+a leading U+FEFF is an error at the start of the file. Spaces, tabs, carriage
 returns and newlines separate tokens and are otherwise insignificant; a
 newline never ends a statement or member.
 
 **Comments.** `//` starts a comment that runs to the end of its line. `/*`
 starts a block comment that ends at its matching `*/`; block comments nest, so
 `/* a /* b */ c */` is one comment, and an unclosed `/*` is an error at the
-comment. `///` documents the item that follows it and `//!` documents the
-enclosing module; both run to the end of the line.
+comment.
+
+`///`, `////` or any longer run of `/` starts a doc comment for what follows
+it: an item, or a field, variant or member inside a type, enum, trait, `impl`
+or actor body. Machine bodies and `extern` blocks take none. `//!` starts a
+module doc comment, written at the top level of a file, outside any item and
+not between a doc comment and its item. Both run to the end of the line.
+Unlike `//` comments they are tokens: a `///` anywhere else, such as in a
+function body, before a parameter or `match` arm, after the last member of a
+body or with nothing after it at the end of a file, is an error, as is a
+`//!` inside an item. Write `//` there.
 
 **Identifiers.** An identifier is an ASCII letter or `_` followed by ASCII
 letters, digits and `_`. The keywords below are not identifiers. A loop label
@@ -9015,11 +9051,12 @@ is `@` followed by an identifier (§12.4).
 
 **Integer literals.** An integer literal is decimal digits, or digits of
 another radix after a prefix: `0x` or `0X` for hexadecimal, `0o` or `0O` for
-octal, and `0b` or `0B` for binary. `_` may separate digits anywhere after the
-first digit, which follows any prefix: `1_000_000`, `0xFF_FF`. `0x_FF` is an
-error. A sign is not part of a literal; `-5`
-applies unary minus to `5`. A digit outside the literal's radix, such as
-`0xFG` or `0b102`, is an error at the literal.
+octal, and `0b` or `0B` for binary. After the first digit, which follows any
+prefix, `_` may appear anywhere and any number of times and is ignored:
+`1_000_000`, `0xFF_FF`, `1__0` and `1_` are literals, and `0x_FF` is an
+error. A sign is not part of a literal; `-5` applies unary minus to `5`. A
+digit outside the literal's radix, such as `0xFG` or `0b102`, is an error at
+the literal.
 
 **Float literals.** A float literal is digits, a `.`, at least one digit, and
 an optional exponent: `e` or `E`, an optional `+` or `-`, and decimal digits.
@@ -9054,8 +9091,11 @@ cannot continue a line; join two literals with `+` to split a long one.
 
 - `"..."` is a `string`. Its body may span lines; a newline in the body is
   part of the value.
-- `f"..."` is an interpolated `string`: `{expr}` embeds an expression, and a
-  quoted literal inside the braces keeps its own quoting.
+- `f"..."` is an interpolated `string`: `{expr}` embeds an expression. A
+  character, string or raw string literal inside the braces keeps its own
+  quoting, so a brace or quote in it belongs to that literal: `f"{'}'}"` is
+  `}`. A literal brace outside an interpolation is written `\{` or `\}`;
+  `{{` is an error.
 - `r"..."` is a raw `string`: its body is taken verbatim with no escapes, so
   it cannot contain `"`.
 - `b"..."` is a `bytes` value: `\xHH` is one byte, and every other character
@@ -9064,8 +9104,15 @@ cannot continue a line; join two literals with `+` to split a long one.
 - `re"..."` is a regex literal. Only `\"` is decoded; every other backslash
   reaches the regex engine as written, so `re"\d+"` matches digits.
 
+Every other place that takes quoted text, such as an import path (§3.5), an
+attribute argument, an `extern` ABI name or a wire name, takes a `"..."`
+literal with its escapes decoded or an `r"..."` literal taken as written.
+
 **Tuple indexes.** `t.0` reads a tuple element, and `t.0.1` reads element `1`
-of element `0`, although `0.1` elsewhere is a float literal.
+of element `0`, although `0.1` elsewhere is a float literal. An index is `0`
+or decimal digits without a leading zero; `t.00`, `t.01`, `t.0x1` and `t.1_0`
+are errors at the index. A tuple has no named fields, so `t.name` is an error
+at the access, as is an index past the last element.
 
 ```hew
 fn main() {
@@ -9470,7 +9517,9 @@ The deadline covers the region; its structured failure is separate from an
 ordinary Result returned by `calculate` (§4.2).
 
 ```ebnf
-DurationLit = IntLit ("ns" | "us" | "ms" | "s" | "m" | "h") ;
+DurationLit = Digits [ "." Digits ] ( "ns" | "us" | "ms" | "s" | "m" | "h" ) ;
+Digits      = Digit { Digit | "_" } ;
+Digit       = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 ```
 
 ### 12.4 Labelled Loops
@@ -9535,6 +9584,10 @@ fn main() {
 - `break` or `continue` outside a loop, or naming a label that no enclosing
   loop carries, is a compile error. `return` leaves the function from any
   depth.
+- A closure, a `gen` block and a `fork` body are bodies of their own. A loop
+  around one does not enclose its body, so `break` and `continue` inside it
+  reach only loops in that body; one that names or needs an outer loop is
+  outside a loop.
 
 ```hew
 fn bound(label: string, value: i64) -> i64 {
@@ -10037,8 +10090,9 @@ operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
 - `&&` and `||` evaluate the right operand only when the left one does not
   decide the result. `&` and `|` on `bool` always evaluate both.
 - `a ?? b` evaluates `b` only when `a` is `None`.
-- A call evaluates the receiver of a method call, then the arguments left to
-  right as written (§12.7).
+- A call evaluates the callee, or the receiver of a method call, then the
+  arguments left to right as written (§12.7): `pick()(note())` calls `pick`
+  before `note`.
 - Tuple, array and `Vec` literal elements, record literal fields and the
   parts of an `f"..."` string are evaluated left to right as written, whatever
   order the record type declares its fields in.
@@ -10051,12 +10105,14 @@ operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
   its scrutinee once, before any arm (§12.12).
 
 **Faults stop evaluation (normative).** An operation that traps, such as an
-integer overflow, a division by zero or an index out of bounds, traps after
-its own operands are evaluated and before anything to its right. `v[i] = x`
-evaluates `i` and `x` before the bounds check of its store, while `v[i] += x`
-checks the bounds when it reads `v[i]`, before `x`. Effects that happened
-before the trap remain; the trap then ends the program as §5.8 describes,
-unless a supervisor recovers it.
+integer overflow, an integer division or remainder by zero or an index out of
+bounds, traps after its own operands are evaluated and before anything to its
+right. `v[i] = x` evaluates `i` and `x` before the bounds check of its store,
+while `v[i] += x` checks the bounds when it reads `v[i]`, before `x`. Effects
+that happened before the trap remain; the trap then ends the program as §5.8
+describes, unless a supervisor recovers it. Float arithmetic does not trap:
+`1.0 / 0.0` is `inf`, `-1.0 / 0.0` is `-inf`, and `0.0 / 0.0` and `x % 0.0`
+are `nan`.
 
 ```hew
 type Pair { first: i64; second: i64; }
@@ -10152,18 +10208,31 @@ covers nothing, because its guard may be false. Since every match is
 exhaustive, a compiled program never reaches a `match` that no arm takes.
 
 **Current implementation limitation.** Tuple and record patterns nest freely
-in `let` and `for` bindings. Elsewhere two nested forms are refused at
-compile time:
+in `let` and `for` bindings, which admit only patterns that cannot fail. In a
+`match` arm, `if let`, `while let` or `let … else` pattern, nesting is limited
+as below. A record pattern may name its type bare or qualified by its module,
+as in `geo.Point { x, y }`. Each refused form is a compile error at the nested
+part; test that part with a guard instead.
 
-- Inside a variant payload, a tuple or record destructure may hold only
-  bindings, wildcards and further destructures: `.Some((n, flag))` and
-  `.Some(Point { x, y })` match, while `.Some((1, flag))` and
-  `.Some((.Red, n))` are refused. Test such a part with a guard, as in
-  `.Some((n, flag)) if n == 1 => ...`.
-- At the top of a `match` arm, `if let` or `let … else` pattern, a tuple or
-  record cannot hold another tuple or record, even one that only binds:
-  `(a, (b, c)) =>` is refused. Bind the inner value and destructure it with
-  `let`.
+- A tuple variant's payload (`.Some(p)`) holds a binding, `_`, a literal, a
+  constructor such as `.Some(.Red)`, or a tuple or record destructure such as
+  `.Some((n, flag))` or `.Some(Point { x, y })`.
+- A struct variant's field (`.Moved { to: p }`) holds the same, except a
+  constructor.
+- A destructure inside a payload holds only bindings, `_` and further
+  destructures: `.Some((n, (a, b)))` matches, while `.Some((1, flag))` and
+  `.Some((.Red, n))` are refused. Write `.Some((n, flag)) if n == 1` instead.
+- A constructor nested in a payload, as in `.Some(.Some(p))`, holds a binding,
+  `_`, a literal or another constructor, but no destructure:
+  `.Some(.Some((a, b)))` is refused.
+- At the top of a pattern, a tuple element or record field holds a binding,
+  `_`, a literal or a constructor, but no tuple or record: `(a, (b, c)) =>` is
+  refused. Bind the inner value and destructure it with `let`.
+- An or-pattern or a regex literal stands only at the top of a pattern, never
+  inside a payload, tuple or field: `.Some(1 | 2)` and `(n, re"^a")` are
+  refused. Write `.Some(n) if n == 1 || n == 2` instead.
+- Record shorthand `{ x, y }` does not nest; name the type, as in
+  `.Some(Point { x, y })`.
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"

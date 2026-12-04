@@ -13,7 +13,8 @@
 //! ```
 //!
 //! `import app.model;` imports a package module. A quoted import such as
-//! `import "helpers.hew";` loads a source file relative to the importer. Add
+//! `import "helpers.hew";` loads a source file relative to the importer, with
+//! `/` between directories on every platform, as in `"codecs/huffman.hew"`. Add
 //! `as name` to a whole-module import to choose its local qualifier, or use a
 //! brace selection to import named public items.
 //!

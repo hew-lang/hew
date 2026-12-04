@@ -61,12 +61,18 @@
 //! binding arm. Guarded arms do not count toward coverage. Patterns are
 //! literals, `_`, bindings, variants, tuples, records, regex literals and
 //! or-patterns `a | b`; there are no range patterns, so test a range with a
-//! guard. Two nested forms are not yet supported. Inside a variant payload, a
-//! tuple or record destructure takes only bindings and wildcards: match
-//! `.Some((n, flag)) if n == 1` rather than `.Some((1, flag))`. A `match` or
-//! `if let` pattern cannot nest one tuple or record directly inside another,
-//! as in `(a, (b, c))`; bind the inner value and destructure it with `let`,
-//! where nesting is allowed.
+//! guard.
+//!
+//! Nesting inside a `match`, `if let`, `while let` or `let ... else` pattern
+//! is not yet free. A destructure inside a variant payload takes only
+//! bindings, wildcards and further destructures: match
+//! `.Some((n, flag)) if n == 1` rather than `.Some((1, flag))`. A constructor
+//! nested in a payload, as in `.Some(.Some(n))`, takes no destructure, and a
+//! struct variant's field takes no constructor. At the top of a pattern, a
+//! tuple or record cannot hold another tuple or record, as in `(a, (b, c))`;
+//! bind the inner value and destructure it with `let`, where nesting is
+//! allowed. Or-patterns and regex literals stand only at the top of a
+//! pattern. The language specification (§12.12) lists each case.
 //!
 //! `if let` and `while let` use the same pattern language when only one case
 //! matters. Conditions may chain boolean expressions and `let` patterns with
@@ -87,6 +93,8 @@
 //! `continue` moves a `for` loop to its next item and makes a `while` loop
 //! check its condition again. Prefix a loop with a label such as `@outer:` and
 //! write `break @outer` or `continue @outer` to target it from a nested loop.
+//! A closure, `gen` block or `fork` body is its own body, so `break` and
+//! `continue` inside one cannot leave a loop around it.
 //!
 //! ## Cleanup
 //!

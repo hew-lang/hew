@@ -59,13 +59,18 @@
 //! `let small: u8 = 1;` rather than `1u8`. Integers may use `0x`, `0o` or `0b`
 //! for hexadecimal, octal or binary, with `_` between digits, as in
 //! `0xFF_FF`. A float has digits on both sides of its point, as in `0.5` and
-//! `1.0e-3`.
+//! `1.0e-3`. A float prints with at most six significant digits:
+//! `println(0.1 + 0.2)` prints `0.3`, and `1000000.0` prints `1e+06`.
+//! Integer division by zero stops the program; float division gives `inf`,
+//! `-inf` or `nan`.
 //!
 //! String, character and byte-string literals take the escapes `\n`, `\t`, `\r`, `\0`, `\\`,
 //! `\"`, `\'`, `\xHH` and `\u{...}`; any other escape is an error. `r"..."`
 //! is a raw string with no escapes, `b"..."` is a `bytes` value, and
 //! `f"..."` interpolates `{expr}`, with `\{` and `\}` for literal braces.
-//! `/* ... */` comments nest.
+//! A tuple's elements are read by position, as in `pair.0` and `pair.1`.
+//! `/* ... */` comments nest. `///` documents the item, field or variant that
+//! follows it and is an error anywhere else, so write `//` for other notes.
 //!
 //! ## Functions, ownership, and errors
 //!

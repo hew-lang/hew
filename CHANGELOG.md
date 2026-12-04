@@ -20,6 +20,17 @@
 - A wait cycle is reported even when a task that a generator moved to ends the
   generator's wait while its actor waits again; before, that end could hide
   the actor's new wait and leave the cycle hanging.
+- A call to a crashed `transient` child's role reports `Restarting`, not
+  `Dead`, while its `#[on(crash)]` hook has yet to answer, as the sandbox
+  already did.
+- A `monitor` or `link` on a role made after its tree ends, or while a group
+  restart stops the child it held, hears how that child ended, as one made
+  before does: a terminated child reports `Terminated`, not `Stopped`.
+- A call to a pool member after its pool or tree has ended answers `Dead`
+  instead of faulting because the pool is gone.
+- `HEW_OBSERVE=hot` takes effect in a program that starts no actor.
+- `link`, `unlink` and `monitor` on a supervisor handle are refused at compile
+  time; before, they compiled and faulted when they ran.
 
 ## [0.11.3] - 2026-12-02
 

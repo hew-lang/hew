@@ -244,8 +244,8 @@ fn apply_binding_effect(binding: &mut Binding, effect: &BindingEffect, regions: 
             binding.value_candidates.join(candidates.clone());
         }
     }
-    if let Some(collection_borrow) = &effect.collection_borrow {
-        binding.collection_borrow.clone_from(collection_borrow);
+    if let BorrowEffect::Leaves(origin) = &effect.collection_borrow {
+        binding.collection_borrow.clone_from(origin);
     }
 }
 
@@ -659,7 +659,16 @@ struct BindingEffect {
     moved_places: Vec<MovedPlace>,
     released_at: Option<Span>,
     value_candidates: Option<crate::check::IndirectCallCandidates>,
-    collection_borrow: Option<Option<Span>>,
+    collection_borrow: BorrowEffect,
+}
+
+/// The collection borrow one deferred body leaves on one binding.
+#[derive(Debug, Default)]
+enum BorrowEffect {
+    #[default]
+    Unchanged,
+    /// The body leaves this borrow origin, or no borrow.
+    Leaves(Option<Span>),
 }
 
 /// A deferred body's use that the state at an exit cannot satisfy.
@@ -1179,15 +1188,18 @@ impl TypeEnv {
                 released_at: binding.released_at.clone(),
                 value_candidates: (binding.value_candidates != entry.value_candidates)
                     .then(|| binding.value_candidates.clone()),
-                collection_borrow: (binding.collection_borrow != entry.collection_borrow)
-                    .then(|| binding.collection_borrow.clone()),
+                collection_borrow: if binding.collection_borrow == entry.collection_borrow {
+                    BorrowEffect::Unchanged
+                } else {
+                    BorrowEffect::Leaves(binding.collection_borrow.clone())
+                },
             };
             if !effect.reinit.is_empty()
                 || effect.moved
                 || !effect.moved_places.is_empty()
                 || effect.released_at.is_some()
                 || effect.value_candidates.is_some()
-                || effect.collection_borrow.is_some()
+                || matches!(effect.collection_borrow, BorrowEffect::Leaves(_))
             {
                 effects.push((binding.id, effect));
             }

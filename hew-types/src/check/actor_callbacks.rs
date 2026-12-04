@@ -155,7 +155,7 @@ impl Checker {
                 .note_use_by_id(field, &[], site, crate::env::PlaceUse::ActorInput(method));
         }
         for hole in self.actor_state_holes() {
-            self.push_actor_input_hole(method, hole.field, hole.place, hole.moved_at, site);
+            self.push_actor_input_hole(method, hole.field, &hole.place, hole.moved_at, site);
         }
     }
 
@@ -175,8 +175,7 @@ impl Checker {
         let current = self
             .current_actor_type
             .as_ref()
-            .and_then(|ty| ty.head())
-            .and_then(|head| head.nominal());
+            .and_then(|ty| ty.head()?.nominal());
         if current != Some(owner) {
             return;
         }
@@ -187,7 +186,7 @@ impl Checker {
             .chain(moved_path.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(".");
-        self.push_actor_input_hole(method, field, place, moved_at, site);
+        self.push_actor_input_hole(method, field, &place, moved_at, site);
     }
 
     /// Record one refused read of a state field by an actor method call,
@@ -196,7 +195,7 @@ impl Checker {
         &mut self,
         method: DefId,
         field: u32,
-        place: String,
+        place: &str,
         moved_at: Span,
         site: &Span,
     ) {

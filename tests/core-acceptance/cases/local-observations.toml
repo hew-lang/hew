@@ -7,4 +7,5 @@ timeout_seconds = 30
 
 [case.expected]
 stdout = "local observations own subscriptions and report context\n"
-exit = 0
+# The crashed link target is an unrecovered fault (spec 5.8).
+exit = 1

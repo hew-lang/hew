@@ -141,7 +141,6 @@ fn main() {
         end(second, how);
         report(f"{how}, linked after", arm(second));
     }
-
     let tree = spawn Tree;
     let befores = [tree.stop_before, tree.terminate_before, tree.panic_before];
     let afters = [tree.stop_after, tree.terminate_after, tree.panic_after];
@@ -155,13 +154,11 @@ fn main() {
         restarted(afters[i]);
         report(f"role {hows[i]}, linked after", arm(afters[i]));
     }
-
     let kept = spawn Kept;
     assert(kept.peer.ping().expect("live peer") == 1);
     stop(kept);
     stopped(kept);
     report("role after its tree stopped", arm(kept.peer));
-
     let fragile = spawn Fragile;
     for _ in 0..2 {
         assert(fragile.peer.fail().is_err());

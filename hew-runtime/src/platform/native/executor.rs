@@ -199,10 +199,7 @@ pub(crate) fn spawn_deferred_thread(
 ) -> bool {
     // Its teardown can finish an actor's end that the program waits on.
     let source = crate::shutdown::HostSource::register();
-    let work = move || {
-        let _source = source;
-        work();
-    };
+    let work = move || source.run(work);
     if let Ok(handle) = std::thread::Builder::new().name(name.into()).spawn(work) {
         crate::lifetime::live_actors::push_deferred_teardown_thread(handle);
         true

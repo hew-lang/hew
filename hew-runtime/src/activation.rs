@@ -721,6 +721,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
     let _activation_metrics = ActivationMetricsGuard::new();
     let _ended = ActivationEnd {
         without_completion: a.native_completion().is_none(),
+        background: a.is_background(),
     };
 
     let mut msgs_processed: u32 = 0;
@@ -1586,13 +1587,14 @@ pub(crate) fn activate_actor(actor: *mut HewActor) {
 /// actor without a native completion, which reports its end only there.
 struct ActivationEnd {
     without_completion: bool,
+    background: bool,
 }
 impl Drop for ActivationEnd {
     fn drop(&mut self) {
         if self.without_completion {
             crate::program_end::idle_edge();
         } else {
-            crate::program_end::turn_left();
+            crate::program_end::turn_left(self.background);
         }
     }
 }

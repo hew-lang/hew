@@ -17,7 +17,7 @@
 //! request (see [`crate::shutdown_signal`]).
 
 use std::ffi::c_int;
-use std::sync::atomic::{fence, AtomicUsize, Ordering};
+use std::sync::atomic::{fence, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::lifetime::live_actors::StopSelection;
@@ -319,13 +319,75 @@ impl Drop for HostSource {
     }
 }
 
+thread_local! {
+    /// Whether a [`HostSource`] counts this thread.
+    static HOSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl HostSource {
+    /// Run `work` as the thread this source counts.
+    pub(crate) fn run(self, work: impl FnOnce()) {
+        HOSTED.set(true);
+        work();
+        HOSTED.set(false);
+        drop(self);
+    }
+}
+
+/// Counted host threads blocked on the program's own work, each with the test
+/// of whether what it waits for has ended. An entry stands in for its thread's
+/// count: both change together under this lock, so a scan finds one or the
+/// other.
+static BLOCKED_HOSTS: Mutex<Vec<(u64, BlockedOn)>> = Mutex::new(Vec::new());
+type BlockedOn = Box<dyn Fn() -> bool + Send>;
+static NEXT_BLOCKED_HOST: AtomicU64 = AtomicU64::new(0);
+
+/// A counted host thread blocks on the program's own work, which it waits for
+/// and cannot wake. Until the guard drops the thread counts only once what it
+/// waits for has ended: it can then go on.
+pub(crate) struct HostBlocked(Option<u64>);
+
+impl HostBlocked {
+    pub(crate) fn enter(ended: impl Fn() -> bool + Send + 'static) -> Self {
+        if !HOSTED.get() {
+            return Self(None);
+        }
+        let id = NEXT_BLOCKED_HOST.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut blocked = BLOCKED_HOSTS.lock_or_recover();
+            blocked.push((id, Box::new(ended)));
+            HOST_SOURCES.fetch_sub(1, Ordering::AcqRel);
+        }
+        crate::program_end::idle_edge();
+        Self(Some(id))
+    }
+}
+
+impl Drop for HostBlocked {
+    fn drop(&mut self) {
+        if let Some(id) = self.0 {
+            let mut blocked = BLOCKED_HOSTS.lock_or_recover();
+            HOST_SOURCES.fetch_add(1, Ordering::AcqRel);
+            blocked.retain(|(entry, _)| *entry != id);
+        }
+    }
+}
+
+/// Whether a host thread can still deliver: one runs, or one that blocked on
+/// the program's own work can go on.
+fn host_threads_can_wake() -> bool {
+    let blocked = BLOCKED_HOSTS.lock_or_recover();
+    HOST_SOURCES.load(Ordering::Acquire) != 0 || blocked.iter().any(|(_, ended)| ended())
+}
+
 /// Whether something outside the program's own turns and timers could still
 /// wake its work: an I/O wait, a library or teardown thread that delivers to
-/// actors, a blocking-pool job, a signal subscription, a child process's exit or a
-/// distributed node, an admitted producer or an armed supervisor restart.
+/// actors or can go on, a blocking-pool job, a signal subscription, a child
+/// process's exit or a distributed node, an admitted producer or an armed
+/// supervisor restart.
 pub(crate) fn host_can_wake() -> bool {
     reactor::has_waiters()
-        || HOST_SOURCES.load(Ordering::Acquire) != 0
+        || host_threads_can_wake()
         || crate::blocking_pool::runtime_has_jobs()
         || crate::shutdown_signal::has_subscribers()
         || crate::program_end::awaits_external_request()
@@ -514,6 +576,12 @@ fn stop_in_order(selection: StopSelection) -> bool {
             confirmed = false;
             continue;
         }
+        // A runtime torn down without the program's end stops supervised
+        // actors itself, and its cleanup bounds the stops under way.
+        if selection == StopSelection::Unsupervised && await_supervisor_stops() {
+            confirmed = false;
+            continue;
+        }
         if confirmed {
             return true;
         }
@@ -523,6 +591,31 @@ fn stop_in_order(selection: StopSelection) -> bool {
             return false;
         }
         confirmed = true;
+    }
+}
+
+/// Wait for the supervisor stops already under way, such as one `main`
+/// requested: each finishes on its owner's thread, which recovers a stall in
+/// it. Returns whether any was under way.
+fn await_supervisor_stops() -> bool {
+    use crate::lifetime::local_handles::current_supervisor_teardowns_in_flight as under_way;
+    if !under_way() {
+        return false;
+    }
+    loop {
+        let edge = crate::program_end::EdgeSample::take();
+        if !under_way() {
+            return true;
+        }
+        if crate::driver::active() {
+            // A queued stop is a participant: running it finishes it. One that
+            // nothing can finish is left to runtime cleanup, which fails closed.
+            if crate::driver::advance_program(under_way) == crate::driver::Advance::Stuck {
+                return false;
+            }
+        } else {
+            edge.wait(None);
+        }
     }
 }
 

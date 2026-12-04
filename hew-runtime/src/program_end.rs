@@ -270,13 +270,15 @@ pub(crate) fn idle_edge() {
 /// A frequent source of work ended: an I/O wait, a message's admission, a
 /// timer, a blocking job. While a worker is awake the edge is left to the last
 /// one to park, which raises its own: no end predicate can turn before then.
+/// A `#[background]` actor's turns may keep a worker awake for good, so in a
+/// program that declares one every source raises.
 pub(crate) fn idle_edge_if_parked() {
     #[cfg(not(target_arch = "wasm32"))]
     {
         // Pairs with the fence after a worker counts itself parked: a raise
         // that finds a worker awake is followed by that worker's own edge.
         std::sync::atomic::fence(Ordering::SeqCst);
-        if crate::scheduler::worker_awake() {
+        if crate::scheduler::worker_awake() && !crate::actor_names::has_background() {
             return;
         }
     }
@@ -285,6 +287,7 @@ pub(crate) fn idle_edge_if_parked() {
 
 /// Every worker has parked. A `main` that waits on work nothing can wake has
 /// stalled, as the driver finds when it has nothing to run.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn all_idle() {
     idle_edge();
     stall_main_if_stuck();
@@ -951,6 +954,10 @@ pub(crate) fn report_stop_stall() {
 }
 
 fn write_stall_report() {
+    // A second reporter waits until the report is out: what it cancels next
+    // would otherwise change what the report describes.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock_or_recover();
     if std::mem::replace(&mut lock().stall_reported, true) {
         return;
     }
@@ -1087,9 +1094,13 @@ pub(crate) fn reach_safepoint() {
     }
 }
 
-/// A turn ended or suspended: a cut that watches it decides it now.
-pub(crate) fn turn_left() {
-    if PROGRAM.watching.load(Ordering::Acquire) {
+/// A turn ended or suspended: a cut that watches it decides it now. In a
+/// program that declares a `#[background]` type, where a worker may never park,
+/// a foreground turn's end is an edge of its own.
+pub(crate) fn turn_left(background: bool) {
+    if PROGRAM.watching.load(Ordering::Acquire)
+        || (!background && crate::actor_names::has_background())
+    {
         idle_edge();
     }
 }

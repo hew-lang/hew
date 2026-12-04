@@ -296,9 +296,10 @@ fn wait_for_child_stop(
 ) -> ChildStop {
     // SAFETY: the teardown owner keeps this child live through the wait.
     let completion = unsafe { (*child).native_completion().cloned() };
-    let done = || {
+    let child_addr = child as usize;
+    let done = move || {
         completion.as_ref().map_or_else(
-            || actor_is_supervisor_quiescent(child),
+            || actor_is_supervisor_quiescent(child_addr as *mut HewActor),
             |completion| completion.is_finished(),
         )
     };
@@ -330,6 +331,10 @@ fn wait_for_child_stop(
         }
         Some(timer)
     });
+    // A teardown thread waiting here wakes nothing until the child's stop
+    // ends, which the teardown owner keeps the child live to read.
+    #[cfg(not(target_arch = "wasm32"))]
+    let _blocked = crate::shutdown::HostBlocked::enter(done.clone());
     let outcome = loop {
         let edge = crate::program_end::EdgeSample::take();
         if done() {

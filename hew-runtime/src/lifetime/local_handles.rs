@@ -678,6 +678,9 @@ impl Drop for SupervisorTeardownOwner {
             .expect("supervisor teardown count underflow");
         if state.in_flight == 0 {
             handles.supervisor_teardown_gate.idle.notify_all();
+            drop(state);
+            // The program's stop waits for the stops already under way.
+            crate::program_end::idle_edge();
         }
     }
 }
@@ -767,6 +770,17 @@ impl LocalHandles {
                 handles: ptr::from_ref(self),
             }),
         })
+    }
+
+    /// Whether a supervisor's teardown is under way.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn supervisor_teardowns_in_flight(&self) -> bool {
+        self.supervisor_teardown_gate
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .in_flight
+            != 0
     }
 
     pub(crate) fn close_supervisor_teardown_admission(&self) {
@@ -1222,6 +1236,12 @@ pub(crate) fn close_current_supervisor_teardown_admission() {
     if let Some(handles) = current_handles() {
         handles.close_supervisor_teardown_admission();
     }
+}
+
+/// Whether a supervisor's teardown is under way on the current runtime.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn current_supervisor_teardowns_in_flight() -> bool {
+    current_handles().is_some_and(LocalHandles::supervisor_teardowns_in_flight)
 }
 
 pub(crate) fn wait_for_current_supervisor_teardowns(timeout: Duration) -> bool {

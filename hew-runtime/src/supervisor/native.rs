@@ -674,8 +674,7 @@ impl NativePublication {
                     (*child).index_in_parent = *index;
                     roots::hew_shutdown_unregister_supervisor(child);
 
-                    roster.child_supervisors[*index] = child;
-                    roster.child_supervisor_tokens[*index] = token;
+                    roster.publish_nested(*index, child, token);
                     if let Some(spec) = roster.child_supervisor_specs[*index].as_mut() {
                         spec.backoff.published();
                     }

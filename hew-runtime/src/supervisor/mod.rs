@@ -1148,6 +1148,9 @@ pub(crate) struct SupervisorRoster {
     child_supervisors: Vec<*mut HewSupervisor>,
     child_supervisor_tokens: Vec<crate::lifetime::local_handles::HewLocalPidId>,
     child_supervisor_specs: Vec<Option<SupervisorChildSpec>>,
+    /// The incarnation last published into each nested role, kept after it
+    /// leaves the slot so a role path through the vacancy still reaches it.
+    child_supervisor_last: Vec<Option<crate::lifetime::local_handles::RoleOwner>>,
     retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
     pending_group_restart: Option<PendingGroupRestart>,
     restart_times: restart_history::RestartHistory,
@@ -1163,6 +1166,63 @@ pub(crate) struct SupervisorRoster {
 // borrows. Every access occurs while the owning supervisor's mutex is held;
 // destruction first closes external access and drains admitted operations.
 unsafe impl Send for SupervisorRoster {}
+
+impl SupervisorRoster {
+    /// Append a nested role held by `child`.
+    ///
+    /// # Safety
+    ///
+    /// `child` is null or a live supervisor allocation.
+    unsafe fn push_nested(
+        &mut self,
+        child: *mut HewSupervisor,
+        token: crate::lifetime::local_handles::HewLocalPidId,
+        spec: Option<SupervisorChildSpec>,
+    ) -> usize {
+        let index = self.child_supervisors.len();
+        self.child_supervisors.push(ptr::null_mut());
+        self.child_supervisor_tokens
+            .push(crate::lifetime::local_handles::HewLocalPidId::INVALID);
+        self.child_supervisor_specs.push(spec);
+        self.child_supervisor_last.push(None);
+        if !child.is_null() {
+            // SAFETY: forwarded from this function's contract.
+            unsafe { self.publish_nested(index, child, token) };
+        }
+        index
+    }
+
+    /// Publish `child` as the current incarnation of nested role `index`.
+    ///
+    /// # Safety
+    ///
+    /// `child` is a live supervisor allocation.
+    unsafe fn publish_nested(
+        &mut self,
+        index: usize,
+        child: *mut HewSupervisor,
+        token: crate::lifetime::local_handles::HewLocalPidId,
+    ) {
+        self.child_supervisors[index] = child;
+        self.child_supervisor_tokens[index] = token;
+        self.child_supervisor_last[index] = Some(crate::lifetime::local_handles::RoleOwner {
+            token,
+            // SAFETY: forwarded from this function's contract.
+            ends: Arc::clone(unsafe { &(*child).role_ends }),
+        });
+    }
+
+    /// The end the last occupant of actor role `index` recorded while the
+    /// role stands vacant.
+    fn vacant_end(&self, index: usize) -> Option<crate::monitor::TerminalMonitorReason> {
+        self.children
+            .get(index)?
+            .is_null()
+            .then(|| self.child_specs.get(index)?.vacated)
+            .flatten()
+            .map(|vacancy| vacancy.end)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Supervisor struct
@@ -1216,6 +1276,10 @@ pub struct HewSupervisor {
     /// Native coroutine observers retain their own wake targets and re-check
     /// the selected role after each restart or terminal ruling.
     native_restart_wakers: crate::wake::ReadinessRegistrations,
+
+    /// How this incarnation's roles stand when its direct route closes,
+    /// shared with its identity and with the parent role that holds it.
+    role_ends: Arc<crate::lifetime::local_handles::RoleEnds>,
 }
 
 #[cfg(test)]

@@ -3,7 +3,8 @@
 // crash and keeps running after a clean stop or terminate; a linker with a
 // hook hears each crash once and nothing else. A monitor reports every end.
 // A supervised role answers the same way for the child that left it,
-// including after its whole tree stopped or gave up its restart budget.
+// including after its whole tree stopped or gave up its restart budget, and
+// through a nested supervisor that gave up before its own parent did.
 import std.failure.{CrashNotification};
 import std.link_monitor.{DownNotification, DownReason, MonitorRef};
 
@@ -38,6 +39,12 @@ supervisor Fragile {
     strategy: one_for_one;
     intensity: 1 within 60s;
     child peer: Peer;
+}
+
+supervisor Cascade {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child inner: Fragile;
 }
 
 actor Plain {
@@ -165,4 +172,15 @@ fn main() {
         restarted(fragile.peer);
     }
     report("role after its tree gave up", arm(fragile.peer));
+    let cascade = spawn Cascade;
+    // The peer crashes until its owner gives up; the root restarts that owner
+    // once, then gives up on it too.
+    for _ in 0..2 {
+        for _ in 0..2 {
+            assert(cascade.inner.peer.fail().is_err());
+            restarted(cascade.inner.peer);
+        }
+        restarted(cascade.inner);
+    }
+    report("nested role after its tree gave up", arm(cascade.inner.peer));
 }

@@ -319,9 +319,9 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
                 // SAFETY: the guard serializes this scoped mutable roster access.
                 let s = &mut *guard;
                 for (child_sup, child_token, child_spec) in retained {
-                    s.child_supervisors.push(child_sup);
-                    s.child_supervisor_tokens.push(child_token);
-                    s.child_supervisor_specs.push(child_spec);
+                    // SAFETY: a retained child stays live until the later
+                    // canonical parent stop reclaims it.
+                    unsafe { s.push_nested(child_sup, child_token, child_spec) };
                 }
             }
             // Stop each retained actor while the roster lock prevents dynamic
@@ -406,6 +406,7 @@ pub unsafe extern "C" fn hew_supervisor_new(
             child_supervisors: Vec::new(),
             child_supervisor_tokens: Vec::new(),
             child_supervisor_specs: Vec::new(),
+            child_supervisor_last: Vec::new(),
             retiring_children: Vec::new(),
             pending_group_restart: None,
             restart_times: restart_history::RestartHistory::default(),
@@ -418,7 +419,9 @@ pub unsafe extern "C" fn hew_supervisor_new(
         }),
         restart_epoch: (Mutex::new(0), Condvar::new()),
         native_restart_wakers: crate::wake::ReadinessRegistrations::default(),
+        role_ends: Arc::default(),
     });
+    let role_ends = Arc::clone(&sup.role_ends);
     let raw = Box::into_raw(sup); // ALLOCATOR-PAIRING: GlobalAlloc
     let publication = match crate::lifetime::local_handles::begin_supervisor_publication_in(handles)
     {
@@ -432,7 +435,7 @@ pub unsafe extern "C" fn hew_supervisor_new(
             return ptr::null_mut();
         }
     };
-    match publication.register_supervisor(runtime_id, raw) {
+    match publication.register_supervisor(runtime_id, raw, role_ends) {
         Ok(token) => {
             // SAFETY: `raw` remains exclusively construction-owned here.
             unsafe { (*raw).local_pid_id = token };
@@ -4127,6 +4130,55 @@ mod tests {
             );
 
             hew_supervisor_stop(sup);
+        }
+    }
+
+    /// A role whose nested owner has left its parent's slot answers for the
+    /// actor that last held it: from that owner's live roster while its route
+    /// is open, then from the ends it recorded as the route closed, which
+    /// outlive both allocations while the role is named.
+    #[test]
+    fn a_role_past_a_vacant_nested_owner_answers_for_its_last_occupant() {
+        use crate::lifetime::local_handles::{
+            current_supervisor_role_owner, hew_actor_handle_release, hew_actor_handle_retain,
+            HewLocalPidId, SupervisorRoleKind,
+        };
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = RealSchedulerGuard::new();
+        // SAFETY: the test owns both trees and detaches the nested owner from
+        // its parent's slot, as a parent restart does, before stopping it.
+        unsafe {
+            let (root, _, _) = make_supervisor_with_child();
+            let (inner, child, _) = make_supervisor_with_child();
+            assert_eq!(hew_supervisor_add_child_supervisor(root, inner), 0);
+            hew_actor_handle_retain((*root).local_pid_id);
+            let owner = current_supervisor_role_owner(
+                (*root).local_pid_id,
+                0,
+                SupervisorRoleKind::Supervisor,
+            );
+            let leaf = current_supervisor_role_owner(owner, 0, SupervisorRoleKind::Actor);
+            let answer = || super::current_actor_role(leaf);
+
+            actor::hew_actor_trap(child, 1);
+            wait_until(|| hew_supervisor_child_get(inner, 0).tag == 2);
+            let crashed = answer();
+            assert!(
+                matches!(crashed, RoleOccupant::Vacant(Some(end)) if end.code == 1 && end.link_crash().is_some()),
+                "the temporary leaf crashed out of its slot: {crashed:?}"
+            );
+
+            {
+                let mut roster = locked_roster!(root);
+                roster.child_supervisors[0] = ptr::null_mut();
+                roster.child_supervisor_tokens[0] = HewLocalPidId::INVALID;
+            }
+            assert_eq!(answer(), crashed, "read from the departed owner's roster");
+            hew_supervisor_stop(inner);
+            assert_eq!(answer(), crashed, "read from the ends it recorded");
+            hew_supervisor_stop(root);
+            assert_eq!(answer(), crashed, "the named role keeps both owners' ends");
+            hew_actor_handle_release(leaf);
         }
     }
 

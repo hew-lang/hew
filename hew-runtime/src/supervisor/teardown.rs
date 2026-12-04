@@ -395,6 +395,7 @@ pub(crate) fn take_nested_supervisor_roster(
     let supervisors = std::mem::take(&mut roster.child_supervisors);
     let tokens = std::mem::take(&mut roster.child_supervisor_tokens);
     let specs = std::mem::take(&mut roster.child_supervisor_specs);
+    roster.child_supervisor_last.clear();
     supervisors
         .into_iter()
         .zip(tokens)
@@ -1293,8 +1294,8 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
             }
             return ptr::null_mut();
         }
-        s.child_supervisors[index] = new_child;
-        s.child_supervisor_tokens[index] = new_token;
+        // SAFETY: `new_child` is the live allocation returned by `init_fn`.
+        unsafe { s.publish_nested(index, new_child, new_token) };
         if let Some(spec) = s.child_supervisor_specs[index].as_mut() {
             spec.backoff.published();
         }

@@ -4,7 +4,7 @@ use rustc_hash::FxHashMap;
 use std::cell::Cell;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::lifetime::live_actors::ActorIncarnation;
@@ -129,9 +129,10 @@ struct SupervisorIdentity {
     runtime_id: RuntimeId,
     /// The direct route has closed: the identity admits no new access.
     retired: bool,
-    /// The end each vacant actor role's last occupant recorded, kept from the
-    /// final roster once the allocation is reclaimed.
-    ended: Vec<Option<TerminalMonitorReason>>,
+    /// What this incarnation's roles held when its route closed, kept while a
+    /// reference names it so a role path still reaches them once the
+    /// allocation is reclaimed.
+    role_ends: Arc<RoleEnds>,
     /// Handle values naming this supervisor, plus the roles it owns.
     refs: usize,
     /// Roles rooted here, minted while the route was open. Retirement
@@ -309,12 +310,43 @@ use super::pin_state::PinState;
 use crate::monitor::TerminalMonitorReason;
 
 /// What a supervisor's roster held when its direct route closed: the exact
-/// occupant of each actor and nested role, which `stopped(role)` waits for,
-/// and the end each vacant actor role's last occupant recorded.
+/// occupant of each actor and nested role, which `stopped(role)` waits for.
 pub(crate) struct FinalRoster {
     pub(crate) actors: Vec<Option<crate::actor_native::NativeWaitTarget>>,
     pub(crate) nested: Vec<Option<crate::actor_native::NativeWaitTarget>>,
-    pub(crate) ended: Vec<Option<TerminalMonitorReason>>,
+}
+
+/// How one supervisor incarnation's roles stood when its direct route closed,
+/// set once then. A reader that reaches a role through this incarnation after
+/// that, even once the allocation is reclaimed, answers from it.
+#[derive(Default)]
+pub(crate) struct RoleEnds(OnceLock<FinalEnds>);
+
+impl RoleEnds {
+    pub(crate) fn get(&self) -> Option<&FinalEnds> {
+        self.0.get()
+    }
+
+    /// Record the final ends. Every capture of one incarnation selects the
+    /// same roster, so the first wins.
+    pub(crate) fn set(&self, ends: FinalEnds) {
+        let _ = self.0.set(ends);
+    }
+}
+
+/// The end each vacant actor role's last occupant recorded, and the last
+/// incarnation to hold each nested role.
+pub(crate) struct FinalEnds {
+    pub(crate) actors: Vec<Option<TerminalMonitorReason>>,
+    pub(crate) nested: Vec<Option<RoleOwner>>,
+}
+
+/// One supervisor incarnation on a role path: its direct token, read while
+/// its route is open, and the ends it records when the route closes.
+#[derive(Clone)]
+pub(crate) struct RoleOwner {
+    pub(crate) token: HewLocalPidId,
+    pub(crate) ends: Arc<RoleEnds>,
 }
 
 struct SupervisorStopConstraint {
@@ -474,20 +506,6 @@ impl SupervisorControl {
         if snapshot.is_none() {
             *snapshot = Some(roster);
         }
-    }
-
-    /// The end the final roster recorded for actor role `slot`.
-    fn final_end(&self, slot: u32) -> Option<TerminalMonitorReason> {
-        let snapshot = self
-            .final_roster
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        snapshot
-            .as_ref()?
-            .ended
-            .get(slot as usize)
-            .copied()
-            .flatten()
     }
 
     pub(crate) fn role_wait_target(
@@ -898,6 +916,7 @@ impl LocalHandles {
         &self,
         runtime_id: RuntimeId,
         supervisor: *mut crate::supervisor::HewSupervisor,
+        role_ends: Arc<RoleEnds>,
     ) -> Result<HewLocalPidId, LocalHandleError> {
         let supervisor_addr = supervisor as usize;
         self.state.access(|state| {
@@ -911,7 +930,7 @@ impl LocalHandles {
                     entry.insert(SupervisorIdentity {
                         runtime_id,
                         retired: false,
-                        ended: Vec::new(),
+                        role_ends,
                         refs: 0,
                         roles: Vec::new(),
                     });
@@ -1013,51 +1032,43 @@ impl LocalHandles {
         });
     }
 
-    /// The end the final roster of the supervisor `owner` names recorded for
-    /// actor role `slot`: from its control until reclamation, then from its
-    /// identity while a reference names it.
-    fn retired_role_end(
+    /// The root incarnation of the role path `owner` names, and the nested
+    /// slots from it down to `owner`.
+    fn role_path(
         &self,
         runtime_id: RuntimeId,
         owner: HewLocalPidId,
-        slot: u32,
-    ) -> Option<TerminalMonitorReason> {
+    ) -> Option<(RoleOwner, Vec<u32>)> {
         self.state.access(|state| {
-            if let Some(control) = state.controls.get(&owner) {
-                return (control.runtime_id() == runtime_id)
-                    .then(|| control.final_end(slot))
-                    .flatten();
+            let mut current = owner;
+            let mut path = Vec::new();
+            while let Some(role) = state.supervisor_roles.get(&current) {
+                if role.kind != SupervisorRoleKind::Supervisor {
+                    return None;
+                }
+                path.push(role.slot);
+                current = role.owner;
             }
-            state
-                .supervisor_in(runtime_id, owner)?
-                .ended
-                .get(slot as usize)
-                .copied()
-                .flatten()
+            path.reverse();
+            let root = state.supervisor_in(runtime_id, current)?;
+            Some((
+                RoleOwner {
+                    token: current,
+                    ends: Arc::clone(&root.role_ends),
+                },
+                path,
+            ))
         })
     }
 
-    /// Remove a reclaimed supervisor's control. An identity a reference still
-    /// names keeps the ends its final roster recorded.
     pub(crate) fn remove_supervisor_control(&self, control: &SupervisorControl) {
         self.state.access(|state| {
             let matches = state
                 .controls
                 .get(&control.direct_id())
                 .is_some_and(|stored| ptr::eq(stored.as_ref(), control));
-            if !matches {
-                return;
-            }
-            state.controls.remove(&control.direct_id());
-            let roster = control
-                .final_roster
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if let (Some(identity), Some(roster)) =
-                (state.supervisors.get_mut(&control.direct_id()), roster)
-            {
-                identity.ended = roster.ended;
+            if matches {
+                state.controls.remove(&control.direct_id());
             }
         });
     }
@@ -1119,16 +1130,19 @@ impl LocalHandlePublication<'_> {
         Ok(actors.register(reservation, actor_id, completion))
     }
 
+    /// Register `supervisor` with the ends its roles will record, which its
+    /// identity keeps while a reference names it.
     pub(crate) fn register_supervisor(
         &self,
         runtime_id: RuntimeId,
         supervisor: *mut crate::supervisor::HewSupervisor,
+        role_ends: Arc<RoleEnds>,
     ) -> Result<HewLocalPidId, LocalHandleError> {
         if self.registered.replace(true) {
             return Err(LocalHandleError::PublicationAlreadyUsed);
         }
         self.handles
-            .register_supervisor_reserved(runtime_id, supervisor)
+            .register_supervisor_reserved(runtime_id, supervisor, role_ends)
     }
 }
 
@@ -1443,15 +1457,11 @@ pub(crate) fn current_supervisor_role_wait_target(
     control.role_wait_target(slot, supervisor)
 }
 
-/// The end the last occupant of actor role `slot` recorded, once its owner's
-/// direct route has closed: from the roster the owner froze then, and after
-/// the owner is reclaimed from its identity while a reference names it.
-pub(crate) fn current_retired_role_end(
-    owner: HewLocalPidId,
-    slot: u32,
-) -> Option<TerminalMonitorReason> {
-    let owner = current_supervisor_role_wait_owner(owner)?;
-    current_handles()?.retired_role_end(current_runtime_id()?, owner, slot)
+/// The root incarnation of the role path `owner` names, with the nested slots
+/// from the root down to `owner`. The root's identity outlives its allocation
+/// while a role on the path is named, and keeps its role ends.
+pub(crate) fn current_role_path(owner: HewLocalPidId) -> Option<(RoleOwner, Vec<u32>)> {
+    current_handles()?.role_path(current_runtime_id()?, owner)
 }
 
 /// Follow a retained nested role path after its root's direct route closes.
@@ -1663,7 +1673,7 @@ mod tests {
     fn registered_supervisor(handles: &LocalHandles) -> HewLocalPidId {
         let publication = handles.begin_publication().expect("publication lease");
         let token = publication
-            .register_supervisor(RuntimeId::DEFAULT, ptr::dangling_mut())
+            .register_supervisor(RuntimeId::DEFAULT, ptr::dangling_mut(), Arc::default())
             .expect("supervisor identity");
         drop(publication);
         assert!(handles.state.access(|state| state.retain(token)));
@@ -1694,33 +1704,35 @@ mod tests {
     }
 
     #[test]
-    fn a_retired_role_keeps_its_last_end_while_its_owner_is_named() {
+    fn a_named_role_reaches_its_root_ends_after_the_root_is_reclaimed() {
         let handles = LocalHandles::new();
-        let sup = registered_supervisor(&handles);
-        let control = handles
-            .state
-            .access(|state| Arc::clone(&state.controls[&sup]));
-        let crash = TerminalMonitorReason::new(
-            crate::internal::types::ActorEndReason::Crashed,
-            crate::internal::types::HEW_TRAP_DIVIDE_BY_ZERO,
-        );
-        control.retain_final_roster(FinalRoster {
-            actors: vec![None, None],
-            nested: Vec::new(),
-            ended: vec![Some(crash), None],
-        });
-        let end = |slot| handles.retired_role_end(RuntimeId::DEFAULT, sup, slot);
+        let ends = Arc::new(RoleEnds::default());
+        let publication = handles.begin_publication().expect("publication lease");
+        let sup = publication
+            .register_supervisor(RuntimeId::DEFAULT, ptr::dangling_mut(), Arc::clone(&ends))
+            .expect("supervisor identity");
+        drop(publication);
+        assert!(handles.state.access(|state| state.retain(sup)));
+        let inner = mint(&handles, sup, 1, SupervisorRoleKind::Supervisor).unwrap();
+        let owner = mint(&handles, inner, 2, SupervisorRoleKind::Supervisor).unwrap();
+        let path = |owner| {
+            handles
+                .role_path(RuntimeId::DEFAULT, owner)
+                .map(|(root, path)| (root.token, Arc::ptr_eq(&root.ends, &ends), path))
+        };
+        assert_eq!(path(owner), Some((sup, true, vec![1, 2])));
+        assert_eq!(path(sup), Some((sup, true, Vec::new())));
 
-        handles.retire_supervisor_route(&control);
-        assert_eq!((end(0), end(1), end(2)), (Some(crash), None, None));
-        handles.remove_supervisor_control(&control);
-        assert_eq!(
-            (end(0), end(1)),
-            (Some(crash), None),
-            "the identity a handle names keeps the final ends"
-        );
+        retire(&handles, sup);
         assert!(release(&handles, sup));
-        assert_eq!(end(0), None, "the last release reclaims the identity");
+        assert!(release(&handles, inner));
+        assert_eq!(
+            path(owner),
+            Some((sup, true, vec![1, 2])),
+            "a named role keeps its path and its root's ends"
+        );
+        assert!(release(&handles, owner));
+        assert_eq!(path(owner), None, "the last release reclaims the path");
     }
 
     #[test]

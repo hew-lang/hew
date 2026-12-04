@@ -33,10 +33,8 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor(
     let p = &mut *guard;
     debug_assert_eq!(p.child_supervisors.len(), p.child_supervisor_tokens.len());
     debug_assert_eq!(p.child_supervisors.len(), p.child_supervisor_specs.len());
-    let idx = p.child_supervisors.len();
-    p.child_supervisors.push(child);
-    p.child_supervisor_tokens.push(child_token);
-    p.child_supervisor_specs.push(None);
+    // SAFETY: caller guarantees `child` is live through this construction edge.
+    let idx = unsafe { p.push_nested(child, child_token, None) };
     // Set parent back-pointer on the child supervisor.
     // SAFETY: caller guarantees child is valid.
     unsafe {
@@ -81,17 +79,16 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor_with_init(
         return -1;
     };
     p.next_child_spec_identity = next_identity;
-    let idx = p.child_supervisors.len();
-    p.child_supervisors.push(child);
-    p.child_supervisor_tokens.push(child_token);
-    p.child_supervisor_specs.push(Some(SupervisorChildSpec {
+    let spec = SupervisorChildSpec {
         spawn: SupervisorChildSpawn::Legacy(init_fn),
         identity,
         restart_policy: RESTART_PERMANENT,
         stop_ns: -1,
         spent: false,
         backoff: RestartBackoff::default(),
-    }));
+    };
+    // SAFETY: caller guarantees `child` is live through this construction edge.
+    let idx = unsafe { p.push_nested(child, child_token, Some(spec)) };
     // SAFETY: child and parent are valid pointers per caller contract.
     unsafe {
         (*child).parent = parent;

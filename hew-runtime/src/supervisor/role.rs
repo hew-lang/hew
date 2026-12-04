@@ -278,20 +278,17 @@ fn role_resolve_current_child(
 
 /// Read one stable-role slot in one `roster` critical section: its occupant,
 /// or the classified reason it has none with the end its last occupant
-/// recorded. A shut-down supervisor answers with that end from its roster,
-/// then from the roster it froze when its route closed.
+/// recorded. An owner the role path no longer reaches answers with the end
+/// [`last_role_end`] finds.
 fn role_slot(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
 ) -> Result<ActorIncarnation, (u8, Option<Vacancy>)> {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
-        let vacated =
-            crate::lifetime::local_handles::current_retired_role_end(token, key).map(|end| {
-                Vacancy {
-                    end,
-                    returns: false,
-                }
-            });
+        let vacated = last_role_end(token, key).map(|end| Vacancy {
+            end,
+            returns: false,
+        });
         return Err((ChildSlotReason::SupervisorShutdown as u8, vacated));
     };
     let sup = pin.supervisor();
@@ -336,6 +333,51 @@ fn role_slot(
     // reclaimed while `roster` is held; only its incarnation is copied out — no
     // pointer crosses the lock boundary.
     Ok(unsafe { ActorIncarnation::of(child) })
+}
+
+/// The end the last occupant of actor role `key` under `owner` recorded,
+/// once the role path pins no live owner: a nested role on it stands vacant,
+/// or a route on it has closed. Each supervisor on the path answers from its
+/// live roster while its route is open, then from the ends it recorded as the
+/// route closed, which outlive its allocation.
+fn last_role_end(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+    key: u32,
+) -> Option<crate::monitor::TerminalMonitorReason> {
+    let (mut hop, path) = crate::lifetime::local_handles::current_role_path(owner)?;
+    for slot in path {
+        let index = slot as usize;
+        hop = read_role_owner(
+            &hop,
+            |roster| roster.child_supervisor_last.get(index).cloned().flatten(),
+            |ends| ends.nested.get(index).cloned().flatten(),
+        )?;
+    }
+    let index = key as usize;
+    read_role_owner(
+        &hop,
+        |roster| roster.vacant_end(index),
+        |ends| ends.actors.get(index).copied().flatten(),
+    )
+}
+
+/// Read one supervisor incarnation on a role path: its recorded ends once
+/// set, otherwise its live roster under a pin. The route closes only after
+/// the ends are recorded, so a refused pin finds them set.
+fn read_role_owner<T>(
+    owner: &crate::lifetime::local_handles::RoleOwner,
+    live: impl FnOnce(&SupervisorRoster) -> Option<T>,
+    ended: impl FnOnce(&crate::lifetime::local_handles::FinalEnds) -> Option<T>,
+) -> Option<T> {
+    if let Some(ends) = owner.ends.get() {
+        return ended(ends);
+    }
+    let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(owner.token) else {
+        return ended(owner.ends.get()?);
+    };
+    // SAFETY: the pin keeps the allocation and its roster live.
+    let roster = unsafe { &(*pin.supervisor()).roster }.lock_or_recover();
+    live(&roster)
 }
 
 /// What a stable actor role names now.

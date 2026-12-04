@@ -479,10 +479,7 @@ fn register_native_child(
     let invalid = crate::lifetime::local_handles::HewLocalPidId::INVALID;
     let next_identity = s.next_child_spec_identity.checked_add(1)?;
     let index = if child.role_kind == ROLE_KIND_SUPERVISOR {
-        let index = s.child_supervisors.len();
-        s.child_supervisors.push(ptr::null_mut());
-        s.child_supervisor_tokens.push(invalid);
-        s.child_supervisor_specs.push(Some(SupervisorChildSpec {
+        let spec = SupervisorChildSpec {
             spawn: SupervisorChildSpawn::Native {
                 spawn: child.spawn,
                 config: s.config_buf.cast_const(),
@@ -492,8 +489,9 @@ fn register_native_child(
             stop_ns: child.stop_ns,
             spent: false,
             backoff: child.backoff(),
-        }));
-        index
+        };
+        // SAFETY: a reserved role starts vacant; construction publishes it.
+        unsafe { s.push_nested(ptr::null_mut(), invalid, Some(spec)) }
     } else {
         let index = s.children.len();
         let mut spec = InternalChildSpec::default();
@@ -595,8 +593,8 @@ pub(super) unsafe fn adopt_native_child(
             (*nested).index_in_parent = index;
             roots::hew_shutdown_unregister_supervisor(nested);
         }
-        roster.child_supervisors[index] = nested;
-        roster.child_supervisor_tokens[index] = token;
+        // SAFETY: the pin retains this fresh subtree.
+        unsafe { roster.publish_nested(index, nested, token) };
         return true;
     }
     if role_kind != ROLE_KIND_ACTOR {
@@ -716,8 +714,9 @@ pub extern "C" fn hew_supervisor_native_role_owner(
     )
 }
 
-/// Freeze exact child completions, and the end each vacant actor role's last
-/// occupant recorded, before closing the owner's direct route.
+/// Freeze exact child completions before closing the owner's direct route,
+/// and record its role ends: the end each vacant actor role's last occupant
+/// recorded, and the last incarnation of each nested role.
 ///
 /// # Safety
 /// `supervisor` is pinned or exclusively owned until this snapshot returns.
@@ -726,18 +725,13 @@ pub(crate) unsafe fn snapshot_final_roster(
 ) -> crate::lifetime::local_handles::FinalRoster {
     // SAFETY: the caller's pin or teardown claim retains this supervisor.
     let roster = unsafe { &(*supervisor).roster }.lock_or_recover();
-    let ended = roster
-        .children
-        .iter()
-        .zip(&roster.child_specs)
-        .map(|(actor, spec)| {
-            actor
-                .is_null()
-                .then_some(spec.vacated)
-                .flatten()
-                .map(|vacancy| vacancy.end)
-        })
-        .collect();
+    // SAFETY: the same pin or claim retains the allocation's role ends.
+    unsafe { &(*supervisor).role_ends }.set(crate::lifetime::local_handles::FinalEnds {
+        actors: (0..roster.children.len())
+            .map(|index| roster.vacant_end(index))
+            .collect(),
+        nested: roster.child_supervisor_last.clone(),
+    });
     let actors = roster
         .children
         .iter()
@@ -780,11 +774,7 @@ pub(crate) unsafe fn snapshot_final_roster(
                 })
         })
         .collect();
-    crate::lifetime::local_handles::FinalRoster {
-        actors,
-        nested,
-        ended,
-    }
+    crate::lifetime::local_handles::FinalRoster { actors, nested }
 }
 
 /// Request a transition for the nested supervisor selected by a stable role.

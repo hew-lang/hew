@@ -1004,6 +1004,43 @@ fn supervisor_wiring_matches_native() {
     }
 }
 
+// Deferred actions, recovered scopes and `var self` receivers settle moved
+// values, refill seats and close resources in the same order on both targets.
+#[cfg(unix)]
+#[test]
+fn deferred_ownership_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "defer-runs-loops-and-var-self-calls",
+            source_rel: "tests/core-acceptance/cases/defer-runs-loops-and-var-self-calls.hew",
+        },
+        ParityCase {
+            test_name: "defer-settles-moved-values",
+            source_rel: "tests/core-acceptance/cases/defer-settles-moved-values.hew",
+        },
+        ParityCase {
+            test_name: "var-self-defer-writes-receiver",
+            source_rel: "tests/core-acceptance/cases/var-self-defer-writes-receiver.hew",
+        },
+        ParityCase {
+            test_name: "var-self-loop-and-match-exits",
+            source_rel: "tests/core-acceptance/cases/var-self-loop-and-match-exits.hew",
+        },
+        ParityCase {
+            test_name: "actor-field-moves-and-refills",
+            source_rel: "tests/core-acceptance/cases/actor-field-moves-and-refills.hew",
+        },
+        ParityCase {
+            test_name: "scope-temporaries-end-with-the-scope",
+            source_rel: "tests/core-acceptance/cases/scope-temporaries-end-with-the-scope.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn machine_parallel_regions_match_native() {

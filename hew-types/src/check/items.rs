@@ -1896,6 +1896,9 @@ impl Checker {
             {
                 continue;
             }
+            // Past the refused join the field counts as full, so a later read,
+            // consume or exit does not report the same move again.
+            self.env.recover_moved_binding(*binding);
             // An enclosing join sees the same move again.
             if self.errors.iter().any(|error| {
                 error.kind == TypeErrorKind::UseAfterConsume

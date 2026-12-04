@@ -1595,6 +1595,19 @@ impl TypeEnv {
             .find(|(_, binding)| binding.id == id)
     }
 
+    /// Treat binding `id` as holding its value again after a refusal.
+    pub(crate) fn recover_moved_binding(&mut self, id: TypeBindingId) {
+        if let Some(binding) = self
+            .scopes
+            .iter_mut()
+            .flat_map(IndexMap::values_mut)
+            .find(|binding| binding.id == id)
+        {
+            binding.is_moved = false;
+            binding.moved_at = None;
+        }
+    }
+
     pub(crate) fn binding_by_id(&self, id: TypeBindingId) -> Option<&Binding> {
         self.scopes
             .iter()

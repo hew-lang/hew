@@ -8,5 +8,5 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 code = "UseAfterConsume"
-line = 19
-column = 18
+line = 20
+column = 9

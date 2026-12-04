@@ -1,6 +1,6 @@
-// Re-initialising on SOME paths is not plugging the hole: the branch that
-// consumes without restoring leaves the next message a consumed socket. Place
-// facts join by union, which is what makes the partial re-init still report.
+// Re-initializing on SOME paths is not plugging the hole: the branch that
+// does not restore would leave the next message a consumed socket. The paths
+// meet after the `if` with the field full on one and empty on the other.
 #[resource]
 type Socket {
     fd: i64;

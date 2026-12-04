@@ -1,7 +1,7 @@
-// An actor state field without a copy must hold the same state on every
-// path where paths meet: a branch, `match` or loop that leaves it empty on
-// some paths and full on others is refused at the join. A `defer err`
-// body does not restore a field on an exit that does not fail.
+// An actor state field without a copy holds the same state on every path
+// where paths meet: a branch, `match` or loop that leaves it empty on some
+// paths and full on others is refused once, at the join. A `defer err` body
+// does not restore a field on an exit that does not fail.
 #[resource]
 type Seat { number: i64; }
 impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
@@ -43,6 +43,12 @@ actor Booth {
     receive fn failure_only() -> i64 {
         defer err { seat = Seat { number: 40 }; }
         take(seat)
+    }
+
+    receive fn read_after(c: bool) -> i64 {
+        var n = 0;
+        if c { n = take(seat); }
+        n + seat.number
     }
 }
 

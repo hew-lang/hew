@@ -30,3 +30,8 @@ column = 9
 code = "UseAfterConsume"
 line = 45
 column = 14
+
+[[case.expected.diagnostics]]
+code = "UseAfterConsume"
+line = 50
+column = 9

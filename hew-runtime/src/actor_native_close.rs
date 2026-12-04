@@ -659,6 +659,42 @@ mod tests {
         assert_eq!(Arc::weak_count(&late), 0);
     }
 
+    /// A turn that only runs an actor's terminal cleanup is an activation like
+    /// any other. It can finish the end a stalled program's scan waits for, and
+    /// the scan relies on the activation count moving when it does.
+    #[test]
+    fn a_terminal_cleanup_turn_counts_as_an_activation() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let mut actor = crate::test_actor::stub_actor();
+        let native = NativeActor::default();
+        let completion = native.completion.clone();
+        actor.native = Some(native);
+        let cleanup = &actor.native.as_ref().expect("native actor").cleanup;
+        // A payload still in flight defers the actor's end to a cleanup turn.
+        assert!(cleanup.register());
+        actor
+            .actor_state
+            .store(HewActorState::Stopped as i32, Ordering::Release);
+        actor.terminate_finished.store(true, Ordering::Release);
+        // SAFETY: the fixture owns the terminal actor and its empty state.
+        unsafe { finish_native_terminal(&actor) };
+        let queued = sched.pop_global().expect("the cleanup turn is queued");
+        assert!(std::ptr::eq(queued, &raw const actor));
+        cleanup.retire_without_release();
+        let completed = crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Acquire);
+        crate::scheduler::activate_actor_for_test(&raw mut actor);
+        assert!(completion.is_finished());
+        assert_eq!(
+            crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Acquire),
+            completed + 1
+        );
+        assert_eq!(
+            crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire),
+            0
+        );
+    }
+
     #[test]
     fn close_fault_requires_transfer_to_a_close_observer() {
         let _runtime = crate::runtime_test_guard();

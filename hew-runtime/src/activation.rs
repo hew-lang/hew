@@ -636,6 +636,14 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
 
     // The CAS won: keep ownership for the rest of this frame.
     let _activation_ownership = activation_ownership;
+    // Every turn from here counts, terminal cleanup and resumed continuations
+    // included: a turn can end what a stalled program's scan waits for, and
+    // the scan relies on the count moving when it does.
+    let _activation_metrics = ActivationMetricsGuard::new();
+    let _ended = ActivationEnd {
+        without_completion: a.native_completion().is_none(),
+        background: a.is_background(),
+    };
 
     if a.checked_invocation.load(Ordering::Acquire).is_null()
         || a.native
@@ -717,12 +725,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
         _ => base_budget,
     };
     let mailbox = a.mailbox.cast::<HewMailbox>();
-
-    let _activation_metrics = ActivationMetricsGuard::new();
-    let _ended = ActivationEnd {
-        without_completion: a.native_completion().is_none(),
-        background: a.is_background(),
-    };
 
     let mut msgs_processed: u32 = 0;
     let mut crashed = false;

@@ -401,18 +401,24 @@ impl<'a> Formatter<'a> {
         self.tokens.partition_point(|(_, span)| span.start < pos)
     }
 
-    /// The first source token of a method: its first attribute, or the
-    /// `pub`/`package` visibility in front of `fn`, which `fn_span` does not
-    /// cover.
-    fn method_start(&self, method: &FnDecl) -> usize {
-        let before_fn = self
-            .token_at_or_after(method.fn_span.start)
+    /// Include a leading modifier when the AST span starts at the declaration keyword.
+    fn start_with_modifier(&self, start: usize, modifiers: &[hew_lexer::Token<'_>]) -> usize {
+        let preceding = self
+            .token_at_or_after(start)
             .checked_sub(1)
             .and_then(|index| self.tokens.get(index));
-        let start = match before_fn {
-            Some((hew_lexer::Token::Pub | hew_lexer::Token::Package, span)) => span.start,
-            _ => method.fn_span.start,
-        };
+        match preceding {
+            Some((token, span)) if modifiers.contains(token) => span.start,
+            _ => start,
+        }
+    }
+
+    /// The first source token of a method, including attributes and visibility.
+    fn method_start(&self, method: &FnDecl) -> usize {
+        let start = self.start_with_modifier(
+            method.fn_span.start,
+            &[hew_lexer::Token::Pub, hew_lexer::Token::Package],
+        );
         member_start(&method.attributes, start)
     }
 
@@ -1888,7 +1894,8 @@ impl<'a> Formatter<'a> {
         }
         let explicit_tag = v.tag.filter(|_| v.tag_explicit);
         if let Some(tag) = explicit_tag {
-            write!(self.output, " @{tag}").unwrap();
+            self.write(" @");
+            self.write(&tag.to_string());
         }
         if !matches!(v.kind, VariantKind::Struct(_)) || explicit_tag.is_some() {
             self.write(";");
@@ -2693,6 +2700,7 @@ impl<'a> Formatter<'a> {
             .collect();
         inner.sort_by_key(|(start, _)| *start);
         for (start, item) in inner {
+            let start = self.start_with_modifier(start, &[hew_lexer::Token::Identifier("initial")]);
             self.begin_member(start, false);
             match item {
                 MachineMember::State(state) => {

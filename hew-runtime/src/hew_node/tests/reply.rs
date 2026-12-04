@@ -1,5 +1,6 @@
 //! Reply routing table and remote call operation tests.
 
+use super::inbound::{connect_started_nodes, SimulatedNodeClock};
 use super::*;
 
 // ── Reply routing table unit tests ─────────────────────────────────
@@ -396,43 +397,40 @@ fn reply_table_remove_prevents_completion() {
     assert!(!table.complete(id, vec![99]));
 }
 
+/// Hold the outcome mutex until the condvar parks the waiter. The writer
+/// can then publish, and its notification must wake the waiter.
+fn wait_for_table_reply(pending: &PendingReply, write: impl FnOnce() + Send) -> ReplyOutcome {
+    thread::scope(|scope| {
+        let mut guard = pending.outcome.lock_or_recover();
+        scope.spawn(write);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (next, timeout) = pending
+                .cond
+                .wait_timeout(
+                    guard,
+                    deadline.saturating_duration_since(std::time::Instant::now()),
+                )
+                .unwrap();
+            assert!(!timeout.timed_out(), "reply table did not wake the waiter");
+            guard = next;
+            if let Some(outcome) = guard.take() {
+                return outcome;
+            }
+        }
+    })
+}
+
 #[test]
 fn reply_table_concurrent_complete_wakes_waiter() {
-    let table = Arc::new(ReplyRoutingTable::new());
+    let table = ReplyRoutingTable::new();
     let (id, pending) = table.register(ConnectionKey {
         conn_mgr: 1,
         conn_id: 11,
     });
-    let pending_clone = Arc::clone(&pending);
-    let table_clone = Arc::clone(&table);
-
-    let handle = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(10));
-        table_clone.complete(id, vec![10, 20]);
-    });
-
-    // Wait on the condvar.
-    let mut guard = pending_clone
-        .outcome
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while guard.is_none() {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        let (g, _) = pending_clone
-            .cond
-            .wait_timeout(guard, remaining)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard = g;
-    }
-    let outcome = guard.as_ref().expect("reply outcome should be set");
+    let outcome = wait_for_table_reply(&pending, || assert!(table.complete(id, vec![10, 20])));
     assert_eq!(outcome.status, ReplyStatus::Success);
     assert_eq!(outcome.data, vec![10, 20]);
-
-    handle.join().expect("completer thread panicked");
 }
 
 #[test]
@@ -698,37 +696,14 @@ fn fail_remote_reply_unknown_code_returns_false_and_leaves_ask_unresolved() {
 
 #[test]
 fn reply_table_fail_all_wakes_waiter() {
-    let table = Arc::new(ReplyRoutingTable::new());
+    let table = ReplyRoutingTable::new();
     let (_id, pending) = table.register(ConnectionKey {
         conn_mgr: 1,
         conn_id: 17,
     });
-    let pending_clone = Arc::clone(&pending);
-    let table_clone = Arc::clone(&table);
-
-    let handle = thread::spawn(move || {
-        let mut guard = pending_clone
-            .outcome
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while guard.is_none() {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(!remaining.is_zero(), "waiter timed out before fail_all");
-            let (new_guard, _) = pending_clone
-                .cond
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard = new_guard;
-        }
-        let outcome = guard.take().expect("reply outcome should be set");
-        assert_eq!(outcome.status, ReplyStatus::Failed);
-        assert!(outcome.data.is_empty());
-    });
-
-    thread::sleep(Duration::from_millis(10));
-    table_clone.fail_all();
-    handle.join().expect("waiter thread panicked");
+    let outcome = wait_for_table_reply(&pending, || table.fail_all());
+    assert_eq!(outcome.status, ReplyStatus::Failed);
+    assert!(outcome.data.is_empty());
 }
 
 #[test]
@@ -772,15 +747,12 @@ fn reply_table_fail_connection_only_wakes_matching_waiters() {
 )]
 fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
     let _guard = crate::runtime_test_guard();
+    let _clock = SimulatedNodeClock::for_process_wheel();
     let _real_sched;
     let (node_a, _, node_b, port_b) = start_authorized_tcp_pair(740, 741);
     _real_sched = init_real_scheduler();
     let address = CString::new(format!("127.0.0.1:{port_b}")).unwrap();
-    // SAFETY: both nodes remain live through the scoped senders and calls.
-    unsafe {
-        connect_with_retry(node_a.as_ptr(), &address);
-        wait_for_handshake(node_a.as_ptr(), node_b.as_ptr());
-    }
+    connect_started_nodes(&node_a, &node_b, &address);
     let saved = with_current_node(|current| std::mem::replace(current, node_a.as_ptr() as usize));
     let _reset = ResetCurrentNode(saved);
     // SAFETY: the test owns both running nodes.
@@ -816,7 +788,9 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
                 let publication = claim.publication_token;
                 let _ = claim.send_prepared(|| {
                     entered.send(publication).unwrap();
-                    let _ = released.recv_timeout(Duration::from_secs(5));
+                    released
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("sender release");
                     None::<Vec<u8>>
                 });
             });
@@ -857,9 +831,16 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
                 // SAFETY: this thread exclusively drives and frees the call.
                 unsafe {
                     if action != "cancel" {
-                        while hew_remote_call_poll(call) == -1 {
-                            readiness.wait();
+                        if action == "setup" {
+                            assert_eq!(hew_remote_call_poll(call), -1);
+                            SimulatedNodeClock::advance_wheel(TEST_REMOTE_ASK_TIMEOUT_MS);
+                            assert!(
+                                readiness
+                                    .wait_until(std::time::Instant::now() + Duration::from_secs(5)),
+                                "setup deadline did not wake the caller"
+                            );
                         }
+                        assert_eq!(hew_remote_call_poll(call), 0);
                         assert_eq!(
                             hew_remote_call_take(call, ptr::null_mut()),
                             AskError::Timeout as i32
@@ -869,7 +850,7 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
                 }
                 done.send(()).unwrap();
             });
-            let outcome = finished.recv_timeout(Duration::from_secs(1));
+            let outcome = finished.recv_timeout(Duration::from_secs(5));
             release.send(()).unwrap();
             completed.push((action, outcome.is_ok()));
         });

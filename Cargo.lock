@@ -2303,6 +2303,7 @@ version = "0.11.4"
 dependencies = [
  "finl_unicode",
  "hew-lexer",
+ "proptest",
  "regex-syntax",
  "serde",
  "serde_json",
@@ -2324,6 +2325,7 @@ dependencies = [
  "hew-testutil",
  "libc",
  "object 0.40.0",
+ "proptest",
  "rand 0.10.3",
  "reqwest",
  "semver",
@@ -2394,7 +2396,9 @@ dependencies = [
 name = "hew-runtime-protocol-verification"
 version = "0.1.0"
 dependencies = [
+ "hew-cabi",
  "loom",
+ "smallvec",
 ]
 
 [[package]]
@@ -2421,6 +2425,7 @@ version = "0.11.4"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
+ "ayaml",
  "base64 0.22.1",
  "bytes",
  "ed25519-dalek",
@@ -2435,9 +2440,11 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
+ "leb128fmt",
  "lettre",
  "libc",
  "parking_lot",
+ "proptest",
  "pulldown-cmark",
  "quick-xml",
  "quinn",

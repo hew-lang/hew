@@ -46,7 +46,9 @@ struct SimtimeGuard<'a> {
 
 impl SimtimeGuard<'_> {
     fn new(start_ms: i64) -> Self {
-        let lock = SIMTIME_LOCK.lock().unwrap();
+        let lock = SIMTIME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         hew_simtime_enable(start_ms);
         Self { _lock: lock }
     }
@@ -105,7 +107,9 @@ fn duration_seconds_large_value() {
 
 #[test]
 fn now_ms_is_monotonic() {
-    let _lock = SIMTIME_LOCK.lock().unwrap();
+    let _lock = SIMTIME_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Two consecutive calls should be non-decreasing.
     unsafe {
         let a = hew_now_ms();
@@ -147,7 +151,9 @@ fn sleep_ns_short_duration_waits() {
 
 #[test]
 fn sleep_until_ns_past_returns_immediately() {
-    let _lock = SIMTIME_LOCK.lock().unwrap();
+    let _lock = SIMTIME_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let past_ns = unsafe { hew_instant_now() } - 1_000_000; // 1ms in the past
     let before = std::time::Instant::now();
     unsafe { hew_sleep_until_ns(past_ns) };
@@ -161,15 +167,18 @@ fn sleep_until_ns_past_returns_immediately() {
 
 #[test]
 fn sleep_until_ns_near_future_waits() {
-    let _lock = SIMTIME_LOCK.lock().unwrap();
+    let _lock = SIMTIME_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let target_ns = unsafe { hew_instant_now() } + 10_000_000; // 10ms ahead
-    let before = std::time::Instant::now();
     unsafe { hew_sleep_until_ns(target_ns) };
-    let elapsed = before.elapsed();
+    // The contract is the deadline itself; a wall-clock interval measured
+    // after sampling it can be shortened by any preemption in between.
+    let woke_ns = unsafe { hew_instant_now() };
     assert!(
-        elapsed.as_millis() >= 5,
-        "hew_sleep_until_ns should wait at least ~10ms, waited {}ms",
-        elapsed.as_millis()
+        woke_ns >= target_ns,
+        "hew_sleep_until_ns returned {}ns before its deadline",
+        target_ns - woke_ns
     );
 }
 

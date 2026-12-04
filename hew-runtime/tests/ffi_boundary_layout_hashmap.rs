@@ -113,49 +113,6 @@ unsafe extern "C" fn eq_i32(
     0
 }
 
-unsafe extern "C" fn hash_point(
-    key: *const c_void,
-    out: *mut u64,
-    fault_out: *mut *mut c_void,
-) -> i32 {
-    let value: u64 = {
-        // SAFETY: blob is 16 bytes (two i64).
-        let x = unsafe { *key.cast::<i64>() };
-        let y = unsafe { *key.cast::<i64>().add(1) };
-        (x as u64)
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .wrapping_add(y as u64)
-    };
-    // SAFETY: the callback receives writable scalar and fault outputs.
-    unsafe {
-        out.write(value);
-        fault_out.write(core::ptr::null_mut());
-    }
-    0
-}
-
-unsafe extern "C" fn eq_point(
-    lhs: *const c_void,
-    rhs: *const c_void,
-    out: *mut bool,
-    fault_out: *mut *mut c_void,
-) -> i32 {
-    let value: i32 = {
-        // SAFETY: both blobs are 16 bytes (Point).
-        let lx = unsafe { *lhs.cast::<i64>() };
-        let ly = unsafe { *lhs.cast::<i64>().add(1) };
-        let rx = unsafe { *rhs.cast::<i64>() };
-        let ry = unsafe { *rhs.cast::<i64>().add(1) };
-        i32::from(lx == rx && ly == ry)
-    };
-    // SAFETY: the callback receives writable scalar and fault outputs.
-    unsafe {
-        out.write(value != 0);
-        fault_out.write(core::ptr::null_mut());
-    }
-    0
-}
-
 // ---------------------------------------------------------------------------
 // Layout descriptor builders
 // ---------------------------------------------------------------------------
@@ -191,23 +148,6 @@ fn key_layout_i32() -> HewMapKeyLayout {
         },
         hash_fn: Some(hash_i32 as HewMapKeyHashThunk),
         eq_fn: Some(eq_i32 as HewMapKeyEqThunk),
-    }
-}
-
-fn key_layout_point() -> HewMapKeyLayout {
-    HewMapKeyLayout {
-        value: HewValueLayout {
-            code_owner: core::ptr::null(),
-            managed: core::ptr::null(),
-            release_start: None,
-            size: 16,
-            align: 8,
-            ownership_kind: HewTypeOwnershipKind::Plain,
-            clone_fn: None,
-            drop_fn: None,
-        },
-        hash_fn: Some(hash_point as HewMapKeyHashThunk),
-        eq_fn: Some(eq_point as HewMapKeyEqThunk),
     }
 }
 
@@ -307,180 +247,188 @@ fn layout_hashmap_staged_callbacks_preserve_contents_across_abandonment() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Happy-path round trips
-// ---------------------------------------------------------------------------
+#[cfg(not(target_arch = "wasm32"))]
+mod histories {
+    use super::*;
+    use hew_runtime::hashset::{
+        hew_hashset_contains_layout, hew_hashset_free_layout, hew_hashset_insert_layout,
+        hew_hashset_len_layout, hew_hashset_new_with_layout, hew_hashset_remove_layout,
+        HewLayoutHashSet,
+    };
+    use map_status::success;
+    use proptest::prelude::*;
+    use std::collections::{HashMap, HashSet};
 
-#[test]
-fn layout_hashmap_insert_contains_roundtrip_copy_record() {
-    let kl = key_layout_point();
-    let vl = val_layout(8, 8); // i64 value
-    unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
-        assert!(!m.is_null());
+    #[repr(align(32))]
+    struct Blob([u8; 32]);
 
-        let key: [i64; 2] = [3, 4];
-        let value: i64 = 25;
-        let added = map_status::success(|result_out, fault_out| {
-            hew_hashmap_insert_layout(
-                m,
-                key.as_ptr().cast::<c_void>(),
-                (&raw const value).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        });
-        assert!(added, "first insert must report new entry");
-        assert!(
-            map_status::success(|result_out, fault_out| hew_hashmap_contains_key_layout(
-                m,
-                key.as_ptr().cast::<c_void>(),
-                result_out,
-                fault_out
-            )),
-            "round-trip lookup must find the inserted record key"
-        );
-        assert_eq!(hew_hashmap_len_layout(m), 1);
-
-        hew_hashmap_free_layout(m);
-    }
-}
-
-#[test]
-fn layout_hashmap_get_returns_value_blob() {
-    let kl = key_layout_i64();
-    let vl = val_layout(8, 8);
-    unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
-
-        let key: i64 = 42;
-        let val: i64 = 99;
-        map_status::success(|result_out, fault_out| {
-            hew_hashmap_insert_layout(
-                m,
-                (&raw const key).cast::<c_void>(),
-                (&raw const val).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        });
-
-        let got = map_status::success(|result_out, fault_out| {
-            hew_hashmap_get_layout(m, (&raw const key).cast::<c_void>(), result_out, fault_out)
-        });
-        assert!(
-            !got.is_null(),
-            "get must return a non-null pointer for present key"
-        );
-        // memcmp the bytes — the runtime returned a pointer to the slot's value blob.
-        let got_val = *got.cast::<i64>();
-        assert_eq!(got_val, 99);
-
-        // Absent key returns null.
-        let missing: i64 = 1234;
-        let absent = map_status::success(|result_out, fault_out| {
-            hew_hashmap_get_layout(
-                m,
-                (&raw const missing).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        });
-        assert!(absent.is_null(), "absent key must return null");
-
-        hew_hashmap_free_layout(m);
-    }
-}
-
-#[test]
-fn layout_hashmap_remove_shrinks_len() {
-    let kl = key_layout_i64();
-    let vl = val_layout(8, 8);
-    unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
-        for i in 0..5_i64 {
-            let v: i64 = i * 10;
-            map_status::success(|result_out, fault_out| {
-                hew_hashmap_insert_layout(
-                    m,
-                    (&raw const i).cast::<c_void>(),
-                    (&raw const v).cast::<c_void>(),
-                    result_out,
-                    fault_out,
-                )
-            });
+    unsafe extern "C" fn hash<const N: usize>(
+        key: *const c_void,
+        out: *mut u64,
+        fault: *mut *mut c_void,
+    ) -> i32 {
+        // Deliberately collide keys, including the single zero-sized identity.
+        unsafe {
+            let bytes = &*key.cast::<[u8; N]>();
+            out.write(u64::from(bytes.first().copied().unwrap_or(0) & 7));
+            fault.write(ptr::null_mut());
         }
-        assert_eq!(hew_hashmap_len_layout(m), 5);
-
-        let target: i64 = 3;
-        assert!(map_status::success(|result_out, fault_out| {
-            hew_hashmap_remove_layout(
-                m,
-                (&raw const target).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        }));
-        assert_eq!(hew_hashmap_len_layout(m), 4);
-        assert!(!map_status::success(|result_out, fault_out| {
-            hew_hashmap_contains_key_layout(
-                m,
-                (&raw const target).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        }));
-
-        // Removing an absent key returns false and does not shrink len.
-        assert!(!map_status::success(|result_out, fault_out| {
-            hew_hashmap_remove_layout(
-                m,
-                (&raw const target).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        }));
-        assert_eq!(hew_hashmap_len_layout(m), 4);
-
-        hew_hashmap_free_layout(m);
+        0
     }
-}
 
-#[test]
-fn layout_hashmap_resize_preserves_all_entries() {
-    let kl = key_layout_i64();
-    let vl = val_layout(8, 8);
-    unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
-        // Initial cap = 16, load threshold 75% → resize trips around the 12th insert.
-        // Insert well past that to force at least one resize.
-        let n: i64 = 64;
-        for i in 0..n {
-            let v: i64 = i * 7;
-            map_status::success(|result_out, fault_out| {
-                hew_hashmap_insert_layout(
-                    m,
-                    (&raw const i).cast::<c_void>(),
-                    (&raw const v).cast::<c_void>(),
-                    result_out,
-                    fault_out,
-                )
-            });
+    unsafe extern "C" fn eq<const N: usize>(
+        lhs: *const c_void,
+        rhs: *const c_void,
+        out: *mut bool,
+        fault: *mut *mut c_void,
+    ) -> i32 {
+        unsafe {
+            out.write(*lhs.cast::<[u8; N]>() == *rhs.cast::<[u8; N]>());
+            fault.write(ptr::null_mut());
         }
-        assert_eq!(hew_hashmap_len_layout(m), n);
-        // Each entry must still be retrievable post-resize.
-        for i in 0..n {
-            let got = map_status::success(|result_out, fault_out| {
-                hew_hashmap_get_layout(m, (&raw const i).cast::<c_void>(), result_out, fault_out)
-            });
-            assert!(!got.is_null(), "key {i} missing after resize");
-            assert_eq!(
-                *got.cast::<i64>(),
-                i * 7,
-                "value drift after resize for key {i}"
-            );
+        0
+    }
+
+    struct Tables {
+        map: *mut HewLayoutHashMap,
+        set: *mut HewLayoutHashSet,
+        value: HewValueLayout,
+    }
+
+    impl Drop for Tables {
+        fn drop(&mut self) {
+            // SAFETY: each table owns the handle returned by its constructor.
+            unsafe {
+                hew_hashset_free_layout(self.set);
+                hew_hashmap_free_layout(self.map);
+            }
         }
-        hew_hashmap_free_layout(m);
+    }
+
+    impl Tables {
+        fn check(&self, blob: &Blob, expected: Option<&[u8]>, in_set: bool) {
+            // SAFETY: these handles own the generated descriptors and remain live.
+            unsafe {
+                let k = blob.0.as_ptr().cast();
+                assert_eq!(
+                    success(|r, f| hew_hashset_contains_layout(self.set, k, r, f)),
+                    in_set,
+                    "set membership for {:?}",
+                    blob.0
+                );
+                assert_eq!(
+                    success(|r, f| hew_hashmap_contains_key_layout(self.map, k, r, f)),
+                    expected.is_some()
+                );
+                let got = success(|r, f| hew_hashmap_get_layout(self.map, k, r, f));
+                if let Some(bytes) = expected {
+                    assert!(!got.is_null());
+                    assert!(got.addr().is_multiple_of(self.value.align));
+                    assert_eq!(
+                        std::slice::from_raw_parts(got.cast::<u8>(), self.value.size),
+                        bytes
+                    );
+                } else {
+                    assert!(got.is_null());
+                }
+            }
+        }
+    }
+
+    fn exercise<const N: usize>(
+        key_align: usize,
+        value: HewValueLayout,
+        volume: u8,
+        edits: &[(bool, u8, [u8; 32])],
+    ) {
+        let key = HewMapKeyLayout {
+            value: val_layout(N, key_align),
+            hash_fn: Some(hash::<N>),
+            eq_fn: Some(eq::<N>),
+        };
+        let mut expected_map = HashMap::new();
+        let mut expected_set = HashSet::new();
+        // Vary the last byte independently so that equal prefixes occur.
+        let keys: Vec<_> = (0..=volume)
+            .map(|i| {
+                let mut bytes = [i / 4; 32];
+                if let Some(last) = bytes[..N].last_mut() {
+                    *last = i;
+                }
+                Blob(bytes)
+            })
+            .collect();
+
+        // The fixed-size buffers meet every generated size and alignment.
+        // A borrowed value is read before either handle is mutated again.
+        unsafe {
+            let map = hew_hashmap_new_with_layout(&raw const key, &raw const value);
+            let set = hew_hashset_new_with_layout(&raw const key);
+            let tables = Tables { map, set, value };
+            assert!(!map.is_null() && !set.is_null());
+            assert_eq!(hew_hashmap_len_layout(map), 0);
+            assert_eq!(hew_hashset_len_layout(set), 0);
+
+            let inserts = (0..volume).map(|i| (true, i, [i; 32]));
+            for (insert, index, bytes) in inserts.chain(edits.iter().copied()) {
+                let blob = &keys[usize::from(index) % keys.len()];
+                let identity = &blob.0[..N];
+                let k = blob.0.as_ptr().cast();
+                if insert {
+                    let val = Blob(bytes);
+                    let added = success(|r, f| {
+                        hew_hashmap_insert_layout(map, k, val.0.as_ptr().cast(), r, f)
+                    });
+                    assert_eq!(added, expected_map.insert(identity, bytes).is_none());
+                    let added = success(|r, f| hew_hashset_insert_layout(set, k, r, f));
+                    assert_eq!(added, expected_set.insert(identity));
+                } else {
+                    let removed = success(|r, f| hew_hashmap_remove_layout(map, k, r, f));
+                    assert_eq!(removed, expected_map.remove(identity).is_some());
+                    let removed = success(|r, f| hew_hashset_remove_layout(set, k, r, f));
+                    assert_eq!(removed, expected_set.remove(identity));
+                }
+                assert_eq!(hew_hashmap_len_layout(map), expected_map.len() as i64);
+                assert_eq!(hew_hashset_len_layout(set), expected_set.len() as i64);
+                tables.check(
+                    blob,
+                    expected_map.get(identity).map(|b| &b[..value.size]),
+                    expected_set.contains(identity),
+                );
+            }
+            for blob in &keys {
+                let identity = &blob.0[..N];
+                tables.check(
+                    blob,
+                    expected_map.get(identity).map(|b| &b[..value.size]),
+                    expected_set.contains(identity),
+                );
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn layout_map_and_set_match_std_through_resize(
+            size in prop::sample::select(vec![0, 1, 4, 8, 16, 31]),
+            key_shift in 0..=5_u32, value_shift in 0..=5_u32, value_size in prop_oneof![Just(0), 1..=32_usize],
+            volume in 16..=80_u8,
+            edits in prop::collection::vec((any::<bool>(), any::<u8>(), any::<[u8; 32]>()), 1..40),
+        ) {
+            let key_align = 1 << key_shift;
+            let value = val_layout(value_size, if value_size == 0 { 1 } else { 1 << value_shift });
+            match size {
+                0 => exercise::<0>(key_align, value, volume, &edits),
+                1 => exercise::<1>(key_align, value, volume, &edits),
+                4 => exercise::<4>(key_align, value, volume, &edits),
+                8 => exercise::<8>(key_align, value, volume, &edits),
+                16 => exercise::<16>(key_align, value, volume, &edits),
+                31 => exercise::<31>(key_align, value, volume, &edits),
+                _ => unreachable!(),
+            }
+        }
     }
 }
 

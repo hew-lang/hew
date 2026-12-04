@@ -31,28 +31,34 @@ impl Checker {
                     if crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(endpoint)
                         .is_some() =>
                 {
-                    Some((0, endpoint.as_str(), true))
+                    Some((0, endpoint.as_str(), true, false))
                 }
-                _ => Self::actor_call_operand(target).map(|(slot, name)| (slot, name, false)),
+                _ => Self::actor_call_operand(target)
+                    .map(|operand| (operand.slot, operand.callee, false, operand.observes_exit)),
             };
-            let Some((slot, name, allows_view)) = requirement else {
+            let Some((slot, name, allows_view, observes_exit)) = requirement else {
                 continue;
             };
-            let valid = parameters.get(slot).is_some_and(|parameter| {
+            let operand = parameters.get(slot).map(|parameter| &parameter.ty);
+            let valid = operand.is_some_and(|ty| {
                 if allows_view {
-                    parameter.ty.addresses_local_actor()
+                    ty.addresses_local_actor()
                 } else {
-                    parameter.ty.as_local_actor_ref().is_some()
+                    ty.as_local_actor_ref().is_some()
                 }
             });
-            if !valid {
-                let mut error = TypeError::new(TypeErrorKind::InvalidOperation, key.start..key.end,
-                    format!("`{name}` as a function value requires a concrete actor operand; select an actor parameter type or wrap a direct call in a closure"));
-                if let Some(module) = self.expr_type_source_modules.get(key).cloned().flatten() {
-                    error = error.with_source_module(module);
-                }
-                self.errors.push(error);
+            let supervisor =
+                operand.filter(|ty| valid && observes_exit && self.is_supervisor_handle(ty));
+            let mut error = match supervisor {
+                Some(ty) => super::calls::supervisor_observation_error(ty, name, key.start..key.end),
+                None if valid => continue,
+                None => TypeError::new(TypeErrorKind::InvalidOperation, key.start..key.end,
+                    format!("`{name}` as a function value requires a concrete actor operand; select an actor parameter type or wrap a direct call in a closure")),
+            };
+            if let Some(module) = self.expr_type_source_modules.get(key).cloned().flatten() {
+                error = error.with_source_module(module);
             }
+            self.errors.push(error);
         }
     }
 

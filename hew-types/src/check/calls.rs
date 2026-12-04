@@ -92,6 +92,35 @@ pub(super) struct VariantConstructor {
     bare_qualifier: Option<Symbol>,
 }
 
+/// The refusal of `link`, `unlink` or `monitor` on a supervisor handle: they
+/// subscribe to an actor's exit, and a supervisor's own end is not one they
+/// report.
+pub(super) fn supervisor_observation_error(ty: &Ty, callee: &str, span: Span) -> TypeError {
+    let mut error = TypeError::new(
+        TypeErrorKind::InvalidOperation,
+        span,
+        format!(
+            "`{callee}` takes an actor, and `{}` is a supervisor",
+            ty.user_facing()
+        ),
+    );
+    error
+        .suggestions
+        .push("observe one of its child roles, or wait for the tree with `stopped`".to_string());
+    error
+}
+
+/// The actor operand of a structural actor builtin.
+#[derive(Clone, Copy)]
+pub(super) struct ActorOperand {
+    /// The argument that carries the actor.
+    pub(super) slot: usize,
+    /// The builtin's name, for its diagnostics.
+    pub(super) callee: &'static str,
+    /// Whether the builtin subscribes to the actor's exit: a link or monitor.
+    pub(super) observes_exit: bool,
+}
+
 impl Checker {
     pub(super) fn lookup_variant_constructor(&self, func_name: &str) -> Option<VariantConstructor> {
         if let Some(pos) = func_name.rfind("::") {
@@ -3090,10 +3119,10 @@ impl Checker {
     /// Validate the actor operand after signature application has checked its
     /// expression once. Re-synthesizing a constructor repeats affine transfers.
     fn check_actor_call_operand(&mut self, target: CallTarget, args: &[CallArg]) -> CallTarget {
-        let Some((slot, callee)) = Self::actor_call_operand(&target) else {
+        let Some(operand) = Self::actor_call_operand(&target) else {
             return target;
         };
-        let Some(arg) = args.get(slot) else {
+        let Some(arg) = args.get(operand.slot) else {
             return target;
         };
         let (_, span) = arg.expr();
@@ -3110,24 +3139,45 @@ impl Checker {
         ) {
             self.record_submission_suspension(span, true);
         }
-        self.require_actor_handle_argument(&resolved, callee, span);
+        if self.require_actor_handle_argument(&resolved, operand.callee, span)
+            && operand.observes_exit
+            && self.is_supervisor_handle(&resolved)
+        {
+            let mut error = supervisor_observation_error(&resolved, operand.callee, span.clone());
+            error.source_module.clone_from(&self.current_module);
+            self.errors.push(error);
+        }
         target
     }
 
-    pub(super) fn actor_call_operand(target: &CallTarget) -> Option<(usize, &'static str)> {
+    pub(super) fn actor_call_operand(target: &CallTarget) -> Option<ActorOperand> {
         use crate::runtime_call::RuntimeCallFamily as F;
         let family = match &target {
             CallTarget::Runtime(family) => Some(*family),
             CallTarget::Builtin { endpoint } => F::from_c_symbol(endpoint),
             _ => None,
         };
-        match family {
-            Some(F::ActorLink) => Some((0, "link")),
-            Some(F::ActorUnlink) => Some((0, "unlink")),
-            Some(F::ActorMonitor) => Some((0, "monitor")),
-            Some(F::NodeRegister) => Some((1, "Node.register")),
-            _ => None,
-        }
+        let (slot, callee, observes_exit) = match family? {
+            F::ActorLink => (0, "link", true),
+            F::ActorUnlink => (0, "unlink", true),
+            F::ActorMonitor => (0, "monitor", true),
+            F::NodeRegister => (1, "Node.register", false),
+            _ => return None,
+        };
+        Some(ActorOperand {
+            slot,
+            callee,
+            observes_exit,
+        })
+    }
+
+    /// Whether `ty` is the handle of a supervisor, a root tree or a nested
+    /// supervisor role, rather than of an actor.
+    pub(super) fn is_supervisor_handle(&self, ty: &Ty) -> bool {
+        ty.actor_handle_identity().is_some_and(|(head, _)| {
+            self.head_type_def(crate::TypeHead::Actor(head))
+                .is_some_and(|definition| definition.kind == TypeDefKind::Supervisor)
+        })
     }
 
     /// Require a local actor handle as a builtin's operand.

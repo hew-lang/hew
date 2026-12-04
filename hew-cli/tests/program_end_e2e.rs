@@ -786,6 +786,50 @@ fn a_stuck_stop_while_main_waits_is_a_stall() {
     });
 }
 
+/// The same stall under a nested supervisor, and for a pool member: the stuck
+/// turn is found through the teardown of each.
+#[test]
+fn a_stuck_stop_below_a_nested_supervisor_or_in_a_pool_is_a_stall() {
+    check(&Case {
+        intent: "a stuck child of a nested supervisor stalls the program and runs the hook",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-in-nested-supervisor.hew"
+        ),
+        stdout: "consumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Consumer#1 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+    check(&Case {
+        intent: "a stuck pool member stalls the program and every member's hook runs",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-of-pool-member.hew"
+        ),
+        stdout: "consumer stop\nconsumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Consumer#2 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A supervisor stop that `main` starts and does not wait for finishes before
+/// the program ends, with every hook in reverse start order.
+#[test]
+fn a_stop_under_way_finishes_before_the_program_ends() {
+    check(&Case {
+        intent: "a supervisor stop main does not wait for runs every child's hook in order",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stop-under-way-finishes.hew"
+        ),
+        stdout: "main done\nthird stop\nsecond stop\nfirst stop\n",
+        ..QUIET
+    });
+}
+
 /// A cut names each cancelled turn's handler and what the turn itself parked
 /// on, on every engine: not the sleep of the callee it waits for, the deadline
 /// timer of its call, or the sleep of the task it joins.

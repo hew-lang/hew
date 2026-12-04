@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-stop-under-way-finishes"
+intent = "A supervisor stop that main starts and does not wait for finishes before the program ends: every child's stop hook runs, latest started first, even one that sleeps."
+source = "cases/program-end-stop-under-way-finishes.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\nthird stop\nsecond stop\nfirst stop\n"
+exit = 0

@@ -1419,6 +1419,35 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         ProgramEndReport::Quiet,
     ),
     (
+        "program-end-stuck-stop-in-nested-supervisor",
+        "tests/core-acceptance/cases/program-end-stuck-stop-in-nested-supervisor.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Consumer#", "handler drain: waiting on a stream"),
+            ],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-stuck-stop-of-pool-member",
+        "tests/core-acceptance/cases/program-end-stuck-stop-of-pool-member.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Consumer#", "handler drain: waiting on a stream"),
+            ],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-stop-under-way-finishes",
+        "tests/core-acceptance/cases/program-end-stop-under-way-finishes.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
         "program-end-stuck-stop-while-main-waits",
         "tests/core-acceptance/cases/program-end-stuck-stop-while-main-waits.hew",
         ProgramEndReport::Report {

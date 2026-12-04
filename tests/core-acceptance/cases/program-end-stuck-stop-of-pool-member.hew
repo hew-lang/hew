@@ -1,0 +1,42 @@
+// A stop of a pool whose member waits on nothing, while main waits for the
+// stop, stalls the program: it is reported, main is cancelled, the stuck turn
+// is cancelled, and every member's hook still runs. The run exits 1.
+
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop");
+    }
+}
+
+supervisor Pool {
+    strategy: simple_one_for_one;
+    pool cs: Consumer count: 2;
+}
+
+fn main() {
+    let pool = spawn Pool;
+    let members = pool.cs;
+    let _ = mailbox(members[1]).drain();
+    sleep(10ms);
+    stop(pool);
+    stopped(pool);
+    println("main after stop");
+}

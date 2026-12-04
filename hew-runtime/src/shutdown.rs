@@ -280,17 +280,22 @@ pub(crate) fn close_admission() {
 
 /// Whether the program still has work: a queued, running or suspended turn, a
 /// live task, a producer between admission and its handoff, a pending one-shot
-/// timer, or an armed restart. Periodic timers, idle actors and everything a
+/// timer, an armed restart, or a supervisor stop under way, whose hooks are
+/// turns still to run. Periodic timers, idle actors and everything a
 /// `#[background]` actor does are not work.
 pub(crate) fn work_remains() -> bool {
+    let stopping = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
     // Sample scheduler idleness on both sides of the reactor probe. A
     // readiness delivery can remove its registration and enqueue a resume
     // between observations; the second scheduler sample closes that window.
     let any =
         !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
             || crate::timer_periodic::has_pending_one_shots()
-            || crate::exit_status::has_armed_restarts();
-    any && (!crate::actor_names::has_background() || crate::program_end::foreground_work_remains())
+            || crate::exit_status::has_armed_restarts()
+            || stopping();
+    any && (!crate::actor_names::has_background()
+        || stopping()
+        || crate::program_end::foreground_work_remains())
 }
 
 /// Library threads that deliver to the program's actors.
@@ -556,6 +561,15 @@ fn stop_in_order(selection: StopSelection) -> bool {
             confirmed = false;
             continue;
         }
+        // A supervisor stop under way, such as one a stop hook requested,
+        // finishes before anything else stops: its hooks may still call the
+        // actors the order stops next. A runtime torn down without the
+        // program's end stops supervised actors itself, and its cleanup
+        // bounds the stops under way.
+        if selection == StopSelection::Unsupervised && await_supervisor_stops() {
+            confirmed = false;
+            continue;
+        }
         let actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(selection);
         if !actors.is_empty() {
             if !end_together(&actors, Request::Stop) {
@@ -579,12 +593,6 @@ fn stop_in_order(selection: StopSelection) -> bool {
             confirmed = false;
             continue;
         }
-        // A runtime torn down without the program's end stops supervised
-        // actors itself, and its cleanup bounds the stops under way.
-        if selection == StopSelection::Unsupervised && await_supervisor_stops() {
-            confirmed = false;
-            continue;
-        }
         if confirmed {
             return true;
         }
@@ -597,9 +605,9 @@ fn stop_in_order(selection: StopSelection) -> bool {
     }
 }
 
-/// Wait for the supervisor stops already under way, such as one `main`
-/// requested: each finishes on its owner's thread, which recovers a stall in
-/// it. Returns whether any was under way.
+/// Wait for the supervisor stops already under way: each finishes on its
+/// owner's thread, which recovers a stall in it. Returns whether any was under
+/// way.
 fn await_supervisor_stops() -> bool {
     use crate::lifetime::local_handles::current_supervisor_teardowns_in_flight as under_way;
     if !under_way() {
@@ -702,25 +710,33 @@ fn end_together(
         if settled(&stopping) {
             continue;
         }
-        if request == Request::Terminate {
+        let ours = stopping
+            .iter()
+            .any(|(_, completion, terminated)| !completion.is_finished() && !*terminated);
+        if !ours
+            && !crate::driver::active()
+            && crate::lifetime::local_handles::current_supervisor_teardowns_in_flight()
+        {
+            // What is stuck belongs to a supervisor stop under way, whose
+            // owner recovers it and raises an edge as it goes on. The driver
+            // offers its parked stops the stall before it reports one.
+            edge.wait(None);
+            continue;
+        }
+        if request == Request::Terminate || !ours {
             return false;
         }
         crate::program_end::report_stop_stall();
-        let mut cancelled = false;
         for (live, completion, terminated) in &mut stopping {
             if completion.is_finished() || *terminated {
                 continue;
             }
             *terminated = true;
-            cancelled = true;
             if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(*live) {
                 // SAFETY: the identity pin retains this exact allocation for
                 // the request.
                 unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
             }
-        }
-        if !cancelled {
-            return false;
         }
     }
 }

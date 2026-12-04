@@ -261,6 +261,16 @@ fn stop_actors() -> bool {
         // Root teardown can enqueue detached incarnation frees. Drain them
         // before selecting what stops next.
         crate::driver::run_to_quiescence();
+        // A supervisor stop under way, such as one a stop hook requested,
+        // finishes its own tree, hooks included, before anything else stops:
+        // those hooks may still call the actors the order stops next.
+        let under_way = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
+        if under_way() {
+            if crate::driver::advance_program(under_way) == crate::driver::Advance::Stuck {
+                return false;
+            }
+            continue;
+        }
         let actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
             crate::lifetime::live_actors::StopSelection::Unsupervised,
         );
@@ -272,14 +282,6 @@ fn stop_actors() -> bool {
         }
         if !crate::supervisor::roots::with_supervisor_roots(|roots| roots.is_empty()) {
             if !crate::supervisor::roots::stop_registered_supervisors() {
-                return false;
-            }
-            continue;
-        }
-        // A stop `main` requested finishes its own tree, hooks included.
-        let under_way = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
-        if under_way() {
-            if crate::driver::advance_program(under_way) == crate::driver::Advance::Stuck {
                 return false;
             }
             continue;
@@ -378,17 +380,20 @@ pub(crate) fn close_admission_for_shutdown() {
     crate::timer_periodic::close_timer_admission();
 }
 
-/// Ready participants, live tasks, actors in a turn, pending one-shots and
-/// supervisor restarts still to take effect. Everything a `#[background]`
-/// actor does is not work.
+/// Ready participants, live tasks, actors in a turn, pending one-shots,
+/// supervisor restarts still to take effect and supervisor stops under way,
+/// whose hooks are turns still to run. Everything a `#[background]` actor does
+/// is not work.
 pub(crate) fn program_work_remains() -> bool {
+    let stopping = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
     let any = crate::driver::has_queued_work()
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || crate::lifetime::live_actors::has_active_guest_actor()
         || crate::timer_periodic::has_pending_one_shots()
-        || crate::supervisor::roots::has_pending_guest_work();
+        || crate::supervisor::roots::has_pending_guest_work()
+        || stopping();
     any && (!crate::actor_names::has_background()
-        || crate::lifetime::local_handles::current_supervisor_teardowns_in_flight()
+        || stopping()
         || crate::supervisor::roots::has_pending_guest_transition()
         || crate::program_end::foreground_work_remains())
 }

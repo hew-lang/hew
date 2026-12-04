@@ -3,8 +3,9 @@
 //! A program runs until its work is done. Returning from `main` ends the root
 //! task; it is not a request to stop, and nothing has a default time limit.
 //! Work is `main` itself, a handler turn that is queued, running or suspended,
-//! a pending one-shot timer or restart, or a live task. Once main returns,
-//! turns and tasks waiting only for Close may let the program finish naturally.
+//! a pending one-shot timer or restart, a live task, or a supervisor stop under
+//! way. Once main returns, turns and tasks waiting only for Close may let the
+//! program finish naturally.
 //!
 //! A shutdown request (the `shutdown` builtin, or a termination signal that no
 //! `os.shutdown_signal()` stream receives) ends a program that still has work:

@@ -1,0 +1,55 @@
+// A stop hook in the stop order stops a supervisor whose child's own stop hook
+// waits on a stream nothing will feed. The stop order waits for the stop under
+// way, which reports the stall and cancels the stuck hook at its wait. The
+// run exits 1.
+//
+// Negative control: a stop order that treats the stall as its own has nothing
+// of its own to cancel, gives up, and leaves the process beneath the stop.
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stopping");
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+        println("consumer stopped");
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+actor Owner {
+    var pipeline: Option<Pipeline> = .None;
+
+    receive fn adopt(p: Pipeline) {
+        pipeline = .Some(p);
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("owner stop");
+        if let .Some(p) = pipeline {
+            stop(p);
+        }
+    }
+}
+
+fn main() {
+    let pipeline = spawn Pipeline;
+    let owner = spawn Owner;
+    owner.adopt(pipeline).expect("adopt");
+    println("main done");
+}

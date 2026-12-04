@@ -830,6 +830,52 @@ fn a_stop_under_way_finishes_before_the_program_ends() {
     });
 }
 
+/// The stop order waits for a supervisor stop under way, so the hooks of that
+/// stop still reach unsupervised, supervised and `#[background]` actors.
+#[test]
+fn a_stop_under_way_finishes_before_the_stop_order_begins() {
+    check(&Case {
+        intent: "a stop under way calls actors the stop order would stop next",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stop-under-way-finishes-first.hew"
+        ),
+        stdout: "main done\njournal 2\nstore 10\ncache 101\njournal stop\nstore stop\n",
+        ..QUIET
+    });
+}
+
+/// A stuck stop under way recovers its own stall before the stop order goes on.
+#[test]
+fn a_stuck_stop_under_way_runs_its_hook_before_the_stop_order() {
+    check(&Case {
+        intent: "a stuck stop main does not wait for still runs the child's hook first",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-under-way.hew"
+        ),
+        stdout: "main done\nconsumer stop\nother stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Consumer#2 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A stall in a stop that a stop hook started belongs to that stop.
+#[test]
+fn a_stop_order_leaves_a_hook_started_stall_to_its_stop() {
+    check(&Case {
+        intent: "the stop order waits while a stop a hook started recovers its stall",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-hook-stop-with-stuck-hook.hew"
+        ),
+        stdout: "main done\nowner stop\nconsumer stopping\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Consumer#1: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
 /// A cut names each cancelled turn's handler and what the turn itself parked
 /// on, on every engine: not the sleep of the callee it waits for, the deadline
 /// timer of its call, or the sleep of the task it joins.

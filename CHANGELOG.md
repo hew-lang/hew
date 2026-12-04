@@ -61,9 +61,11 @@
 - Stop now runs in the documented order on every engine: unsupervised actors
   in reverse spawn order, stopped together, then top-level supervisors, latest
   first. A supervisor stop already under way, such as one `main` requested,
-  finishes before the program ends. A turn that was parked when the program
-  stalled is cancelled, so its stop hook still runs, and a stop that nothing
-  can wake is reported once as a stall, including while `main` waits for it.
+  is work: it finishes, hooks included, before `#[background]` actors end and
+  before the stop order begins, so its hooks can still call any actor. A turn
+  that was parked when the program stalled is cancelled, so its stop hook still
+  runs, and a stop that nothing can wake is reported once as a stall, including
+  while `main` waits for it.
 - Close refuses a root call parked on a full mailbox, as it already refused one
   that had not yet parked.
 - The held-open, stall and cut reports name actor types without the profiler,

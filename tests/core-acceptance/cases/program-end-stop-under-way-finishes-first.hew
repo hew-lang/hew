@@ -1,0 +1,82 @@
+// A supervisor stop that `main` starts and does not wait for finishes before
+// the stop order begins. Its child's stop hook can still call an unsupervised
+// actor, a service an earlier supervisor owns and a `#[background]` helper;
+// each stops only afterwards, in the documented order.
+//
+// Negative control: a stop order that starts beside the stop under way stops
+// the services the hook still calls, and its calls report `Dead`.
+
+actor Journal {
+    receive fn record(entry: i64) -> i64 {
+        sleep(20ms);
+        entry + 1
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("journal stop");
+    }
+}
+
+actor Store {
+    receive fn save(value: i64) -> i64 {
+        sleep(20ms);
+        value * 10
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("store stop");
+    }
+}
+
+supervisor Db {
+    child store: Store;
+}
+
+#[background]
+actor Cache {
+    receive fn get(key: i64) -> i64 {
+        sleep(20ms);
+        key + 100
+    }
+}
+
+actor Session {
+    var journal: Option<Journal> = .None;
+    var store: Option<Store> = .None;
+    var cache: Option<Cache> = .None;
+
+    receive fn adopt(j: Journal, s: Store, c: Cache) {
+        journal = .Some(j);
+        store = .Some(s);
+        cache = .Some(c);
+    }
+
+    #[on(stop)]
+    fn finish() {
+        if let .Some(j) = journal {
+            println(f"journal {j.record(1).expect("record")}");
+        }
+        if let .Some(s) = store {
+            println(f"store {s.save(1).expect("save")}");
+        }
+        if let .Some(c) = cache {
+            println(f"cache {c.get(1).expect("get")}");
+        }
+    }
+}
+
+supervisor App {
+    child session: Session;
+}
+
+fn main() {
+    let journal = spawn Journal;
+    let cache = spawn Cache;
+    let db = spawn Db;
+    let app = spawn App;
+    app.session.adopt(journal, db.store, cache).expect("adopt");
+    stop(app);
+    println("main done");
+}

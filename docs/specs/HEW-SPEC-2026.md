@@ -7180,7 +7180,10 @@ task; it is not a request to stop. Nothing has a default time limit.
 2. a pending one-shot timer, `mailbox(self, after: d)`, and an armed restart
    backoff (§5.4);
 3. a live task. Tasks belong to a turn or to `main`, so this follows from the
-   first rule and from `main` itself.
+   first rule and from `main` itself;
+4. a supervisor stop already requested and not yet finished, such as one
+   `main` made before it returned: its children's `#[on(stop)]` hooks are
+   turns still to run.
 
 These are **not** work: an actor waiting for messages; an `#[every]` handler
 between ticks; an open listener nobody is waiting on; a held handle; and
@@ -7332,7 +7335,8 @@ the boundary between requests when an idle session should finish at Close.
 
 #### 5.9.4 Stop order
 
-Stop runs once, when the program is done or Finish ends:
+Stop runs once, when the program is done or Finish ends. A supervisor stop
+that a stop hook requests finishes, hooks included, before the order goes on.
 
 1. Unsupervised actors: stop is requested of all of them in reverse spawn
    order, then awaited together. They are the ad-hoc clients (sessions,

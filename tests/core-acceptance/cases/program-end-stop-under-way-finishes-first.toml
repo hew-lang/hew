@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-stop-under-way-finishes-first"
+intent = "A supervisor stop that main starts and does not wait for finishes before the stop order begins, so its hooks can still call unsupervised, supervised and background actors."
+source = "cases/program-end-stop-under-way-finishes-first.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\njournal 2\nstore 10\ncache 101\njournal stop\nstore stop\n"
+exit = 0

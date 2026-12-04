@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-hook-stop-with-stuck-hook"
+intent = "A stop hook that stops a supervisor whose child's hook can never finish leaves that stall to the stop under way, which reports it and cancels the hook; the run exits 1."
+source = "cases/program-end-hook-stop-with-stuck-hook.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\nowner stop\nconsumer stopping\n"
+exit = 1

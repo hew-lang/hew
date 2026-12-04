@@ -1,0 +1,50 @@
+// `main` stops a supervisor whose child's turn is stuck for good and returns
+// without waiting. The stall is reported once, the stop under way cancels the
+// stuck turn so the child's stop hook still runs, and only then does the stop
+// order stop the unsupervised actor. The run exits 1.
+//
+// Negative control: a program end that does not wait for the stop under way
+// can leave the process before the stuck child's hook runs.
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop");
+    }
+}
+
+actor Other {
+    #[on(stop)]
+    fn finish() {
+        println("other stop");
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+fn main() {
+    let other = spawn Other;
+    let pipeline = spawn Pipeline;
+    let _ = mailbox(pipeline.consumer).drain();
+    sleep(10ms);
+    stop(pipeline);
+    println("main done");
+}

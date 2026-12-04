@@ -718,6 +718,10 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "consume_copyable_parameters",
         source_rel: "tests/core-acceptance/cases/consume-copyable-parameters.hew",
     },
+    ParityCase {
+        test_name: "destructure_nesting",
+        source_rel: "tests/core-acceptance/cases/destructure-nesting.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[

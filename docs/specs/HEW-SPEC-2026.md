@@ -9016,7 +9016,8 @@ is `@` followed by an identifier (§12.4).
 **Integer literals.** An integer literal is decimal digits, or digits of
 another radix after a prefix: `0x` or `0X` for hexadecimal, `0o` or `0O` for
 octal, and `0b` or `0B` for binary. `_` may separate digits anywhere after the
-first digit: `1_000_000`, `0xFF_FF`. A sign is not part of a literal; `-5`
+first digit, which follows any prefix: `1_000_000`, `0xFF_FF`. `0x_FF` is an
+error. A sign is not part of a literal; `-5`
 applies unary minus to `5`. A digit outside the literal's radix, such as
 `0xFG` or `0b102`, is an error at the literal.
 
@@ -10131,7 +10132,8 @@ fn main() {
   string literal;
 - an enum variant, `.Variant`, `.Variant(p, ...)` or `.Variant { field: p, ... }`,
   or the same qualified by its type (§3.1);
-- a tuple `(p, ...)` or a record `Type { field: p, ... }`;
+- a tuple `(p, ...)` or a record `Type { field: p, ... }`, with the nesting
+  limits below;
 - an or-pattern `p | q`, which matches when either side does; both sides
   bind the same names;
 - a regex literal `re"..."` against a `string`.
@@ -10149,11 +10151,19 @@ variant payloads are covered position by position. An arm with a guard
 covers nothing, because its guard may be false. Since every match is
 exhaustive, a compiled program never reaches a `match` that no arm takes.
 
-**Current implementation limitation.** Inside a variant payload, a tuple or
-record destructure may hold only bindings, wildcards and further
-destructures: `.Some((n, flag))` and `.Some(Point { x, y })` match, while
-`.Some((1, flag))` and `.Some((.Red, n))` are refused at compile time. Test
-such a part with a guard, as in `.Some((n, flag)) if n == 1 => ...`.
+**Current implementation limitation.** Tuple and record patterns nest freely
+in `let` and `for` bindings. Elsewhere two nested forms are refused at
+compile time:
+
+- Inside a variant payload, a tuple or record destructure may hold only
+  bindings, wildcards and further destructures: `.Some((n, flag))` and
+  `.Some(Point { x, y })` match, while `.Some((1, flag))` and
+  `.Some((.Red, n))` are refused. Test such a part with a guard, as in
+  `.Some((n, flag)) if n == 1 => ...`.
+- At the top of a `match` arm, `if let` or `let … else` pattern, a tuple or
+  record cannot hold another tuple or record, even one that only binds:
+  `(a, (b, c)) =>` is refused. Bind the inner value and destructure it with
+  `let`.
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"

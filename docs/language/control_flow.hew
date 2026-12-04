@@ -61,9 +61,12 @@
 //! binding arm. Guarded arms do not count toward coverage. Patterns are
 //! literals, `_`, bindings, variants, tuples, records, regex literals and
 //! or-patterns `a | b`; there are no range patterns, so test a range with a
-//! guard. Inside a variant payload, a tuple or record destructure currently
-//! takes only bindings and wildcards: match `.Some((n, flag)) if n == 1`
-//! rather than `.Some((1, flag))`.
+//! guard. Two nested forms are not yet supported. Inside a variant payload, a
+//! tuple or record destructure takes only bindings and wildcards: match
+//! `.Some((n, flag)) if n == 1` rather than `.Some((1, flag))`. A `match` or
+//! `if let` pattern cannot nest one tuple or record directly inside another,
+//! as in `(a, (b, c))`; bind the inner value and destructure it with `let`,
+//! where nesting is allowed.
 //!
 //! `if let` and `while let` use the same pattern language when only one case
 //! matters. Conditions may chain boolean expressions and `let` patterns with

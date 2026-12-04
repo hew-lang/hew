@@ -4,6 +4,7 @@ intent = "On the deterministic driver, a reply chain whose tail calls back into 
 source = "cases/wait-cycle-reply-chain.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+argv = ["require-overtake"]
 
 [case.env]
 HEW_DETERMINISTIC = "schedule=random,seed=1"

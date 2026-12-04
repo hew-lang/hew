@@ -1337,8 +1337,8 @@ fn seeded_driver_covers_serialized_and_lost_deposits() {
 #[test]
 fn wait_cycles_end_as_the_native_manifests_state_on_every_schedule() {
     for name in [
-        "wait-cycle-reply-chain-driver",
-        "wait-cycle-fork-stale-edge-driver",
+        "wait-cycle-reply-chain-one-worker",
+        "wait-cycle-fork-stale-edge",
         "wait-cycle-fork-lost-edge-driver",
         "wait-cycle-fork-lost-edge-swapped-driver",
         "wait-cycle-fork-timed-sibling",

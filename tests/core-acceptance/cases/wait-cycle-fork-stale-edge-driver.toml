@@ -4,6 +4,7 @@ intent = "On the deterministic driver, a call back into an actor whose forked ta
 source = "cases/wait-cycle-fork-stale-edge.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+argv = ["require-overtake"]
 
 [case.env]
 HEW_DETERMINISTIC = "schedule=random,seed=1"

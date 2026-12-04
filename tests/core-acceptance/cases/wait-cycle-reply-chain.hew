@@ -73,8 +73,8 @@ fn main() -> i64 {
         reached = tail.reached().expect("the tail answers");
     }
     println(f"{answers} from the chain, {reached} call backs");
-    // Threads race; the deterministic driver's schedule must reach the window.
-    if os.env("HEW_DETERMINISTIC").is_some() && tail.overtakes().expect("tail answers") == 0 {
+    // Threads race; a manifest whose schedule reaches the window requires it.
+    if os.args_tail().contains("require-overtake") && tail.overtakes().expect("tail answers") == 0 {
         println("no call back overtook the middle");
         return 1;
     }

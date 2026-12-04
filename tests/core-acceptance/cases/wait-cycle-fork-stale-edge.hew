@@ -72,8 +72,8 @@ fn main() -> i64 {
         reached = b.reached().expect("b answers");
     }
     println(f"{answers} from the fork, {reached} call backs");
-    // Threads race; the deterministic driver's schedule must reach the window.
-    if os.env("HEW_DETERMINISTIC").is_some() && b.overtakes().expect("b answers") == 0 {
+    // Threads race; a manifest whose schedule reaches the window requires it.
+    if os.args_tail().contains("require-overtake") && b.overtakes().expect("b answers") == 0 {
         println("no call back overtook the task");
         return 1;
     }

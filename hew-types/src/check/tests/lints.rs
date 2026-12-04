@@ -49,6 +49,23 @@ fn unused_variable_warnings_follow_declaration_order() {
 }
 
 #[test]
+fn defer_body_warns_once_across_its_exits() {
+    // A defer body is checked again at each exit to apply that exit's move
+    // state; its warnings belong to the one check at its registration.
+    let source = "fn pick(n: i64) -> i64 {\n    defer {\n        let unused_in_defer = 5;\n    }\n    if n == 1 {\n        return 1;\n    }\n    if n == 2 {\n        return 2;\n    }\n    3\n}\nfn main() { let _ = pick(1); }";
+    let result = hew_parser::parse(source);
+    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
+    let output = checker.check_program(&result.program);
+    assert!(output.errors.is_empty(), "errors: {:?}", output.errors);
+    let hits = output
+        .warnings
+        .iter()
+        .filter(|w| w.message.contains("unused variable `unused_in_defer`"))
+        .count();
+    assert_eq!(hits, 1, "warnings: {:?}", output.warnings);
+}
+
+#[test]
 fn redefined_binding_warns_at_its_own_position() {
     // A same-scope redefinition replaces the earlier binding; its lint must
     // follow the bindings declared between the two, not the first slot.

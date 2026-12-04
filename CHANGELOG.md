@@ -36,6 +36,7 @@
   `watch(db); watch(cache);` still runs, while a call passing a supervisor or
   a non-actor is refused at that call instead of faulting or stopping the
   compiler.
+- A `defer` body's warnings are reported once, not once per exit.
 
 ## [0.11.3] - 2026-12-02
 

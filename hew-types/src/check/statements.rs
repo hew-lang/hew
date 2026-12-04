@@ -28,16 +28,19 @@ impl Checker {
 
     /// Re-synthesize deferred bodies at one materialization edge while keeping
     /// only move-state diagnostics. Registration already owns ordinary typing
-    /// and lexical-resolution errors; replay exists solely to apply the edge's
-    /// current ownership state and to thread effects through LIFO bodies.
+    /// and lexical-resolution errors and every warning; replay exists solely
+    /// to apply the edge's current ownership state and to thread effects
+    /// through LIFO bodies.
     fn recheck_materialized_defers(&mut self, defers: Vec<Spanned<Expr>>) {
         for (body, span) in defers {
             let error_mark = self.errors.len();
+            let warning_mark = self.warnings.len();
             let previous = self
                 .deferred_body
                 .replace((self.loop_depth, self.loop_labels.len()));
             self.synthesize(&body, &span);
             self.deferred_body = previous;
+            self.warnings.truncate(warning_mark);
             let replay_errors = self.errors.split_off(error_mark);
             for error in replay_errors.into_iter().filter(|error| {
                 matches!(

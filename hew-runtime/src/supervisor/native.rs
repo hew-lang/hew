@@ -998,8 +998,8 @@ mod tests {
             .supervisor();
         // SAFETY: the program's handle value keeps this test's access.
         unsafe { hew_supervisor_stop(supervisor) };
-        // A view projected from the stopped supervisor consumes one value and
-        // is refused.
+        // A pool view projected from a supervisor that holds no pool consumes
+        // one value and is refused; its recorded ends name no pool extent.
         let view_value = local_handles::hew_actor_handle_retain(token);
         let mut fault = ptr::null_mut();
         // SAFETY: the fault slot is writable and empty.

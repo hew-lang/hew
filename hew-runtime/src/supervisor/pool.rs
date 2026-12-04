@@ -633,7 +633,12 @@ pub(super) unsafe fn adopt_native_child(
     true
 }
 
-/// Read the immutable extent of a native pool from its owning roster, or from
+/// The extent of a pool supervisor's roster; none for any other strategy.
+pub(super) fn pool_extent(supervisor: &HewSupervisor, roster: &SupervisorRoster) -> Option<usize> {
+    (supervisor.strategy == STRATEGY_SIMPLE_ONE_FOR_ONE).then_some(roster.child_count)
+}
+
+/// Read the immutable extent of a native pool: from its live roster, or from
 /// the ends its last incarnation recorded once its tree has ended, so its
 /// member roles still answer.
 ///
@@ -647,17 +652,7 @@ pub unsafe extern "C" fn hew_supervisor_native_pool_count(
     token: crate::lifetime::local_handles::HewLocalPidId,
     fault: *mut *mut crate::fault::HewFault,
 ) -> i64 {
-    if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) {
-        // SAFETY: the pin retains this supervisor throughout the roster read.
-        let supervisor = unsafe { &*pin.supervisor() };
-        if supervisor.strategy == STRATEGY_SIMPLE_ONE_FOR_ONE {
-            #[expect(
-                clippy::cast_possible_wrap,
-                reason = "native pool construction bounds the roster count by i32::MAX"
-            )]
-            return supervisor.roster.lock_or_recover().child_count as i64;
-        }
-    } else if let Some(count) = crate::supervisor::last_role_count(token) {
+    if let Some(count) = crate::supervisor::last_pool_extent(token) {
         #[expect(
             clippy::cast_possible_wrap,
             reason = "native pool construction bounds the roster count by i32::MAX"
@@ -724,7 +719,7 @@ pub extern "C" fn hew_supervisor_native_role_owner(
 
 /// Freeze exact child completions before closing the owner's direct route,
 /// and record its role ends: the child each actor role holds or last held,
-/// and the last incarnation of each nested role.
+/// the last incarnation of each nested role, and a pool's extent.
 ///
 /// # Safety
 /// `supervisor` is pinned or exclusively owned until this snapshot returns.
@@ -739,6 +734,8 @@ pub(crate) unsafe fn snapshot_final_roster(
             .map(|index| roster.last_occupant(index))
             .collect(),
         nested: roster.child_supervisor_last.clone(),
+        // SAFETY: the same pin or claim retains the allocation.
+        pool: unsafe { pool_extent(&*supervisor, &roster) },
     });
     let actors = roster
         .children

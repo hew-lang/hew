@@ -335,22 +335,20 @@ fn last_role_occupant(
     let index = key as usize;
     read_role_owner(
         &last_role_owner(owner)?,
-        |roster| roster.last_occupant(index),
+        |_, roster| roster.last_occupant(index),
         |ends| ends.actors.get(index).cloned().flatten(),
     )
 }
 
-/// How many actor roles the supervisor `owner` names holds, read from the
-/// incarnation that last held it once none can be pinned: a pool keeps its
-/// extent after its tree ends.
-pub(crate) fn last_role_count(
+/// The extent of the pool the supervisor `owner` names, read from the
+/// incarnation that last held it: a pool keeps its extent after its tree
+/// ends. None when it names no pool.
+pub(crate) fn last_pool_extent(
     owner: crate::lifetime::local_handles::HewLocalPidId,
 ) -> Option<usize> {
-    read_role_owner(
-        &last_role_owner(owner)?,
-        |roster| Some(roster.child_count),
-        |ends| Some(ends.actors.len()),
-    )
+    read_role_owner(&last_role_owner(owner)?, super::pool::pool_extent, |ends| {
+        ends.pool
+    })
 }
 
 /// The supervisor incarnation `owner` last named: a root's own, or the one
@@ -365,7 +363,7 @@ fn last_role_owner(
         let index = slot as usize;
         hop = read_role_owner(
             &hop,
-            |roster| roster.child_supervisor_last.get(index).cloned().flatten(),
+            |_, roster| roster.child_supervisor_last.get(index).cloned().flatten(),
             |ends| ends.nested.get(index).cloned().flatten(),
         )?;
     }
@@ -379,7 +377,7 @@ fn last_role_owner(
 /// ends set.
 fn read_role_owner<T>(
     owner: &crate::lifetime::local_handles::RoleOwner,
-    live: impl FnOnce(&SupervisorRoster) -> Option<T>,
+    live: impl FnOnce(&HewSupervisor, &SupervisorRoster) -> Option<T>,
     ended: impl FnOnce(&crate::lifetime::local_handles::FinalEnds) -> Option<T>,
 ) -> Option<T> {
     if let Some(ends) = owner.ends.get() {
@@ -389,8 +387,9 @@ fn read_role_owner<T>(
         return ended(owner.ends.get()?);
     };
     // SAFETY: the pin keeps the allocation and its roster live.
-    let roster = unsafe { &(*pin.supervisor()).roster }.lock_or_recover();
-    live(&roster)
+    let supervisor = unsafe { &*pin.supervisor() };
+    let roster = supervisor.roster.lock_or_recover();
+    live(supervisor, &roster)
 }
 
 /// What an observation of a stable actor role answers for (spec 5.7.1).

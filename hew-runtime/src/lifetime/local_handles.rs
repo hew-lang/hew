@@ -332,11 +332,12 @@ impl RoleEnds {
     }
 }
 
-/// The child each actor role held or last held, and the last incarnation to
-/// hold each nested role.
+/// The child each actor role held or last held, the last incarnation to hold
+/// each nested role, and a pool supervisor's extent.
 pub(crate) struct FinalEnds {
     pub(crate) actors: Vec<Option<crate::supervisor::LastOccupant>>,
     pub(crate) nested: Vec<Option<RoleOwner>>,
+    pub(crate) pool: Option<usize>,
 }
 
 /// One supervisor incarnation on a role path: its direct token, read while

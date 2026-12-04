@@ -398,13 +398,7 @@ fn string_slice() {
 #[test]
 fn string_find() {
     unsafe {
-        let s = cstr("hello world");
         let sub = cstr("world");
-        assert_eq!(hew_string_find(s.as_ptr(), sub.as_ptr()), 6);
-
-        let missing = cstr("xyz");
-        assert_eq!(hew_string_find(s.as_ptr(), missing.as_ptr()), -1);
-
         assert_eq!(hew_string_find(ptr::null(), sub.as_ptr()), -1);
     }
 }
@@ -1671,23 +1665,89 @@ mod iter_tests {
 mod utf8_string_tests {
     use super::*;
 
-    // --- hew_string_length ---
+    #[cfg(not(target_arch = "wasm32"))]
+    use hew_runtime::string::hew_string_index;
+    #[cfg(not(target_arch = "wasm32"))]
+    use proptest::prelude::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn find_in_chars(text: &[char], needle: &[char]) -> i64 {
+        if needle.is_empty() {
+            return 0;
+        }
+        text.windows(needle.len())
+            .position(|window| window == needle)
+            .map_or(-1, |index| index as i64)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn utf8_scalar_operations_match_chars(
+            text in prop_oneof![
+                1 => Just(String::new()),
+                1 => "[ -~]{1,96}",
+                1 => Just("aé\0🦀".repeat(24)),
+                6 => "(?s:.{1,128})",
+            ],
+            query in "(?s:.{1,4})",
+            first: prop::sample::Index,
+            second: prop::sample::Index,
+        ) {
+            let chars: Vec<_> = text.chars().collect();
+            let len = chars.len();
+            let a = first.index(len + 1);
+            let b = second.index(len + 1);
+            let input = cstr(&text);
+            let s = input.as_ptr();
+
+            // SAFETY: input lives through all reads. Slice bounds come from the
+            // scalar model. Each split element and each slice returns one owner.
+            unsafe {
+                assert_eq!(hew_string_length(s), len as i64);
+                assert_eq!(hew_string_byte_length(s), text.len() as i64);
+                let parts = hew_string_split(s, ptr::null());
+                assert!(!parts.is_null());
+                assert_eq!(hew_vec_len(parts), len as i64);
+                for (i, &ch) in chars.iter().enumerate() {
+                    let idx = i as i64;
+                    assert_eq!(hew_string_index(s, idx), ch as i32, "index {i}");
+                    assert_eq!(hew_string_get(s, idx), ch as i32, "get {i}");
+                    let part = ManagedString(hew_vec_get_str(parts, idx).cast_mut());
+                    let encoded = ManagedString(hew_char_to_string(ch as i32));
+                    let mut buf = [0; 4];
+                    let bytes = ch.encode_utf8(&mut buf).as_bytes();
+                    assert_eq!(hew_cabi::string::string_as_bytes(part.as_ptr()), bytes);
+                    assert_eq!(hew_cabi::string::string_as_bytes(encoded.as_ptr()), bytes);
+                }
+                hew_vec_free(parts);
+
+                for (start, end) in [(a.min(b), a.max(b)), (0, len), (a, a)] {
+                    let needle = &chars[start..end];
+                    let expected: String = needle.iter().collect();
+                    let slice = ManagedString(hew_string_slice_codepoints(
+                        s, start as i64, end as i64,
+                    ));
+                    assert_eq!(read_cstr(slice.as_ptr()), expected);
+
+                    assert_eq!(
+                        hew_string_find(s, cstr(&expected).as_ptr()),
+                        find_in_chars(&chars, needle),
+                    );
+                }
+                let expected = find_in_chars(&chars, &query.chars().collect::<Vec<_>>());
+                let query = cstr(&query);
+                assert_eq!(hew_string_find(s, query.as_ptr()), expected);
+                assert_eq!(hew_string_contains(s, query.as_ptr()), expected >= 0);
+            }
+        }
+    }
 
     #[test]
-    fn utf8_char_count_and_byte_length() {
-        let cases = [
-            ("hello", 5, 5),
-            ("héllo", 5, 6),
-            ("日本語", 3, 9),
-            ("🦀", 1, 4),
-            ("", 0, 0),
-        ];
+    fn utf8_null_lengths_are_zero() {
         unsafe {
-            for (text, chars, bytes) in cases {
-                let s = cstr(text);
-                assert_eq!(hew_string_length(s.as_ptr()), chars, "{text:?}");
-                assert_eq!(hew_string_byte_length(s.as_ptr()), bytes, "{text:?}");
-            }
             assert_eq!(hew_string_length(ptr::null()), 0);
             assert_eq!(hew_string_byte_length(ptr::null()), 0);
         }
@@ -1711,25 +1771,8 @@ mod utf8_string_tests {
     }
 
     #[test]
-    fn utf8_char_at_cases() {
+    fn utf8_char_at_refuses_invalid_indices() {
         unsafe {
-            let ascii = cstr("hello");
-            assert_eq!(hew_string_get(ascii.as_ptr(), 0), 'h' as i32);
-            assert_eq!(hew_string_get(ascii.as_ptr(), 4), 'o' as i32);
-
-            let multi = cstr("héllo");
-            assert_eq!(hew_string_get(multi.as_ptr(), 0), 'h' as i32);
-            assert_eq!(hew_string_get(multi.as_ptr(), 1), 'é' as i32);
-            assert_eq!(hew_string_get(multi.as_ptr(), 2), 'l' as i32);
-
-            let cjk = cstr("日本語");
-            assert_eq!(hew_string_get(cjk.as_ptr(), 0), '日' as i32);
-            assert_eq!(hew_string_get(cjk.as_ptr(), 1), '本' as i32);
-            assert_eq!(hew_string_get(cjk.as_ptr(), 2), '語' as i32);
-
-            let emoji = cstr("🦀");
-            assert_eq!(hew_string_get(emoji.as_ptr(), 0), '🦀' as i32);
-
             let hi = cstr("hi");
             assert_eq!(hew_string_get(hi.as_ptr(), 2), -1);
             assert_eq!(hew_string_get(hi.as_ptr(), -1), -1);

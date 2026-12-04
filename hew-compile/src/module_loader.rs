@@ -918,6 +918,21 @@ pub(crate) fn resolve_file_imports_internal(
         let canonical = match &items[*idx].0 {
             Item::Import(decl) if decl.file_path.is_some() => {
                 let file_path = decl.file_path.as_ref().expect("checked above");
+                // `/` separates directories on every platform, so one import
+                // names the same file wherever the program is built.
+                if file_path.contains('\\') {
+                    return Err(import_failure(
+                        ctx,
+                        source_file,
+                        &items[*idx].1,
+                        "E_IMPORT_PATH_SEPARATOR",
+                        format!(
+                            "import path `{file_path}` uses `\\`; separate directories \
+                             with `/` on every platform: `{}`",
+                            file_path.replace('\\', "/")
+                        ),
+                    ));
+                }
                 let resolved = source_dir.join(file_path);
                 if let Some(canonical) = resolve_candidate(ctx.documents, &resolved) {
                     canonical

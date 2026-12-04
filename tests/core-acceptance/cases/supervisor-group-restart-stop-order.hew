@@ -1,0 +1,92 @@
+// A group restart stops the siblings it restarts one at a time, the last
+// declared first, and each one's stop hook finishes before the next begins:
+// under `one_for_all` across actor and nested supervisor roles, and under
+// `rest_for_one` for the crashed child and the ones declared after it.
+actor Gate {
+    var inside: i64 = 0;
+    var most: i64 = 0;
+    var order: Vec<string> = Vec.new();
+
+    receive fn enter(name: string) {
+        inside += 1;
+        if inside > most {
+            most = inside;
+        }
+        order.push(name);
+    }
+
+    receive fn leave() {
+        inside -= 1;
+    }
+
+    receive fn report() -> string {
+        f"{order.join(" ")}, at most {most} at once"
+    }
+}
+
+actor Holder {
+    let gate: Gate;
+    let name: string;
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(stop)]
+    fn hold() {
+        gate.enter(name).expect("the gate runs");
+        sleep(20ms);
+        gate.leave().expect("the gate runs");
+    }
+}
+
+actor Fragile {
+    receive fn fail() {
+        panic("a sibling failed");
+    }
+}
+
+supervisor Inner(gate: Gate) {
+    child held: Holder { gate: gate, name: "nested" };
+}
+
+supervisor All(gate: Gate) {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child first: Holder { gate: gate, name: "first" };
+    child fragile: Fragile;
+    child inner: Inner { gate: gate };
+    child last: Holder { gate: gate, name: "last" };
+}
+
+supervisor Chain(gate: Gate) {
+    strategy: rest_for_one;
+    intensity: 5 within 60s;
+
+    child first: Holder { gate: gate, name: "first" };
+    child fragile: Fragile;
+    child middle: Holder { gate: gate, name: "middle" };
+    child last: Holder { gate: gate, name: "last" };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let all = spawn All { gate: gate };
+    assert(all.fragile.fail().is_err());
+    restarted(all.first);
+    println(f"one_for_all stops: {gate.report().expect("the gate runs")}");
+    stop(all);
+    stopped(all);
+    stop(gate);
+    stopped(gate);
+    let chain_gate = spawn Gate;
+    let chain = spawn Chain { gate: chain_gate };
+    assert(chain.fragile.fail().is_err());
+    restarted(chain.last);
+    println(f"rest_for_one stops: {chain_gate.report().expect("the gate runs")}");
+    stop(chain);
+    stopped(chain);
+    stop(chain_gate);
+    stopped(chain_gate);
+}

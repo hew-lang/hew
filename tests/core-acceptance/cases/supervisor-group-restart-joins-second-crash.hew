@@ -1,48 +1,24 @@
 // A second crash while a group restart waits on a stopping sibling joins that
 // restart instead of starting another one. Every role restarts exactly once,
-// after the old incarnation's stop hook finishes, and every incarnation stops
-// before stopped returns.
+// after the old incarnations' stop hooks finish one at a time, and every
+// incarnation stops before stopped returns.
 //
 // The gate makes the interleaving deterministic: c's stop hook holds the first
-// group restart open until x's stop hook runs, and only the supervisor's
-// handling of a's crash stops x, so a's crash always arrives while c is still
-// stopping.
+// group restart open, and main crashes a only once that hook has begun, so a's
+// crash always arrives while c is still stopping.
 actor Gate {
     var entered: bool;
-    var released: bool;
     receive fn enter() {
         entered = true;
     }
     receive fn is_entered() -> bool {
         entered
     }
-    receive fn release() {
-        released = true;
-    }
-    receive fn is_released() -> bool {
-        released
-    }
 }
 
-fn wait_for(gate: Gate, released: bool) {
-    var ready = false;
-    while !ready {
-        let answer = if released {
-            gate.is_released()
-        } else {
-            gate.is_entered()
-        };
-        match answer {
-            .Ok(value) => {
-                ready = value;
-            }
-            .Err(_) => {
-                ready = true;
-            }
-        }
-        if !ready {
-            sleep(1ms);
-        }
+fn wait_for_entry(gate: Gate) {
+    while !gate.is_entered().expect("the gate runs") {
+        sleep(1ms);
     }
 }
 
@@ -60,12 +36,9 @@ actor Worker {
     fn stopping() {
         if name == "c" {
             let _ = gate.enter();
-            wait_for(gate, true);
+            sleep(50ms);
         }
         println("stop " + name);
-        if name == "x" {
-            let _ = gate.release();
-        }
     }
 }
 
@@ -80,11 +53,11 @@ supervisor App(gate: Gate) {
 }
 
 fn main() {
-    let gate = spawn Gate { entered: false, released: false };
+    let gate = spawn Gate { entered: false };
     let app = spawn App { gate: gate };
     let _ = app.b.boom();
     // b's restart stopped c, and c now holds it open in its stop hook.
-    wait_for(gate, false);
+    wait_for_entry(gate);
     let _ = app.a.boom();
     let _restarted = {
         let __hew_migrated_role_2259 = app.a;

@@ -64,11 +64,13 @@ unsafe fn restart_roles_for_strategy(
 }
 
 /// Apply one restart strategy across both child kinds in declaration order:
-/// stop every role the strategy restarts, then restart the group. A stopped
-/// incarnation finishes its stop hooks and cleanup on its own turn, and those
-/// may suspend, so a group with an incarnation still stopping waits in the
-/// roster and resumes through [`HewSysMsg::GroupRestart`]. A failure while a
-/// group waits joins it, and the joined group rules on every record at once.
+/// stop every role the strategy restarts, then restart the group. The roles
+/// stop one at a time, the last declared first, as the supervisor's own stop
+/// takes them. A stopped incarnation finishes its stop hooks and cleanup on
+/// its own turn, and those may suspend, so a group with an incarnation still
+/// stopping waits in the roster and resumes through
+/// [`HewSysMsg::GroupRestart`] to stop the next. A failure while a group waits
+/// joins it, and the joined group rules on every record at once.
 ///
 /// # Safety
 /// `sup` remains live throughout the restart and its callbacks.
@@ -109,10 +111,12 @@ pub(super) unsafe fn restart_children_for_strategy(
     unsafe { group_restart_ruling(sup, restarted, record) }
 }
 
-/// Stop every occupied role the pending group restarts, then restart the group
-/// once nothing it stopped is still finishing. Returns whether the group came
-/// back together with the failures it answered, or `None` after returning the
-/// group to the roster to wait.
+/// Stop the occupied roles the pending group restarts, one at a time in
+/// reverse declaration order, then restart the group once nothing it stopped
+/// is still finishing. Returns whether the group came back together with the
+/// failures it answered, or `None` after returning the group to the roster to
+/// wait for the incarnation still stopping. A role already taken by an earlier
+/// pass is empty, so each pass resumes at the next occupied one.
 ///
 /// # Safety
 /// `sup` remains live throughout the stops and the spawns.
@@ -145,7 +149,11 @@ unsafe fn advance_group_restart(
     }
     roles.sort_unstable_by_key(|role| role.identity());
     let mut deferred = Vec::new();
-    for &role in &roles {
+    for &role in roles.iter().rev() {
+        group.release_finished();
+        if !group.stopping.is_empty() {
+            break;
+        }
         // SAFETY: the caller keeps `sup` live through each stop.
         unsafe { stop_group_role(sup, role, &mut group, &mut deferred) };
     }

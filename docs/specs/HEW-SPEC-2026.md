@@ -6701,8 +6701,10 @@ Then:
 | `rest_for_one`        | The crashed child and all children declared after it are restarted. |
 | `simple_one_for_one`  | A pool-oriented strategy; only the specific crashed `pool` child instance is restarted. Required for supervisors that use `pool` declarations. |
 
-A group restart stops every sibling it restarts and waits for each one's stop
-hooks and cleanup to finish before any replacement starts.
+A group restart stops the siblings it restarts one at a time, the last
+declared first, as a supervisor's own stop takes them (§5.1): each one's stop
+hooks and cleanup finish before the next is stopped, and all of them before any
+replacement starts.
 
 ### 5.4 Restart Budget and Escalation
 

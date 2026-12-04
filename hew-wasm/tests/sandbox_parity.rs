@@ -978,17 +978,23 @@ fn supervisor_wiring_matches_native() {
     }
 }
 
-// A sibling's wait follows the group restart its sibling's crash takes it
-// into, in both executors.
+// A group restart stops its siblings one at a time in reverse declaration
+// order, and a sibling's wait follows the group's restart in both executors.
 #[cfg(unix)]
 #[test]
 fn supervisor_group_restart_matches_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    for case in [ParityCase {
-        test_name: "supervisor-group-restart-wait",
-        source_rel: "tests/core-acceptance/cases/supervisor-group-restart-wait.hew",
-    }] {
+    for case in [
+        ParityCase {
+            test_name: "supervisor-group-restart-wait",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-wait.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-stop-order",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-order.hew",
+        },
+    ] {
         assert_case(&case, "");
     }
 }

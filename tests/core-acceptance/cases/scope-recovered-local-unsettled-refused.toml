@@ -1,0 +1,13 @@
+[[case]]
+id = "scope-recovered-local-unsettled-refused"
+intent = "A `scope ... handle` that recovers a failure while a local is moved out leaves the local unsettled; a read after the scope is refused."
+source = "cases/scope-recovered-local-unsettled-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_LOCAL"
+line = 14
+column = 1

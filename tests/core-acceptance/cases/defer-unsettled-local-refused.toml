@@ -1,0 +1,13 @@
+[[case]]
+id = "defer-unsettled-local-refused"
+intent = "A deferred refill that can fail while the local it refills is empty leaves the local empty on some paths and full on others; a later deferred read of it is refused."
+source = "cases/defer-unsettled-local-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_LOCAL"
+line = 11
+column = 1

@@ -1,0 +1,13 @@
+[[case]]
+id = "scope-recovered-unsettled-refused"
+intent = "A `scope ... handle` that recovers a failure while an actor state field is moved out leaves the field unsettled; a read after the scope is refused."
+source = "cases/scope-recovered-unsettled-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_SEAT"
+line = 18
+column = 9

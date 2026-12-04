@@ -1,0 +1,48 @@
+// A deferred action that refills an actor state field on some paths and not
+// on others leaves the field empty on some exits and full on others. The
+// store is refused where those paths meet: after an `if`, a `match` or a
+// loop inside the deferred action.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+
+actor Booth {
+    var seat: Seat;
+
+    receive fn branch(k: i64) -> i64 {
+        defer {
+            if k == 0 { seat = Seat { number: 4 }; }
+            seat = Seat { number: 6 };
+        }
+        take(seat)
+    }
+
+    receive fn arm(k: i64) -> i64 {
+        var n = 0;
+        {
+            defer { match k { 0 => { seat = Seat { number: 4 }; } _ => {} } }
+            n = take(seat);
+        }
+        seat = Seat { number: 5 };
+        n
+    }
+
+    receive fn repeated(k: i64) -> i64 {
+        var n = 0;
+        {
+            defer { for i in 0..k { seat = Seat { number: 40 + i }; } }
+            n = take(seat);
+        }
+        seat = Seat { number: 5 };
+        n
+    }
+}
+
+fn main() {
+    let b = spawn Booth { seat: Seat { number: 1 } };
+    println(b.branch(0).expect("branch"));
+    stop(b);
+    stopped(b);
+}

@@ -1,0 +1,18 @@
+// A deferred refill that calls a function can fail while the local it
+// refills is empty, so a later deferred action that reads the local could
+// find it empty or full. The compiler refuses the read rather than guess.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn open(n: i64) -> Seat { Seat { number: n } }
+
+fn run() -> i64 {
+    var c = Seat { number: 1 };
+    defer println(f"last sees {c.number}");
+    defer { c = open(9); }
+    take(c)
+}
+
+fn main() { println(run()); }

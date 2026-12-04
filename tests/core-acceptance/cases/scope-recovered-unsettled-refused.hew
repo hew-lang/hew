@@ -1,0 +1,33 @@
+// A `scope ... handle` recovers a failure that struck while an actor state
+// field was moved out, so after the scope the field is empty on the
+// recovered path and full on the other. A later read is refused.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn boom(i: i64) -> i64 {
+    let values: Vec<i64> = [7];
+    values[i]
+}
+
+actor Booth {
+    var seat: Seat;
+
+    receive fn run(k: i64) -> i64 {
+        let r = scope {
+            let n = take(seat);
+            let v = boom(k);
+            seat = Seat { number: 8 + n };
+            n + v
+        } handle _ { 0 };
+        r + seat.number
+    }
+}
+
+fn main() {
+    let b = spawn Booth { seat: Seat { number: 1 } };
+    println(b.run(0).expect("run"));
+    stop(b);
+    stopped(b);
+}

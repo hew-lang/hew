@@ -1,0 +1,138 @@
+// An actor state field of type `Option`, `Vec` or tuple, or a resource, can
+// move into a `consume` parameter, a tuple, array or record literal, a
+// `move` closure, a spawned actor's state, a message or a forked task, and
+// be refilled before the handler ends. A loan of a sibling field outlives
+// the move, and a deferred refill settles a field a returned value took.
+// Each seat closes exactly once.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn take_slot(consume o: Option<Seat>) -> i64 { match o { .Some(s) => take(s), .None => -1 } }
+fn take_seats(consume v: Vec<Seat>) -> i64 { v.len() }
+fn take_pair(consume t: (Seat, i64)) -> i64 { t.1 }
+fn take_tagged(consume t: (Option<Seat>, i64)) -> i64 {
+    let (o, n) = t;
+    take_slot(o) + n
+}
+fn take_slots(consume v: Vec<Option<Seat>>) -> i64 { v.len() }
+
+type Box { o: Option<Seat>; n: i64; }
+fn take_box(consume b: Box) -> i64 { take_slot(b.o) + b.n }
+
+fn slot_and_label(consume o: Option<Seat>, s: string) -> i64 { take_slot(o) + s.len() }
+fn label_and_slot(s: string, consume o: Option<Seat>) -> i64 { take_slot(o) + s.len() }
+fn seat_and_label(consume o: Seat, s: string) -> i64 { take(o) + s.len() }
+
+actor Keeper {
+    var held: Option<Seat>;
+    receive fn number() -> i64 { match held { .Some(s) => s.number, .None => -1 } }
+}
+
+actor Sink {
+    receive fn put(o: Option<Seat>) -> i64 { take_slot(o) }
+}
+
+actor Booth {
+    var slot: Option<Seat>;
+    var seats: Vec<Seat>;
+    var pair: (Seat, i64);
+    var one: Seat;
+    var label: string;
+    let sink: Sink;
+
+    receive fn parameters(k: i64) -> i64 {
+        let a = take_slot(slot);
+        slot = .Some(Seat { number: 10 + k });
+        let b = take_seats(seats);
+        seats = [Seat { number: 20 + k }];
+        let c = take_pair(pair);
+        pair = (Seat { number: 30 + k }, 7);
+        a + b + c
+    }
+
+    receive fn literals(k: i64) -> i64 {
+        let t = (slot, k);
+        slot = .Some(Seat { number: 40 + k });
+        let v = [slot];
+        slot = .Some(Seat { number: 50 + k });
+        let b = Box { o: slot, n: k };
+        slot = .Some(Seat { number: 60 + k });
+        take_tagged(t) + take_slots(v) + take_box(b)
+    }
+
+    receive fn closure(k: i64) -> i64 {
+        let f = move || take_slot(slot);
+        slot = .Some(Seat { number: 70 + k });
+        f()
+    }
+
+    receive fn spawned(k: i64) -> i64 {
+        let keeper = spawn Keeper { held: slot };
+        slot = .Some(Seat { number: 80 + k });
+        let n = keeper.number().expect("number");
+        stop(keeper);
+        stopped(keeper);
+        n
+    }
+
+    receive fn sent(k: i64) -> i64 {
+        let n = sink.put(slot).expect("put");
+        slot = .Some(Seat { number: 90 + k });
+        n
+    }
+
+    receive fn forked(k: i64) -> i64 {
+        let n = scope {
+            let t = fork take_slot(slot);
+            await t
+        };
+        slot = .Some(Seat { number: 100 + k });
+        n
+    }
+
+    receive fn returned(k: i64) -> i64 { take_slot(give(k)) }
+
+    fn give(k: i64) -> Option<Seat> {
+        defer { slot = .Some(Seat { number: 110 + k }); }
+        slot
+    }
+
+    receive fn beside_a_loan(k: i64) -> i64 {
+        let n = slot_and_label(slot, label);
+        slot = .Some(Seat { number: 120 + k });
+        let m = label_and_slot(label, slot);
+        slot = .Some(Seat { number: 130 + k });
+        let p = seat_and_label(one, label);
+        one = Seat { number: 140 + k };
+        n + m + p
+    }
+}
+
+fn main() {
+    let sink = spawn Sink;
+    let b = spawn Booth {
+        slot: .Some(Seat { number: 1 }),
+        seats: [Seat { number: 2 }],
+        pair: (Seat { number: 3 }, 4),
+        one: Seat { number: 5 },
+        label: "ab",
+        sink: sink,
+    };
+    for k in 0..2 {
+        println(b.parameters(k).expect("parameters"));
+        println(b.literals(k).expect("literals"));
+        println(b.closure(k).expect("closure"));
+        println(b.spawned(k).expect("spawned"));
+        println(b.sent(k).expect("sent"));
+        println(b.forked(k).expect("forked"));
+        println(b.returned(k).expect("returned"));
+        println(b.beside_a_loan(k).expect("beside a loan"));
+    }
+    stop(b);
+    stopped(b);
+    stop(sink);
+    stopped(sink);
+    println("done");
+}

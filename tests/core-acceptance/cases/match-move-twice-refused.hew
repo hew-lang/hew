@@ -1,0 +1,26 @@
+// A `match` that binds a payload by value takes its scrutinee whole, so a
+// second `match` that binds it again, including one in a deferred action
+// that runs after the first, uses a moved value.
+#[resource]
+type Conn { id: i64; }
+impl Conn { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn take(consume c: Conn) -> i64 { c.id }
+
+fn twice() -> i64 {
+    let oc: Option<Conn> = .Some(Conn { id: 1 });
+    let n = match oc { .Some(c) => take(c), .None => 0 };
+    match oc { .Some(c) => println(c.id), .None => println("none") }
+    n
+}
+
+fn deferred() -> i64 {
+    let oc: Option<Conn> = .Some(Conn { id: 2 });
+    defer { match oc { .Some(c) => println(c.id), .None => println("none") } }
+    match oc { .Some(c) => take(c), .None => 0 }
+}
+
+fn main() {
+    println(twice());
+    println(deferred());
+}

@@ -1,0 +1,67 @@
+// While a crashed child's `#[on(crash)]` hook has yet to answer, a call to its
+// role reports `Restarting` when its restart policy and budget would bring it
+// back (spec 5.6): the hook may still answer `Restart`. A transient child comes
+// back after a crash as a permanent one does; a temporary child never does, so
+// its role reports `Dead` from the crash on. Once the hook answers, the role
+// answers as the hook decided.
+actor Worker {
+    let verdict: i64;
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    receive fn fail() {
+        panic("worker failed");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        // The hook suspends before it answers.
+        sleep(200ms);
+        if verdict == 0 {
+            CrashAction.Restart
+        } else {
+            CrashAction.GiveUp
+        }
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 20 within 60s;
+    child kept: Worker { verdict: 0 };
+    child returning: Worker { verdict: 0 } restart: transient;
+    child abandoned: Worker { verdict: 1 } restart: transient;
+    child once: Worker { verdict: 0 } restart: temporary;
+}
+
+fn answer(result: Result<i64, ActorError>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+actor Caller {
+    receive fn crash(role: Worker) -> string {
+        assert(role.ping().expect("live") == 1);
+        assert(role.fail().is_err());
+        let first = answer(role.ping());
+        sleep(50ms);
+        let during = answer(role.ping());
+        restarted(role);
+        f"{first}, {during} while the hook runs, then {answer(role.ping())}"
+    }
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let caller = spawn Caller;
+    println(f"permanent, hook restarts: {caller.crash(tree.kept).expect("caller answers")}");
+    println(f"transient, hook restarts: {caller.crash(tree.returning).expect("caller answers")}");
+    println(f"transient, hook gives up: {caller.crash(tree.abandoned).expect("caller answers")}");
+    println(f"temporary: {caller.crash(tree.once).expect("caller answers")}");
+}

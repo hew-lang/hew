@@ -54,6 +54,15 @@ impl NativeActor {
             .map(|_| self.crash_action.load(Ordering::Relaxed))
     }
 
+    /// The end the terminal notification held for publication carries, while
+    /// terminal cleanup holds it.
+    pub(crate) fn pending_end(&self) -> Option<crate::internal::types::ActorEndReason> {
+        self.terminal_notice
+            .lock_or_recover()
+            .as_ref()
+            .map(crate::actor::TerminalNotification::end_reason)
+    }
+
     pub(crate) fn defer_terminal_notification(&self, notice: crate::actor::TerminalNotification) {
         let previous = self.terminal_notice.lock_or_recover().replace(notice);
         assert!(

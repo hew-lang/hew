@@ -375,6 +375,14 @@ fn a_terminated_role_answers_as_its_restart_policy_decides() {
 }
 
 #[test]
+fn a_role_answers_restarting_while_its_crash_hook_may_still_restart_it() {
+    assert_native_manifest(
+        "supervisor-crash-hook-answer-driver",
+        hew_compile::SourceSet::in_memory(),
+    );
+}
+
+#[test]
 fn supervised_restarting_role_reports_restarting_and_retries_after_recovery() {
     let source = include_str!("../../tests/core-acceptance/cases/supervisor-restarting-error.hew");
     let trace = execute_options(

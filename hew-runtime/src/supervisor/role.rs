@@ -126,19 +126,7 @@ unsafe fn supervisor_child_slot_is_restarting(sup: *mut HewSupervisor, slot: u32
     let spec = &s.child_specs[i];
     // SAFETY: `roster` keeps the non-null child allocation live.
     let actor = unsafe { &*child };
-    let state = actor.actor_state.load(Ordering::Acquire);
-    let crashed = state == HewActorState::Crashed as i32
-        || state == HewActorState::Crashing as i32
-        || actor.pending_external_trap_code.load(Ordering::Acquire) != 0;
-    // SAFETY: the child retains its mailbox while `roster` keeps it live.
-    let terminated = unsafe { crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()) };
-    let end = if crashed {
-        crate::internal::types::ActorEndReason::Crashed
-    } else if terminated {
-        crate::internal::types::ActorEndReason::Terminated
-    } else {
-        crate::internal::types::ActorEndReason::Stopped
-    };
+    let end = crate::actor::end_in_flight(actor);
     let native_action = actor
         .native
         .as_ref()

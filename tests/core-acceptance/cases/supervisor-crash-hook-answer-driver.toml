@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-crash-hook-answer-driver"
+intent = "On the deterministic driver, a call to the role of a crashed permanent or transient child reports Restarting while its crash hook has yet to answer, and a temporary child's role reports Dead; once the hook answers, the role is back or Dead as the hook decided."
+source = "cases/supervisor-crash-hook-answer.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "permanent, hook restarts: Restarting, Restarting while the hook runs, then Ok(1)\ntransient, hook restarts: Restarting, Restarting while the hook runs, then Ok(1)\ntransient, hook gives up: Restarting, Restarting while the hook runs, then Dead\ntemporary: Dead, Dead while the hook runs, then Dead\n"
+exit = 1

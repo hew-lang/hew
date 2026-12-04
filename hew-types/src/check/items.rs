@@ -1740,11 +1740,15 @@ impl Checker {
             let message = format!(
                 "actor state `{place}` is consumed here and is not re-initialized on every exit"
             );
+            // A hole already reported names the field's declaration first.
             if self.errors.iter().any(|error| {
                 error.kind == TypeErrorKind::UseAfterConsume
                     && error.span == hole.moved_at
-                    && error.message == message
                     && error.source_module == origin
+                    && error
+                        .notes
+                        .first()
+                        .is_some_and(|(span, ..)| *span == hole.declaration)
             }) {
                 continue;
             }

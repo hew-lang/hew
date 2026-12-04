@@ -53,7 +53,6 @@ mod builders;
 mod call_shape_gates;
 mod call_type_args;
 mod calls;
-mod captures;
 mod closures;
 mod collections;
 mod const_literals;
@@ -91,7 +90,6 @@ mod wire;
 use self::binary_chain::BinaryOperand;
 use self::call_shape_gates::*;
 use self::calls::*;
-use self::captures::*;
 use self::gates::*;
 use self::impl_plan::*;
 use self::imports::*;
@@ -250,7 +248,6 @@ impl TargetArch {
 type ScopeBinding = (BindingId, ResolvedTy, std::ops::Range<usize>);
 /// An enclosing binding a capture can name, and whether it was declared `var`.
 type OuterClosureBinding = (String, bool);
-type ClosureCaptureCandidate = (BindingId, String);
 
 /// Synthetic-builtin sentinel `ItemId`s for the actor `link(target)` /
 /// `monitor(target)` builtins. These have no AST `fn` item, so
@@ -1050,7 +1047,8 @@ struct LowerCtx<'checked> {
     /// Actor declarations synthesized from lambda actors during body
     /// lowering, appended to the module's items once lowering finishes.
     pending_lambda_actors: Vec<HirActorDecl>,
-    actor_method_inputs: &'checked HashMap<hew_types::DefId, Vec<u32>>,
+    actor_method_inputs:
+        &'checked HashMap<hew_types::DefId, hew_types::check::effects::ActorMethodFields>,
     snapshot_methods: Vec<HirFn>,
     /// Per-call-site recorded concrete type arguments. Populated by
     /// `record_call_site_type_args` whenever a `HirExprKind::Call` is

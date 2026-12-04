@@ -3,6 +3,25 @@
 use super::*;
 
 impl LowerCtx<'_> {
+    pub(super) fn resolved_impl_call(
+        resolved: hew_types::ResolvedCall,
+        receiver: HirExpr,
+        args: Vec<HirExpr>,
+        ret_ty: &ResolvedTy,
+    ) -> HirExprKind {
+        HirExprKind::ResolvedImplCall {
+            receiver: Box::new(receiver),
+            target: resolved.target,
+            impl_id: resolved.impl_id,
+            method_name: resolved.method_name,
+            target_symbol: resolved.method_target.symbol_name,
+            target_family: resolved.method_target.family,
+            type_args: resolved.type_args,
+            args,
+            ret_ty: ret_ty.clone(),
+        }
+    }
+
     /// Lower a method call the checker dispatched to an actor receive handler.
     /// Kept out of `lower_method_call` so its locals do not enlarge that frame.
     #[inline(never)]
@@ -688,17 +707,7 @@ impl LowerCtx<'_> {
                 let lowered_receiver = self.lower_expr(receiver, IntentKind::Read);
                 let lowered_args = self.lower_positional_call_args(args, &span);
                 return (
-                    HirExprKind::ResolvedImplCall {
-                        receiver: Box::new(lowered_receiver),
-                        target: resolved.target,
-                        impl_id: resolved.impl_id,
-                        method_name: resolved.method_name,
-                        target_symbol: resolved.method_target.symbol_name,
-                        target_family: resolved.method_target.family,
-                        type_args: resolved.type_args,
-                        args: lowered_args,
-                        ret_ty: ret_ty.clone(),
-                    },
+                    Self::resolved_impl_call(resolved, lowered_receiver, lowered_args, &ret_ty),
                     ret_ty,
                 );
             }
@@ -731,7 +740,15 @@ impl LowerCtx<'_> {
                 op,
                 elem_ty,
                 out_ty,
-            }) => self.lower_builtin_vec_higher_order(receiver, args, op, &elem_ty, &out_ty, span),
+                source_clone,
+            }) => self.lower_builtin_vec_higher_order(
+                receiver,
+                args,
+                op,
+                (&elem_ty, &out_ty),
+                *source_clone,
+                span,
+            ),
             Some(MethodCallRewrite::VecFrom) => (
                 HirExprKind::Unsupported("Vec.from is a static-call rewrite".to_string()),
                 ResolvedTy::Unit,

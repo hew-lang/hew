@@ -1,6 +1,7 @@
 //! Actor, supervisor and machine lowering.
 
 use super::*;
+use hew_types::check::effects::ActorMethodFields;
 
 pub(super) fn lower_supervisor_strategy(strategy: SupervisorStrategy) -> HirSupervisorStrategy {
     match strategy {
@@ -24,7 +25,11 @@ impl LowerCtx<'_> {
         else {
             return;
         };
-        let Some(fields) = self.actor_method_inputs.get(declaration) else {
+        let Some(fields) = self
+            .actor_method_inputs
+            .get(declaration)
+            .and_then(|inputs| inputs.snapshots())
+        else {
             return;
         };
         let Some(owner) = self
@@ -726,8 +731,9 @@ impl LowerCtx<'_> {
                     "down" => Some(HirLifecycleHookKind::Down),
                     _ => None,
                 });
-            match hook_kind {
-                Some(kind) => hooks.push(HirLifecycleHook {
+            let method_inputs = self.actor_method_inputs.get(declaration);
+            match (hook_kind, method_inputs) {
+                (Some(kind), _) => hooks.push(HirLifecycleHook {
                     declaration: *declaration,
                     state_bindings,
                     kind,
@@ -737,10 +743,10 @@ impl LowerCtx<'_> {
                     body,
                     span: method.fn_span.clone(),
                 }),
-                None if self.actor_method_inputs.contains_key(declaration) => {
+                (None, Some(ActorMethodFields::Snapshot(fields))) => {
                     let (name, entry) = &self.source_fn_entries[declaration];
                     let mut params = params;
-                    for field in &self.actor_method_inputs[declaration] {
+                    for field in fields {
                         let mut snapshot = state_bindings[*field as usize].clone();
                         snapshot.mutable = false;
                         params.push(snapshot);
@@ -767,7 +773,8 @@ impl LowerCtx<'_> {
                         intrinsic_id: None,
                     });
                 }
-                None => plain.push(HirActorMethod {
+                (None, inputs) => plain.push(HirActorMethod {
+                    state_inputs: inputs.map(|inputs| inputs.fields().to_vec()),
                     declaration: *declaration,
                     state_bindings,
                     name: method.name.to_string(),

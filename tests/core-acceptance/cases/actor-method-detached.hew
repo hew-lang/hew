@@ -132,5 +132,85 @@ fn count_of(n: i64) -> i64 {
 
 fn main() {
     let counter = spawn Counter;
-    let _ = counter.direct();
+    let _ = (counter.direct(), other());
+}
+
+fn to_sink(sink: Sink, f: fn() -> i64) {
+    let _ = sink.accept(f);
+}
+
+fn forward(sink: Sink, f: fn() -> i64) {
+    to_sink(sink, f);
+}
+
+fn invoke(f: fn[suspends]() -> i64) -> i64 {
+    f()
+}
+
+actor Worker {
+    let job: fn() -> i64;
+    receive fn run() -> i64 { job() }
+}
+
+#[resource]
+type Socket { label: string; }
+
+impl Socket {
+    fn close(consume self) {}
+    fn detach(consume self) -> string { self.label }
+}
+
+actor Vault {
+    var sock: Socket;
+
+    fn length() -> i64 { sock.label.len() }
+    fn nested() -> i64 { length() }
+
+    receive fn unsnapshotable() -> i64 {
+        apply_zero(move || length())
+    }
+
+    receive fn sent(sink: Sink) {
+        forward(sink, || answer());
+        let _ = spawn Worker { job: || answer() };
+    }
+
+    receive fn unplugged() -> i64 {
+        let label = sock.detach();
+        let result = nested();
+        sock = Socket { label: label };
+        result
+    }
+
+    receive fn remaining() {
+        let _ = invoke(|| { sleep(1ms); answer() });
+        let pending = [1].into_iter().map(|x: i64| x + answer());
+        defer { let values: Vec<i64> = pending.collect(); println(values.len()); }
+    }
+
+    receive fn unused_iterator() {
+        let _ = [1].into_iter().map(|x: i64| x + answer());
+    }
+
+    fn answer() -> i64 { 42 }
+
+    receive fn ordinary_snapshot() -> i64 {
+        apply_zero(|| length())
+    }
+    receive fn loses_field(ok: bool) -> i64 fails string {
+        let result = apply_with(move |x| x + length() + sock.label.len(), checked_arg(ok)?);
+        sock = Socket { label: "new" };
+        result
+    }
+
+}
+
+fn other() -> i64 { Counter.helper() }
+
+fn apply_zero(f: fn() -> i64) -> i64 { f() }
+
+fn apply_with(f: fn(i64) -> i64, n: i64) -> i64 { f(n) }
+fn checked_arg(ok: bool) -> i64 fails string {
+    if !ok { return error "bad argument"; }
+    0
 }

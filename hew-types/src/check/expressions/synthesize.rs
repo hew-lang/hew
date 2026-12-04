@@ -606,6 +606,9 @@ impl Checker {
                 let ty = self.synthesize(&inner.0, &inner.1);
                 self.record_receiver_output(!self.env.return_edge_defers().is_empty());
                 let ty = self.subst.resolve(&ty);
+                if ty.as_option().is_some() || ty.as_result().is_some() {
+                    self.check_propagating_actor_exit(span);
+                }
                 // `?` on an `Option` propagates absence to an `Option` return;
                 // `?` on a `Result` leaves through the failure edge.
                 //
@@ -780,6 +783,9 @@ impl Checker {
                     );
                 }
                 self.recheck_return_edge_defers();
+                if self.reports_actor_state_at_exit() {
+                    self.report_actor_state_holes(Some(span));
+                }
                 self.record_receiver_output(false);
                 Ty::Never
             }
@@ -1365,10 +1371,11 @@ impl Checker {
     pub(in crate::check) fn read_lexical_binding(
         &mut self,
         ident: Ident,
-        identity: Option<crate::env::TypeBindingId>,
+        method_input: Option<(crate::env::TypeBindingId, crate::DefId)>,
         span: &Span,
     ) -> Option<Ty> {
         let name = ident.name.as_str();
+        let identity = method_input.map(|(id, _)| id);
         let shadowed = identity.is_some_and(|id| {
             self.env
                 .lookup_ref(ident)
@@ -1380,11 +1387,10 @@ impl Checker {
             .flatten();
         let binding_id = binding.id;
         let is_moved = binding.is_moved;
-        let deferred_init = binding.deferred_init();
-        let uninitialized = binding.init_state == crate::env::InitState::Unassigned;
-        let initialization_suggestions =
-            uninitialized.then(|| Self::deferred_local_suggestions(name, binding));
-        let initialization_fixes = uninitialized.then(|| Self::deferred_local_fixes(binding));
+        let uninitialized_read =
+            (binding.init_state == crate::env::InitState::Unassigned).then(|| {
+                Self::uninitialized_read_error(name, binding, span, self.current_module.clone())
+            });
         let moved_at = binding.moved_at.clone();
         let ty = binding.ty.clone();
         let def_span = binding
@@ -1394,47 +1400,13 @@ impl Checker {
         // The outermost place of an assignment target is written, not read:
         // `sock = Socket { .. }` after `sock.detach()` is the re-initialisation
         // that plugs the hole, not a use of the value that left.
-        let is_write_target = self.place_write_depth > 0 && self.place_base_depth == 0;
+        let is_write_target =
+            method_input.is_none() && self.place_write_depth > 0 && self.place_base_depth == 0;
         if !is_write_target {
             self.reject_crash_hook_consumed_state_read(binding_id, span);
         }
-        if uninitialized && !is_write_target {
-            self.report_error(
-                if deferred_init {
-                    TypeErrorKind::InvalidOperation
-                } else {
-                    TypeErrorKind::LocalUninitialized
-                },
-                span,
-                format!(
-                    "{}: {} `{name}` is read before initialization; assign it first",
-                    if deferred_init {
-                        "E_ACTOR_FIELD_UNINITIALIZED"
-                    } else {
-                        "E_LOCAL_UNINITIALIZED"
-                    },
-                    if deferred_init {
-                        "state field"
-                    } else {
-                        "local"
-                    }
-                ),
-            );
-            if !deferred_init {
-                if let (Some(error), Some(suggestions)) =
-                    (self.errors.last_mut(), initialization_suggestions)
-                {
-                    error.suggestions = suggestions;
-                    error.fixes = initialization_fixes.unwrap_or_default();
-                    if let Some(declaration) = def_span.clone() {
-                        error.notes.push((
-                            declaration,
-                            "binding declared without a value here".to_string(),
-                            self.current_module.clone(),
-                        ));
-                    }
-                }
-            }
+        if let Some(error) = uninitialized_read.filter(|_| !is_write_target) {
+            self.errors.push(error);
         } else if is_moved && !is_write_target {
             let mut err = self.use_after_move_error(name, &ty, span);
             if let Some(moved_span) = moved_at {
@@ -1472,9 +1444,53 @@ impl Checker {
             .lambda_capture_depth
             .is_some_and(|boundary| depth < boundary)
         {
-            self.record_lexical_capture(binding_id, name, &ty, def_span, span);
+            self.record_lexical_capture(
+                binding_id,
+                name,
+                &ty,
+                def_span,
+                span,
+                method_input.map(|(_, method)| method),
+            );
         }
         Some(self.literal_binding_read(binding_id, &ty, span))
+    }
+
+    fn uninitialized_read_error(
+        name: &str,
+        binding: &crate::env::Binding,
+        span: &Span,
+        module: Option<String>,
+    ) -> TypeError {
+        let deferred_field = binding.deferred_init();
+        let (kind, code, subject) = if deferred_field {
+            (
+                TypeErrorKind::InvalidOperation,
+                "E_ACTOR_FIELD_UNINITIALIZED",
+                "state field",
+            )
+        } else {
+            (
+                TypeErrorKind::LocalUninitialized,
+                "E_LOCAL_UNINITIALIZED",
+                "local",
+            )
+        };
+        let mut error = TypeError::new(
+            kind,
+            span.clone(),
+            format!("{code}: {subject} `{name}` is read before initialization; assign it first"),
+        );
+        error.source_module = module;
+        if !deferred_field {
+            error.suggestions = Self::deferred_local_suggestions(name, binding);
+            error.fixes = Self::deferred_local_fixes(binding);
+            if let Some(declaration) = binding.def_span.as_ref().or(binding.shadow_span.as_ref()) {
+                error =
+                    error.with_note(declaration.clone(), "binding declared without a value here");
+            }
+        }
+        error
     }
 
     fn record_lexical_capture(
@@ -1484,6 +1500,7 @@ impl Checker {
         ty: &Ty,
         def_span: Option<Span>,
         span: &Span,
+        implicit_actor_method: Option<crate::DefId>,
     ) {
         if ty.contains_interceptor_token() {
             self.report_error(
@@ -1494,6 +1511,7 @@ impl Checker {
         }
         self.lambda_captures.push(ty.clone());
         self.lambda_capture_facts.push(ClosureCaptureFact {
+            implicit_actor_method,
             binding_id,
             value_candidates: IndirectCallCandidates::unknown(),
             name: name.to_string(),

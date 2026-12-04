@@ -88,7 +88,8 @@ pub use ownership::{
 };
 pub use projection::{place_plan, AggregateProjection, AggregateProjectionStep, PlacePlan};
 pub use resource::{
-    verify_resource_release, ExternSignature, ResourceCarrier, ResourceExtern, ResourceRelease,
+    semantic_release_dependencies, verify_resource_release, ExternSignature, ReleaseGraph,
+    ResourceCarrier, ResourceExtern, ResourceRelease,
 };
 pub use supervisor::{
     SemRestartPolicy, SemRestartStrategy, SemStopDeadline, SemSupervisedRole, SemSupervisor,

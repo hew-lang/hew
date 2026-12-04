@@ -692,9 +692,13 @@ impl Checker {
                     "declare the parameter `consume {root}: ...` before consuming it"
                 ))
             }
-            GenericRequirementKind::CaptureSnapshot { root } if !self.capture_is_cloneable(concrete) => {
+            GenericRequirementKind::CaptureSnapshot { root, method } if !self.capture_is_cloneable(concrete) => {
+                if let Some((method, owner)) = method.and_then(|method| Some((method, self.actor_method_owner(method)?))) {
+                    self.actor_method_refusal_error(method, owner, span, crate::error::ActorMethodRefusal::SnapshotUnavailable { field: root.clone() })
+                } else {
                 TypeError::new(TypeErrorKind::ClosureExplicitMoveRequired { name: root.clone(), ty: concrete.user_facing().to_string() }, span.clone(),
                     format!("capture `{root}` has no independent snapshot operation; use `move` to transfer it into the closure"))
+                }
             }
             GenericRequirementKind::Eq | GenericRequirementKind::BorrowedTransfer { .. } | GenericRequirementKind::CaptureSnapshot { .. } | GenericRequirementKind::ResourceClose => return None,
         };

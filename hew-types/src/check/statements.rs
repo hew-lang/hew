@@ -68,6 +68,23 @@ impl Checker {
         self.recheck_materialized_defers(self.env.return_edge_defers());
     }
 
+    /// An unsuccessful `?` leaves this callable after running its defers.
+    /// Preserve the successful edge's state for the statements that follow.
+    pub(super) fn check_propagating_actor_exit(&mut self, span: &Span) {
+        if !self.reports_actor_state_at_exit() {
+            return;
+        }
+        let defers = self.env.return_edge_defers();
+        if defers.is_empty() {
+            self.report_actor_state_holes(Some(span));
+        } else {
+            let ownership = self.env.ownership_snapshot();
+            self.recheck_materialized_defers(defers);
+            self.report_actor_state_holes(Some(span));
+            self.env.restore_ownership(&ownership);
+        }
+    }
+
     fn recheck_loop_edge_defers(&mut self, label: Option<&str>, span: &Span) {
         let Some(defers) = self.env.loop_edge_defers(label) else {
             self.errors.push(
@@ -877,6 +894,9 @@ impl Checker {
     /// `return` diverges); callers assign that directly.
     pub(super) fn check_return_operand(&mut self, value: Option<&Spanned<Expr>>, span: &Span) {
         self.check_return_operand_inner(value, span);
+        if self.reports_actor_state_at_exit() {
+            self.report_actor_state_holes(Some(span));
+        }
         if let Some(value) = value {
             self.record_task_return(value);
         }

@@ -19,6 +19,7 @@ use crate::check::types::{
     GenericRequirement, PendingInstantiation,
 };
 use crate::env::{PlaceConflict, PlacePath};
+use crate::error::ActorMethodRefusal;
 use crate::BuiltinType;
 use hew_parser::ast::{Ident, Path};
 use std::collections::VecDeque;
@@ -204,10 +205,7 @@ impl Checker {
                 }
                 let ret_ty = self.synthesize(&child.0, &child.1);
                 for branch in &children {
-                    self.record_fork_call_inputs(
-                        branch,
-                        "a forked call runs separately from the actor",
-                    );
+                    self.record_fork_call_inputs(branch, ActorMethodRefusal::Fork);
                 }
                 Ty::Task(Box::new(ret_ty))
             }

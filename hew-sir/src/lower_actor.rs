@@ -217,6 +217,7 @@ impl InstanceService<'_> {
             exit: None,
             down: None,
             methods: Vec::new(),
+            method_fields: std::collections::BTreeMap::new(),
             handlers: Vec::new(),
             mailbox_capacity: protocol.mailbox.capacity(),
             overflow,
@@ -354,7 +355,14 @@ impl InstanceService<'_> {
             )?;
             // Internal calls select a method from this actor's descriptor;
             // generic actor instances never overwrite a declaration-wide row.
-            self.actors[id.0 as usize].methods.push(body);
+            let actor = &mut self.actors[id.0 as usize];
+            actor.methods.push(body);
+            // An interceptor may forward the whole state to the next handler.
+            if source.protocol_descriptor.interceptor != Some(method.declaration) {
+                if let Some(fields) = &method.state_inputs {
+                    actor.method_fields.insert(body, fields.clone());
+                }
+            }
         }
         self.register_actor_handlers(id, source, substitution)?;
         self.weave_actor_interceptor(id, source, substitution)

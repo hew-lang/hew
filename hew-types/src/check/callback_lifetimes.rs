@@ -14,7 +14,8 @@ pub(super) struct CallbackLifetimes {
     iterator_uses: HashMap<TypeBindingId, Option<Span>>,
     /// Invocation and forwarding sites of formals that have no other use.
     formal_uses: HashMap<TypeBindingId, Vec<SpanKey>>,
-    bounded_arguments: HashSet<(SpanKey, SpanKey)>,
+    formal_destinations: HashMap<TypeBindingId, Destination>,
+    argument_contexts: HashMap<(SpanKey, SpanKey), AnonContext>,
     iterator_members: HashMap<DefId, IteratorMember>,
 }
 
@@ -27,21 +28,63 @@ enum IteratorMember {
     Terminal,
 }
 
+/// If several paths escape, report a known transfer before a local store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Destination {
+    Stored,
+    Returned,
+    Sent,
+}
+
+impl Destination {
+    fn context(self) -> AnonContext {
+        match self {
+            Self::Stored => AnonContext::StoredInBinding,
+            Self::Returned => AnonContext::Returned,
+            Self::Sent => AnonContext::Sent,
+        }
+    }
+}
+
 #[derive(Default)]
 struct ParameterUses {
     invoked: HashSet<usize>,
     mentions: Vec<(Ident, Span)>,
-    forwarded: HashMap<usize, Span>,
+    forwarded: HashMap<usize, (Span, usize)>,
+    destinations: HashMap<usize, Destination>,
     detached: Vec<Span>,
     opaque: bool,
 }
 
+impl ParameterUses {
+    fn destination(&mut self, expr: &Spanned<Expr>, dest: Destination) {
+        if matches!(expr.0, Expr::Ident(_)) {
+            self.destinations.insert(expr.1.start, dest);
+        }
+    }
+}
+
 impl NodeVisitor for ParameterUses {
+    fn visit_stmt(&mut self, stmt: &super::Stmt, _: &Span) {
+        match stmt {
+            super::Stmt::Return(Some(value)) => self.destination(value, Destination::Returned),
+            super::Stmt::Assign { value, .. }
+            | super::Stmt::Let {
+                value: Some(value), ..
+            }
+            | super::Stmt::Var {
+                value: Some(value), ..
+            } => self.destination(value, Destination::Stored),
+            _ => {}
+        }
+    }
+
     fn visit_expr(&mut self, expr: &Expr, span: &Span) {
         if let Expr::Call { args, .. } | Expr::MethodCall { args, .. } = expr {
-            for arg in args {
+            for (index, arg) in args.iter().enumerate() {
                 if matches!(arg.expr().0, Expr::Ident(_)) {
-                    self.forwarded.insert(arg.expr().1.start, span.clone());
+                    self.forwarded
+                        .insert(arg.expr().1.start, (span.clone(), index));
                 }
             }
         }
@@ -49,6 +92,12 @@ impl NodeVisitor for ParameterUses {
             Expr::Call { function, .. } if matches!(function.0, Expr::Ident(_)) => {
                 self.invoked.insert(function.1.start);
             }
+            Expr::Spawn { args, .. } => {
+                for (_, value) in args {
+                    self.destination(value, Destination::Sent);
+                }
+            }
+            Expr::Return(Some(value)) => self.destination(value, Destination::Returned),
             Expr::Ident(ident) => self.mentions.push((*ident, span.clone())),
             Expr::Lambda { .. }
             | Expr::SpawnLambdaActor { .. }
@@ -67,20 +116,10 @@ impl NodeVisitor for ParameterUses {
 
 impl Checker {
     pub(super) fn record_direct_callback_parameters(&mut self, declaration: DefId, fd: &FnDecl) {
-        if self.current_module.as_deref() == Some("std.iter")
-            && self.current_item_source.as_ref().is_some_and(|path| {
-                crate::module_registry::is_canonical_stdlib_module_source(
-                    path,
-                    "std.iter",
-                    self.module_registry.std_roots(),
-                )
-            })
-        {
-            if let Some(member) = self.iterator_member(declaration, fd) {
-                self.callback_lifetimes
-                    .iterator_members
-                    .insert(declaration, member);
-            }
+        if let Some(member) = self.iterator_member(declaration, fd) {
+            self.callback_lifetimes
+                .iterator_members
+                .insert(declaration, member);
         }
         if fd.is_generator
             || fd.intrinsic.is_some()
@@ -114,6 +153,9 @@ impl Checker {
             return;
         }
         let mut uses = ParameterUses::default();
+        if let Some(value) = &fd.body.trailing_expr {
+            uses.destination(value, Destination::Returned);
+        }
         walk_block(&fd.body, &mut uses);
         if uses.opaque {
             return;
@@ -134,6 +176,23 @@ impl Checker {
                 }
                 continue;
             };
+            let forwarded = uses
+                .forwarded
+                .get(&span.start)
+                .map(|(s, n)| (SpanKey::in_module(s, self.current_module_idx), *n));
+            let destination = uses.destinations.get(&span.start).copied().or_else(|| {
+                forwarded
+                    .as_ref()
+                    .and_then(|(site, _)| self.sends_callback_at(site).then_some(Destination::Sent))
+            });
+            if let Some(destination) = destination.filter(|_| uses_by_formal.contains_key(id)) {
+                self.callback_lifetimes
+                    .formal_destinations
+                    .entry(*id)
+                    .and_modify(|prev| *prev = (*prev).max(destination))
+                    .or_insert(destination);
+                candidates.remove(id);
+            }
             if !candidates.contains(id) {
                 continue;
             }
@@ -144,8 +203,10 @@ impl Checker {
                 .any(|s| s.start <= span.start && span.end <= s.end)
             {
                 candidates.remove(id);
-            } else if let Some(site) = uses.forwarded.get(&span.start) {
-                sites.push(SpanKey::in_module(site, self.current_module_idx));
+            } else if let Some((site, index)) = forwarded {
+                if !self.is_eager_vec_callback(&site, index) {
+                    sites.push(site);
+                }
             } else if !uses.invoked.contains(&span.start) {
                 candidates.remove(id);
             }
@@ -163,6 +224,17 @@ impl Checker {
                 if defs.module(nominal.id.declaration()) == Some(module));
             ty.for_each_child(&mut |child| holds |= holds_iterator(child, defs, module));
             holds
+        }
+        if self.current_module.as_deref() != Some("std.iter")
+            || !self.current_item_source.as_ref().is_some_and(|path| {
+                crate::module_registry::is_canonical_stdlib_module_source(
+                    path,
+                    "std.iter",
+                    self.module_registry.std_roots(),
+                )
+            })
+        {
+            return None;
         }
         if !fd.consumes_self && !fd.params.first()?.is_consume {
             return None;
@@ -227,19 +299,79 @@ impl Checker {
                 break;
             }
         }
+        // Carry an observed ownership transfer back to the supplying parameter
+        // along the same actual-to-formal edges used for confinement.
+        let mut destinations = self.callback_lifetimes.formal_destinations.clone();
+        loop {
+            let mut changed = false;
+            for arg in flows.values().flatten() {
+                let Some(dest) = destinations.get(&arg.formal).copied() else {
+                    continue;
+                };
+                for candidate in &arg.candidates.known {
+                    if let CallableCandidate::Formal(formal) = candidate {
+                        if destinations.get(formal).is_none_or(|old| *old < dest) {
+                            destinations.insert(*formal, dest);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
         for (site, args) in flows {
             for arg in args {
-                if bounded.contains(&arg.formal) {
+                let context = destinations
+                    .get(&arg.formal)
+                    .copied()
+                    .map(Destination::context)
+                    .or_else(|| {
+                        bounded
+                            .contains(&arg.formal)
+                            .then_some(AnonContext::BoundedByCall(site.start, site.end))
+                    });
+                if let Some(context) = context {
                     for candidate in &arg.candidates.known {
                         if let CallableCandidate::Closure(closure) = candidate {
                             self.callback_lifetimes
-                                .bounded_arguments
-                                .insert((site.clone(), closure.clone()));
+                                .argument_contexts
+                                .insert((site.clone(), closure.clone()), context);
                         }
                     }
                 }
             }
         }
+    }
+
+    fn sends_callback_at(&self, key: &SpanKey) -> bool {
+        self.actor_method_dispatch.contains_key(key)
+            || matches!(
+                self.call_target(key),
+                Some(
+                    CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::StreamSendLayout)
+                        | CallTarget::DeclaredRuntime {
+                            family: crate::runtime_call::RuntimeCallFamily::StreamSendLayout,
+                            ..
+                        }
+                )
+            )
+    }
+
+    fn is_eager_vec_callback(&self, site: &SpanKey, index: usize) -> bool {
+        let Some(MethodCallRewrite::BuiltinVecHigherOrder { op, .. }) =
+            self.method_call_rewrites.get(site)
+        else {
+            return false;
+        };
+        let slot = self
+            .call_argument_slots
+            .get(site)
+            .and_then(|slots| slots.get(index))
+            .copied()
+            .unwrap_or(index);
+        slot == usize::from(*op == VecHigherOrderOp::Fold)
     }
 
     pub(super) fn record_iterator_use(&mut self, span: &Span, ctx: AnonContext, in_fork: bool) {
@@ -289,13 +421,6 @@ impl Checker {
             Some(MethodCallRewrite::RewriteModuleQualifiedToFunction { .. })
         );
         let method = matches!(expression, Expr::MethodCall { .. }) && !module_call;
-        let eager_slot = match self.method_call_rewrites.get(&key) {
-            Some(MethodCallRewrite::BuiltinVecHigherOrder { op, .. }) => Some(match op {
-                VecHigherOrderOp::Fold => 2,
-                VecHigherOrderOp::Map | VecHigherOrderOp::Filter | VecHigherOrderOp::Reduce => 1,
-            }),
-            _ => None,
-        };
         // Only the declarations shipped in std.iter have these iterator
         // ownership contracts. User-defined methods with the same spelling do
         // not acquire this lifetime proof.
@@ -329,33 +454,26 @@ impl Checker {
                 .copied()
                 .unwrap_or(index)
                 + usize::from(method);
-            let formal_invoked = target.is_some()
-                && self.callback_lifetimes.bounded_arguments.contains(&(
+            let formal = self
+                .callback_lifetimes
+                .argument_contexts
+                .get(&(
                     key.clone(),
                     SpanKey::in_module(&arg.expr().1, self.current_module_idx),
-                ));
+                ))
+                .copied();
             let callback = if slot == 0 && !method && (terminal || adapter) {
                 input_context
-            } else if matches!(arg.expr().0, Expr::Lambda { .. })
-                && (formal_invoked || eager_slot == Some(slot))
-            {
+            } else if self.sends_callback_at(&key) {
+                AnonContext::Sent
+            } else if self.is_eager_vec_callback(&key, index) {
                 AnonContext::BoundedByCall(span.start, span.end)
             } else if let Some((a, b)) = consumed.filter(|_| adapter) {
                 AnonContext::BoundedByCall(a, b)
-            } else if self.actor_method_dispatch.contains_key(&key)
-                || matches!(
-                    self.call_target(&key),
-                    Some(
-                        CallTarget::Runtime(
-                            crate::runtime_call::RuntimeCallFamily::StreamSendLayout
-                        ) | CallTarget::DeclaredRuntime {
-                            family: crate::runtime_call::RuntimeCallFamily::StreamSendLayout,
-                            ..
-                        }
-                    )
-                )
+            } else if let Some(context) =
+                formal.filter(|_| !adapter && matches!(arg.expr().0, Expr::Lambda { .. }))
             {
-                AnonContext::Sent
+                context
             } else {
                 AnonContext::PassedToHigherOrder
             };

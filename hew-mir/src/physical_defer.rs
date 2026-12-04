@@ -251,13 +251,20 @@ pub(super) fn verify_calls(
     function: &PhysicalFunction,
     plan: &Plan,
 ) -> Result<(), PhysicalError> {
-    fn callee_body(
-        module: &PhysicalModule,
-        callee: CallableId,
-        seen: &mut BTreeSet<CallableId>,
-    ) -> Result<(), PhysicalError> {
+    let blocks: BTreeSet<_> = plan
+        .values()
+        .flat_map(|r| r.blocks.iter().copied())
+        .collect();
+    let mut pending_calls = Vec::new();
+    for block in &function.blocks {
+        if blocks.contains(&block.id) {
+            deferred_callees(module, function, &block.terminator, &mut pending_calls)?;
+        }
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(callee) = pending_calls.pop() {
         if !seen.insert(callee) {
-            return Ok(());
+            continue;
         }
         let body = module
             .functions
@@ -276,81 +283,115 @@ pub(super) fn verify_calls(
                 .blocks
                 .iter()
                 .find(|block| block.id == id)
-                .expect("verified block");
+                .ok_or_else(|| PhysicalError::new("physical defer call has no reachable block"))?;
             if let PhysicalTerminator::Safepoint { normal, .. } = &block.terminator {
                 pending.push(normal.target);
             } else {
-                inspect(module, &block.terminator, seen)?;
+                deferred_callees(module, body, &block.terminator, &mut pending_calls)?;
                 pending.extend(edges(&block.terminator).iter().map(|edge| edge.target));
             }
         }
-        Ok(())
     }
-    fn inspect(
-        module: &PhysicalModule,
-        term: &PhysicalTerminator,
-        seen: &mut BTreeSet<CallableId>,
-    ) -> Result<(), PhysicalError> {
-        match term {
-            PhysicalTerminator::Call { callee, .. } => callee_body(module, *callee, seen)?,
-            PhysicalTerminator::ValueCall { ty, capability, .. } => {
-                for callee in super::capability::callees(module, ty, *capability)? {
-                    callee_body(module, callee, seen)?;
-                }
-            }
-            // The module's tables are the closed set of erasures, so a
-            // dispatch is proven by every body that fills its slot.
-            PhysicalTerminator::DynCall { method, .. } => {
-                let fillers: Vec<_> = module
-                    .vtables
+    Ok(())
+}
+
+impl hew_sir::ReleaseGraph for PhysicalModule {
+    fn resource_release(&self, ty: &hew_types::ResolvedTy) -> Option<&hew_sir::ResourceRelease> {
+        self.resources
+            .iter()
+            .find(|resource| resource.ty == *ty)
+            .map(|resource| &resource.release)
+    }
+
+    fn extend_release_fields(
+        &self,
+        ty: &hew_types::ResolvedTy,
+        pending: &mut Vec<hew_types::ResolvedTy>,
+    ) {
+        if let Some(glue) = self.aggregate_glue.iter().find(|glue| glue.ty == *ty) {
+            pending.extend(glue.fields.iter().map(|field| field.ty.clone()));
+        }
+        if let Some(glue) = self.variant_glue.iter().find(|glue| glue.ty == *ty) {
+            pending.extend(
+                glue.variants
                     .iter()
-                    .flat_map(|table| &table.slots)
-                    .filter(|slot| slot.method == *method)
-                    .map(|slot| slot.callee)
-                    .collect();
-                for callee in fillers {
-                    callee_body(module, callee, seen)?;
-                }
-            }
-            PhysicalTerminator::Sleep { .. }
-            | PhysicalTerminator::SleepUntil { .. }
-            | PhysicalTerminator::TaskSelect { .. }
-            | PhysicalTerminator::GeneratorYield { .. }
-            | PhysicalTerminator::GeneratorNext { .. }
-            | PhysicalTerminator::StreamNext { .. }
-            | PhysicalTerminator::StreamSend { .. }
-            | PhysicalTerminator::TaskAwait { .. }
-            | PhysicalTerminator::ActorAsk { .. }
-            | PhysicalTerminator::TaskScopeJoin { .. }
-            | PhysicalTerminator::IndirectCall { .. } => {
-                return Err(PhysicalError::new(
-                    "physical defer call has unproven effects",
-                ));
-            }
-            PhysicalTerminator::RuntimeCall { action, .. }
-                if action.family.semantic_contract().is_none_or(|contract| {
-                    contract
-                        .failures
-                        .contains(&hew_types::RuntimeLogicalFailure::CallbackFault)
-                }) =>
-            {
-                return Err(PhysicalError::new(
-                    "physical defer call has unproven effects",
-                ));
-            }
-            _ => {}
+                    .flat_map(|case| case.fields.iter().map(|field| field.ty.clone())),
+            );
         }
-        Ok(())
     }
-    let blocks: BTreeSet<_> = plan
-        .values()
-        .flat_map(|r| r.blocks.iter().copied())
-        .collect();
-    let mut seen = BTreeSet::new();
-    for block in &function.blocks {
-        if blocks.contains(&block.id) {
-            inspect(module, &block.terminator, &mut seen)?;
+}
+
+fn deferred_callees(
+    module: &PhysicalModule,
+    function: &PhysicalFunction,
+    term: &PhysicalTerminator,
+    dependencies: &mut Vec<CallableId>,
+) -> Result<(), PhysicalError> {
+    match term {
+        PhysicalTerminator::IndirectCall {
+            targets, callee, ..
+        } => {
+            let ty = &storage(
+                function,
+                match *callee {
+                    super::ArgumentTransfer::Borrow(id)
+                    | super::ArgumentTransfer::BorrowMut(id)
+                    | super::ArgumentTransfer::Move(id)
+                    | super::ArgumentTransfer::Clone { source: id, .. } => id,
+                },
+            )?
+            .ty;
+            dependencies.extend(targets.deferred_callees(ty).map_err(PhysicalError::new)?);
         }
+        PhysicalTerminator::StreamSend {
+            park: false,
+            element,
+            ..
+        } => {
+            let (unbounded, cleanup) =
+                hew_sir::semantic_release_dependencies(module, &element.ty, None);
+            if unbounded {
+                return Err(PhysicalError::new(
+                    "physical defer send has unproven element release effects",
+                ));
+            }
+            dependencies.extend(cleanup);
+        }
+        PhysicalTerminator::Sleep { .. }
+        | PhysicalTerminator::SleepUntil { .. }
+        | PhysicalTerminator::TaskSelect { .. }
+        | PhysicalTerminator::GeneratorYield { .. }
+        | PhysicalTerminator::GeneratorNext { .. }
+        | PhysicalTerminator::StreamNext { park: true, .. }
+        | PhysicalTerminator::StreamSend { park: true, .. }
+        | PhysicalTerminator::TaskAwait { .. }
+        | PhysicalTerminator::ActorAsk { .. }
+        | PhysicalTerminator::TaskScopeJoin { .. } => {
+            return Err(PhysicalError::new(
+                "physical defer call has unproven effects",
+            ));
+        }
+        PhysicalTerminator::RuntimeCall { action, .. }
+            if action.family.semantic_contract().is_none_or(|contract| {
+                contract
+                    .failures
+                    .contains(&hew_types::RuntimeLogicalFailure::CallbackFault)
+                    && action.family.value_callback_capabilities().is_empty()
+            }) =>
+        {
+            return Err(PhysicalError::new(
+                "physical defer call has unproven effects",
+            ));
+        }
+        PhysicalTerminator::Call { .. }
+        | PhysicalTerminator::DynCall { .. }
+        | PhysicalTerminator::ValueCall { .. }
+        | PhysicalTerminator::RuntimeCall { .. } => {
+            let (_, callees) =
+                super::suspend::terminator_dependencies(module, function, term, &module.releases)?;
+            dependencies.extend(callees);
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -447,6 +488,7 @@ pub(super) fn verify_regions(
                 | PhysicalTerminator::NativeIo { result, .. }
                 | PhysicalTerminator::SemaphoreAcquire { result, .. }
                 | PhysicalTerminator::ServiceAcquire { result, .. }
+                | PhysicalTerminator::StreamNext { result, .. }
                 | PhysicalTerminator::WireCodec { result, .. }
                 | PhysicalTerminator::ValueCall { result, .. } => {
                     region.values.insert(*result);
@@ -498,16 +540,7 @@ pub(super) fn verify_regions(
         if !finish && !diverged {
             return Err(PhysicalError::new("physical defer body has no finish"));
         }
-        let is_place = |id| {
-            storage(function, id).is_ok_and(|s| {
-                matches!(
-                    s.origin,
-                    StorageOrigin::Local(_)
-                        | StorageOrigin::Aggregate(_)
-                        | StorageOrigin::Capture { .. }
-                )
-            })
-        };
+        let is_place = |id| storage(function, id).is_ok_and(|s| s.origin.is_place());
         let local = |id: StorageId| {
             let root = function.place_storage.get(&id).map_or(id, |p| p.root);
             region.locals.contains(&root) || (region.values.contains(&root) && !is_place(root))
@@ -710,9 +743,13 @@ pub(super) fn require_unreserved(
 ) -> Result<(), PhysicalError> {
     for pending in &state.defers.pending {
         for dependency in &pending.dependencies {
-            let capture = storage(function, *dependency).is_ok_and(|s| matches!(s.origin, StorageOrigin::Capture { environment, .. } if environment == source));
+            let owned = storage(function, *dependency).is_ok_and(|s| {
+                matches!(s.origin,
+                StorageOrigin::Capture { environment: owner, .. }
+                | StorageOrigin::ActorState { state: owner, .. } if owner == source)
+            });
             let overlaps = source == *dependency
-                || capture
+                || owned
                 || match (
                     function.place_storage.get(&source),
                     function.place_storage.get(dependency),
@@ -767,7 +804,7 @@ pub(super) fn successors(
                 ));
             }
             for dependency in &pending.dependencies {
-                super::initialized(function, &state, *dependency, block, "defer dependency")?;
+                super::verify_ops::require_defer_owner(function, &state, *dependency, block)?;
             }
             let scope = pending.scope;
             state.defers.pending.pop();

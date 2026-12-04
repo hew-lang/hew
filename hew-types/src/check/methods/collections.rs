@@ -478,10 +478,19 @@ impl Checker {
         receiver: &TyPattern,
         span: &Span,
     ) {
-        // W4.001 Stage C3 (DI-017): the Stage-B `collection_dispatch_registry`
-        // wrapper has retired; call the impl directly. Authority for HashMap /
-        // HashSet method dispatch is now the resolver, with the result emitted
-        // via `resolved_calls` (no parallel `method_call_rewrites` entry).
+        if let Some(call) = self.resolve_collection_call(trait_name, method, receiver, span) {
+            self.resolved_calls
+                .insert(SpanKey::in_module(span, self.current_module_idx), call);
+        }
+    }
+
+    fn resolve_collection_call(
+        &mut self,
+        trait_name: &str,
+        method: &str,
+        receiver: &TyPattern,
+        span: &Span,
+    ) -> Option<ResolvedCall> {
         let registry = collection_dispatch_registry_impl();
         let resolved =
             resolve_method_call(&registry, trait_name, method, receiver, &|marker, ty| {
@@ -489,10 +498,7 @@ impl Checker {
                 self.collection_key_marker_available(&ty, marker)
             });
         match resolved {
-            Ok(call) => {
-                self.resolved_calls
-                    .insert(SpanKey::in_module(span, self.current_module_idx), call);
-            }
+            Ok(call) => return Some(call),
             Err(LookupError::BoundsNotSatisfied {
                 unsatisfied,
                 witness,
@@ -538,6 +544,7 @@ impl Checker {
                 );
             }
         }
+        None
     }
 
     pub(in crate::check) fn record_resolved_hashmap_call(
@@ -640,19 +647,25 @@ impl Checker {
         elem_ty: &Ty,
         span: &Span,
     ) {
-        let Some(vec_method) = VecMethod::from_name(method) else {
-            return;
-        };
+        if let Some(call) = self.resolve_vec_call(method, elem_ty, span) {
+            self.resolved_calls
+                .insert(SpanKey::in_module(span, self.current_module_idx), call);
+        }
+    }
+
+    fn resolve_vec_call(
+        &mut self,
+        method: &str,
+        elem_ty: &Ty,
+        span: &Span,
+    ) -> Option<ResolvedCall> {
+        let vec_method = VecMethod::from_name(method)?;
         let elem_ty = self.subst.resolve(elem_ty).materialize_literal_defaults();
         let receiver = TyPattern::App {
             ctor: "Vec".to_string(),
             args: vec![self.ty_to_dispatch_pattern(&elem_ty)],
         };
-        let key = SpanKey::in_module(span, self.current_module_idx);
-        self.record_resolved_collection_call("Seq", method, &receiver, span);
-        if !self.resolved_calls.contains_key(&key) {
-            return;
-        }
+        let mut call = self.resolve_collection_call("Seq", method, &receiver, span)?;
         // `append` gives the receiver its own copy of every source element, so
         // an element that owns a closure environment has nothing to copy: a
         // shallow buffer copy would leave two owners of one environment.
@@ -663,18 +676,12 @@ impl Checker {
                 crate::vec_authority::VecUnsupported::FunctionSharedCopy,
                 span,
             );
-            self.resolved_calls.remove(&key);
-            return;
+            return None;
         }
         if let Some(op) = crate::VecValueOp::from_method(vec_method) {
-            // Final value operations retain semantic identity. Element ABI
-            // selection belongs to physical MIR after concrete type demand.
-            self.resolved_calls
-                .get_mut(&key)
-                .expect("resolved Vec call")
-                .method_target
-                .symbol_name = crate::RuntimeCallFamily::Vector(op).c_symbol().to_string();
-            return;
+            call.method_target.symbol_name =
+                crate::RuntimeCallFamily::Vector(op).c_symbol().to_string();
+            return Some(call);
         }
 
         let is_abstract = Self::vec_element_contains_abstract_type_param(&elem_ty);
@@ -692,21 +699,16 @@ impl Checker {
             crate::vec_authority::VecResolutionContext::CheckerConcrete,
         ) {
             crate::vec_authority::VecSymbolResolution::Resolved(symbol_name) => {
-                self.resolved_calls
-                    .get_mut(&key)
-                    .expect("collection resolver inserted Vec call before symbol override")
-                    .method_target
-                    .symbol_name = symbol_name;
+                call.method_target.symbol_name = symbol_name;
             }
             crate::vec_authority::VecSymbolResolution::Deferred => {}
-            crate::vec_authority::VecSymbolResolution::Unavailable => {
-                self.resolved_calls.remove(&key);
-            }
+            crate::vec_authority::VecSymbolResolution::Unavailable => return None,
             crate::vec_authority::VecSymbolResolution::Unsupported(reason) => {
                 self.report_vec_symbol_unsupported(vec_method, &elem_ty, reason, span);
-                self.resolved_calls.remove(&key);
+                return None;
             }
         }
+        Some(call)
     }
 
     pub(super) fn report_vec_symbol_unsupported(
@@ -845,18 +847,15 @@ impl Checker {
         out_ty: &Ty,
         span: &Span,
     ) {
-        // A place receiver must remain usable after the eager pipeline.
-        // Pre-author the zero-width clone call that HIR inserts to give its
-        // eval-once source binding an independent Vec owner. This is the same
-        // element-aware clone authority used by `Vec.iter()`; non-place
-        // receivers do not consume the unused side-table row.
-        let clone_span = span.start..span.start;
-        let vec_ty = self.make_vec_type(elem_ty.clone(), &clone_span);
-        self.record_type(&clone_span, &vec_ty);
-        self.record_resolved_vec_call("clone", elem_ty, &clone_span);
+        // Carry the source snapshot with its pipeline. Nested operations can
+        // share a source prefix while their vector element types differ.
+        let Some(source_clone) = self.resolve_vec_call("clone", elem_ty, span) else {
+            return;
+        };
         self.record_typed_rewrite(span, &[elem_ty.clone(), out_ty.clone()], |types| {
             let [elem_ty, out_ty] = types.try_into().expect("an element and a result type");
             MethodCallRewrite::BuiltinVecHigherOrder {
+                source_clone: Box::new(source_clone),
                 op,
                 elem_ty,
                 out_ty,

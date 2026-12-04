@@ -724,20 +724,26 @@ impl Checker {
                     .next()
                     .expect("a rewrite settles every type it carries")
             };
-            match self.method_call_rewrites.get_mut(&key) {
-                Some(
-                    MethodCallRewrite::RcIntrinsic { payload_ty: ty, .. }
-                    | MethodCallRewrite::GeneratorNext { yield_ty: ty }
-                    | MethodCallRewrite::RecordFnFieldCall { field_ty: ty },
-                ) => *ty = next(),
-                Some(MethodCallRewrite::BuiltinVecHigherOrder {
-                    elem_ty, out_ty, ..
-                }) => {
+            let Some(mut rewrite) = self.method_call_rewrites.remove(&key) else {
+                continue;
+            };
+            match &mut rewrite {
+                MethodCallRewrite::RcIntrinsic { payload_ty: ty, .. }
+                | MethodCallRewrite::GeneratorNext { yield_ty: ty }
+                | MethodCallRewrite::RecordFnFieldCall { field_ty: ty } => *ty = next(),
+                MethodCallRewrite::BuiltinVecHigherOrder {
+                    elem_ty,
+                    out_ty,
+                    source_clone,
+                    ..
+                } => {
                     *elem_ty = next();
                     *out_ty = next();
+                    source_clone.type_args = vec![self.ty_to_dispatch_pattern(&elem_ty.to_ty())];
                 }
                 _ => {}
             }
+            self.method_call_rewrites.insert(key, rewrite);
         }
     }
 

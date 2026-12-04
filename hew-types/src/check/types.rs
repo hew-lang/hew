@@ -988,6 +988,8 @@ pub struct TypeCheckOutput {
 /// Checker-owned capture record for one binding referenced by a closure body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosureCaptureFact {
+    /// A method-only field input is always a snapshot, even in a move closure.
+    pub(crate) implicit_actor_method: Option<crate::DefId>,
     /// Checker-local identity of the captured lexical binding.
     pub binding_id: TypeBindingId,
     pub value_candidates: IndirectCallCandidates,
@@ -2200,6 +2202,8 @@ pub enum MethodCallRewrite {
     /// re-derived.
     BuiltinVecHigherOrder {
         op: VecHigherOrderOp,
+        /// Snapshot of a place receiver for this pipeline's own element type.
+        source_clone: Box<crate::ResolvedCall>,
         /// Receiver element type.
         elem_ty: crate::resolved_ty::ResolvedTy,
         /// `Map`: the mapped element type; `Filter`: equals `elem_ty`;
@@ -2670,8 +2674,13 @@ pub(super) struct GenericRequirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     Eq,
-    BorrowedTransfer { root: String },
-    CaptureSnapshot { root: String },
+    BorrowedTransfer {
+        root: String,
+    },
+    CaptureSnapshot {
+        root: String,
+        method: Option<crate::DefId>,
+    },
     ResourceClose,
 }
 

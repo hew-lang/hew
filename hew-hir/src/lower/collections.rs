@@ -1,7 +1,6 @@
 //! Tuple, array and map literal lowering and vec higher-order calls.
 
 use super::*;
-use hew_parser::ast::Ident;
 
 impl LowerCtx<'_> {
     pub(super) fn lower_tuple_literal(
@@ -1009,8 +1008,8 @@ impl LowerCtx<'_> {
         receiver: &Spanned<Expr>,
         args: &[hew_parser::ast::CallArg],
         op: hew_types::VecHigherOrderOp,
-        elem_ty: &ResolvedTy,
-        out_ty: &ResolvedTy,
+        (elem_ty, out_ty): (&ResolvedTy, &ResolvedTy),
+        source_clone: hew_types::ResolvedCall,
         span: Span,
     ) -> (HirExprKind, ResolvedTy) {
         use hew_types::VecHigherOrderOp as HofOp;
@@ -1056,16 +1055,14 @@ impl LowerCtx<'_> {
         // through the checker-preauthored element-aware clone. A non-place
         // producer has no surviving source and moves directly into the binding.
         let lowered_receiver = if Self::for_in_iterable_is_place(&receiver.0) {
-            let clone_span = span.start..span.start;
-            let clone_call = (
-                Expr::MethodCall {
-                    receiver: hew_parser::chain::Chain::new(receiver.clone()),
-                    method: (Ident::new("clone"), clone_span.clone()),
-                    args: Vec::new(),
-                },
-                clone_span,
-            );
-            self.lower_expr(&clone_call, IntentKind::Consume)
+            let value = self.lower_expr(receiver, IntentKind::Read);
+            let kind = Self::resolved_impl_call(source_clone, value, Vec::new(), &src_vec_ty);
+            self.make_expr(
+                kind,
+                src_vec_ty.clone(),
+                IntentKind::Consume,
+                receiver.1.clone(),
+            )
         } else {
             self.lower_expr(receiver, IntentKind::Consume)
         };

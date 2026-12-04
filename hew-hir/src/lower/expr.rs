@@ -890,20 +890,14 @@ impl LowerCtx<'_> {
                     return self.unsupported_expr(span, "fork block result type is unresolved");
                 };
                 let task_ty = ResolvedTy::Task(Box::new(output_ty.clone()));
-                let outer_bindings = self.visible_outer_bindings();
-                let lowered_body = self.with_current_return_type(output_ty.clone(), |ctx| {
-                    ctx.lower_block(body, &output_ty)
-                });
                 let Some(checker_facts) = self.closure_capture_facts.get(&checker_key).cloned()
                 else {
                     return self.unsupported_expr(span, "fork block has no checked captures");
                 };
-                let captures = self.materialize_closure_block_captures(
-                    &lowered_body,
-                    &outer_bindings,
-                    checker_facts,
-                    span.clone(),
-                );
+                let captures = self.materialize_closure_captures(checker_facts, &span);
+                let lowered_body = self.with_current_return_type(output_ty.clone(), |ctx| {
+                    ctx.lower_block(body, &output_ty)
+                });
                 (
                     HirExprKind::ForkBlock {
                         body: lowered_body,

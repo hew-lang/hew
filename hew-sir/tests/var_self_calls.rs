@@ -923,8 +923,8 @@ fn main() -> i64 {
     }
     assert!(verify_module(&taken).iter().any(|diagnostic| matches!(
         &diagnostic.kind,
-        hew_sir::SirDiagnosticKind::FaultLifetime { reason, .. }
-            if reason.contains("defer dependency is not initialized")
+        hew_sir::SirDiagnosticKind::PlaceLifetime { reason, .. } | hew_sir::SirDiagnosticKind::OwnershipLifetime { reason, .. }
+            if reason.contains("aggregate field is not initialized")
     )));
 }
 

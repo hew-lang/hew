@@ -332,6 +332,24 @@ pub struct SemFunction {
 }
 
 impl SemFunction {
+    /// Types of the SSA definitions in this function, including edge results.
+    pub(crate) fn value_types(&self) -> BTreeMap<ValueId, &ResolvedTy> {
+        let mut types: BTreeMap<_, _> = self.params.iter().map(|p| (p.value, &p.ty)).collect();
+        for block in &self.blocks {
+            types.extend(block.args.iter().map(|arg| (arg.value, &arg.ty)));
+            types.extend(
+                block
+                    .ops
+                    .iter()
+                    .flat_map(|op| op.results.iter().map(|result| (result.id, &result.ty))),
+            );
+            block.terminator.visit_results(|result| {
+                types.insert(result.id, &result.ty);
+            });
+        }
+        types
+    }
+
     /// The binding a §1.6 diagnostic should name for `value`: the most recent
     /// one, because a later `let` shadows an earlier name for the same value.
     #[must_use]

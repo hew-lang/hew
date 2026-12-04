@@ -404,27 +404,20 @@ fn qualified_actor_method_call_from_main_is_refused_on_the_user_channel() {
 
 fn main() {
     let c = spawn Counter { count: 0 };
-    c.bump();
+    let _ = c.bump();
     println(Counter.helper());
 }
 ",
     );
-    let refusals: Vec<_> = output
-        .errors
-        .iter()
-        .filter(|e| matches!(e.kind, TypeErrorKind::ActorMethodOutsideActor))
-        .collect();
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    let refusal = &output.errors[0];
     assert_eq!(
-        refusals.len(),
-        1,
-        "naming an actor method from main must be refused exactly once; got: {:#?}",
-        output.errors
+        refusal.kind,
+        TypeErrorKind::ActorMethodOutsideActor {
+            reason: crate::error::ActorMethodRefusal::OutsideActor
+        }
     );
-    assert!(
-        refusals[0].message.contains("send a message instead"),
-        "the refusal must name the reachable surface; got: {}",
-        refusals[0].message
-    );
+    assert!(refusal.suggestions.is_empty(), "{refusal:?}");
 }
 
 #[test]
@@ -445,14 +438,15 @@ actor Counter {
 }
 ",
     );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::ActorMethodOutsideActor)),
-        "another actor's state is not reachable from this one; got: {:#?}",
-        output.errors
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    let refusal = &output.errors[0];
+    assert_eq!(
+        refusal.kind,
+        TypeErrorKind::ActorMethodOutsideActor {
+            reason: crate::error::ActorMethodRefusal::OutsideActor
+        }
     );
+    assert!(refusal.suggestions.is_empty(), "{refusal:?}");
 }
 
 #[test]
@@ -2207,9 +2201,12 @@ fn bounded_callback_captures_the_transitive_method_inputs() {
 
 #[test]
 fn actor_callbacks_report_the_failed_lifetime_or_effect_proof() {
+    use crate::error::ActorMethodRefusal;
     let output = check_source(
         r"
         fn apply(f: fn(i64) -> i64, n: i64) -> i64 { f(n) }
+        fn may_wait(f: fn[suspends](i64) -> i64, n: i64) -> i64 { f(n) }
+        fn run(consume var f: fn[var, clone](i64) -> i64, n: i64) -> i64 { f(n) }
         actor Shop {
             var value: i64 = 1;
             fn get() -> i64 { value }
@@ -2218,42 +2215,41 @@ fn actor_callbacks_report_the_failed_lifetime_or_effect_proof() {
             fn slow() -> i64 { sleep(1ms); value }
             receive fn check() {
                 let _ = apply(|x| x + mutates(), 1);
-                let _ = apply(|x| x + slow(), 2);
+                let _ = may_wait(|x| x + slow(), 2);
                 let _ = apply(|x| x + get(), change());
-                let _ = apply(|x| { value += x; get() }, 0);
+                let _ = run(|x| { value += x; get() }, 0);
                 let f = || apply(|x| x + get(), 3);
                 let _ = f();
             }
         }
     ",
     );
-    let messages: Vec<_> = output
+    let reasons: Vec<_> = output
         .errors
         .iter()
-        .filter(|e| e.kind == TypeErrorKind::ActorMethodOutsideActor)
-        .map(|e| e.message.as_str())
+        .map(|error| match &error.kind {
+            TypeErrorKind::ActorMethodOutsideActor { reason } => reason,
+            _ => panic!("unexpected diagnostic: {error:?}"),
+        })
         .collect();
-    assert_eq!(messages.len(), 5, "{:#?}", output.errors);
-    for reason in [
-        "method changes actor state",
-        "method may suspend",
-        "actor state may change",
-        "changes a captured actor field",
-        "enclosing closure is stored",
-    ] {
-        assert!(
-            messages.iter().any(|m| m.contains(reason)),
-            "{reason}: {messages:?}"
-        );
-    }
+    assert_eq!(
+        reasons,
+        [
+            &ActorMethodRefusal::MethodWrites,
+            &ActorMethodRefusal::MethodSuspends,
+            &ActorMethodRefusal::StateChanged,
+            &ActorMethodRefusal::CallbackWrites,
+            &ActorMethodRefusal::EnclosingEscape,
+        ]
+    );
 }
 
 #[test]
 fn forwarding_a_callback_to_storage_does_not_bound_its_lifetime() {
     let output = check_source(
         r"
-        fn keep(f: fn() -> i64) -> fn() -> i64 { f }
-        fn relay(f: fn() -> i64) -> fn() -> i64 { keep(f) }
+        fn keep(consume f: fn() -> i64) -> fn() -> i64 { f }
+        fn relay(consume f: fn() -> i64) -> fn() -> i64 { keep(f) }
         actor Counter {
             var n: i64 = 7;
             fn read() -> i64 { n }
@@ -2264,13 +2260,33 @@ fn forwarding_a_callback_to_storage_does_not_bound_its_lifetime() {
         }
     ",
     );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.kind == TypeErrorKind::ActorMethodOutsideActor
-                && e.message.contains("escape")),
-        "{:#?}",
-        output.errors
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    assert_eq!(
+        output.errors[0].kind,
+        TypeErrorKind::ActorMethodOutsideActor {
+            reason: crate::error::ActorMethodRefusal::Returned
+        }
     );
+}
+
+#[test]
+fn direct_method_checks_the_fields_left_after_its_arguments_are_evaluated() {
+    let output = check_source(
+        r"
+        #[resource] type Socket { fd: i64; }
+        impl Socket { fn close(consume self) {} }
+        actor Vault {
+            var sock: Socket;
+            fn read(other: i64) -> i64 { sock.fd + other }
+            fn transfer(consume _socket: Socket) -> i64 { 2 }
+            receive fn unseat() -> i64 {
+                let result = read(transfer(sock));
+                sock = Socket { fd: 1 };
+                result
+            }
+        }
+    ",
+    );
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::UseAfterConsume);
 }

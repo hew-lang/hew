@@ -7,6 +7,7 @@
 //! spelled `fn[suspends]`; a closure or named function flowing into a written
 //! type that never suspends is an obligation checked once every body is known.
 
+use crate::error::ActorMethodRefusal;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hew_parser::ast::{Expr, Span, Spanned};
@@ -106,11 +107,35 @@ impl SuspensionEffect {
     }
 }
 
+/// Field indices a private method can access, including through sibling calls.
+#[derive(Debug, Clone)]
+pub enum ActorMethodFields {
+    Borrow(Vec<u32>),
+    Snapshot(Vec<u32>),
+}
+
+impl ActorMethodFields {
+    #[must_use]
+    pub fn fields(&self) -> &[u32] {
+        match self {
+            Self::Borrow(fields) | Self::Snapshot(fields) => fields,
+        }
+    }
+
+    #[must_use]
+    pub fn snapshots(&self) -> Option<&[u32]> {
+        match self {
+            Self::Borrow(_) => None,
+            Self::Snapshot(fields) => Some(fields),
+        }
+    }
+}
+
 /// Complete body summaries and invocation verdicts.
 #[derive(Debug, Clone, Default)]
 pub struct SuspensionEffects {
-    /// Actor methods lowered as ordinary calls on these ordered state-field snapshots.
-    pub actor_method_inputs: HashMap<crate::DefId, Vec<u32>>,
+    /// Checked state access and call convention for each private actor method.
+    pub actor_method_inputs: HashMap<crate::DefId, ActorMethodFields>,
     /// Type-level Send uses whose inferred generator capabilities require
     /// instantiated retained-frame verification before execution.
     pub send_obligations: HashMap<SpanKey, Vec<Ty>>,
@@ -373,7 +398,11 @@ impl Checker {
 
     /// Record owning task inputs after invocation checking has resolved their
     /// types and consumption. Rechecking expressions here would repeat moves.
-    pub(super) fn record_fork_call_inputs(&mut self, branch: &Spanned<Expr>, reason: &str) {
+    pub(super) fn record_fork_call_inputs(
+        &mut self,
+        branch: &Spanned<Expr>,
+        reason: ActorMethodRefusal,
+    ) {
         self.refuse_concurrent_actor_method(&branch.1, reason);
         match &branch.0 {
             Expr::Call { function, args, .. } => {
@@ -1150,25 +1179,25 @@ impl Checker {
         let mut substitutions = receiver.map_or_else(HashMap::new, |receiver| {
             self.receiver_cleanup_substitutions(declaration, receiver, enclosing)
         });
-        let parameters: Vec<_> = signature
-            .type_params
-            .iter()
-            .copied()
-            .filter(|parameter| !substitutions.contains_key(parameter))
-            .collect();
-        substitutions.extend(
-            parameters.into_iter().zip(
-                site.authored_span()
-                    .and_then(|key| self.call_type_args.get(key))
-                    .into_iter()
-                    .flatten()
-                    .map(|ty| {
-                        self.subst
-                            .resolve(ty)
-                            .substitute_type_params_parallel(enclosing)
-                    }),
-            ),
-        );
+        if let Some(arguments) = site
+            .authored_span()
+            .and_then(|key| self.call_type_args.get(key))
+        {
+            // Checked applications publish impl and method arguments in declaration
+            // order. A trait slot can carry only the method's own arguments.
+            let complete = arguments.len() == signature.type_params.len();
+            let parameters: Vec<_> = signature
+                .type_params
+                .iter()
+                .copied()
+                .filter(|parameter| complete || !substitutions.contains_key(parameter))
+                .collect();
+            substitutions.extend(parameters.into_iter().zip(arguments.iter().map(|ty| {
+                self.subst
+                    .resolve(ty)
+                    .substitute_type_params_parallel(enclosing)
+            })));
+        }
         // A checked `for` can call `next` on an associated cursor such as
         // `I.IntoIter`. Its binder belongs to the same generic declaration;
         // instantiate it from the actual `I` before resolving that call.

@@ -725,7 +725,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         let mut fields = Vec::with_capacity(captures.len());
         for capture in captures {
             let ty = self.ty(&capture.ty);
-            let take = capture.acquisition == hew_types::ClosureCaptureAcquisition::Move;
+            let owned = OwnKind::of_ty(&ty, self.service.checked_facts.rows())? == OwnKind::Owned;
+            let take = owned && capture.acquisition == hew_types::ClosureCaptureAcquisition::Move;
             let provenance = Provenance::Site(expression.site);
             let target = self.binding_target(capture.binding)?;
             if self.target_ty(target)? != ty {
@@ -754,9 +755,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 BindingTarget::Value(source) => {
                     if take && self.value_own_kind(source) == Some(OwnKind::Owned) {
                         source
-                    } else if OwnKind::of_ty(&ty, self.service.checked_facts.rows())?
-                        == OwnKind::Owned
-                    {
+                    } else if owned {
                         self.emit_typed(
                             provenance,
                             &ty,

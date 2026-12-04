@@ -218,6 +218,7 @@ pub(crate) struct Analysis {
 )]
 pub(crate) fn verify(
     function: &SemFunction,
+    actor: Option<&crate::SemActor>,
     projections: &crate::PlacePlan,
     facts: &crate::ownership::TypeFactTable,
     shapes: &[crate::SemAggregateShape],
@@ -226,6 +227,7 @@ pub(crate) fn verify(
 ) -> Analysis {
     let flow = Flow::new(
         function,
+        actor,
         projections,
         facts,
         shapes,
@@ -295,7 +297,7 @@ pub(crate) fn verify(
         }
         for (index, (place, owner)) in flow.places.iter().enumerate() {
             if *owner == OwnerRoot::Value(param.value) && !flow.deferred_places.contains(place) {
-                initial.places[index] = LIVE;
+                initial.places[index] = flow.actor_entry_state(*place);
             }
         }
     }
@@ -536,7 +538,10 @@ struct Flow<'a> {
     deferred_places: BTreeSet<crate::PlaceId>,
     /// Every actor state seat. A seat a handler took is re-published with
     /// `StoreInit`.
-    state_places: BTreeSet<crate::PlaceId>,
+    state_places: BTreeMap<crate::PlaceId, u32>,
+    actor: Option<&'a crate::SemActor>,
+    actor_inputs: Option<&'a [u32]>,
+    actor_receiver: Option<ValueId>,
     /// Captures of a body that borrows its environment. A mutation may take
     /// one and re-initializes it with `StoreInit`; the environment keeps the
     /// field, so it is whole again at every exit.
@@ -552,6 +557,7 @@ impl<'a> Flow<'a> {
     )]
     fn new(
         function: &'a SemFunction,
+        actor: Option<&'a crate::SemActor>,
         projections: &'a crate::PlacePlan,
         facts: &crate::ownership::TypeFactTable,
         shapes: &[crate::SemAggregateShape],
@@ -765,8 +771,10 @@ impl<'a> Flow<'a> {
         let state_places = function
             .places
             .iter()
-            .filter(|place| matches!(place.origin, crate::PlaceOrigin::ActorState { .. }))
-            .map(|place| place.id)
+            .filter_map(|place| match place.origin {
+                crate::PlaceOrigin::ActorState { field, .. } => Some((place.id, field)),
+                _ => None,
+            })
             .collect();
         let borrowed_captures = function
             .places
@@ -819,6 +827,13 @@ impl<'a> Flow<'a> {
             places,
             deferred_places,
             state_places,
+            actor,
+            actor_inputs: actor
+                .and_then(|actor| actor.method_fields.get(&function.callable))
+                .map(Vec::as_slice),
+            actor_receiver: actor
+                .and_then(|_| function.params.first())
+                .map(|param| param.value),
             borrowed_captures,
             place_indices,
             projections,
@@ -830,6 +845,20 @@ impl<'a> Flow<'a> {
         self.places_by_owner
             .get(&OwnerRoot::Value(value))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// The caller keeps unrelated actor fields. Neither a read nor an initial
+    /// store may assume their contents inside a private helper.
+    fn actor_entry_state(&self, place: crate::PlaceId) -> u8 {
+        if self.actor_inputs.is_some_and(|inputs| {
+            self.state_places
+                .get(&place)
+                .is_some_and(|field| inputs.binary_search(field).is_err())
+        }) {
+            LIVE | DEAD
+        } else {
+            LIVE
+        }
     }
 
     fn access(
@@ -1470,6 +1499,26 @@ impl<'a> Flow<'a> {
         successors
     }
 
+    fn require_place_contents(
+        &self,
+        block: BlockId,
+        place: crate::PlaceId,
+        state: &State,
+        required: u8,
+        reason: &'static str,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        if state.places[self.place_indices[&place]] != required {
+            emit(Violation {
+                linear_obligation: false,
+                block,
+                value: None,
+                place: Some(place),
+                reason,
+            });
+        }
+    }
+
     fn exit(
         &self,
         id: BlockId,
@@ -1529,15 +1578,7 @@ impl<'a> Flow<'a> {
                 )
             };
             for place in &self.deferred_places {
-                if state.places[self.place_indices[place]] != required {
-                    emit(Violation {
-                        linear_obligation: false,
-                        block: id,
-                        value: None,
-                        place: Some(*place),
-                        reason,
-                    });
-                }
+                self.require_place_contents(id, *place, state, required, reason, emit);
             }
             // A seat a body took is re-published before the body returns: the
             // next dispatch reads the field. An unwinding body may leave one
@@ -1546,28 +1587,30 @@ impl<'a> Flow<'a> {
             // take leaves the carrier empty and the actor's release reads it
             // that way, so the field is still released exactly once.
             if matches!(terminator, SemTerminator::Return { .. }) {
-                for place in self.state_places.difference(&self.deferred_places) {
-                    if state.places[self.place_indices[place]] != LIVE {
-                        emit(Violation {
-                            linear_obligation: false,
-                            block: id,
-                            value: None,
-                            place: Some(*place),
-                            reason: "actor state field is not re-published at this exit",
-                        });
-                    }
+                for place in self
+                    .state_places
+                    .keys()
+                    .filter(|p| !self.deferred_places.contains(p))
+                {
+                    self.require_place_contents(
+                        id,
+                        *place,
+                        state,
+                        self.actor_entry_state(*place),
+                        "actor state field is not re-published at this exit",
+                        emit,
+                    );
                 }
             }
             for place in &self.borrowed_captures {
-                if state.places[self.place_indices[place]] != LIVE {
-                    emit(Violation {
-                        linear_obligation: false,
-                        block: id,
-                        value: None,
-                        place: Some(*place),
-                        reason: "capture field is not re-initialized at this exit",
-                    });
-                }
+                self.require_place_contents(
+                    id,
+                    *place,
+                    state,
+                    LIVE,
+                    "capture field is not re-initialized at this exit",
+                    emit,
+                );
             }
         }
         for (index, &value) in self.values.iter().enumerate() {
@@ -1619,9 +1662,8 @@ impl<'a> Flow<'a> {
                     Self::defer_error(id, reason, emit);
                 }
             }
-            // A take may leave a pending action's place empty only until it is
-            // stored again: the action requires it initialized when it runs.
-            // Ending the place cannot be undone.
+            // A deferred write can fill a place left empty by a take.
+            // Ending its storage would invalidate that action.
             if let SemOpKind::EndLifetime { place } = &op.kind {
                 self.require_unreserved(id, PlaceBase::Place(*place), state, emit);
             }
@@ -1764,37 +1806,31 @@ impl<'a> Flow<'a> {
         state: &State,
         emit: &mut impl FnMut(Violation),
     ) {
-        if let Some(projection) = self.projections.projection(place) {
-            match projection.root {
-                OwnerRoot::Local(root) => self.require_active(block, root, state, emit),
-                OwnerRoot::Session(_) => {}
-                OwnerRoot::Value(root) => {
-                    if self
-                        .indices
-                        .get(&root)
-                        .is_some_and(|i| state.values[*i] != LIVE)
-                    {
-                        Self::defer_error(block, "defer dependency owner is unavailable", emit);
-                    }
+        // A deferred action reserves the place's storage. Each read and write
+        // checks the contents when it executes, including a first store into
+        // a seat that was taken before entering the action.
+        let root = self
+            .projections
+            .projection(place)
+            .map(|projection| projection.root)
+            .or_else(|| {
+                self.place_indices
+                    .get(&place)
+                    .map(|index| self.places[*index].1)
+            });
+        match root {
+            Some(OwnerRoot::Local(root)) => self.require_active(block, root, state, emit),
+            Some(OwnerRoot::Session(_)) => {}
+            Some(OwnerRoot::Value(root)) => {
+                if self
+                    .indices
+                    .get(&root)
+                    .is_some_and(|index| state.values[*index] != LIVE)
+                {
+                    Self::defer_error(block, "defer dependency owner is unavailable", emit);
                 }
             }
-            if projection
-                .leaves
-                .iter()
-                .any(|leaf| state.places[self.place_indices[leaf]] != LIVE)
-            {
-                Self::defer_error(
-                    block,
-                    "defer dependency is not initialized on every incoming path",
-                    emit,
-                );
-            }
-        } else if self
-            .place_indices
-            .get(&place)
-            .is_none_or(|i| state.places[*i] != LIVE)
-        {
-            Self::defer_error(block, "defer dependency has no available typed place", emit);
+            None => Self::defer_error(block, "defer dependency has no typed place", emit),
         }
     }
 
@@ -2124,7 +2160,7 @@ impl<'a> Flow<'a> {
                 value: Some(owner),
                 reason: if initializing {
                     "actor state field or capture is already initialized on an incoming path"
-                } else if self.deferred_places.contains(&place) {
+                } else if self.state_places.contains_key(&place) {
                     "actor state field is not initialized on every incoming path"
                 } else {
                     "capture field is not initialized on every incoming path"
@@ -2255,9 +2291,34 @@ impl<'a> Flow<'a> {
         emit: &mut impl FnMut(Violation),
     ) {
         let mut roots = BTreeMap::<_, bool>::new();
-        terminator.visit_boundary_operands(|_, operand| {
+        terminator.visit_boundary_operands(|slot, operand| {
             let value = operand.operand.value;
-            self.require_complete_environment(id, value, state, emit);
+            let fields = match terminator {
+                SemTerminator::Call { callee, .. }
+                    if slot.0 == 0
+                        && Some(value) == self.actor_receiver
+                        && operand.decision == BoundaryDecision::BorrowMut =>
+                {
+                    self.actor.and_then(|actor| actor.method_fields.get(callee))
+                }
+                _ => None,
+            };
+            if let Some(fields) = fields {
+                if let Some((&place, _)) = self.state_places.iter().find(|(place, field)| {
+                    fields.binary_search(field).is_ok()
+                        && state.places[self.place_indices[place]] != LIVE
+                }) {
+                    emit(Violation {
+                        linear_obligation: false,
+                        block: id,
+                        place: Some(place),
+                        value: None,
+                        reason: "private actor method requires an unavailable state field",
+                    });
+                }
+            } else {
+                self.require_complete_environment(id, value, state, emit);
+            }
             let exclusive = operand.decision == BoundaryDecision::BorrowMut;
             if exclusive {
                 self.require_exclusive(id, value, state, emit);
@@ -2366,6 +2427,7 @@ mod tests {
     fn verify(function: &crate::SemFunction) -> Vec<super::Violation> {
         super::verify(
             function,
+            None,
             &crate::place_plan(
                 &hew_types::DefTable::new(),
                 function,
@@ -2546,6 +2608,7 @@ mod tests {
         let plan = crate::place_plan(&hew_types::DefTable::new(), &f, &[], &rows).unwrap();
         super::verify(
             &f,
+            None,
             &plan,
             &rows,
             &[],

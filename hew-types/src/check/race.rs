@@ -1,5 +1,6 @@
 use super::types::RaceOperandKind;
 use super::{Checker, Ty, TypeErrorKind};
+use crate::error::ActorMethodRefusal;
 use crate::SpanKey;
 use hew_parser::ast::{Expr, Span, Spanned};
 
@@ -27,10 +28,7 @@ impl Checker {
                 self.mark_expr_moved(&branch.0, &branch.1);
                 (RaceOperandKind::Task, *result)
             } else if invocation {
-                self.record_fork_call_inputs(
-                    branch,
-                    "a race source runs separately from the actor",
-                );
+                self.record_fork_call_inputs(branch, ActorMethodRefusal::Race);
                 (RaceOperandKind::Invocation, result)
             } else {
                 self.report_error(

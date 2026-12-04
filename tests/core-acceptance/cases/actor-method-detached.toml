@@ -8,75 +8,148 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "stored" }
 line = 19
 column = 23
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "fork" }
 line = 25
 column = 31
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "fork" }
 line = 27
 column = 17
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "generator" }
 line = 36
 column = 34
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "lambda_actor" }
 line = 45
 column = 17
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "race" }
 line = 52
 column = 13
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "select" }
 line = 59
 column = 24
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "method_writes" }
 line = 79
 column = 33
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "method_suspends" }
 line = 80
 column = 33
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "returned" }
 line = 84
 column = 12
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "call_suspends" }
 line = 88
 column = 57
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "sent" }
 line = 95
 column = 32
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "state_changed" }
 line = 99
 column = 57
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "enclosing_escape" }
 line = 106
 column = 41
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "callback_writes" }
 line = 113
 column = 13
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "snapshot_unavailable", field = "sock" }
+line = 170
+column = 28
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "sent" }
+line = 174
+column = 26
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "sent" }
+line = 175
+column = 40
+
+[[case.expected.diagnostics]]
+code = "UseAfterConsume"
+line = 180
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "callback_suspends" }
+line = 186
+column = 41
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "deferred_iterator" }
+line = 187
+column = 56
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "escapes" }
+line = 192
+column = 50
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "outside_actor" }
+line = 208
+column = 21
+
+[[case.expected.diagnostics]]
+code = "E_ACTOR_METHOD_OUTSIDE"
+reason = { kind = "snapshot_unavailable", field = "sock" }
+line = 198
+column = 23
+
+[[case.expected.diagnostics]]
+code = "UseAfterConsume"
+line = 201
+column = 33

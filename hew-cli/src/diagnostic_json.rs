@@ -197,6 +197,9 @@ pub(crate) struct JsonDiagnostic {
     /// Exact consumed source snapshot for the diagnostic's edits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_hash: Option<String>,
+    /// Specific failed proof for a typed actor method refusal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<hew_types::error::ActorMethodRefusal>,
     /// Stable diagnostic code — the `kind` discriminant (e.g. `Mismatch`,
     /// `UndefinedVariable`, `NotYetImplemented`). Never a Rust `{:?}` payload.
     pub code: String,
@@ -276,6 +279,7 @@ pub(crate) fn coded_message_diagnostic(
 ) -> JsonDiagnostic {
     JsonDiagnostic {
         source_hash: None,
+        reason: None,
         code: code.to_string(),
         severity: SEVERITY_ERROR.to_string(),
         channel: channel.as_json_str().to_string(),
@@ -361,6 +365,7 @@ pub(crate) fn from_parse_error(
     };
     JsonDiagnostic {
         source_hash: Some(source_hash(source)),
+        reason: None,
         code: error.kind.as_kind_str().to_string(),
         severity: severity.to_string(),
         channel: DiagChannel::User.as_json_str().to_string(),
@@ -408,6 +413,12 @@ pub(crate) fn from_type_error(
     let fixes = fixes_from_code_actions(source, &error.fixes);
     JsonDiagnostic {
         source_hash: Some(source_hash(source)),
+        reason: match &error.kind {
+            hew_types::error::TypeErrorKind::ActorMethodOutsideActor { reason } => {
+                Some(reason.clone())
+            }
+            _ => None,
+        },
         code: code.to_string(),
         severity: severity.to_string(),
         channel: error.kind.channel().as_json_str().to_string(),
@@ -444,6 +455,7 @@ pub(crate) fn from_hir_diagnostic(
     });
     JsonDiagnostic {
         source_hash: None,
+        reason: None,
         code: diagnostic.kind.kind_string(),
         severity: SEVERITY_ERROR.to_string(),
         channel: diagnostic.kind.channel().as_json_str().to_string(),

@@ -525,6 +525,9 @@ pub enum HirActorStateGuard {
 /// Lowered plain method on an actor (not a lifecycle hook).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirActorMethod {
+    /// The transitive fields required from the live state receiver. Synthesized
+    /// bodies without a source contract borrow the complete state.
+    pub state_inputs: Option<Vec<u32>>,
     pub declaration: DefId,
     pub state_bindings: Vec<HirBinding>,
     pub name: String,

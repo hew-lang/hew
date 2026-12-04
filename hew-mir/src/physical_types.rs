@@ -275,6 +275,19 @@ pub enum StorageOrigin {
     Local(hew_sir::PlaceId),
 }
 
+impl StorageOrigin {
+    pub(super) fn is_place(&self) -> bool {
+        match self {
+            Self::Parameter(_) | Self::BlockArgument(_) | Self::Value(_) => false,
+            Self::Session { .. }
+            | Self::ActorState { .. }
+            | Self::Capture { .. }
+            | Self::Aggregate(_)
+            | Self::Local(_) => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalStorage {
     pub id: StorageId,

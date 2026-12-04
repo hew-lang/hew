@@ -916,6 +916,26 @@ pub(crate) fn initialized(
     initialization_status(function, state, id).map_err(|failure| failure.diagnostic(block, context))
 }
 
+pub(super) fn require_defer_owner(
+    function: &PhysicalFunction,
+    state: &FlowState,
+    id: StorageId,
+    block: BlockId,
+) -> Result<(), PhysicalError> {
+    let root = function
+        .place_storage
+        .get(&id)
+        .map_or(id, |entry| entry.root);
+    let status = match storage(function, root)?.origin {
+        StorageOrigin::ActorState { state: owner, .. }
+        | StorageOrigin::Capture {
+            environment: owner, ..
+        } => slot_initialization_status(state, owner),
+        _ => root_initialization_status(function, state, id),
+    };
+    status.map_err(|failure| failure.diagnostic(block, "defer dependency owner"))
+}
+
 fn initialization_status(
     function: &PhysicalFunction,
     state: &FlowState,
@@ -1145,16 +1165,8 @@ pub(crate) fn consume_if_owned(
     state: &mut FlowState,
     id: StorageId,
 ) -> Result<(), PhysicalError> {
-    // A take may leave a pending action's place empty until it is stored
-    // again; the action requires it initialized when it runs.
-    if !matches!(
-        storage(function, id)?.origin,
-        StorageOrigin::Local(_)
-            | StorageOrigin::Session { .. }
-            | StorageOrigin::Aggregate(_)
-            | StorageOrigin::ActorState { .. }
-            | StorageOrigin::Capture { .. }
-    ) {
+    // A take empties a place while leaving its storage available to the action.
+    if !storage(function, id)?.origin.is_place() {
         defer::require_unreserved(function, state, id)?;
     }
     if let Some(entry) = function.place_storage.get(&id) {
@@ -1206,7 +1218,7 @@ pub(crate) fn apply_operation(
                 ));
             }
             for dependency in dependencies {
-                initialized(function, state, *dependency, block, "defer dependency")?;
+                require_defer_owner(function, state, *dependency, block)?;
             }
             state.defers.register(*defer, *scope, dependencies)?;
         }

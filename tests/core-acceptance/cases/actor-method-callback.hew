@@ -6,9 +6,50 @@ fn relay(f: fn(i64) -> i64, n: i64) -> i64 {
     apply(f, n)
 }
 
+fn each(items: Vec<i64>, f: fn(i64) -> i64) -> Vec<i64> {
+    items.map(f)
+}
+
+fn quantity(ok: bool) -> i64 fails string {
+    if !ok { return error "quantity unavailable"; }
+    4
+}
+
 actor Shop {
     var rate: i64 = 2;
     let fees: Vec<i64> = [1];
+
+    var subtotal: i64 = 0;
+    var subtotals: Vec<i64> = [0];
+
+    fn for_customer(quantity: i64, customer: string) -> i64 {
+        rate * quantity + customer.len()
+    }
+
+    fn discount(amount: i64) -> i64 {
+        amount - fees[0]
+    }
+
+    receive fn receipt(items: Vec<i64>, customer: string) -> i64 {
+        subtotal = apply(|x| for_customer(x, customer), 3);
+        subtotals[0] = items.map(|x| discount(price(x)))[0];
+        subtotal += each(items, move |x| quote(x))[1];
+        subtotal += items.into_iter().map(|x: i64| price(x)).fold(0, |a: i64, b: i64| a + b);
+        subtotal + subtotals[0]
+    }
+
+    fn try_receipt(ok: bool) -> i64 fails string {
+        let customer = "ada".to_upper();
+        subtotal = apply(move |x| for_customer(x, customer), quantity(ok)?);
+        subtotal
+    }
+
+    receive fn checked_receipt(ok: bool) -> i64 {
+        match try_receipt(ok) {
+            .Ok(value) => value,
+            .Err(_) => subtotal,
+        }
+    }
 
     fn price(quantity: i64) -> i64 {
         rate * quantity
@@ -46,8 +87,54 @@ actor Store<T: Clone> {
     }
 }
 
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) {} }
+
+fn take_seat(consume seat: Seat) -> i64 { seat.number }
+
+actor Ticket {
+    var seat: Seat;
+    var sequence: i64 = 0;
+
+    fn read_sequence() -> i64 { sequence }
+    fn advance() -> i64 { sequence += 1; sequence }
+    fn next_sequence() -> i64 { advance() }
+
+    receive fn independent_field() -> i64 {
+        let saved = take_seat(seat);
+        let before = read_sequence();
+        let after = next_sequence();
+        seat = Seat { number: saved };
+        before + after
+    }
+    fn number() -> i64 { seat.number }
+    receive fn replace_if(ok: bool) -> i64 fails string {
+        let n = quantity(ok)?;
+        let total = apply(move |x| x + number() + seat.number, n);
+        seat = Seat { number: 1 };
+        total
+    }
+
+    receive fn deferred_replacement(ok: bool) -> i64 fails string {
+        defer { seat = Seat { number: 3 }; }
+        apply(move |x| x + number() + seat.number, quantity(ok)?)
+    }
+
+    receive fn replace() -> i64 {
+        let before = snapshot(move || number() + seat.number);
+        seat = Seat { number: 2 };
+        let after = snapshot(move || seat.number + number());
+        seat = Seat { number: 3 };
+        before + after
+    }
+}
+
 fn main() {
     let shop = spawn Shop;
+    println(shop.receipt([1, 2], "ada").expect("receipt"));
+    println(shop.checked_receipt(false).expect("field survives failed argument"));
+    println(shop.checked_receipt(true).expect("field receives callback result"));
     println(shop.total([1, 2]).expect("first total"));
     println(shop.total([1, 2]).expect("second total"));
     stop(shop);
@@ -56,4 +143,13 @@ fn main() {
     println(store.read().expect("snapshot"));
     stop(store);
     stopped(store);
+    let ticket = spawn Ticket { seat: Seat { number: 1 } };
+    let _ = ticket.replace_if(false);
+    println(ticket.replace_if(true).expect("fallible argument before move"));
+    println(ticket.replace().expect("replace seat"));
+    let _ = ticket.deferred_replacement(false);
+    println(ticket.deferred_replacement(true).expect("replacement runs on failure"));
+    println(ticket.independent_field().expect("other fields stay usable"));
+    stop(ticket);
+    stopped(ticket);
 }

@@ -1,8 +1,8 @@
 //! Binding-resolved callable construction and invocation contracts.
 
 use super::{
-    Checker, ClosureCaptureFact, Expr, FnSig, HashMap, HashSet, MarkerTrait, ResolvedTy, Span,
-    Spanned, Ty, TypeError, TypeErrorKind,
+    Checker, ClosureCaptureFact, Expr, FnSig, HashMap, MarkerTrait, ResolvedTy, Span, Spanned, Ty,
+    TypeError, TypeErrorKind,
 };
 use crate::env::TypeEnv;
 use crate::{
@@ -502,12 +502,25 @@ impl Checker {
         is_fork_body: bool,
         capture_owner: Option<crate::DefId>,
     ) -> Vec<ClosureCaptureFact> {
-        let mut seen = HashSet::new();
-        let mut captures = Vec::new();
-        for mut fact in facts {
-            if !seen.insert(fact.binding_id) {
-                continue;
+        // Acquisition depends on whether the source names a field anywhere in
+        // the closure. Preserve the descriptor order of the first use.
+        let mut fields: indexmap::IndexMap<_, ClosureCaptureFact> = indexmap::IndexMap::new();
+        for fact in facts {
+            match fields.entry(fact.binding_id) {
+                indexmap::map::Entry::Vacant(slot) => {
+                    slot.insert(fact);
+                }
+                indexmap::map::Entry::Occupied(mut slot)
+                    if slot.get().implicit_actor_method.is_some()
+                        && fact.implicit_actor_method.is_none() =>
+                {
+                    slot.insert(fact);
+                }
+                indexmap::map::Entry::Occupied(_) => {}
             }
+        }
+        let mut captures = Vec::with_capacity(fields.len());
+        for mut fact in fields.into_values() {
             fact.value_candidates = self
                 .env
                 .value_candidates(fact.binding_id)
@@ -517,7 +530,13 @@ impl Checker {
             let fork_snapshot = is_fork_body
                 && !matches!(fact.ty, Ty::Borrow { .. })
                 && self.parameter_has_independent_clone(&fact.ty);
-            fact.acquisition = if is_move && !fork_snapshot {
+            // Copy preserves the source owner, including handles acquired by
+            // retain and a generic parameter with a checked Copy bound.
+            let moving = is_move
+                && !fork_snapshot
+                && fact.implicit_actor_method.is_none()
+                && !self.type_has_marker(&fact.ty, MarkerTrait::Copy);
+            fact.acquisition = if moving {
                 ClosureCaptureAcquisition::Move
             } else {
                 ClosureCaptureAcquisition::Snapshot
@@ -540,12 +559,9 @@ impl Checker {
             };
             fact.is_send = self.registry.implements_marker(&fact.ty, MarkerTrait::Send);
             fact.is_sync = self.registry.is_sync(&fact.ty);
-            let is_copy = self.registry.implements_marker(&fact.ty, MarkerTrait::Copy);
             let snapshot = self.capture_snapshot_support(&fact.ty);
-            if is_move && !fork_snapshot {
-                if !is_copy
-                    && !self.reject_borrowed_consumption(&Expr::Ident(Ident::new(&fact.name)), span)
-                {
+            if moving {
+                if !self.reject_borrowed_consumption(&Expr::Ident(Ident::new(&fact.name)), span) {
                     // The move into the closure is this capture's use in the
                     // enclosing body; the body's own reads ran in the closure's
                     // environment, outside the enclosing loops.
@@ -558,38 +574,51 @@ impl Checker {
                     capture_owner,
                     super::types::GenericRequirementKind::CaptureSnapshot {
                         root: fact.name.clone(),
+                        method: fact.implicit_actor_method,
                     },
                     &fact.ty,
                     &fact.use_span,
                 );
             } else if snapshot == SnapshotSupport::Unavailable && !matches!(fact.ty, Ty::Error) {
-                // `move` transfers an owner into the closure, so a borrowed
-                // parameter needs one first. Name both steps rather than
-                // sending the programmer back for a second diagnostic.
-                let mut suggestions = vec![format!(
-                    "write `move ||` to transfer `{}` into the closure",
-                    fact.name
-                )];
-                if self
-                    .env
-                    .place_borrows_parameter(Ident::new(&fact.name), &[])
-                {
-                    suggestions.push(format!(
-                        "`{}` is a borrowed parameter with no owner to move; declare it `consume {}: {}`",
-                        fact.name, fact.name, fact.ty.user_facing()
-                    ));
+                if fact.implicit_actor_method.is_some() {
+                    self.missing_callback_snapshot(&fact.use_span, &fact.name);
+                } else {
+                    self.report_unsnapshotable_capture(&fact);
                 }
-                self.report_error_with_suggestions(
-                    TypeErrorKind::ClosureExplicitMoveRequired {
-                        name: fact.name.clone(), ty: fact.ty.user_facing().to_string(),
-                    }, &fact.use_span,
-                    format!("capture `{}` has no independent snapshot operation; use `move` to transfer it into the closure", fact.name),
-                    suggestions,
-                );
             }
             captures.push(fact);
         }
         captures
+    }
+
+    fn report_unsnapshotable_capture(&mut self, fact: &ClosureCaptureFact) {
+        // `move` transfers an owner into the closure, so a borrowed
+        // parameter needs one first. Name both steps rather than
+        // sending the programmer back for a second diagnostic.
+        let mut suggestions = vec![format!(
+            "write `move ||` to transfer `{}` into the closure",
+            fact.name
+        )];
+        if self
+            .env
+            .place_borrows_parameter(Ident::new(&fact.name), &[])
+        {
+            suggestions.push(format!(
+                "`{}` is a borrowed parameter with no owner to move; declare it `consume {}: {}`",
+                fact.name,
+                fact.name,
+                fact.ty.user_facing()
+            ));
+        }
+        self.report_error_with_suggestions(
+            TypeErrorKind::ClosureExplicitMoveRequired {
+                name: fact.name.clone(),
+                ty: fact.ty.user_facing().to_string(),
+            },
+            &fact.use_span,
+            format!("capture `{}` has no independent snapshot operation; use `move` to transfer it into the closure", fact.name),
+            suggestions,
+        );
     }
 
     pub(super) fn closure_capabilities(

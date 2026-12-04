@@ -38,6 +38,38 @@ fn lower_source(source: &str) -> SemModule {
 }
 
 #[test]
+fn defer_verifies_the_body_reached_through_a_callback_parameter() {
+    let mut module = lower_source(
+        "fn apply(f: fn(i64) -> i64) -> i64 { f(2) }
+         fn delayed(x: i64) -> i64 { sleep(1ms); x }
+         fn main() { defer println(apply(|x| x + 1)); println(delayed(0)); }",
+    );
+    let delayed = module
+        .functions
+        .iter()
+        .find(|f| module.defs.name(f.declaration).as_str() == "delayed")
+        .unwrap()
+        .callable;
+    let apply = module
+        .functions
+        .iter_mut()
+        .find(|f| module.defs.name(f.declaration).as_str() == "apply")
+        .unwrap();
+    let targets = apply
+        .blocks
+        .iter_mut()
+        .find_map(|block| match &mut block.terminator {
+            SemTerminator::IndirectCall { targets, .. } => Some(targets),
+            _ => None,
+        })
+        .unwrap();
+    targets.known.push(delayed);
+    assert!(verify_module(&module).iter().any(|d|
+        matches!(&d.kind, hew_sir::SirDiagnosticKind::InvalidTerminator {reason} if reason == "defer call has unproven or suspending effects")
+    ));
+}
+
+#[test]
 fn function_values_demand_their_bodies_and_share_indirect_call_cleanup() {
     let module = lower_source(
         r"

@@ -131,6 +131,16 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
                 // Divergence is not escape: a body that calls a `Never`-typed
                 // function never returns control, so it owes no finish.
                 SemTerminator::Unreachable => diverged = true,
+                SemTerminator::Suspend {
+                    kind:
+                        crate::SuspendKind::StreamSend { park: false }
+                        | crate::SuspendKind::StreamNext { park: false },
+                    ..
+                } => {
+                    block
+                        .terminator
+                        .visit_successors(|edge| pending.push(edge.target));
+                }
                 SemTerminator::Return { .. }
                 | SemTerminator::ResumeUnwind { .. }
                 | SemTerminator::Trap { .. }
@@ -278,25 +288,38 @@ impl Schedule {
     }
 }
 
-/// A direct call may recurse, but every reachable callee must have a body
-/// whose effects are known. Unknown callable and callback effects fail closed.
+/// Follow calls made during a defer, including callbacks reached through an
+/// ordinary callee. A checked synchronous callable type bounds open targets.
 pub(crate) fn verify_calls(
     module: &crate::SemModule,
     function: &SemFunction,
 ) -> Result<(), &'static str> {
-    fn callee_body(
-        module: &crate::SemModule,
-        callee: crate::CallableId,
-        seen: &mut BTreeSet<crate::CallableId>,
-    ) -> Result<(), &'static str> {
-        if !seen.insert(callee) {
-            return Ok(());
+    let plan = plan(function)?;
+    if plan.regions.is_empty() {
+        return Ok(());
+    }
+    let body_blocks: BTreeSet<_> = plan
+        .regions
+        .values()
+        .flat_map(|r| r.blocks.iter().copied())
+        .collect();
+    let mut callees = Vec::new();
+    let mut seen = BTreeSet::new();
+    let types = function.value_types();
+    for block in &function.blocks {
+        if body_blocks.contains(&block.id) {
+            deferred_callees(module, &block.terminator, &types, &mut callees)?;
         }
-        let body = module
-            .functions
-            .iter()
-            .find(|f| f.callable == callee)
+    }
+    let functions = module.function_index();
+    while let Some(callee) = callees.pop() {
+        if !seen.insert(callee) {
+            continue;
+        }
+        let body = functions
+            .function(callee)
             .ok_or("defer call has no proven non-suspending body")?;
+        let types = body.value_types();
         let mut pending = vec![body.entry];
         let mut visited = BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -307,78 +330,105 @@ pub(crate) fn verify_calls(
                 .blocks
                 .iter()
                 .find(|block| block.id == id)
-                .expect("verified block");
-            // Deferred invocation suppresses structural polls throughout its
-            // call chain; their cancellation exits cannot execute here.
+                .ok_or("defer call has no reachable block")?;
+            // Structural polls are suppressed throughout a deferred invocation.
             if let SemTerminator::Safepoint { resume, .. } = &block.terminator {
                 pending.push(resume.target);
             } else {
-                inspect(module, &block.terminator, seen)?;
+                deferred_callees(module, &block.terminator, &types, &mut callees)?;
                 block
                     .terminator
                     .visit_successors(|edge| pending.push(edge.target));
             }
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    fn inspect(
-        module: &crate::SemModule,
-        term: &SemTerminator,
-        seen: &mut BTreeSet<crate::CallableId>,
-    ) -> Result<(), &'static str> {
-        match term {
-            SemTerminator::Call { callee, .. } => callee_body(module, *callee, seen)?,
-            SemTerminator::ValueCall { ty, capability, .. } => {
-                for callee in crate::value_capability_callees(module, ty, *capability)
-                    .map_err(|_| "defer value call has no proven selected capability")?
-                {
-                    callee_body(module, callee, seen)?;
-                }
-            }
-            // The module's tables are the closed set of erasures a trait
-            // object can hold, so a dispatch is proven by every body that
-            // fills its slot.
-            SemTerminator::DynCall { method, .. } => {
-                let fillers: Vec<_> = module
+fn deferred_callees(
+    module: &crate::SemModule,
+    term: &SemTerminator,
+    types: &BTreeMap<ValueId, &hew_types::ResolvedTy>,
+    callees: &mut Vec<crate::CallableId>,
+) -> Result<(), &'static str> {
+    let mut capability_callees = |ty, capability| -> Result<(), &'static str> {
+        callees.extend(
+            crate::value_capability_callees(module, ty, capability)
+                .map_err(|_| "defer value call has no proven selected capability")?,
+        );
+        Ok(())
+    };
+    match term {
+        SemTerminator::Call { callee, .. } => callees.push(*callee),
+        SemTerminator::ValueCall { ty, capability, .. } => capability_callees(ty, *capability)?,
+        SemTerminator::DynCall { method, .. } => {
+            callees.extend(
+                module
                     .vtables
                     .iter()
                     .flat_map(|table| &table.slots)
                     .filter(|slot| slot.method == *method)
-                    .map(|slot| slot.callee)
-                    .collect();
-                for callee in fillers {
-                    callee_body(module, callee, seen)?;
+                    .map(|slot| slot.callee),
+            );
+        }
+        SemTerminator::IndirectCall {
+            targets, callee, ..
+        } => {
+            let ty = types
+                .get(&callee.operand.value)
+                .ok_or("defer indirect call has no typed receiver")?;
+            callees.extend(targets.deferred_callees(ty)?);
+        }
+        SemTerminator::Suspend {
+            kind: crate::SuspendKind::StreamNext { park: false },
+            ..
+        } => {}
+        SemTerminator::Suspend {
+            kind: crate::SuspendKind::StreamSend { park: false },
+            inputs,
+            ..
+        } => {
+            let element = inputs
+                .get(1)
+                .and_then(|input| types.get(&input.operand.value))
+                .ok_or("defer send has no element type")?;
+            let (unbounded, cleanup) = crate::semantic_release_dependencies(module, element, None);
+            if unbounded {
+                return Err("defer send has unproven element release effects");
+            }
+            callees.extend(cleanup);
+        }
+        SemTerminator::Suspend { .. } => {
+            return Err("defer call has unproven or suspending effects")
+        }
+        SemTerminator::RtCall { family, args, .. } => {
+            let contract = family
+                .semantic_contract()
+                .ok_or("defer call has unproven or suspending effects")?;
+            if family.is_async_suspending().is_some() {
+                return Err("defer call has unproven or suspending effects");
+            }
+            if contract
+                .failures
+                .contains(&hew_types::RuntimeLogicalFailure::CallbackFault)
+            {
+                let capabilities = family.value_callback_capabilities();
+                let Some((_, [element, ..])) = args
+                    .first()
+                    .and_then(|arg| types.get(&arg.operand.value))
+                    .and_then(|ty| hew_types::runtime_call::collection_type_arguments(ty))
+                else {
+                    return Err("defer call has unproven or suspending effects");
+                };
+                if capabilities.is_empty() {
+                    return Err("defer call has unproven or suspending effects");
+                }
+                for capability in capabilities {
+                    capability_callees(element, *capability)?;
                 }
             }
-            SemTerminator::Suspend { .. } | SemTerminator::IndirectCall { .. } => {
-                return Err("defer call has unproven or suspending effects");
-            }
-            SemTerminator::RtCall { family, .. }
-                if family.is_async_suspending().is_some()
-                    || family.semantic_contract().is_none_or(|contract| {
-                        contract
-                            .failures
-                            .contains(&hew_types::RuntimeLogicalFailure::CallbackFault)
-                    }) =>
-            {
-                return Err("defer call has unproven or suspending effects");
-            }
-            _ => {}
         }
-        Ok(())
-    }
-    let plan = plan(function)?;
-    let body_blocks: BTreeSet<_> = plan
-        .regions
-        .values()
-        .flat_map(|r| r.blocks.iter().copied())
-        .collect();
-    let mut seen = BTreeSet::new();
-    for block in &function.blocks {
-        if body_blocks.contains(&block.id) {
-            inspect(module, &block.terminator, &mut seen)?;
-        }
+        _ => {}
     }
     Ok(())
 }

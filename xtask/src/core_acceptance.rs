@@ -152,6 +152,8 @@ impl ExpectedOutcome {
 #[serde(deny_unknown_fields)]
 struct ExpectedDiagnostic {
     code: String,
+    #[serde(default)]
+    reason: Option<serde_json::Value>,
     /// Constrain coordinates only when location is part of the case's purpose.
     #[serde(default)]
     line: Option<usize>,
@@ -1445,6 +1447,8 @@ fn read_capture(path: &Path, stream: &str) -> Result<String> {
 #[derive(Debug, Deserialize)]
 struct ActualDiagnostic {
     code: String,
+    #[serde(default)]
+    reason: Option<serde_json::Value>,
     #[serde(default = "default_severity")]
     severity: String,
     span: ActualSpan,
@@ -1487,6 +1491,10 @@ fn diagnostics_match(
         let position = remaining.iter().position(|got| {
             got.code == want.code
                 && want
+                    .reason
+                    .as_ref()
+                    .is_none_or(|reason| got.reason.as_ref() == Some(reason))
+                && want
                     .severity
                     .as_deref()
                     .is_none_or(|severity| got.severity == severity)
@@ -1506,8 +1514,12 @@ fn diagnostics_match(
                 remaining.remove(index);
             }
             None => missing.push(format!(
-                "{}@{}{}:{}",
+                "{}{}@{}{}:{}",
                 want.code,
+                want.reason
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
                 want.file
                     .as_deref()
                     .map(|f| format!("{f}:"))
@@ -1529,8 +1541,12 @@ fn diagnostics_match(
         .iter()
         .map(|got| {
             format!(
-                "{}@{}{}:{}",
+                "{}{}@{}{}:{}",
                 got.code,
+                got.reason
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
                 got.file
                     .as_deref()
                     .map(|f| format!("{f}:"))
@@ -1784,10 +1800,10 @@ mod tests {
 
     #[test]
     fn repository_manifests_match_runner_contract() {
-        let root = workspace_root().expect("workspace root");
-        let mut manifest = load_manifest(&root, &[]).expect("checked-in case schema");
-        resolve_stdout_files(&mut manifest, &root).expect("authored output files");
-        validate_manifest(&manifest, &root).expect("checked-in case contracts");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut manifest = load_manifest(root, &[]).expect("checked-in case schema");
+        resolve_stdout_files(&mut manifest, root).expect("authored output files");
+        validate_manifest(&manifest, root).expect("checked-in case contracts");
     }
 
     #[test]
@@ -2019,6 +2035,7 @@ mod tests {
         let mut case = make_case(
             CaseKind::Run,
             vec![ExpectedDiagnostic {
+                reason: None,
                 code: "InvalidOperation".to_string(),
                 line: Some(1),
                 column: Some(1),
@@ -2128,6 +2145,7 @@ mod tests {
         let case = make_case(
             CaseKind::Check,
             vec![ExpectedDiagnostic {
+                reason: None,
                 code: "InvalidOperation".to_string(),
                 line: Some(1),
                 column: Some(1),
@@ -2146,7 +2164,8 @@ mod tests {
     #[test]
     fn diagnostics_match_accepts_an_exact_set() {
         let actual = vec![ActualDiagnostic {
-            code: "InvalidOperation".to_string(),
+            reason: Some(serde_json::json!({"kind": "sent"})),
+            code: "E_ACTOR_METHOD_OUTSIDE".to_string(),
             severity: "error".to_string(),
             span: ActualSpan {
                 start_line: 10,
@@ -2156,13 +2175,17 @@ mod tests {
             file: Some("cases/probe.hew".to_string()),
         }];
         let mut expected = vec![ExpectedDiagnostic {
-            code: "InvalidOperation".to_string(),
+            reason: Some(serde_json::json!({"kind": "sent"})),
+            code: "E_ACTOR_METHOD_OUTSIDE".to_string(),
             line: Some(10),
             column: Some(9),
             severity: Some("error".to_string()),
             file: Some("probe.hew".to_string()),
         }];
         assert!(diagnostics_match(&expected, &actual, true).is_ok());
+        expected[0].reason = Some(serde_json::json!({"kind": "returned"}));
+        assert!(diagnostics_match(&expected, &actual, true).is_err());
+        expected[0].reason = None;
         expected[0].severity = Some("warning".to_string());
         assert!(diagnostics_match(&expected, &actual, true).is_err());
     }
@@ -2170,6 +2193,7 @@ mod tests {
     #[test]
     fn diagnostics_match_respects_requested_identity_and_position() {
         let actual = vec![ActualDiagnostic {
+            reason: None,
             code: "InvalidOperation".to_string(),
             severity: "error".to_string(),
             span: ActualSpan {
@@ -2180,6 +2204,7 @@ mod tests {
             file: None,
         }];
         let mut wrong_line = vec![ExpectedDiagnostic {
+            reason: None,
             code: "InvalidOperation".to_string(),
             line: Some(11),
             column: Some(9),
@@ -2201,6 +2226,7 @@ mod tests {
     #[test]
     fn diagnostics_match_rejects_the_wrong_file() {
         let actual = vec![ActualDiagnostic {
+            reason: None,
             code: "E_BOUNDARY_RESOURCE_MUST_CONSUME".to_string(),
             severity: "error".to_string(),
             span: ActualSpan {
@@ -2211,6 +2237,7 @@ mod tests {
             file: Some("/checkout/cases/main.hew".to_string()),
         }];
         let expected = vec![ExpectedDiagnostic {
+            reason: None,
             code: "E_BOUNDARY_RESOURCE_MUST_CONSUME".to_string(),
             line: Some(13),
             column: Some(5),
@@ -2227,6 +2254,7 @@ mod tests {
     #[test]
     fn diagnostics_match_accepts_a_windows_reported_path() {
         let actual = vec![ActualDiagnostic {
+            reason: None,
             code: "E_BOUNDARY_RESOURCE_MUST_CONSUME".to_string(),
             severity: "error".to_string(),
             span: ActualSpan {
@@ -2237,6 +2265,7 @@ mod tests {
             file: Some(r"\\?\D:\checkout\fixtures\provenance\token.hew".to_string()),
         }];
         let expected = vec![ExpectedDiagnostic {
+            reason: None,
             code: "E_BOUNDARY_RESOURCE_MUST_CONSUME".to_string(),
             line: Some(13),
             column: Some(5),
@@ -2257,6 +2286,7 @@ mod tests {
     #[test]
     fn diagnostics_match_rejects_an_unexpected_extra_diagnostic() {
         let actual = vec![ActualDiagnostic {
+            reason: None,
             code: "UnusedVariable".to_string(),
             severity: "error".to_string(),
             span: ActualSpan {
@@ -2377,6 +2407,7 @@ exit 1
         let correct_case = make_case(
             CaseKind::Check,
             vec![ExpectedDiagnostic {
+                reason: None,
                 code: "InvalidOperation".to_string(),
                 line: Some(10),
                 column: Some(9),
@@ -2395,6 +2426,7 @@ exit 1
         let wrong_position_case = make_case(
             CaseKind::Check,
             vec![ExpectedDiagnostic {
+                reason: None,
                 code: "InvalidOperation".to_string(),
                 line: Some(99),
                 column: Some(9),

@@ -29,7 +29,7 @@ fn rejects(mut module: hew_sir::SemModule, reason: &str) {
 }
 
 #[test]
-fn defer_dependencies_are_initialized_when_the_action_runs() {
+fn defer_dependencies_keep_their_storage_until_the_last_action_finishes() {
     use hew_sir::*;
     let mut replacement = fixture::module(false);
     fixture::probe(&mut replacement).blocks[0]
@@ -41,6 +41,14 @@ fn defer_dependencies_are_initialized_when_the_action_runs() {
     fixture::normalize(&mut replacement);
     assert!(verify_module(&replacement).is_empty());
 
+    // The newest action initializes the empty local before either action reads it.
+    let mut deferred_initialization = fixture::module(false);
+    let function = fixture::probe(&mut deferred_initialization);
+    let first_store = function.blocks[0].ops.remove(3);
+    function.blocks[4].ops.insert(0, first_store);
+    fixture::normalize(&mut deferred_initialization);
+    assert!(verify_module(&deferred_initialization).is_empty());
+
     let mut own_consume = fixture::module(false);
     fixture::probe(&mut own_consume).blocks[9].ops[0].kind =
         SemOpKind::LoadTake { place: PlaceId(0) };
@@ -49,9 +57,7 @@ fn defer_dependencies_are_initialized_when_the_action_runs() {
         "called action has already popped its reservation"
     );
 
-    // A take may empty a pending action's place until it is stored again
-    // (a `var self` call re-publishes its receiver on both edges); the action
-    // itself requires the place initialized when it runs.
+    // A pending action can read a place after a take and a later store.
     let mut restored = fixture::module(false);
     let block = &mut fixture::probe(&mut restored).blocks[4];
     block.ops[0].kind = SemOpKind::LoadTake { place: PlaceId(0) };
@@ -69,7 +75,7 @@ fn defer_dependencies_are_initialized_when_the_action_runs() {
     fixture::probe(&mut stolen).blocks[4].ops[0].kind = SemOpKind::LoadTake { place: PlaceId(0) };
     rejects(
         stolen,
-        "defer dependency is not initialized on every incoming path",
+        "aggregate field is not initialized on every incoming path",
     );
 
     let mut ended = fixture::module(false);

@@ -1,0 +1,61 @@
+import std.stream;
+
+fn apply(f: fn(i64) -> i64) -> i64 { f(2) }
+
+#[resource]
+type Invoice { number: i64; }
+impl Invoice { fn close(consume self) {} }
+
+actor Ledger { receive fn value() -> i64 { 1 } }
+
+actor Shop {
+    var ledger: Ledger;
+    var invoice: Invoice;
+    var price: i64 = 3;
+
+    fn quote(quantity: i64) -> i64 { price * quantity }
+
+    receive fn receipt(items: Vec<i64>) -> i64 {
+        defer println(apply(|x| quote(x)));
+        price += 1;
+        items.into_iter().filter(|x: i64| x > 0)
+            .map(|x: i64| quote(x)).fold(0, |sum: i64, x: i64| sum + x)
+    }
+
+    receive fn replace_invoice() -> i64 {
+        let value = apply(move |quantity| quote(quantity) + invoice.number);
+        invoice = Invoice { number: 9 };
+        value
+    }
+
+    receive fn scalar_move() -> i64 {
+        apply(move |x| { let _ = ledger; x + price })
+    }
+}
+
+fn queue_pair<T>(output: Sink<T>, consume first: T, consume second: T) {
+    defer { let _ = output.try_send(second); }
+    let _ = output.try_send(first);
+}
+
+fn main() {
+    let (output, input): (Sink<i64>, Stream<i64>) = stream.pipe(2).expect("pipe");
+    queue_pair(output, 3, 5);
+    assert(input.try_recv().expect("first") == 3);
+    { defer assert(input.try_recv().expect("second") == 5); }
+
+    let ledger = spawn Ledger;
+    let shop = spawn Shop { ledger: ledger, invoice: Invoice { number: 5 } };
+    println(shop.receipt([2, 0, 3]).expect("receipt"));
+    println(shop.scalar_move().expect("first"));
+    println(shop.scalar_move().expect("second"));
+    assert(shop.replace_invoice().expect("old invoice") == 13);
+    assert(shop.replace_invoice().expect("new invoice") == 17);
+    let names = ["tea", "jam"];
+    println(names.map(|name| name.len()).fold(0, |sum, n| sum + n));
+    println(names[0]);
+    stop(shop);
+    stopped(shop);
+    stop(ledger);
+    stopped(ledger);
+}

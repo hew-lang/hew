@@ -5209,7 +5209,7 @@ impl Checker {
             Expr::Spawn { target, args, .. } => {
                 self.classify_escapes_in_expr(&target.0, &target.1, in_fork, AnonContext::Other);
                 for (_, (e, s)) in args {
-                    self.classify_escapes_in_expr(e, s, in_fork, AnonContext::PassedToHigherOrder);
+                    self.classify_escapes_in_expr(e, s, in_fork, AnonContext::Sent);
                 }
             }
             Expr::StructInit { fields, base, .. } => {

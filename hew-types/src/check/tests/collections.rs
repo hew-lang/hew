@@ -28,21 +28,32 @@ fn vec_index_admits_pipe_endpoints_as_interior_borrows() {
 }
 
 #[test]
-fn vec_fold_records_the_seed_first_pipeline_rewrite() {
-    let source = "fn main() { let numbers: Vec<i64> = [1, 2, 3]; let sum = numbers.fold(0, |a, x| a + x); println(sum); }";
+fn chained_vector_pipelines_carry_their_respective_source_snapshots() {
+    let source = r#"fn main() { let items = ["tea"]; let sum = items.map(|s| s.len()).fold(0, |a, x| a + x); println(sum); }"#;
     let output = check_source_with_stdlib(source);
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
-
-    let call = "numbers.fold(0, |a, x| a + x)";
-    let start = source.find(call).expect("fold call in source");
-    let key = SpanKey::in_module(&(start..start + call.len()), 0);
-    assert!(matches!(
-        output.method_call_rewrites.get(&key),
-        Some(MethodCallRewrite::BuiltinVecHigherOrder {
-            op: VecHigherOrderOp::Fold,
-            ..
-        })
-    ));
+    for (call, expected_op, element) in [
+        ("items.map(|s| s.len())", VecHigherOrderOp::Map, "String"),
+        (
+            "items.map(|s| s.len()).fold(0, |a, x| a + x)",
+            VecHigherOrderOp::Fold,
+            "i64",
+        ),
+    ] {
+        let start = source.find(call).unwrap();
+        let key = SpanKey::in_module(&(start..start + call.len()), 0);
+        let Some(MethodCallRewrite::BuiltinVecHigherOrder {
+            op, source_clone, ..
+        }) = output.method_call_rewrites.get(&key)
+        else {
+            panic!("missing pipeline for {call}")
+        };
+        assert_eq!(*op, expected_op);
+        assert_eq!(
+            source_clone.type_args,
+            vec![TyPattern::Primitive(element.to_string())]
+        );
+    }
 }
 
 #[test]

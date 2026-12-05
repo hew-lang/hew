@@ -1834,7 +1834,6 @@ enum Drain {
 
 /// The scope loans one `let` binding holds on a borrowed collection.
 struct BindingLoans {
-    root: crate::OwnerRoot,
     loans: Vec<ValueId>,
     /// The loop nesting the binding was declared in. A loan taken inside a
     /// loop is defined by ops that do not dominate the code after it, so it

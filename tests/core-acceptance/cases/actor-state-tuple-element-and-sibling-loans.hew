@@ -1,0 +1,62 @@
+// An actor reads one element of a tuple state field that holds a resource
+// through a loan of the tuple, copying only the element. A loan of one state
+// field's element leaves the other fields free to change, and a binding's
+// element loan ends at its last use, before its own field is taken.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+type Pair { seats: (Seat, i64); }
+
+fn take_pair(consume t: (Seat, i64)) -> i64 { t.1 }
+fn take_seats(consume v: Vec<Seat>) -> i64 { v.len() }
+
+actor Booth {
+    var pair: (Seat, i64);
+    var nested: Pair;
+    var seats: Vec<Seat>;
+    var log: Vec<i64>;
+
+    receive fn read(k: i64) -> i64 { pair.1 + nested.seats.1 + pair.0.number + k }
+
+    receive fn rotate(k: i64) -> i64 {
+        let n = pair.1;
+        let old = take_pair(pair);
+        pair = (Seat { number: 80 + k }, n + 1);
+        old + pair.1
+    }
+
+    receive fn tally() -> i64 {
+        var total = 0;
+        for seat in seats {
+            log.push(seat.number);
+            total = total + seat.number;
+        }
+        total + log.len()
+    }
+
+    receive fn replace(k: i64) -> i64 {
+        let first = seats[0];
+        let seen = first.number;
+        let count = take_seats(seats);
+        seats = [Seat { number: 90 + k }];
+        seen + count
+    }
+}
+
+fn main() {
+    let booth = spawn Booth {
+        pair: (Seat { number: 4 }, 5),
+        nested: Pair { seats: (Seat { number: 6 }, 7) },
+        seats: [Seat { number: 2 }, Seat { number: 3 }],
+        log: [],
+    };
+    println(booth.read(1).expect("read"));
+    println(booth.rotate(0).expect("rotate"));
+    println(booth.rotate(1).expect("rotate again"));
+    println(booth.tally().expect("tally"));
+    println(booth.replace(0).expect("replace"));
+    println(booth.tally().expect("tally again"));
+    stop(booth);
+    stopped(booth);
+}

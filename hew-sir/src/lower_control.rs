@@ -126,11 +126,7 @@ impl Builder<'_, '_> {
         kind: SemOpKind,
     ) -> Result<ValueId, SirLoweringError> {
         if let SemOpKind::LoadTake { place } = &kind {
-            // Only a local or projected owner can carry a binding's loan; a
-            // capture or state place has no path here and none to end.
-            if let Ok((root, _)) = crate::projection::place_path(&self.places, *place) {
-                self.end_binding_loans_on(root)?;
-            }
+            self.end_binding_loans_on(*place)?;
         }
         let value = self.fresh_value();
         if *result_ty == crate::static_address_type()

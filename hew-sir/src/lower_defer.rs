@@ -686,7 +686,7 @@ impl Builder<'_, '_> {
         self.set_seat_state(seats);
     }
 
-    fn place_within(&self, mut place: PlaceId, ancestor: PlaceId) -> bool {
+    pub(super) fn place_within(&self, mut place: PlaceId, ancestor: PlaceId) -> bool {
         loop {
             if place == ancestor {
                 return true;

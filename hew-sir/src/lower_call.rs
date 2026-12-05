@@ -354,16 +354,15 @@ impl Builder<'_, '_> {
         Ok(Operand { value })
     }
 
-    /// End the loans a `let` binding holds on `root` before the collection
-    /// they borrow is taken. The take is past the binding's last use, so the
-    /// loan ends here; a read of the binding afterwards is refused by name.
-    pub(super) fn end_binding_loans_on(
-        &mut self,
-        root: crate::OwnerRoot,
-    ) -> Result<(), SirLoweringError> {
+    /// End the loans a `let` binding holds on `taken`, on a part of it or on
+    /// a place holding it, before `taken` is taken or mutated. The take is
+    /// past the binding's last use, so the loan ends here; a read of the
+    /// binding afterwards is refused by name. A loan of a sibling field is
+    /// unaffected.
+    pub(super) fn end_binding_loans_on(&mut self, taken: PlaceId) -> Result<(), SirLoweringError> {
         let mut ending = Vec::new();
         for group in &self.binding_loans {
-            if group.root != root {
+            if !self.loan_overlaps(group.loans[0], taken)? {
                 continue;
             }
             // A loan its scope already ended is not this take's concern.
@@ -379,14 +378,7 @@ impl Builder<'_, '_> {
             // Ending it inside a branch or a loop would leave it live on the
             // sibling path, so a take there meets the loan instead.
             if group.loop_depth != self.loops.len() || group.branch_depth != self.branch_depth {
-                return Err(SirLoweringError::Ownership {
-                    kind: SirOwnershipError::ConsumeBorrowed,
-                    message: "this collection is borrowed by a live element \
-                     loan; the loop or read holding it must end before the collection is \
-                     mutated or drained"
-                        .to_string(),
-                    span: None,
-                });
+                return Err(borrowed_collection_error());
             }
             ending.extend(live);
         }
@@ -396,6 +388,25 @@ impl Builder<'_, '_> {
         self.end_call_loans(&ending)?;
         self.ended_loans.extend(ending);
         Ok(())
+    }
+
+    /// Whether `loan` borrows `place`, a part of it, or a place holding it.
+    pub(super) fn loan_overlaps(
+        &self,
+        mut loan: ValueId,
+        place: PlaceId,
+    ) -> Result<bool, SirLoweringError> {
+        loop {
+            match self.borrow_parents.get(&loan).copied() {
+                Some(crate::PlaceBase::Value(parent)) => loan = parent,
+                Some(crate::PlaceBase::Place(borrowed)) => {
+                    return Ok(
+                        self.place_within(borrowed, place) || self.place_within(place, borrowed)
+                    );
+                }
+                None => return Ok(self.place_borrow_root(place)? == crate::OwnerRoot::Value(loan)),
+            }
+        }
     }
 
     pub(super) fn end_call_loans(&mut self, loans: &[ValueId]) -> Result<(), SirLoweringError> {
@@ -2536,21 +2547,10 @@ impl Builder<'_, '_> {
             // A transform takes its receiver, which a live element loan of the
             // same owner forbids. Refusing here names the source construct
             // instead of leaving it to the ownership verifier.
-            let root = self.place_borrow_root(projected)?;
-            self.end_binding_loans_on(root)?;
-            for loan in self.scope_loans.clone() {
-                if self.ended_loans.contains(&loan) {
-                    continue;
-                }
-                if self.value_borrow_root(loan)? == root {
-                    return Err(SirLoweringError::Ownership {
-                        kind: SirOwnershipError::ConsumeBorrowed,
-                        message: "this collection is borrowed by a live element \
-                         loan; the loop or read holding it must end before the collection is \
-                         mutated or drained"
-                            .to_string(),
-                        span: None,
-                    });
+            self.end_binding_loans_on(projected)?;
+            for &loan in &self.scope_loans {
+                if !self.ended_loans.contains(&loan) && self.loan_overlaps(loan, projected)? {
+                    return Err(borrowed_collection_error());
                 }
             }
             let receiver_ty = self.ty(&args[0].ty);
@@ -3355,5 +3355,15 @@ impl Builder<'_, '_> {
             }
         }
         Ok(inputs)
+    }
+}
+
+fn borrowed_collection_error() -> SirLoweringError {
+    SirLoweringError::Ownership {
+        kind: SirOwnershipError::ConsumeBorrowed,
+        message: "this collection is borrowed by a live element loan; the loop or read \
+                  holding it must end before the collection is mutated or drained"
+            .to_string(),
+        span: None,
     }
 }

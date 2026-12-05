@@ -80,13 +80,10 @@ impl Builder<'_, '_> {
         // rename the parameter `x` already named.
         let value = self.coerce_value(value, &self.ty(&binding.ty), Provenance::Synthesized)?;
         // The binding names the initializer's loans: they end at its last use
-        // rather than at this scope's exit. Their root is the collection the
-        // read borrowed.
+        // rather than at this scope's exit.
         if self.scope_loans.len() > loan_floor {
             let loans = self.scope_loans[loan_floor..].to_vec();
-            let root = self.value_borrow_root(loans[0])?;
             self.binding_loans.push(BindingLoans {
-                root,
                 loans,
                 loop_depth: self.loops.len(),
                 branch_depth: self.branch_depth,

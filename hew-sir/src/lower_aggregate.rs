@@ -234,20 +234,25 @@ impl Builder<'_, '_> {
         }
         let index = self.tuple_projection_index(expr, tuple_expr, index)?;
         let tuple_ty = self.ty(&tuple_expr.ty);
-        let tuple = self.lower_read_operand(tuple_expr, "tuple projection operand")?;
         if is_initial_value_type(&tuple_ty) {
-            self.emit(expr, SemOpKind::TupleGet { tuple, index })
-        } else {
-            let shape = self.service.require_aggregate_shape(&tuple_ty)?;
-            self.emit(
-                expr,
-                SemOpKind::AggregateProjectCopy {
-                    shape,
-                    aggregate: tuple,
-                    field: index,
-                },
-            )
+            let tuple = self.lower_read_operand(tuple_expr, "tuple projection operand")?;
+            return self.emit(expr, SemOpKind::TupleGet { tuple, index });
         }
+        // A tuple that owns resources is borrowed for the read; only the
+        // selected element is copied.
+        let shape = self.service.require_aggregate_shape(&tuple_ty)?;
+        let mut loans = Vec::new();
+        let aggregate = self.lower_borrowed_read(tuple_expr, &mut loans)?;
+        let value = self.emit(
+            expr,
+            SemOpKind::AggregateProjectCopy {
+                shape,
+                aggregate,
+                field: index,
+            },
+        )?;
+        self.end_call_loans(&loans)?;
+        Ok(value)
     }
 
     pub(super) fn lower_initial_tuple_destructure(

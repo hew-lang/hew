@@ -731,8 +731,10 @@ unsafe fn apply_restart(
         // clears the role attribution, and only then are waiters released, so a
         // barrier can never be woken into a role whose ruling is still landing.
         crate::exit_status::settle_supervised_fault(record, ruling);
-        wake_restart_waiters(sup);
     }
+    // A role that is not coming back settles once its slot is vacant, so every
+    // end wakes the restart waits, not only a crash.
+    wake_restart_waiters(sup);
 }
 
 /// Arm a backoff restart for one child and rule on the attempt.

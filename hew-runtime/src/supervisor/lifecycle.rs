@@ -4069,7 +4069,6 @@ mod tests {
         // intermediate states before handing both incarnations to teardown.
         let (healthy, ending, replacement_ready, notified) = unsafe {
             let (sup, child, _self_actor) = make_supervisor_with_child();
-            locked_roster!(sup).child_specs[0].restart_policy = RESTART_PERMANENT;
             let wait = hew_supervisor_native_restart_wait_new(
                 (*sup).local_pid_id,
                 0,
@@ -4079,8 +4078,8 @@ mod tests {
             let healthy = hew_supervisor_native_restart_wait_poll(wait);
             // A failed resume publishes its fallback while Crashing, and an
             // external timer fault is pending before its checked turn drains.
-            // Neither has published the terminal fault record or its
-            // replacement yet, so the permanent role is returning.
+            // The temporary role is not coming back, but neither end has left
+            // the slot or reached the supervisor's ruling yet.
             (*child)
                 .actor_state
                 .store(HewActorState::Crashing as i32, Ordering::Release);
@@ -4127,7 +4126,6 @@ mod tests {
         // observer must use its stable identity after teardown frees the tree.
         unsafe {
             let (sup, child, _) = make_supervisor_with_child();
-            locked_roster!(sup).child_specs[0].restart_policy = RESTART_PERMANENT;
             let wait = hew_supervisor_native_restart_wait_new(
                 (*sup).local_pid_id,
                 0,

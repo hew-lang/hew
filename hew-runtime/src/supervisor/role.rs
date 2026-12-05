@@ -177,21 +177,21 @@ pub(super) fn vacant_ruling(spec: &InternalChildSpec) -> Ruling {
     Ruling::Returning(ChildSlotReason::Restarting)
 }
 
-/// How an occupant whose end has begun ends, for the ruling: a fault ends it
-/// as a crash, otherwise the cause its requested end began with. `None` while
-/// it runs.
+/// How an occupant whose end has begun ends, for the ruling: the cause its
+/// end began with, which a later fault does not change, or a crash when a
+/// fault began it. `None` while it runs.
 pub(super) fn occupant_end(actor: &HewActor) -> Option<crate::internal::types::ActorEndReason> {
-    let state = actor.actor_state.load(Ordering::Acquire);
-    if state == HewActorState::Crashed as i32
-        || state == HewActorState::Crashing as i32
-        || actor.pending_external_trap_code.load(Ordering::Acquire) != 0
-    {
-        return Some(crate::internal::types::ActorEndReason::Crashed);
-    }
-    actor
+    if let Some(cause) = actor
         .native_completion()
         .and_then(|completion| completion.cause())
-        .map(crate::actor_native::EndCause::end)
+    {
+        return Some(cause.end());
+    }
+    let state = actor.actor_state.load(Ordering::Acquire);
+    (state == HewActorState::Crashed as i32
+        || state == HewActorState::Crashing as i32
+        || actor.pending_external_trap_code.load(Ordering::Acquire) != 0)
+        .then_some(crate::internal::types::ActorEndReason::Crashed)
 }
 
 /// Whether the supervisor brings a role back after its occupant ends with
@@ -1142,8 +1142,8 @@ pub unsafe extern "C" fn hew_actor_restart_wait_new(
     }
 }
 
-/// Return 0 while the selected role is returning, or 1 once its ruling is
-/// `Live` or `Gone`.
+/// Return 0 while the selected role is returning or its ending occupant still
+/// holds the slot, or 1 once its ruling is `Live` or a settled `Gone`.
 ///
 /// A turn of an actor that a group restart is stopping cannot wait for a
 /// role the same group restart takes: that role returns only after the stop
@@ -1159,9 +1159,13 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     cabi_guard!(wait.is_null(), 1);
     // SAFETY: the caller owns the wait until it is freed.
     let wait = unsafe { &*wait };
-    let ruling = read_role(wait.owner, wait.slot, wait.nested, Some(&wait.waker)).ruling;
-    if !matches!(ruling, Ruling::Returning(_)) {
-        return 1;
+    let read = read_role(wait.owner, wait.slot, wait.nested, Some(&wait.waker));
+    match read.ruling {
+        Ruling::Live => return 1,
+        // A role that is not coming back settles once its ending occupant
+        // has left the slot and the supervisor has ruled on that end.
+        Ruling::Gone(_) => return c_int::from(read.occupant.is_none()),
+        Ruling::Returning(_) => {}
     }
     if let Some(owner) = restart_wait_on_own_stop(wait) {
         // SAFETY: the pin keeps the owning actor live.

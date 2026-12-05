@@ -1,0 +1,17 @@
+[[case]]
+id = "supervisor-stop-bound-not-a-duration"
+intent = "A `stop:` bound that is not a duration, whether a parameter or a literal, is refused at the bound."
+source = "cases/supervisor-stop-bound-not-a-duration.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 8
+column = 51
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 9
+column = 49

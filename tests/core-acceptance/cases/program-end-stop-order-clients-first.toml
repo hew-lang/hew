@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stop-order-clients-first"
+intent = "When the program is done, unsupervised actors stop before supervisors, so a client's stop hook can call a supervised service; the supervised children then stop in reverse start order."
+source = "cases/program-end-stop-order-clients-first.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "client stop: call succeeded\napi stop\nstore stop\njournal stop at 2 entries\n"
+exit = 0

@@ -318,17 +318,11 @@ fn non_root_unreachable_code_warning_rendered_with_dep_filename() {
 
 // ── E_OWN_CONSUME_BORROWED cross-module safety (#3384) ───────────────────────────
 
-/// A SIR lowering refusal (`E_OWN_CONSUME_BORROWED`) attributed to a function
-/// declared in an imported, non-root module must render as a bare line, not
-/// a caret against the root file's unrelated text.
-///
-/// `SirLoweringStatus::Failed` only attaches a span for a
-/// `FunctionSourceOrigin::RootUnit` declaration; a byte range indexes the
-/// file it was parsed from, and the CLI renders it against the root source
-/// only. Negative control for the root-unit-only span rule the positive
-/// span tests in `check_deep_gates_e2e` rely on.
+/// A SIR lowering refusal (`E_OWN_CONSUME_BORROWED`) in a function declared
+/// in an imported module renders against that module's file and line, never
+/// against the root file's unrelated text at the same byte offset.
 #[test]
-fn cross_module_ownership_error_renders_without_a_caret() {
+fn cross_module_ownership_error_renders_against_its_module() {
     let fixture = write_fixture(&[
         ("main.hew", "import \"dep.hew\";\n\nfn main() {\n    fill();\n}\n"),
         (
@@ -353,16 +347,51 @@ fn cross_module_ownership_error_renders_without_a_caret() {
         stderr.contains("E_OWN_CONSUME_BORROWED"),
         "expected the foreign-module element-loan ownership error to report E_OWN_CONSUME_BORROWED; got:\n{stderr}"
     );
-    // No caret line: a foreign-origin span would index dep.hew's bytes but
-    // render against main.hew's text, so the renderer must stay spanless.
     assert!(
-        !stderr.lines().any(|line| line
-            .split_once('|')
-            .is_some_and(|(_, marker)| marker.trim_start().starts_with('^'))),
-        "a foreign-module ownership error must not render a caret against the root file; got:\n{stderr}"
+        stderr.contains("dep.hew:12:1: error: E_OWN_CONSUME_BORROWED"),
+        "a foreign-module ownership error must name dep.hew and the function's line; got:\n{stderr}"
     );
     assert!(
-        !stderr.contains("dep.hew:") && !stderr.contains("main.hew:"),
-        "a foreign-module ownership error must render as a bare line, not a false file:line:col header; got:\n{stderr}"
+        stderr.contains(" 12 | pub fn fill() {"),
+        "the caret must quote dep.hew's own text; got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("main.hew:"),
+        "a foreign-module ownership error must not be attributed to main.hew; got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("semantic lowering of `dep.fill`:"),
+        "the refusal must name the function as written, not its link symbol; got:\n{stderr}"
+    );
+}
+
+/// A refusal in a supervisor's child arguments or stop bound names the
+/// supervisor as written, not the bootstrap the compiler builds for it.
+#[test]
+fn ownership_error_in_a_supervisor_names_the_supervisor() {
+    let fixture = write_fixture(&[
+        ("main.hew", "import lib;\n\nfn main() {\n    lib.run();\n}\n"),
+        (
+            "lib.hew",
+            "type Job {\n    name: string;\n    run: fn() -> string;\n}\n\nactor Worker {\n    let name: string;\n}\n\nfn grace(job: Job) -> duration {\n    1s\n}\n\npub supervisor Crew(job: Job) {\n    child worker: Worker { name: \"worker\" } stop: grace(Job { ..job, name: \"renamed\" });\n}\n\npub fn run() {\n    let job = Job { name: \"made\", run: || -> string { \"answer\" } };\n    let _crew = spawn Crew { job: job };\n}\n",
+        ),
+    ]);
+    let main_path = fixture.path().join("main.hew");
+
+    let output = Command::new(hew_binary())
+        .args(["check", main_path.to_str().unwrap()])
+        .current_dir(fixture.path())
+        .output()
+        .expect("hew binary must run");
+
+    assert!(
+        !output.status.success(),
+        "expected the ownership error to reject the program"
+    );
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        stderr.contains("lib.hew:15:")
+            && stderr.contains("E_OWN_CONSUME_BORROWED: semantic lowering of `lib.Crew`:"),
+        "the refusal must name the supervisor as written, in its own module; got:\n{stderr}"
     );
 }

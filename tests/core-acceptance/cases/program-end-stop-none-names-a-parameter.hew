@@ -1,0 +1,31 @@
+// `none` is contextual in a `stop:` clause. Where it names a value in scope,
+// such as a supervisor parameter, that value is still the child's bound: the
+// parameter's 100ms ends the bounded child's hour-long hook. A supervisor with
+// no such parameter lets its child's hook finish.
+//
+// Negative control: reading `stop: none` as no limit whatever is in scope
+// leaves the bounded hook running for an hour.
+actor Flusher {
+    let name: string;
+    let pause: duration;
+
+    #[on(stop)]
+    fn finish() {
+        sleep(pause);
+        println(f"{name} flushed");
+    }
+}
+
+supervisor Bounded(none: duration) {
+    child bounded: Flusher { name: "bounded", pause: 1h } stop: none;
+}
+
+supervisor Open {
+    child open: Flusher { name: "open", pause: 10ms } stop: none;
+}
+
+fn main() {
+    let _open = spawn Open;
+    let _bounded = spawn Bounded { none: 100ms };
+    println("main done");
+}

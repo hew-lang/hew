@@ -39,13 +39,16 @@ pub enum SemSupervisedRole {
     Supervisor(SupervisorId),
 }
 
-/// Checked source of a child's graceful-stop deadline.
+/// Checked source of a child's bound on its stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SemStopDeadline {
-    /// The runtime's ordinary actor stop budget.
-    DefaultActor,
+    /// `stop: none`, or no `stop:` clause: the stop takes as long as it needs.
+    Unbounded,
+    /// A non-negative duration literal, in nanoseconds.
     Literal(i64),
-    Config(usize),
+    /// A duration callable over borrowed config, evaluated once at
+    /// construction. A negative result is a bound already passed: `0s`.
+    Evaluated(CallableId),
 }
 
 /// One declared child. Its runtime slots are its position among the children
@@ -216,6 +219,63 @@ impl SemSupervisor {
         (0..self.children.len()).filter(|&child| self.child_backoff(child).is_some())
     }
 
+    /// Children whose construction transfers an evaluated stop bound, in
+    /// declaration order. Each contributes one duration spawn argument after
+    /// the delay policies.
+    pub fn stop_bound_children(&self) -> impl Iterator<Item = (usize, CallableId)> + '_ {
+        self.children
+            .iter()
+            .enumerate()
+            .filter_map(|(index, child)| match child.stop_deadline {
+                SemStopDeadline::Evaluated(callable) => Some((index, callable)),
+                SemStopDeadline::Unbounded | SemStopDeadline::Literal(_) => None,
+            })
+    }
+
+    /// Whether `callable` is a direct body over this supervisor's config, lent
+    /// to it rather than consumed.
+    fn evaluates_config(&self, callable: &crate::SemCallable) -> bool {
+        callable.kind == crate::SemCallableKind::HewDirect
+            && callable.signature.params.len() == self.config.len()
+            && callable
+                .signature
+                .params
+                .iter()
+                .zip(&self.config)
+                .all(|(param, ty)| {
+                    param.ty == *ty
+                        && matches!(
+                            param.passing,
+                            crate::SemParamPassing::ReadOnly | crate::SemParamPassing::Borrow
+                        )
+                })
+    }
+
+    fn validate_stop_bounds(&self, module: &SemModule) -> Result<(), String> {
+        for child in &self.children {
+            match child.stop_deadline {
+                SemStopDeadline::Unbounded => {}
+                SemStopDeadline::Literal(ns) if ns >= 0 => {}
+                SemStopDeadline::Literal(_) => {
+                    return Err("a literal stop bound is negative".into());
+                }
+                SemStopDeadline::Evaluated(bound) => {
+                    let callable = module
+                        .callable(bound)
+                        .ok_or("stop bound has no configuration callable")?;
+                    if !self.evaluates_config(callable)
+                        || callable.signature.return_ty != ResolvedTy::Duration
+                    {
+                        return Err(
+                            "stop bound callable differs from its config or duration result".into(),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn validate_backoff(&self, module: &SemModule) -> Result<(), String> {
         for backoff in self
             .backoff
@@ -228,20 +288,7 @@ impl SemSupervisor {
             let shape = module
                 .aggregate_shape_for_type(&callable.signature.return_ty)
                 .ok_or("backoff configuration has no ordinary record shape")?;
-            if callable.kind != crate::SemCallableKind::HewDirect
-                || callable.signature.params.len() != self.config.len()
-                || callable
-                    .signature
-                    .params
-                    .iter()
-                    .zip(&self.config)
-                    .any(|(param, ty)| {
-                        param.ty != *ty
-                            || !matches!(
-                                param.passing,
-                                crate::SemParamPassing::ReadOnly | crate::SemParamPassing::Borrow
-                            )
-                    })
+            if !self.evaluates_config(callable)
                 || shape.fields.len() != 2
                 || shape
                     .fields
@@ -270,6 +317,7 @@ impl SemSupervisor {
             return Err("supervisor restart budget requires a positive window".into());
         }
         self.validate_backoff(module)?;
+        self.validate_stop_bounds(module)?;
         if self.strategy == SemRestartStrategy::SimpleOneForOne
             && (self.children.len() != 1 || self.children[0].pool_count.is_none())
         {
@@ -303,23 +351,7 @@ impl SemSupervisor {
             .ok_or("supervised role has no descriptor")?;
             if let Some(count) = child.pool_count {
                 let callable = module.callable(count).ok_or("pool count has no callable")?;
-                if callable.kind != crate::SemCallableKind::HewDirect
-                    || !callable.signature.return_ty.is_integer()
-                    || callable.signature.params.len() != self.config.len()
-                    || callable
-                        .signature
-                        .params
-                        .iter()
-                        .zip(&self.config)
-                        .any(|(param, ty)| {
-                            param.ty != *ty
-                                || !matches!(
-                                    param.passing,
-                                    crate::SemParamPassing::ReadOnly
-                                        | crate::SemParamPassing::Borrow
-                                )
-                        })
-                {
+                if !self.evaluates_config(callable) || !callable.signature.return_ty.is_integer() {
                     return Err(
                         "pool count callable differs from its config or integer result".into(),
                     );

@@ -121,6 +121,11 @@ pub enum CallableInstance {
         supervisor: crate::SupervisorId,
         child: Option<u32>,
     },
+    /// One child's `stop:` bound evaluated once against borrowed config.
+    SupervisorStopBound {
+        supervisor: crate::SupervisorId,
+        child: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

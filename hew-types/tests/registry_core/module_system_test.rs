@@ -1188,6 +1188,7 @@ fn make_actor(name: &str, receive_fns: Vec<ReceiveFnDecl>) -> ActorDecl {
         mailbox_span: None,
         is_isolated: false,
         is_confined: false,
+        is_background: false,
         doc_comment: None,
         max_heap_bytes: None,
     }

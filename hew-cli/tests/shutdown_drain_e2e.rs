@@ -520,6 +520,53 @@ fn main() {
     );
 }
 
+/// A Close cancels the only timer that could still wake work, leaving `main`
+/// on a pipe nothing feeds: the stall is reported after the announcement and
+/// `main` is cancelled, rather than the program waiting for good.
+#[test]
+fn a_main_the_close_leaves_waiting_is_a_stall() {
+    require_codegen();
+    let source = r#"import std.stream;
+
+actor Holder {
+    let out: Sink<i64>;
+    receive fn arm() {
+        let _ = mailbox(self, after: 1h).later();
+        println("READY");
+    }
+    receive fn later() { println("LATER"); }
+    #[on(stop)]
+    fn finish() { println("HOLDER_STOP"); }
+}
+
+fn main() {
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let holder = spawn Holder { out: out };
+    let _ = mailbox(holder).arm();
+    match input.recv() {
+        .Some(value) => println(f"GOT:{value}"),
+        .None => println("ENDED"),
+    }
+    println("MAIN_DONE");
+}
+"#;
+    let dir = tempfile::tempdir().expect("create program-end fixture directory");
+    let binary = compile_fixture(source, dir.path(), 0);
+    let fixture = spawn_fixture(&binary);
+    wait_for_line(&fixture.lines, "READY");
+    signal(&fixture, libc::SIGTERM);
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(status.code(), Some(1), "{status} {stderr}");
+    assert_eq!(stdout, ["READY", "HOLDER_STOP"]);
+    assert_eq!(
+        stderr,
+        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.\n\
+         hew:   main: suspended\n\
+         hew: program cannot finish: main waits on work that cannot arrive\n\
+         hew:   main: suspended\n"
+    );
+}
+
 /// A `main` blocked in foreign code cannot be cancelled: the deadline still
 /// ends the program once the acknowledgement grace passes.
 #[test]
@@ -704,7 +751,7 @@ fn a_report_request_counts_the_lines_that_complete_it() {
     );
     let line = wait_for_line(&fixture.err_lines, "hew:   ");
     assert!(
-        line.starts_with("hew:   Worker#") && line.ends_with(": suspended"),
+        line.starts_with("hew:   Worker#") && line.contains(" handler work: sleeping, wakes in "),
         "{line}"
     );
     signal(&fixture, libc::SIGKILL);
@@ -934,7 +981,7 @@ fn main() {
     println("main done");
 }
 "#,
-        "main done\nticker stop 0\nidle stop\n",
+        "main done\nidle stop\nticker stop 0\n",
         0,
         0,
     ),
@@ -1239,7 +1286,7 @@ fn threaded_waits_that_can_still_wake_are_not_stalls() {
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-         hew:   Consumer#2: suspended\n"
+         hew:   Consumer#2 handler consume: waiting on a stream\n"
     );
 }
 
@@ -1498,14 +1545,15 @@ fn open_fifo(dir: &Path, name: &str) -> (PathBuf, std::fs::File) {
     (path, fifo)
 }
 
-/// Wait for the actual suspended turn before signalling Close.
-fn await_suspended(fixture: &RunningFixture, actor: &str) {
+/// Wait until the report shows the turn parked on `wait` before signalling
+/// Close.
+fn await_suspended(fixture: &RunningFixture, actor: &str, wait: &str) {
     let prefix = format!("hew:   {actor}");
     let deadline = Instant::now() + PROCESS_TIMEOUT;
     loop {
         signal(fixture, libc::SIGQUIT);
         let reader = wait_for_line(&fixture.err_lines, &prefix);
-        if reader.ends_with(": suspended") {
+        if reader.ends_with(wait) {
             return;
         }
         assert!(Instant::now() < deadline, "reader never parked: {reader}");
@@ -1515,11 +1563,12 @@ fn await_suspended(fixture: &RunningFixture, actor: &str) {
 #[test]
 fn close_preserves_fifo_stdin_and_child_transfers() {
     require_codegen();
-    for (resource, setup, read) in [
+    for (resource, setup, read, wait) in [
         (
             "FIFO",
             r#"let input = stream.open("PATH").expect("open").lines();"#,
             r#"input.recv().expect("line")"#,
+            "handler run: waiting on a stream",
         ),
         (
             "child stdout",
@@ -1531,11 +1580,13 @@ fn close_preserves_fifo_stdin_and_child_transfers() {
             let input = child.stdout().expect("stdout").lines();
 "#,
             r#"input.recv().expect("line")"#,
+            "handler run: waiting on a stream",
         ),
         (
             "stdin",
             "",
             r#"io.read_line().expect("read").expect("line")"#,
+            "handler run: waiting on I/O",
         ),
     ] {
         let source = r#"
@@ -1583,7 +1634,7 @@ fn main() {
                 wait_for_line(&fixture.lines, "ready");
                 writer.write_all(b"one\nbefore ").expect("write prefix");
                 wait_for_line(&fixture.lines, "reading");
-                await_suspended(&fixture, "Reader#");
+                await_suspended(&fixture, "Reader#", wait);
                 signal(&fixture, libc::SIGTERM);
                 wait_for_line(&fixture.lines, "closed");
                 writer
@@ -1634,7 +1685,7 @@ fn main() {
         for engine in [&[][..], &[("HEW_DETERMINISTIC", "")]] {
             let fixture = spawn_fixture_with_env(&binary, engine);
             wait_for_line(&fixture.lines, "opening");
-            await_suspended(&fixture, "Writer#");
+            await_suspended(&fixture, "Writer#", "handler send: waiting on I/O");
             signal(&fixture, libc::SIGTERM);
             let (status, lines, stderr) = finish_fixture(fixture);
             assert!(status.success(), "{engine:?} O{opt}: {status}: {stderr}");
@@ -1669,7 +1720,7 @@ fn main() {
         let env = [driver, &[("HEW_SHUTDOWN_WITHIN", "5ms")]].concat();
         let fixture = spawn_fixture_with_env(&binary, &env);
         wait_for_line(&fixture.lines, "reading");
-        await_suspended(&fixture, "Reader#");
+        await_suspended(&fixture, "Reader#", "handler read: waiting on a stream");
         signal(&fixture, libc::SIGTERM);
         let (status, lines, stderr) = finish_fixture(fixture);
         assert_eq!(status.code(), Some(1), "{driver:?}: {status}: {stderr}");
@@ -1725,7 +1776,8 @@ fn main() {
         }
     };
     writer.write_all(b"before ").expect("prefix");
-    await_suspended(&fixture, "Reader#");
+    // The capture selects over the child's two output streams.
+    await_suspended(&fixture, "Reader#", "handler run: suspended");
     signal(&fixture, libc::SIGTERM);
     wait_for_line(&fixture.lines, "closed");
     writer.write_all(b"and after").expect("suffix");
@@ -2051,7 +2103,7 @@ fn main() {{
         signal(&fixture, libc::SIGQUIT);
         wait_for_line(&fixture.err_lines, "hew: main returned ");
         let held = wait_for_line(&fixture.err_lines, "hew:   Consumer#");
-        waits = if held.ends_with(": suspended") {
+        waits = if held.ends_with(" handler go: waiting on a stream") {
             waits + 1
         } else {
             0

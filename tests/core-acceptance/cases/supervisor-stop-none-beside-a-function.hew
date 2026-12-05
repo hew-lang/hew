@@ -1,0 +1,35 @@
+// A function named `none` is not a value a stop can be bounded by: beside
+// one, `stop: none` still sets no limit, so the first hook finishes, and the
+// compiler warns. Calling it, `stop: none()`, bounds the stop by its result,
+// which cuts the second hook.
+actor Flusher {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        sleep(300ms);
+        println(f"{name} flushed");
+    }
+}
+
+fn none() -> duration {
+    20ms
+}
+
+supervisor Open {
+    child open: Flusher { name: "open" } stop: none;
+}
+
+supervisor Called {
+    child called: Flusher { name: "called" } stop: none();
+}
+
+fn main() {
+    let open = spawn Open;
+    stop(open);
+    stopped(open);
+    let called = spawn Called;
+    stop(called);
+    stopped(called);
+    println("main done");
+}

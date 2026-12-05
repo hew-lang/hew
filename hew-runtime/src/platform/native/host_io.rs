@@ -219,7 +219,7 @@ pub(crate) fn read_host_observe_u64(name: &str) -> Option<u64> {
 #[cfg(feature = "profiler")]
 #[inline]
 pub(crate) fn observe_handler_name(dispatch_ptr: usize, msg_type: i32) -> Option<String> {
-    crate::profiler::actor_registry::handler_name_by_ptr(dispatch_ptr, msg_type)
+    crate::actor_names::handler_name(dispatch_ptr, msg_type)
 }
 
 #[cfg(not(feature = "profiler"))]

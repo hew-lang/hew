@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-close-never-returns-while-main-waits"
+intent = "A stop main waits for whose child's resource close never returns cancels main, leaves the child behind and stops everything else; the run exits 1."
+source = "cases/program-end-close-never-returns-while-main-waits.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "c stop\nholder stop\nlease close begins\na stop\nloose stop\nfirst stop\n"
+exit = 1

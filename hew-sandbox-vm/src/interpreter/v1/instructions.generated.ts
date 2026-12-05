@@ -74,6 +74,11 @@ export type ActorShape = {
   overflow: ActorOverflow;
   coalesce?: Coalesce | null;
   max_heap_bytes?: string | null;
+  /**
+   * `#[background]`: its turns, waits and timers are not the program's
+   * work, and it is terminated when the program is done.
+   */
+  background?: boolean;
 };
 export type AggregateBuiltin = "Timestamp";
 export type AggregateShape = {
@@ -1081,13 +1086,18 @@ export type SupervisorChild = {
   role: SupervisedRole;
   restart: RestartPolicy;
   stop_ns?: number | null;
-  stop_config?: number | null;
   is_pool?: boolean;
   /**
    * Construction transfers this child's effective restart delay as an
    * `(initial, maximum)` argument pair after the config, in declaration order.
    */
   backoff?: boolean;
+  /**
+   * Construction transfers this child's evaluated stop bound as one
+   * duration argument after the delay pairs, in declaration order. A
+   * negative bound has already passed and acts as `0s`.
+   */
+  stop_bound?: boolean;
   spawn: number;
 };
 export type SupervisorPoolOp = "Len" | "Member" | "Get";

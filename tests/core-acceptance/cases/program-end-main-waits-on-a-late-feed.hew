@@ -1,0 +1,26 @@
+// `main` waits on a pipe that a handler feeds after a sleep. While the handler
+// sleeps its timer can still wake the program, so the workers that park in the
+// meantime find no stall, and the run ends normally once the value arrives.
+//
+// Negative control: a stall check that reads `main` as parked after it took
+// its wake can report a stall here and exit 1.
+import std.stream;
+
+actor Producer {
+    let out: Sink<i64>;
+
+    receive fn produce() {
+        sleep(50ms);
+        let _ = out.send(7);
+    }
+}
+
+fn main() {
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let producer = spawn Producer { out: out };
+    let _ = producer.produce();
+    match input.recv() {
+        .Some(value) => println(f"got {value}"),
+        .None => println("ended"),
+    }
+}

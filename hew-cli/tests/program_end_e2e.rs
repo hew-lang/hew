@@ -64,9 +64,9 @@ fn run(binary: &Path, source: &Path, engine: Engine, opt_level: &str) -> Output 
     support::run_bounded_command(command, label)
 }
 
-/// The program-end reports in `stderr`. A worker's number, and under WASI an
-/// actor's type (its runtime keeps no type names), are not the report's text.
-fn reports(stderr: &[u8], engine: Engine) -> String {
+/// The program-end reports in `stderr`. A worker's number is not the report's
+/// text.
+fn reports(stderr: &[u8]) -> String {
     const HEADINGS: [&str; 5] = [
         "hew: program cannot finish",
         "hew: shutdown deadline",
@@ -89,11 +89,7 @@ fn reports(stderr: &[u8], engine: Engine) -> String {
             reported.push('\n');
         }
     }
-    if engine == Engine::Wasi {
-        without_types(&reported)
-    } else {
-        reported
-    }
+    reported
 }
 
 fn without_worker(line: &str) -> String {
@@ -104,18 +100,6 @@ fn without_worker(line: &str) -> String {
         }
         None => line.to_owned(),
     }
-}
-
-fn without_types(report: &str) -> String {
-    report
-        .lines()
-        .map(|line| match line.split_once('#') {
-            Some((before, after)) if before.starts_with("hew:   ") => {
-                format!("hew:   Actor#{after}\n")
-            }
-            _ => format!("{line}\n"),
-        })
-        .collect()
 }
 
 fn check(case: &Case) {
@@ -148,14 +132,12 @@ fn check(case: &Case) {
                 case.stdout,
                 "{context}"
             );
-            let actual = reports(&output.stderr, engine);
+            let actual = reports(&output.stderr);
             if engine == Engine::Threads && !case.threaded_reports.is_empty() {
                 assert!(
                     case.threaded_reports.contains(&actual.as_str()),
                     "{context}"
                 );
-            } else if engine == Engine::Wasi {
-                assert_eq!(actual, without_types(case.report), "{context}");
             } else {
                 assert_eq!(actual, case.report, "{context}");
             }
@@ -420,7 +402,7 @@ fn main() {
 #[test]
 fn a_stall_is_reported_once_and_every_hook_runs() {
     check(&Case {
-        intent: "the stuck turn is cancelled, and its actor stops with its hooks",
+        intent: "the stuck turn is cancelled, and its actor stops in order with its hooks",
         engines: SERIAL,
         source: r#"
 import std.stream;
@@ -452,9 +434,9 @@ fn main() {
     let _ = producer;
 }
 "#,
-        stdout: "producer stopped\nconsumer stopped\n",
+        stdout: "consumer stopped\nproducer stopped\n",
         report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-                 hew:   Consumer#2: suspended\n",
+                 hew:   Consumer#2 handler drain: waiting on a stream\n",
         exit: 1,
         ..QUIET
     });
@@ -640,6 +622,661 @@ fn main() {
 }
 "#,
         stdout: "Initialising\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn a_background_sleeper_ends_at_once() {
+    check(&Case {
+        intent: "a #[background] actor sleeping in a handler is terminated when main returns: \
+                 its resource closes and its stop hook does not run",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-background-sleeper.hew"
+        ),
+        stdout: "report written\nlease closed at once\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn background_actors_end_quietly_before_the_stop_order() {
+    check(&Case {
+        intent: "supervised and busy #[background] actors never hold the program and end \
+                 without their hooks before the foreground actors stop",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-background-actors-end-quietly.hew"
+        ),
+        stdout: "worked 499500\nworker stop\nstore stop\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn a_background_childs_backoff_does_not_hold_the_program() {
+    check(&Case {
+        intent: "a crashed #[background] child's hour-long backoff is not work; the crash \
+                 is never recovered and fails the run",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-background-backoff-is-not-work.hew"
+        ),
+        stdout: "main done\nstore stop\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+#[test]
+fn background_pool_members_and_hook_spawns_end_quietly() {
+    check(&Case {
+        intent: "#[background] pool members never hold the program, and a background actor \
+                 a stop hook starts is terminated too",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-background-pool-and-hook-spawn.hew"
+        ),
+        stdout: "main done\ncloser stop\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn stop_runs_clients_before_the_services_they_call() {
+    check(&Case {
+        intent: "unsupervised clients stop first and their hooks call supervised services",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stop-order-clients-first.hew"
+        ),
+        stdout: "client stop: call succeeded\napi stop\nstore stop\njournal stop at 2 entries\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn a_supervisor_stop_goes_on_beside_other_work() {
+    check(&Case {
+        intent: "each child stops as soon as the one before it has, while a chain keeps work ready",
+        engines: SERIAL,
+        source: include_str!(
+            "../../tests/core-acceptance/cases/supervisor-stop-goes-on-beside-other-work.hew"
+        ),
+        stdout: "main done\nsecond stop\nfirst stop\nchain done\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn stop_none_beside_a_function_sets_no_limit() {
+    check(&Case {
+        intent: "`stop: none` beside a function named `none` sets no limit; `none()` bounds",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/supervisor-stop-none-beside-a-function.hew"
+        ),
+        stdout: "open flushed\nmain done\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn a_nested_give_up_after_a_graceful_stop_succeeds() {
+    check(&Case {
+        intent: "a budget a graceful stop spent gives up without a fault, nested or not",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/supervisor-nested-graceful-give-up-succeeds.hew"
+        ),
+        stdout: "root gave up\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn stop_none_is_a_bound_where_it_names_a_parameter() {
+    check(&Case {
+        intent: "`stop: none` naming a parameter bounds the hook; with no such value it does not",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stop-none-names-a-parameter.hew"
+        ),
+        stdout: "main done\nopen flushed\n",
+        ..QUIET
+    });
+}
+
+#[test]
+fn a_supervised_stall_still_runs_its_stop_hook() {
+    check(&Case {
+        intent:
+            "a supervised child stuck in a turn is reported, cancelled and stopped with its hook",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-supervised-stall-runs-hooks.hew"
+        ),
+        stdout: "main done\nconsumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Consumer#1 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// The unsupervised actors stop together, so only the relay's hook prints: on
+/// worker threads the others' hooks run in either order.
+#[test]
+fn close_refuses_a_root_call_parked_on_a_full_mailbox() {
+    check(&Case {
+        intent: "Close refuses main's parked call at once while the relay's parked calls deliver",
+        source: r#"
+actor Slow {
+    mailbox 1;
+    receive fn work() {
+        sleep(1s);
+    }
+}
+
+actor Relay {
+    let slow: Slow;
+    var delivered: i64 = 0;
+    receive fn forward() {
+        for _ in 0..3 {
+            if mailbox(slow, on_full: .Wait).work().is_ok() {
+                delivered += 1;
+            }
+        }
+    }
+    #[on(stop)]
+    fn finish() { println(f"relay delivered {delivered}"); }
+}
+
+actor Stopper {
+    receive fn stop_soon() {
+        sleep(10ms);
+        shutdown();
+    }
+}
+
+fn main() {
+    let started = instant.now();
+    let direct = spawn Slow;
+    let relayed = spawn Slow;
+    let relay = spawn Relay { slow: relayed };
+    let stopper = spawn Stopper;
+    let _ = mailbox(relay).forward();
+    let _ = mailbox(stopper).stop_soon();
+    var sent = 0;
+    var refused = 0;
+    for _ in 0..5 {
+        match mailbox(direct, on_full: .Wait).work() {
+            .Ok(_) => { sent += 1; }
+            .Err(_) => { refused += 1; }
+        }
+    }
+    let before_a_slot = instant.now().duration_since(started).millis() < 500;
+    println(f"main sent {sent}, refused {refused}, before a slot freed: {before_a_slot}");
+}
+"#,
+        stdout: "main sent 2, refused 3, before a slot freed: true\nrelay delivered 3\n",
+        ..QUIET
+    });
+}
+
+/// A stop that nothing can finish while `main` waits for it stalls the
+/// program: it is reported and `main` is cancelled, and the stuck turn is
+/// cancelled so the child's hook still runs.
+#[test]
+fn a_stuck_stop_while_main_waits_is_a_stall() {
+    check(&Case {
+        intent: "stopping a supervisor whose child waits on nothing stalls the program and runs the hook",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-while-main-waits.hew"
+        ),
+        stdout: "consumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Consumer#1 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A stall that holds a turn in each later phase of the stop order: every phase
+/// settles on its own actors, so the turn of each phase is cancelled when its
+/// phase comes and both hooks run.
+#[test]
+fn a_stall_is_cancelled_by_the_phase_that_owns_it() {
+    check(&Case {
+        intent: "an unsupervised and a supervised stuck turn beside a background actor both run their hooks",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stall-reaches-every-phase.hew"
+        ),
+        stdout: "main done\nunsupervised stop\nsupervised stop\n",
+        report: "hew: program cannot finish: 2 actors wait on work that cannot arrive\n\
+                 hew:   Consumer#2 handler drain: waiting on a stream\n\
+                 hew:   Consumer#3 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A stuck stop under way finishes, hooks included, before `#[background]`
+/// actors end, so its recovered hook can still call one.
+#[test]
+fn a_stuck_stop_finishes_before_background_actors_end() {
+    check(&Case {
+        intent: "the recovered hook of a stop main waits for reaches a background actor",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-hook-calls-background.hew"
+        ),
+        stdout: "consumer stop saw 7\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Consumer#2 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// The same stall under a nested supervisor, and for a pool member: the stuck
+/// turn is found through the teardown of each.
+#[test]
+fn a_stuck_stop_below_a_nested_supervisor_or_in_a_pool_is_a_stall() {
+    check(&Case {
+        intent: "a stuck child of a nested supervisor stalls the program and runs the hook",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-in-nested-supervisor.hew"
+        ),
+        stdout: "consumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Consumer#1 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+    check(&Case {
+        intent: "a stuck pool member stalls the program and every member's hook runs",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-of-pool-member.hew"
+        ),
+        stdout: "consumer stop\nconsumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Consumer#2 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A supervisor stop that `main` starts and does not wait for finishes before
+/// the program ends, with every hook in reverse start order.
+#[test]
+fn a_stop_under_way_finishes_before_the_program_ends() {
+    check(&Case {
+        intent: "a supervisor stop main does not wait for runs every child's hook in order",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stop-under-way-finishes.hew"
+        ),
+        stdout: "main done\nthird stop\nsecond stop\nfirst stop\n",
+        ..QUIET
+    });
+}
+
+/// The stop order waits for a supervisor stop under way, so the hooks of that
+/// stop still reach unsupervised, supervised and `#[background]` actors.
+#[test]
+fn a_stop_under_way_finishes_before_the_stop_order_begins() {
+    check(&Case {
+        intent: "a stop under way calls actors the stop order would stop next",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stop-under-way-finishes-first.hew"
+        ),
+        stdout: "main done\njournal 2\nstore 10\ncache 101\njournal stop\nstore stop\n",
+        ..QUIET
+    });
+}
+
+/// A stuck stop under way recovers its own stall before the stop order goes on.
+#[test]
+fn a_stuck_stop_under_way_runs_its_hook_before_the_stop_order() {
+    check(&Case {
+        intent: "a stuck stop main does not wait for still runs the child's hook first",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-under-way.hew"
+        ),
+        stdout: "main done\nconsumer stop\nother stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Consumer#2 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A stall in a stop that a stop hook started belongs to that stop.
+#[test]
+fn a_stop_order_leaves_a_hook_started_stall_to_its_stop() {
+    check(&Case {
+        intent: "the stop order waits while a stop a hook started recovers its stall",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-hook-stop-with-stuck-hook.hew"
+        ),
+        stdout: "main done\nowner stop\nconsumer stopping\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Consumer#1: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A cut names each cancelled turn's handler and what the turn itself parked
+/// on, on every engine: not the sleep of the callee it waits for, the deadline
+/// timer of its call, or the sleep of the task it joins.
+#[test]
+fn a_cut_names_what_each_turn_waits_on() {
+    check(&Case {
+        intent: "a deadline cut names each turn's handler and wait on every engine",
+        source: include_str!("../../tests/core-acceptance/cases/program-end-cut-names-waits.hew"),
+        stdout: "",
+        report: "hew: shutdown deadline (1s) reached; cancelled 6 actors\n\
+                 hew:   Callee#1 handler slow: sleeping, wakes in 59m\n\
+                 hew:   Caller#2 handler call: waiting for a reply\n\
+                 hew:   Joiner#3 handler join: waiting for a task\n\
+                 hew:   Reader#4 handler read: waiting on a stream\n\
+                 hew:   Callee#6 handler slow: sleeping, wakes in 59m\n\
+                 hew:   Picker#7 handler pick: suspended\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// `main` waits on a pipe that nothing can feed: worker threads find the stall
+/// when the last of them parks, as the driver does, and the actor's hook runs.
+#[test]
+fn main_waiting_on_a_pipe_nothing_feeds_is_a_stall() {
+    check(&Case {
+        intent: "main parked on a pipe an idle actor holds stalls the program on every engine",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-main-stalls-on-a-pipe.hew"
+        ),
+        stdout: "producer stopped\n",
+        report: "hew: program cannot finish: main waits on work that cannot arrive\n\
+                 hew:   main: suspended\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A sleeping handler that will feed `main`'s pipe can still wake it, so the
+/// workers that park meanwhile find no stall.
+#[test]
+fn main_waiting_on_a_late_feed_is_not_a_stall() {
+    check(&Case {
+        intent: "main parked on a pipe a sleeping handler feeds ends normally",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-main-waits-on-a-late-feed.hew"
+        ),
+        stdout: "got 7\n",
+        ..QUIET
+    });
+}
+
+/// While `main` runs it can still wake a stopping child, so the stop waits.
+#[test]
+fn a_stop_waits_while_main_can_still_wake_the_child() {
+    check(&Case {
+        intent: "a stop whose child main later feeds finishes the turn and its hook",
+        source: r#"
+import std.stream;
+
+actor Feeder {
+    var sink: Option<Sink<i64>> = .None;
+
+    receive fn hold(tx: Sink<i64>) {
+        sink = .Some(tx);
+    }
+
+    receive fn feed() {
+        if let .Some(tx) = sink {
+            tx.send(7).expect("send");
+        }
+    }
+}
+
+actor Consumer {
+    receive fn drain(feeder: Feeder) {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        feeder.hold(tx).expect("hold");
+        if let .Some(value) = rx.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop");
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+fn main() {
+    let feeder = spawn Feeder;
+    let pipeline = spawn Pipeline;
+    let _ = mailbox(pipeline.consumer).drain(feeder);
+    sleep(10ms);
+    stop(pipeline);
+    var n = 0;
+    for i in 0..30000000 {
+        n += i % 7;
+    }
+    feeder.feed().expect("feed");
+    stopped(pipeline);
+    assert(n > 0);
+    println("main after stop");
+}
+"#,
+        stdout: "got 7\nconsumer stop\nmain after stop\n",
+        ..QUIET
+    });
+}
+
+/// The stop order closes every unsupervised actor before any of their hooks
+/// runs, so whichever hook runs first, no session reaches the logger.
+#[test]
+fn unsupervised_actors_close_together_before_their_hooks_run() {
+    check(&Case {
+        intent: "each unsupervised session hook's call to the unsupervised logger is refused",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-unsupervised-close-together.hew"
+        ),
+        stdout: "main done\nsession log refused\nsession log refused\nsession log refused\n\
+                 session log refused\n",
+        ..QUIET
+    });
+}
+
+/// A stall cancels the stuck turns and keeps their actors, so a hook that asks
+/// a stuck actor is answered, before or after its own stop, in any tree.
+#[test]
+fn a_stall_cancels_stuck_turns_before_it_stops_anything() {
+    check(&Case {
+        intent: "an unsupervised hook's call to a stuck supervised child is answered; its queue is dropped",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stall-cancels-turns-before-stopping.hew"
+        ),
+        stdout: "main done\nreporter stop begins\nreporter saw 3\nconsumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Consumer#1 handler drain: waiting on a stream, 1 queued\n",
+        exit: 1,
+        ..QUIET
+    });
+    check(&Case {
+        intent: "a later supervisor's hook call to an earlier supervisor's stuck child is answered",
+        source: r#"
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    receive fn count() -> i64 { 3 }
+
+    #[on(stop)]
+    fn finish() { println("consumer stop"); }
+}
+
+actor Reporter {
+    let target: Consumer;
+
+    #[on(stop)]
+    fn finish() {
+        match target.count() {
+            .Ok(value) => println(f"reporter saw {value}"),
+            .Err(_) => println("reporter refused"),
+        }
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+supervisor Clients(target: Consumer) {
+    child reporter: Reporter { target: target };
+}
+
+fn main() {
+    let pipeline = spawn Pipeline;
+    let clients = spawn Clients { target: pipeline.consumer };
+    let _ = mailbox(pipeline.consumer).drain();
+    println("main done");
+}
+"#,
+        stdout: "main done\nreporter saw 3\nconsumer stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Consumer#1 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// An actor whose resource close never returns cannot end: the stall is
+/// reported once, the actor is left behind and everything else still stops.
+#[test]
+fn an_actor_whose_close_never_returns_is_left_behind() {
+    check(&Case {
+        intent: "a stuck unsupervised close leaves its actor behind; the rest stop",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-close-never-returns-unsupervised.hew"
+        ),
+        stdout: "main done\nloose stop\nsupervised stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Holder#3: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+    check(&Case {
+        intent: "a stuck supervised close leaves its child behind; its siblings and trees stop",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-close-never-returns-supervised.hew"
+        ),
+        stdout: "main done\nloose stop\nc stop\nholder stop\nlease close begins\na stop\n\
+                 first stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Holder#5: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+    check(&Case {
+        intent: "stuck closes in a nested tree and a pool are left behind; the outer tree stops",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-close-never-returns-nested.hew"
+        ),
+        stdout: "main done\nouter last stop\ninner last stop\nholder stop\nlease close begins\n\
+                 inner first stop\nlease close begins\nlease close begins\nouter first stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   Holder#6: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+    check(&Case {
+        intent: "a tree a role stop left behind is passed over by its parent's stop",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-close-never-returns-role-stop.hew"
+        ),
+        stdout: "inner last stop\nholder stop\nlease close begins\ninner first stop\n\
+                 outer last stop\nlease close begins\nlease close begins\nouter first stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Holder#6: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+    check(&Case {
+        intent: "a stuck close in a stop main waits for cancels main and leaves the child behind",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-close-never-returns-while-main-waits.hew"
+        ),
+        stdout: "c stop\nholder stop\nlease close begins\na stop\nloose stop\nfirst stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Holder#4: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// Two stops under way at once: the nested tree's own stop recovers the stall
+/// in it, and its parent's stop waits for that tree before it goes on.
+#[test]
+fn a_parent_stop_waits_for_a_nested_stop_to_recover_its_stall() {
+    check(&Case {
+        intent: "a parent stop waits while the nested tree's own stop recovers its stall",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stall-in-a-stop-another-stop-waits-on.hew"
+        ),
+        stdout: "inner last stop\nholder stop begins\ninner first stop\nlease close begins\n\
+                 lease close begins\nouter first stop\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Holder#6: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A `#[background]` actor that is always ready never holds the clock.
+#[test]
+fn a_background_actor_with_constant_work_never_holds_the_clock() {
+    check(&Case {
+        intent:
+            "sleeps, replies, a timer and a hook's call all arrive beside a busy background actor",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-background-spinner-yields-the-clock.hew"
+        ),
+        stdout: "main woke\nledger answered 41\ntimer fired\nflusher stop saw 41\nmain done\n",
+        ..QUIET
+    });
+}
+
+/// An ask queued behind the message that crashes its actor is refused.
+#[test]
+fn an_ask_queued_behind_a_crash_is_refused() {
+    check(&Case {
+        intent: "main's ask queued behind a crashing message is answered as refused",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/actor-ask-queued-behind-crash-refused.hew"
+        ),
+        stdout: "x-first\nshow refused\ndone\n",
+        exit: 1,
         ..QUIET
     });
 }

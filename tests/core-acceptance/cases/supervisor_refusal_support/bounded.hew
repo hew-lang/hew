@@ -1,0 +1,18 @@
+// A supervisor declared in an imported module whose stop bound would take
+// apart a parameter it borrows.
+pub type Job {
+    name: string;
+    run: fn() -> string;
+}
+
+actor Worker {
+    let name: string;
+}
+
+fn grace(job: Job) -> duration {
+    1s
+}
+
+pub supervisor Bounded(job: Job) {
+    child worker: Worker { name: "worker" } stop: grace(Job { ..job, name: "renamed" });
+}

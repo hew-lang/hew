@@ -148,6 +148,8 @@ pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) 
     if ruling == FaultRuling::ArmedForRestart && AUTHORITY.is_open(record) {
         armed.push(record);
     }
+    drop(armed);
+    crate::program_end::idle_edge();
 }
 
 /// Bounded by [`state::MAX_OPEN_RECORDS`], since a record is settled once.
@@ -159,12 +161,33 @@ pub(crate) fn has_armed_restarts() -> bool {
     !ARMED_RESTARTS.lock_or_recover().is_empty()
 }
 
+/// Whether a restart of a child that is not `#[background]` is armed and has
+/// yet to take effect. A `#[background]` child's backoff is not work
+/// (HEW-SPEC-2026 §5.9.1).
+pub(crate) fn has_foreground_armed_restarts() -> bool {
+    let records = ARMED_RESTARTS.lock_or_recover().clone();
+    records
+        .into_iter()
+        .any(|record| !restarts_background_child(record))
+}
+
+/// Whether `record`'s armed restart brings back a `#[background]` child.
+fn restarts_background_child(record: FaultRecord) -> bool {
+    ROLE_FAULTS.role(record).is_some_and(|role| {
+        !role.nested
+            && crate::lifetime::local_handles::pin_current_supervisor(role.owner).is_some_and(
+                |pin| crate::supervisor::child_is_background(pin.supervisor(), role.slot),
+            )
+    })
+}
+
 /// The role path of each child whose armed restart holds the program, as its
 /// crash report names it.
 pub(crate) fn armed_restart_roles() -> Vec<String> {
     let records = ARMED_RESTARTS.lock_or_recover().clone();
     let mut roles: Vec<String> = records
         .into_iter()
+        .filter(|&record| !restarts_background_child(record))
         .filter_map(|record| {
             let role = ROLE_FAULTS.role(record)?;
             let pin = crate::lifetime::local_handles::pin_current_supervisor(role.owner)?;
@@ -308,6 +331,7 @@ impl CrashPublication {
 impl Drop for CrashPublication {
     fn drop(&mut self) {
         AUTHORITY.end_publication();
+        crate::program_end::idle_edge();
     }
 }
 
@@ -603,13 +627,13 @@ mod tests {
         assert!(authority.faulted());
     }
 
-    /// A fault with no record and no authority — an unsupervised crash reported
-    /// through the ruling path — is terminal, not silently dropped.
+    /// A graceful stop carries no record, so a supervisor that declines to
+    /// restart it rules on no fault and the run stays successful.
     #[test]
-    fn an_unrecovered_ruling_without_a_record_still_raises_the_flag() {
+    fn an_unrecovered_ruling_without_a_record_is_no_fault() {
         let authority = ExitStatusAuthority::new();
-        authority.settle(FaultRecord::NONE, FaultRuling::Unrecovered);
-        assert!(authority.faulted());
+        assert!(!authority.settle(FaultRecord::NONE, FaultRuling::Unrecovered));
+        assert!(!authority.faulted());
     }
 
     /// The shipped rule: a deliberate non-zero user code always wins, a zero

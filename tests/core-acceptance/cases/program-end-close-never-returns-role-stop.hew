@@ -1,0 +1,79 @@
+// `main` stops a nested supervisor by its role and waits for it, but a child
+// in that tree has a #[resource] close that waits on a pipe nothing feeds.
+// The stall is reported once: it cancels `main`, and the child is left behind
+// while the rest of the nested tree stops. The outer supervisor, stopped at
+// the program's end, goes past the tree left behind: a pool whose closes
+// never return is left behind as well, and its earlier child still stops.
+// The run exits 1.
+//
+// Negative control: waiting for the tree another stop left behind holds the
+// outer supervisor there, and neither the pool nor `outer first` stops.
+import std.stream;
+
+#[resource]
+type Lease {
+    input: Stream<i64>;
+    out: Sink<i64>;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println("lease close begins");
+        if let .Some(value) = self.input.recv() {
+            println(f"late {value}");
+        }
+        println("lease closed");
+    }
+}
+
+fn lease() -> Lease {
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    Lease { input: rx, out: tx }
+}
+
+actor Holder {
+    var lease: Lease;
+
+    #[on(stop)]
+    fn finish() {
+        println("holder stop");
+    }
+}
+
+actor Member {
+    var lease: Lease;
+}
+
+actor Svc {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} stop");
+    }
+}
+
+supervisor Inner {
+    child a: Svc { name: "inner first" };
+    child holder: Holder { lease: lease() };
+    child c: Svc { name: "inner last" };
+}
+
+supervisor Pool {
+    strategy: simple_one_for_one;
+    pool members: Member { lease: lease() } count: 2;
+}
+
+supervisor Outer {
+    child first: Svc { name: "outer first" };
+    child pool: Pool;
+    child inner: Inner;
+    child last: Svc { name: "outer last" };
+}
+
+fn main() {
+    let outer = spawn Outer;
+    stop(outer.inner);
+    stopped(outer.inner);
+    println("main done");
+}

@@ -129,6 +129,7 @@ impl Drop for CloseObserver {
         if let Some(id) = self.0 {
             let removed = observers().waits.remove(&id);
             drop(removed);
+            super::idle_edge();
         }
     }
 }

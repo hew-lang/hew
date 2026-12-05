@@ -1348,6 +1348,66 @@ pub(crate) fn snapshot_live_incarnations() -> Vec<ActorIncarnation> {
     incarnations
 }
 
+/// Which actors a stop selects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopSelection {
+    /// Those with no supervisor, which the stop sequence stops first
+    /// (HEW-SPEC-2026 §5.9.4). A supervisor's own actor and its children stop
+    /// with the supervisor.
+    Unsupervised,
+    /// Every one, for a runtime torn down without the program's end.
+    #[cfg(not(target_arch = "wasm32"))]
+    All,
+    /// The `#[background]` ones, supervised or not, which are terminated
+    /// before anything stops (HEW-SPEC-2026 §5.9.1). The other selections
+    /// leave them out.
+    Background,
+}
+
+/// The actors `selection` names whose end has not finished, latest spawn
+/// first.
+pub(crate) fn unfinished_in_reverse_spawn_order(selection: StopSelection) -> Vec<ActorIncarnation> {
+    let mut selected = Vec::new();
+    let _ = visit_live::<()>(|_, actor| {
+        // SAFETY: the visit's lease retains this tracked allocation.
+        let live = unsafe { &*actor };
+        let unfinished = live
+            .native_completion()
+            .is_some_and(|completion| !completion.is_finished());
+        let chosen = match selection {
+            StopSelection::Unsupervised => !live.is_background() && live.supervisor.is_null(),
+            #[cfg(not(target_arch = "wasm32"))]
+            StopSelection::All => !live.is_background(),
+            StopSelection::Background => live.is_background(),
+        };
+        if unfinished && chosen {
+            // SAFETY: as above.
+            selected.push(unsafe { ActorIncarnation::of(actor) });
+        }
+        None
+    });
+    selected.sort_by_key(|live| std::cmp::Reverse(crate::pid::hew_pid_serial(live.actor_id)));
+    selected
+}
+
+/// Wake every call parked on a full mailbox, so each polls its admission again.
+pub(crate) fn wake_capacity_waits() {
+    for live in snapshot_live_incarnations() {
+        let Some(pin) = pin_incarnation(live) else {
+            continue;
+        };
+        // SAFETY: the pin retains the actor and its mailbox.
+        if let Some(mailbox) = unsafe {
+            pin.actor()
+                .mailbox
+                .cast::<crate::mailbox::HewMailbox>()
+                .as_ref()
+        } {
+            mailbox.native_capacity.notify();
+        }
+    }
+}
+
 /// Assert that actor cleanup ended every live actor route in the current
 /// runtime. Spawn registers and tracks an identity under one publication
 /// lease, so an untracked registry holds no unretired route.

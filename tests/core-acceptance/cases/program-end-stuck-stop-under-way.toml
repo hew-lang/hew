@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-stuck-stop-under-way"
+intent = "A stuck supervisor stop that main does not wait for is reported once and still runs the stuck child's stop hook before the stop order stops the unsupervised actor; the run exits 1."
+source = "cases/program-end-stuck-stop-under-way.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\nconsumer stop\nother stop\n"
+exit = 1

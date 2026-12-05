@@ -6,14 +6,7 @@
 //! Registration is O(1) and lock-free for the common path (spawn/free).
 //! Enumeration (used by the HTTP API) takes a brief lock.
 //!
-//! ## Actor type names
-//!
-//! `HewActor` is `#[repr(C)]` and its layout is fixed by the codegen ABI, so
-//! we cannot add a type-name field there.  Instead we maintain a side table
-//! keyed by the dispatch function pointer (cast to `usize`).  Generated code
-//! calls `hew_actor_register_type` once per actor type before spawning any
-//! instance of that type; `snapshot_all` consults the table when building
-//! snapshots.  Unregistered dispatch functions fall back to `"Actor"`.
+//! Snapshots name each actor's type through [`crate::actor_names`].
 
 use crate::lifetime::PoisonSafe;
 use crate::send_ptr::SendPtr;
@@ -21,158 +14,11 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use crate::actor::HewActor;
-use crate::internal::types::{HewActorState, HewDispatchFn};
+use crate::internal::types::HewActorState;
 use crate::mailbox::HewMailbox;
 
 /// Global registry of live actors. Keyed by actor ID.
 static REGISTRY: PoisonSafe<Option<HashMap<u64, SendPtr<HewActor>>>> = PoisonSafe::new(None);
-
-/// Side table mapping dispatch function pointer (as `usize`) to Hew type name.
-///
-/// Owns names until session reset; lookups clone while holding the lock.
-static DISPATCH_TYPE_REGISTRY: PoisonSafe<Option<HashMap<usize, String>>> = PoisonSafe::new(None);
-
-/// Side table mapping `(dispatch_fn_ptr_as_usize, msg_type)` to the fully-qualified
-/// handler name `"ActorName.handler_name"`.
-///
-/// Populated by `hew_register_handler_name` (called at program startup by codegen).
-/// Used at `drain_events_json` time on native profiler builds to resolve handler names
-/// for trace events — keyed by `(dispatch_fn, msg_type)` to correctly disambiguate
-/// between actor types that share the same `msg_type` integer.
-static HANDLER_NAME_REGISTRY: PoisonSafe<Option<HashMap<(usize, i32), String>>> =
-    PoisonSafe::new(None);
-
-/// Register a Hew type name for a dispatch function.
-///
-/// First registration for a dispatch key wins; later names are dropped.
-pub fn register_dispatch_type(dispatch_fn: Option<HewDispatchFn>, type_name: String) {
-    let key = dispatch_fn.map_or(0, |f| f as usize);
-    register_dispatch_type_addr(key, type_name);
-}
-
-/// Register a Hew type name by raw dispatch pointer address.
-pub(crate) fn register_dispatch_type_addr(key: usize, type_name: String) {
-    if key == 0 {
-        return;
-    }
-    DISPATCH_TYPE_REGISTRY.access(|guard| {
-        guard
-            .get_or_insert_with(HashMap::new)
-            .entry(key)
-            .or_insert(type_name);
-    });
-}
-
-/// Look up the Hew type name for a dispatch function pointer, copied into an
-/// owned `String` **under the registry lock**.
-///
-/// Returns `"Actor".to_owned()` if the dispatch fn is not registered.
-///
-#[must_use]
-pub fn lookup_dispatch_type_owned(dispatch_fn: Option<HewDispatchFn>) -> String {
-    let key = match dispatch_fn.map(|f| f as usize) {
-        Some(k) if k != 0 => k,
-        _ => return "Actor".to_owned(),
-    };
-    lookup_dispatch_type_by_ptr_owned(key)
-}
-
-/// Owned-`String` variant of [`lookup_dispatch_type_by_ptr`] that copies the
-/// name **under the registry lock**.
-///
-/// Returns `"Actor".to_owned()` if the pointer is zero or unregistered. See
-/// [`lookup_dispatch_type_owned`] for why the by-value copy must happen inside
-/// the `access` closure rather than at the call site.
-#[must_use]
-pub fn lookup_dispatch_type_by_ptr_owned(dispatch_ptr: usize) -> String {
-    lookup_registered_dispatch_type_by_ptr_owned(dispatch_ptr).unwrap_or_else(|| "Actor".to_owned())
-}
-
-/// Look up a registered Hew type name without inventing a fallback.
-///
-/// The Observe trace contract uses `null` when attribution is unavailable, so
-/// its serializer must distinguish a genuinely registered type named `Actor`
-/// from the historical synthetic `"Actor"` fallback returned by
-/// [`lookup_dispatch_type_by_ptr_owned`]. The owned copy is made while holding
-/// the registry lock, preserving the same clear/reset race safety.
-#[must_use]
-pub(crate) fn lookup_registered_dispatch_type_by_ptr_owned(dispatch_ptr: usize) -> Option<String> {
-    copy_dispatch_type(dispatch_ptr, str::to_owned)
-}
-
-fn copy_dispatch_type(dispatch_ptr: usize, copy: impl FnOnce(&str) -> String) -> Option<String> {
-    if dispatch_ptr == 0 {
-        return None;
-    }
-    DISPATCH_TYPE_REGISTRY.access(|guard| {
-        let name = guard.as_ref()?.get(&dispatch_ptr)?;
-        Some(copy(name))
-    })
-}
-
-/// Look up the Hew type name for a dispatch function pointer, copied into an
-/// owned `String` under the registry lock.
-///
-/// Returns `"Actor".to_owned()` if the dispatch fn is not registered.
-///
-#[must_use]
-pub fn lookup_dispatch_type(dispatch_fn: Option<HewDispatchFn>) -> String {
-    lookup_dispatch_type_owned(dispatch_fn)
-}
-
-/// Look up the Hew type name for a dispatch function pointer stored as
-/// `usize`, copied into an owned `String` under the registry lock.
-///
-/// Returns `"Actor".to_owned()` if the pointer is zero or has not been
-/// registered.
-#[must_use]
-pub fn lookup_dispatch_type_by_ptr(dispatch_ptr: usize) -> String {
-    lookup_dispatch_type_by_ptr_owned(dispatch_ptr)
-}
-
-/// Look up the fully-qualified handler name by raw dispatch pointer and `msg_type`.
-///
-/// Returns `Some("ActorName.handler_name")` when registered, `None` otherwise.
-/// This variant avoids a `transmute` by operating on the raw `usize` pointer.
-pub fn handler_name_by_ptr(dispatch_ptr: usize, msg_type: i32) -> Option<String> {
-    if dispatch_ptr == 0 {
-        return None;
-    }
-    HANDLER_NAME_REGISTRY.access(|guard| {
-        guard
-            .as_ref()
-            .and_then(|m| m.get(&(dispatch_ptr, msg_type)).cloned())
-    })
-}
-
-/// Register a fully-qualified handler name for a `(dispatch_fn_ptr, msg_type)` pair.
-///
-/// Must be called once per `(actor_type, handler)` pair at program startup, before
-/// any instances of that actor type are spawned.  Subsequent registrations for the
-/// same key are silently ignored (first-registered wins, matching `register_dispatch_type`).
-///
-/// `handler_name` must be a `"ActorName.handler_name"` string.
-pub fn register_handler_name(
-    dispatch_fn: Option<HewDispatchFn>,
-    msg_type: i32,
-    handler_name: String,
-) {
-    let key = dispatch_fn.map_or(0, |f| f as usize);
-    register_handler_name_addr(key, msg_type, handler_name);
-}
-
-/// Register a fully-qualified handler name by raw dispatch pointer address.
-pub(crate) fn register_handler_name_addr(key: usize, msg_type: i32, handler_name: String) {
-    if key == 0 {
-        return;
-    }
-    HANDLER_NAME_REGISTRY.access(|guard| {
-        guard
-            .get_or_insert_with(HashMap::new)
-            .entry((key, msg_type))
-            .or_insert(handler_name);
-    });
-}
 
 /// Look up the dispatch function pointer (as `usize`) for a live actor by its ID.
 ///
@@ -194,7 +40,7 @@ pub(crate) fn actor_identity(actor: &HewActor) -> hew_observe_protocol::ActorIde
     hew_observe_protocol::ActorIdentity {
         actor_id: actor.id,
         spawn_serial: Some(actor.spawn_serial()),
-        actor_type: lookup_registered_dispatch_type_by_ptr_owned(
+        actor_type: crate::actor_names::registered_type(
             actor.dispatch.map_or(0, |dispatch| dispatch as usize),
         ),
     }
@@ -213,27 +59,6 @@ pub(crate) fn capture_actor_identity(
             actor.dispatch.map_or(0, |dispatch| dispatch as usize),
         ))
     })
-}
-
-/// Clear all registered dispatch-type mappings.
-///
-/// Called at JIT session reset (via the session hook registered in
-/// `profiler::register_reset_hooks`) so that stale dispatch-pointer-to-type-name
-/// mappings from a prior JIT load cycle cannot bleed into a fresh one.
-///
-/// After this call, `lookup_dispatch_type` returns `"Actor".to_owned()` for all
-/// pointers until `register_dispatch_type` is called again.
-pub(crate) fn clear_dispatch_registry() {
-    DISPATCH_TYPE_REGISTRY.access(|guard| {
-        if let Some(map) = guard.as_mut() {
-            map.clear();
-        }
-    });
-    HANDLER_NAME_REGISTRY.access(|guard| {
-        if let Some(map) = guard.as_mut() {
-            map.clear();
-        }
-    });
 }
 
 /// Register a newly spawned actor.
@@ -353,7 +178,7 @@ pub fn snapshot_all() -> Vec<ActorSnapshot> {
                 )
             };
 
-            let actor_type = lookup_dispatch_type_owned(a.dispatch);
+            let actor_type = crate::actor_names::type_name_of(a.dispatch);
 
             result.push(ActorSnapshot {
                 id: a.id,
@@ -454,165 +279,13 @@ pub fn mailbox_aggregate() -> MailboxAggregate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actor_names::register_dispatch_type;
     use std::sync::Mutex;
 
     /// Serialise tests that modify shared registry state.
     // INTENTIONAL: TEST_LOCK uses raw Mutex; short-lived test serialisation
     // barrier, closure API adds no value here.
     static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    unsafe extern "C-unwind" fn fake_dispatch_a(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _s: *mut std::ffi::c_void,
-        _m: i32,
-        _p: *mut std::ffi::c_void,
-        _n: usize,
-        _borrow_mode: i32,
-    ) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
-    }
-
-    unsafe extern "C-unwind" fn fake_dispatch_b(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _s: *mut std::ffi::c_void,
-        _m: i32,
-        _p: *mut std::ffi::c_void,
-        _n: usize,
-        _borrow_mode: i32,
-    ) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
-    }
-
-    unsafe extern "C-unwind" fn fake_dispatch_observe_registered_actor(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _s: *mut std::ffi::c_void,
-        _m: i32,
-        _p: *mut std::ffi::c_void,
-        _n: usize,
-        _borrow_mode: i32,
-    ) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
-    }
-
-    unsafe extern "C-unwind" fn fake_dispatch_observe_unregistered(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _s: *mut std::ffi::c_void,
-        _m: i32,
-        _p: *mut std::ffi::c_void,
-        _n: usize,
-        _borrow_mode: i32,
-    ) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
-    }
-
-    #[test]
-    fn unregistered_dispatch_defaults_to_actor() {
-        let _lock = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A dispatch fn that was never registered should return the default.
-        let name = lookup_dispatch_type(Some(fake_dispatch_a));
-        // May be "Actor" (unregistered) or whatever a previous test left; the
-        // point is the function does not panic and returns a &'static str.
-        assert!(!name.is_empty());
-    }
-
-    #[test]
-    fn registered_dispatch_returns_type_name() {
-        let _lock = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        register_dispatch_type(Some(fake_dispatch_b), "MyCounter".to_owned());
-        let name = lookup_dispatch_type(Some(fake_dispatch_b));
-        assert_eq!(name, "MyCounter");
-    }
-
-    #[test]
-    fn observe_lookup_distinguishes_unavailable_from_type_named_actor() {
-        let _lock = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let missing = fake_dispatch_observe_unregistered as *const () as usize;
-        assert_eq!(lookup_registered_dispatch_type_by_ptr_owned(missing), None);
-
-        register_dispatch_type(
-            Some(fake_dispatch_observe_registered_actor),
-            "Actor".to_owned(),
-        );
-        let registered = fake_dispatch_observe_registered_actor as *const () as usize;
-        assert_eq!(
-            lookup_registered_dispatch_type_by_ptr_owned(registered),
-            Some("Actor".to_owned())
-        );
-    }
-
-    #[test]
-    fn null_dispatch_defaults_to_actor() {
-        let name = lookup_dispatch_type(None);
-        assert_eq!(name, "Actor");
-    }
-
-    unsafe extern "C-unwind" fn fake_dispatch_c(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _s: *mut std::ffi::c_void,
-        _m: i32,
-        _p: *mut std::ffi::c_void,
-        _n: usize,
-        _borrow_mode: i32,
-    ) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
-    }
-
-    unsafe extern "C-unwind" fn fake_dispatch_d(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _s: *mut std::ffi::c_void,
-        _m: i32,
-        _p: *mut std::ffi::c_void,
-        _n: usize,
-        _borrow_mode: i32,
-    ) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
-    }
-
-    #[test]
-    fn second_registration_does_not_overwrite() {
-        let _lock = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        register_dispatch_type(Some(fake_dispatch_c), "TypeA".to_owned());
-        // Attempt to overwrite with "TypeB" — should be silently ignored and the
-        // losing `String` dropped (freed), not leaked.
-        register_dispatch_type(Some(fake_dispatch_c), "TypeB".to_owned());
-        let name = lookup_dispatch_type(Some(fake_dispatch_c));
-        assert_eq!(name, "TypeA");
-    }
-
-    /// After `clear_dispatch_registry`, any previously registered dispatch fn
-    /// returns the default `"Actor"` fallback.
-    #[test]
-    fn dispatch_registry_cleared_after_clear() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        // Register a known type.
-        register_dispatch_type(Some(fake_dispatch_d), "MyWidget".to_owned());
-        assert_eq!(
-            lookup_dispatch_type(Some(fake_dispatch_d)),
-            "MyWidget",
-            "type must be registered before clear"
-        );
-
-        // Clear the registry.
-        clear_dispatch_registry();
-
-        // After clear, the same dispatch fn falls back to the default.
-        assert_eq!(
-            lookup_dispatch_type(Some(fake_dispatch_d)),
-            "Actor",
-            "lookup must return default after clear_dispatch_registry"
-        );
-    }
 
     unsafe extern "C-unwind" fn fake_dispatch_reclaim(
         _ctx: *mut crate::execution_context::HewExecutionContext,
@@ -625,94 +298,15 @@ mod tests {
         std::ptr::null_mut()
     }
 
-    /// Repeated registration and reset releases the registry's owned names.
-    #[test]
-    fn clear_dispatch_registry_releases_owned_strings() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        clear_dispatch_registry();
-
-        for _ in 0..16 {
-            register_dispatch_type(Some(fake_dispatch_reclaim), "ReclaimedActor".to_owned());
-            assert_eq!(
-                lookup_dispatch_type(Some(fake_dispatch_reclaim)),
-                "ReclaimedActor",
-                "type must be registered before clear"
-            );
-            clear_dispatch_registry();
-            assert_eq!(
-                lookup_dispatch_type(Some(fake_dispatch_reclaim)),
-                "Actor",
-                "lookup must fall back after clear reclaims the string"
-            );
-        }
-    }
-
-    unsafe extern "C-unwind" fn fake_dispatch_retain_across_clear(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _s: *mut std::ffi::c_void,
-        _m: i32,
-        _p: *mut std::ffi::c_void,
-        _n: usize,
-        _borrow_mode: i32,
-    ) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
-    }
-
-    /// A lookup result owns its name and remains valid across registry reset.
-    #[test]
-    fn lookup_dispatch_type_retained_across_clear_stays_valid() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        clear_dispatch_registry();
-        register_dispatch_type(
-            Some(fake_dispatch_retain_across_clear),
-            "RetainedViaLookup".to_owned(),
-        );
-
-        // Retain the lookup result past the point where the lock is released
-        // and past a subsequent clear — exactly the misuse pattern the retired
-        // borrowing form of this function could not protect against.
-        let retained = lookup_dispatch_type(Some(fake_dispatch_retain_across_clear));
-        let retained_by_ptr =
-            lookup_dispatch_type_by_ptr(fake_dispatch_retain_across_clear as *const () as usize);
-
-        // This frees the backing allocation the old borrowing form would have
-        // aliased. If `retained`/`retained_by_ptr` were still `&'static str`
-        // borrows into that allocation, this is exactly where they would dangle.
-        clear_dispatch_registry();
-
-        assert_eq!(
-            retained, "RetainedViaLookup",
-            "retained owned String must survive clear_dispatch_registry intact"
-        );
-        assert_eq!(
-            retained_by_ptr, "RetainedViaLookup",
-            "retained owned String (by-ptr variant) must survive clear_dispatch_registry intact"
-        );
-
-        // Post-clear, a fresh lookup correctly falls back to the default —
-        // confirms the clear itself still ran and reclaimed the entry; the
-        // assertions above are about the *already-retained* copies, not this.
-        assert_eq!(
-            lookup_dispatch_type(Some(fake_dispatch_retain_across_clear)),
-            "Actor",
-            "fresh lookup after clear must fall back to the default"
-        );
-    }
-
     /// Profiler snapshots remain valid when scheduler shutdown clears the registry.
     #[test]
     fn snapshot_actor_type_survives_registry_clear() {
         let _guard = TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _names = crate::actor_names::lock_for_test();
 
-        clear_dispatch_registry();
+        crate::actor_names::clear();
         REGISTRY.access(|reg| {
             if let Some(m) = reg.as_mut() {
                 m.clear();
@@ -745,7 +339,7 @@ mod tests {
 
         // Now reclaim the leaked backing allocation — the exact byte the field
         // would have pointed at were it still a borrow.
-        clear_dispatch_registry();
+        crate::actor_names::clear();
 
         // Reading the retained snapshot after the clear must not touch freed
         // memory; the owned copy still holds the name.
@@ -771,7 +365,7 @@ mod tests {
 
     /// Regression test for the `hew_sched_shutdown` ordering bug:
     ///
-    /// `session_reset()` (which calls `clear_dispatch_registry()`) must fire
+    /// `session_reset()` (which calls `crate::actor_names::clear()`) must fire
     /// AFTER the exit profile snapshot runs, not before.  If the reset fires
     /// first, `snapshot_all()` sees an empty dispatch-type registry and falls
     /// back to "Actor" for every actor — degrading exit profile labels.
@@ -784,9 +378,10 @@ mod tests {
         let _guard = TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _names = crate::actor_names::lock_for_test();
 
         // Clear registries to a known state before the test.
-        clear_dispatch_registry();
+        crate::actor_names::clear();
         REGISTRY.access(|reg| {
             if let Some(m) = reg.as_mut() {
                 m.clear();
@@ -829,7 +424,7 @@ mod tests {
         // Now simulate what session_reset() does: clear the dispatch registry.
         // This is what would happen if hew_sched_shutdown called session_reset()
         // BEFORE maybe_write_on_exit() — the bug being fixed.
-        clear_dispatch_registry();
+        crate::actor_names::clear();
 
         // After session_reset the same actor snapshot falls back to "Actor".
         // This proves that the ordering matters: profile must run before reset.
@@ -862,7 +457,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        clear_dispatch_registry();
+        crate::actor_names::clear();
         REGISTRY.access(|reg| {
             if let Some(m) = reg.as_mut() {
                 m.clear();
@@ -921,80 +516,6 @@ mod tests {
         unsafe { unregister(actor_ptr) };
     }
 
-    unsafe extern "C-unwind" fn fake_dispatch_handler(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _s: *mut std::ffi::c_void,
-        _m: i32,
-        _p: *mut std::ffi::c_void,
-        _n: usize,
-        _borrow_mode: i32,
-    ) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
-    }
-
-    /// Registering a handler name and looking it up by raw ptr returns the stored value.
-    #[test]
-    fn handler_name_round_trips() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        register_handler_name(
-            Some(fake_dispatch_handler),
-            7,
-            "Counter::on_increment".to_owned(),
-        );
-        let ptr = fake_dispatch_handler as *const () as usize;
-        let result = handler_name_by_ptr(ptr, 7);
-        assert_eq!(
-            result.as_deref(),
-            Some("Counter::on_increment"),
-            "registered handler name must round-trip"
-        );
-    }
-
-    /// Unknown (`dispatch_ptr`, `msg_type`) pair returns None.
-    #[test]
-    fn handler_name_unknown_pair_returns_none() {
-        let result = handler_name_by_ptr(0xdead_beef_cafe_babe, 42);
-        assert!(result.is_none(), "unknown pair must return None");
-    }
-
-    /// Second registration for the same (`dispatch_ptr`, `msg_type`) is silently ignored.
-    #[test]
-    fn handler_name_second_registration_ignored() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        register_handler_name(Some(fake_dispatch_handler), 99, "Actor::first".to_owned());
-        register_handler_name(Some(fake_dispatch_handler), 99, "Actor::second".to_owned());
-        let ptr = fake_dispatch_handler as *const () as usize;
-        let result = handler_name_by_ptr(ptr, 99);
-        // First registration wins.
-        assert_eq!(result.as_deref(), Some("Actor::first"));
-    }
-
-    /// `clear_dispatch_registry` also clears handler name registrations.
-    #[test]
-    fn handler_names_cleared_with_dispatch_registry() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        register_handler_name(Some(fake_dispatch_handler), 55, "MyType::on_msg".to_owned());
-        let ptr = fake_dispatch_handler as *const () as usize;
-        assert!(
-            handler_name_by_ptr(ptr, 55).is_some(),
-            "handler name must be present before clear"
-        );
-        clear_dispatch_registry();
-        assert!(
-            handler_name_by_ptr(ptr, 55).is_none(),
-            "handler name must be absent after clear_dispatch_registry"
-        );
-    }
-
     unsafe extern "C-unwind" fn fake_dispatch_for_id_lookup(
         _ctx: *mut crate::execution_context::HewExecutionContext,
         _s: *mut std::ffi::c_void,
@@ -1043,38 +564,5 @@ mod tests {
             gone.is_none(),
             "dispatch ptr must be absent after unregister"
         );
-    }
-
-    unsafe extern "C-unwind" fn fake_dispatch_race(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _s: *mut std::ffi::c_void,
-        _m: i32,
-        _p: *mut std::ffi::c_void,
-        _n: usize,
-        _borrow_mode: i32,
-    ) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
-    }
-
-    /// Regression for reset reclaiming a dispatch name between lookup and copy.
-    #[test]
-    fn lookup_owned_is_safe_against_concurrent_clear() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        clear_dispatch_registry();
-        let key = fake_dispatch_race as *const () as usize;
-        register_dispatch_type(Some(fake_dispatch_race), "RacedActor".to_owned());
-
-        let name = copy_dispatch_type(key, |borrowed| {
-            // Try the reset writer precisely while the copier holds the
-            // registry's borrowed name. An unlocked copy admits this writer.
-            let writer = std::thread::spawn(|| DISPATCH_TYPE_REGISTRY.try_access(|_| ()));
-            assert_eq!(writer.join().unwrap(), None, "reset acquired the copy lock");
-            borrowed.to_owned()
-        });
-        clear_dispatch_registry();
-        assert_eq!(name.as_deref(), Some("RacedActor"));
-        assert_eq!(lookup_dispatch_type_by_ptr_owned(key), "Actor");
     }
 }

@@ -1,0 +1,37 @@
+// The stop order closes every unsupervised actor before it runs their stop
+// hooks, so one unsupervised actor's hook cannot call another: each session's
+// call to the shared logger is refused on every engine, whichever hook runs
+// first.
+//
+// Negative control: closing each actor only when its own stop begins lets the
+// sessions that stop before the logger reach it, on some engines and not
+// others.
+actor Logger {
+    var lines: i64;
+
+    receive fn log(line: string) -> i64 {
+        lines = lines + 1;
+        lines
+    }
+}
+
+actor Session {
+    let logger: Logger;
+
+    #[on(stop)]
+    fn finish() {
+        match logger.log("session closed") {
+            .Ok(_) => println("session logged"),
+            .Err(_) => println("session log refused"),
+        }
+    }
+}
+
+fn main() {
+    let logger = spawn Logger { lines: 0 };
+    let a = spawn Session { logger: logger };
+    let b = spawn Session { logger: logger };
+    let c = spawn Session { logger: logger };
+    let d = spawn Session { logger: logger };
+    println("main done");
+}

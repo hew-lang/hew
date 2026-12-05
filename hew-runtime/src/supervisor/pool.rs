@@ -436,8 +436,9 @@ pub struct HewNativeChildSpec {
     /// The declared child name as a NUL-terminated string, or null. It labels
     /// the child in the profiler's restart series and tree dump.
     pub name: *const c_char,
-    /// Signed nanoseconds: `-1` for an unbounded nested subtree, zero for
-    /// immediate termination, positive for the child's graceful stop deadline.
+    /// Signed nanoseconds: `-1` for a stop with no bound (`stop: none`, or no
+    /// clause), zero for immediate termination, positive for the child's
+    /// graceful stop deadline.
     pub stop_ns: i64,
     /// Dependency-first rank among declarations; slots retain declaration order.
     pub startup_rank: u32,
@@ -471,7 +472,7 @@ fn register_native_child(
     child: &HewNativeChildSpec,
     pool_index: Option<usize>,
 ) -> Option<usize> {
-    if child.stop_ns < -1 || (child.role_kind == ROLE_KIND_ACTOR && child.stop_ns < 0) {
+    if child.stop_ns < -1 {
         return None;
     }
     // construction holds the owning supervisor mutex
@@ -795,6 +796,20 @@ pub extern "C" fn hew_supervisor_native_role_request(
         .control()
         .notify_parent_on_stop(owner_pin.control().direct_id(), slot);
     drop(child_pin);
+    // `stopped` on the role waits for this incarnation, not its replacement.
+    if let Some(completion) = crate::lifetime::local_handles::current_supervisor_completion(target)
+    {
+        crate::lifetime::local_handles::record_current_role_stop(
+            owner,
+            slot,
+            crate::lifetime::local_handles::SupervisorRoleKind::Supervisor,
+            crate::actor_native::NativeWaitTarget {
+                completion,
+                actor: crate::lifetime::live_actors::ActorIncarnation::NONE,
+                supervisor_token: Some(target),
+            },
+        );
+    }
     drop(owner_pin);
     if terminate != 0 {
         hew_supervisor_terminate_native(target);
@@ -803,7 +818,10 @@ pub extern "C" fn hew_supervisor_native_role_request(
     }
 }
 
-/// Observe the incarnation occupying a role at this call's resolution.
+/// Observe the incarnation a role names for `stopped`: the one the latest stop
+/// through the role selected while its owner runs, else the one occupying it
+/// at this call's resolution. Once the owner's route closes, its own stop's
+/// snapshot is the latest stop of every role it owns.
 ///
 /// # Safety
 /// `waker` describes a live wake target for registration.
@@ -835,6 +853,15 @@ pub unsafe extern "C" fn hew_supervisor_native_role_wait_new(
         );
         // SAFETY: registration retains the caller's live descriptor.
         return unsafe { crate::actor_native::wait_from_target(target, waker) };
+    }
+    let kind = if role_kind == ROLE_KIND_SUPERVISOR {
+        crate::lifetime::local_handles::SupervisorRoleKind::Supervisor
+    } else {
+        crate::lifetime::local_handles::SupervisorRoleKind::Actor
+    };
+    if let Some(stopped) = crate::lifetime::local_handles::current_role_stop(owner, slot, kind) {
+        // SAFETY: registration retains the caller's live descriptor.
+        return unsafe { crate::actor_native::wait_from_target(Some(stopped), waker) };
     }
     let target = owner_pin
         .as_ref()
@@ -1059,6 +1086,40 @@ mod tests {
             assert!(!crate::exit_status::supervised_fault_is_open(actor_record));
             assert!(!crate::exit_status::supervised_fault_is_open(nested_record));
             assert!(!admit_child_event(sup, stopped));
+            hew_supervisor_stop(sup);
+        }
+    }
+
+    /// A child's graceful stop carries no fault: a supervisor that is stopping
+    /// and never restarts it leaves the run successful.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn cancelling_a_graceful_restart_is_no_fault() {
+        use crate::supervisor::{
+            admit_child_event, publish_supervisor_cancellation, ConstructionEvent,
+        };
+        let _runtime = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: this test exclusively owns the supervisor until stop.
+        unsafe {
+            let sup = hew_supervisor_new(0, 3, 5);
+            (*sup).constructing.store(true, Ordering::Release);
+            assert!(admit_child_event(
+                sup,
+                ConstructionEvent::Actor(ChildEvent {
+                    child_index: 0,
+                    child_id: 123,
+                    exit_state: HewActorState::Stopped as i32,
+                    end_reason: crate::internal::types::ActorEndReason::from_terminal(
+                        HewActorState::Stopped as i32,
+                        false
+                    ),
+                    crash_code: 0,
+                    fault_record: FaultRecord::NONE.as_raw(),
+                })
+            ));
+            publish_supervisor_cancellation(sup);
+            assert_eq!(crate::exit_status::final_exit_code(0), 0);
             hew_supervisor_stop(sup);
         }
     }

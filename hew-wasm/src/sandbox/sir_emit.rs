@@ -951,6 +951,7 @@ impl<'m> Walker<'m> {
                             .collect(),
                     }),
                     max_heap_bytes: actor.max_heap_bytes.map(|bytes| bytes.to_string()),
+                    background: actor.is_background,
                 })
             })
             .collect()
@@ -1010,12 +1011,12 @@ impl<'m> Walker<'m> {
                                     hew_sir::SemStopDeadline::Literal(ns) => u64::try_from(ns).ok(),
                                     _ => None,
                                 },
-                                stop_config: match *stop_deadline {
-                                    hew_sir::SemStopDeadline::Config(index) => Some(index),
-                                    _ => None,
-                                },
                                 is_pool: pool_count.is_some(),
                                 backoff: supervisor.child_backoff(index).is_some(),
+                                stop_bound: matches!(
+                                    stop_deadline,
+                                    hew_sir::SemStopDeadline::Evaluated(_)
+                                ),
                                 spawn: self.function_id(*spawn)?,
                             })
                         })

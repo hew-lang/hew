@@ -187,6 +187,15 @@ impl LowerCtx<'_> {
                     stop: child
                         .stop
                         .as_ref()
+                        .and_then(|stop| match stop {
+                            hew_parser::ast::StopBound::Within(duration) => Some(duration),
+                            // The checker publishes each `none` that sets no
+                            // limit; any other names the bound.
+                            hew_parser::ast::StopBound::Unbounded(word) => {
+                                (!self.unbounded_stops.contains(&self.mk_key(&word.1)))
+                                    .then_some(word)
+                            }
+                        })
                         .map(|duration| self.lower_expr(duration, IntentKind::Read)),
                     backoff: child
                         .backoff
@@ -518,6 +527,7 @@ impl LowerCtx<'_> {
             methods,
             lifecycle_hooks,
             max_heap_bytes: decl.max_heap_bytes,
+            is_background: decl.is_background,
             is_isolated: decl.is_isolated,
             cycle_capable,
             protocol_descriptor,

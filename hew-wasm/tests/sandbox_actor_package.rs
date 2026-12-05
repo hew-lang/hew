@@ -1222,6 +1222,17 @@ fn zero_restart_budget_settles_nested_roles_without_restarting() {
     assert_eq!(trace["final_state"]["exit_code"], 1);
 }
 
+/// The native give-up reports go to stderr, which the sandbox does not write,
+/// so the case compares its output and status here.
+#[test]
+fn a_nested_give_up_after_a_graceful_stop_succeeds() {
+    let trace = execute(include_str!(
+        "../../tests/core-acceptance/cases/supervisor-nested-graceful-give-up-succeeds.hew"
+    ));
+    assert_eq!(stdout(&trace), "root gave up\n");
+    assert_eq!(trace["final_state"]["exit_code"], 0);
+}
+
 #[test]
 fn simultaneous_sibling_faults_settle_after_effective_group_recovery() {
     let source = r#"actor Worker {
@@ -2748,7 +2759,7 @@ fn work_that_nothing_can_wake_is_reported_and_stops_in_order() {
     assert_eq!(
         stderr(&trace),
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-         hew:   Consumer#2: suspended\n"
+         hew:   Consumer#2 handler drain: waiting on a stream\n"
     );
     assert_eq!(stdout(&trace), "consumer stop\n");
     assert_eq!(exit_code(&trace), 1);
@@ -2814,7 +2825,7 @@ fn main() {{
         &queued,
         "turn 1\nholder stop\n",
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-         hew:   Holder#2: suspended, 2 queued\n",
+         hew:   Holder#2 handler wait: waiting on a stream, 2 queued\n",
         1,
     );
     // A turn that queues its own successor before it parks is no different.
@@ -2826,7 +2837,7 @@ fn main() {{
         &resending,
         "holder stop\n",
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-         hew:   Holder#2: suspended, 1 queued\n",
+         hew:   Holder#2 handler wait: waiting on a stream, 1 queued\n",
         1,
     );
     // A requested code outranks the stall's failure status.
@@ -2888,14 +2899,14 @@ fn main() {
         &trace,
         "fed 1\nturn 1\nfed 2\nfeeder deferred\nfeeder stop\nholder stop\n",
         "hew: program cannot finish: 2 actors wait on work that cannot arrive\n\
-         hew:   Holder#2: suspended, 1 queued\n\
-         hew:   Feeder#3: suspended\n",
+         hew:   Holder#2 handler wait: waiting on a stream, 1 queued\n\
+         hew:   Feeder#3 handler feed: suspended\n",
         1,
     );
 }
 
 #[test]
-fn a_stop_hook_that_can_never_finish_is_a_stall_of_its_own() {
+fn a_stop_hook_that_can_never_finish_is_terminated_without_a_second_report() {
     let trace = execute(
         r#"
 import std.stream;
@@ -2922,9 +2933,14 @@ fn main() {
 }
 "#,
     );
-    let report = "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-                  hew:   Holder#1: suspended\n";
-    ends(&trace, "turn\nhook start\n", &report.repeat(2), 1);
+    // A program reports one stall: the stop hook stuck after it is terminated.
+    ends(
+        &trace,
+        "turn\nhook start\n",
+        "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+         hew:   Holder#1 handler wait: waiting on a stream\n",
+        1,
+    );
 }
 
 const STALLED_MAIN: &str = r#"
@@ -2987,7 +3003,7 @@ fn a_main_that_can_never_finish_is_a_stall() {
     ends(
         &trace,
         "main deferred\nlease 1 closed\n",
-        "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+        "hew: program cannot finish: main waits on work that cannot arrive\n\
          hew:   main: suspended\n",
         1,
     );
@@ -3001,7 +3017,7 @@ fn a_main_that_can_never_finish_is_a_stall() {
         "main deferred\nlease 1 closed\nholder stop\n",
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
          hew:   main: suspended\n\
-         hew:   Holder#2: suspended\n",
+         hew:   Holder#2 handler wait: waiting on a stream\n",
         1,
     );
     // An actor it is still starting is its own wait, not an actor's.
@@ -3009,7 +3025,7 @@ fn a_main_that_can_never_finish_is_a_stall() {
     ends(
         &trace,
         "begin\nmain deferred\nlease 1 closed\n",
-        "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+        "hew: program cannot finish: main waits on work that cannot arrive\n\
          hew:   main: suspended\n",
         1,
     );
@@ -3052,7 +3068,7 @@ fn main() {
         &trace,
         "turn\n",
         "hew: shutdown deadline (10s) reached; cancelled 1 actor\n\
-         hew:   Holder#2: suspended\n",
+         hew:   Holder#2 handler wait: waiting on a stream\n",
         1,
     );
     assert_eq!(virtual_ms(&trace), 10_000);
@@ -3294,8 +3310,8 @@ fn a_shutdown_deadline_cancels_unfinished_work_and_fails_the_run() {
     assert_eq!(
         stderr(&trace),
         "hew: shutdown deadline (2s) reached; cancelled 2 actors\n\
-         hew:   Sleeper#1: suspended\n\
-         hew:   Worker#2: suspended, 3 queued\n"
+         hew:   Sleeper#1 handler nap: sleeping, wakes in 8s\n\
+         hew:   Worker#2 handler work: sleeping, wakes in 1s, 3 queued\n"
     );
     assert_eq!(stdout(&trace), "lease 1 closed\nidle stop\n");
     assert_eq!(exit_code(&trace), 1);
@@ -3500,7 +3516,7 @@ fn main() {
         &trace,
         "hook start\n",
         "hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-         hew:   Slow#1: suspended\n",
+         hew:   Slow#1: sleeping, wakes in 9s\n",
         1,
     );
 }
@@ -3635,7 +3651,7 @@ fn main() {
         "",
         "hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
          hew:   main: suspended\n\
-         hew:   W#1: suspended\n",
+         hew:   W#1 handler work: sleeping, wakes in 8s\n",
         1,
     );
     assert_eq!(virtual_ms(&trace), 2_000);
@@ -3875,7 +3891,7 @@ fn main() {
         "hew: failure: UserPanic (212): boom\n\
          hew: actor crash in Boom.boom (actor 2): UserPanic\n\
          hew: shutdown deadline (1s) reached; cancelled 2 actors\n\
-         hew:   Other#1: suspended\n\
+         hew:   Other#1: sleeping, wakes in 59m\n\
          hew:   supervisor#3/b: restart pending\n",
         1,
     );
@@ -3938,8 +3954,8 @@ fn main() {
     assert_eq!(
         stderr(&trace),
         "hew: shutdown deadline (1s) reached; cancelled 2 actors\n\
-         hew:   A#3: suspended\n\
-         hew:   A#5: suspended\n"
+         hew:   A#3 handler nap: sleeping, wakes in 9s\n\
+         hew:   A#5 handler nap: sleeping, wakes in 9s\n"
     );
 }
 
@@ -4109,7 +4125,7 @@ fn main() {
     assert_eq!(
         stderr(&trace),
         "hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-         hew:   Sleeper#1: suspended\n"
+         hew:   Sleeper#1 handler nap: sleeping, wakes in 9s\n"
     );
     assert_eq!(stdout(&trace), "");
     assert_eq!(exit_code(&trace), 5);

@@ -196,6 +196,8 @@ pub struct SemActor {
     /// `Some` exactly when `overflow` is [`SemActorOverflow::Coalesce`].
     pub coalesce: Option<SemActorCoalesce>,
     pub max_heap_bytes: Option<u64>,
+    /// `#[background]`: the actor's turns, waits and timers are not work.
+    pub is_background: bool,
 }
 
 impl SemModule {
@@ -901,6 +903,9 @@ impl ActorOperation {
                 let mut arguments = supervisor.config.clone();
                 for _ in supervisor.backoff_children() {
                     arguments.extend([ResolvedTy::Duration, ResolvedTy::Duration]);
+                }
+                for _ in supervisor.stop_bound_children() {
+                    arguments.push(ResolvedTy::Duration);
                 }
                 if supervisor
                     .children

@@ -1,0 +1,32 @@
+// `none` in a `stop:` clause is read in each module's own scope. Here no
+// `none` is in scope, so the clause sets no limit and the hook finishes; the
+// clause at the same offset in `lib` names that module's constant, which cuts
+// its hook, and `clock`'s names a function, which sets no limit.
+//
+// Negative control: deciding the clause by its byte offset alone gives both
+// files' clauses the same reading.
+import lib;
+import clock;
+
+actor Flusher {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        sleep(300ms);
+        println(f"{name} flushed");
+    }
+}
+
+supervisor Store {
+    child own: Flusher { name: "own" } stop: none;
+}
+
+fn main() {
+    let store = spawn Store;
+    stop(store);
+    stopped(store);
+    lib.run();
+    clock.run();
+    println("main done");
+}

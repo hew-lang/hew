@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-main-waits-on-a-late-feed"
+intent = "A main that waits on a pipe a sleeping handler will feed is not stalled: the value arrives and the run exits 0."
+source = "cases/program-end-main-waits-on-a-late-feed.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "got 7\n"
+exit = 0

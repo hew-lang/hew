@@ -17,7 +17,7 @@ pub enum SirDiagnosticKind {
     /// A demanded generator transfer retains a value that is not Send.
     InvalidGeneratorSend {
         message: String,
-        site: crate::GeneratorSendSite,
+        site: crate::SourceSite,
     },
     /// A source linear owner remains at a normal scope exit or replacement.
     UnconsumedLinear {
@@ -2030,6 +2030,20 @@ fn verify_callable_table<'a>(
                     diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
                         callable: callable.id,
                         reason: "backoff body is not its declaration's checked policy".into(),
+                    }));
+                }
+            }
+            CallableInstance::SupervisorStopBound { supervisor, child } => {
+                if module
+                    .supervisor(*supervisor)
+                    .and_then(|supervisor| supervisor.children.get(*child as usize))
+                    .is_none_or(|declared| {
+                        declared.stop_deadline != crate::SemStopDeadline::Evaluated(callable.id)
+                    })
+                {
+                    diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
+                        callable: callable.id,
+                        reason: "stop bound body is not its declaration's checked bound".into(),
                     }));
                 }
             }

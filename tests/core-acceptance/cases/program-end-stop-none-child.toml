@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stop-none-child"
+intent = "A supervised child declared `stop: none` finishes its stop hook however long it takes, while a sibling bounded by `stop: 1s` is terminated."
+source = "cases/program-end-stop-none-child.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main done\npatient flushed at 31000ms\n"
+exit = 0

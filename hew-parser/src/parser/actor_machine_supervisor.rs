@@ -284,6 +284,7 @@ impl Parser<'_> {
             mailbox_span,
             is_isolated: false,
             is_confined: false,
+            is_background: false,
             doc_comment: None,
             max_heap_bytes: None, // set by parse_item from outer #[max_heap] attr
         })
@@ -1443,7 +1444,7 @@ impl Parser<'_> {
                     //   count: <expr>            (pool children only)
                     let mut restart: Option<RestartPolicy> = None;
                     let mut count: Option<Spanned<Expr>> = None;
-                    let mut stop: Option<Spanned<Expr>> = None;
+                    let mut stop: Option<StopBound> = None;
                     let mut child_backoff: Option<Spanned<Expr>> = None;
                     let mut wired_to: Option<Vec<(String, String)>> = None;
                     let mut seen_wired_to = false;
@@ -1513,11 +1514,28 @@ impl Parser<'_> {
                                         self.error_with_hint(
                                             "supervisor child `stop:` requires a duration"
                                                 .to_string(),
-                                            "write `stop: 30s` or `stop: 0s` to terminate at once",
+                                            "write `stop: 30s`, `stop: 0s` to terminate at once, \
+                                             or `stop: none` for no limit",
                                         );
                                         None
                                     }
-                                    _ => self.parse_expr(),
+                                    // `none` is contextual here: the stop hook
+                                    // may take as long as it needs. It stays an
+                                    // identifier, so a value of that name in
+                                    // scope is still the bound.
+                                    Some(Token::Identifier("none")) => {
+                                        let word_end = self.peek_span().end;
+                                        self.parse_expr().map(|expr| {
+                                            if matches!(expr.0, Expr::Ident(_))
+                                                && expr.1.end == word_end
+                                            {
+                                                StopBound::Unbounded(expr)
+                                            } else {
+                                                StopBound::Within(expr)
+                                            }
+                                        })
+                                    }
+                                    _ => self.parse_expr().map(StopBound::Within),
                                 };
                                 if stop.is_some() {
                                     self.error_at(

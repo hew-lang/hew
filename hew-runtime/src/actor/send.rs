@@ -341,6 +341,24 @@ pub(crate) unsafe fn try_terminalize_idle_actor(
     true
 }
 
+/// Close `actor` to new messages and cancel its timers: the first step of
+/// every stop. The stop sequence closes a whole group before it requests any
+/// stop, so a hook that runs while the others are still being asked finds
+/// its peers closed, as they would be had all been asked at once.
+///
+/// # Safety
+///
+/// `actor` must be a live actor pointer returned by a spawn function.
+pub(crate) unsafe fn close_admission(actor: *mut HewActor) {
+    // SAFETY: Caller guarantees `actor` is live throughout this request.
+    let mb = unsafe { (*actor).mailbox }.cast::<HewMailbox>();
+    if !mb.is_null() {
+        // SAFETY: the mailbox remains live with this actor.
+        unsafe { mailbox::mailbox_close(mb) };
+    }
+    crate::timer_periodic::cancel_all_timers_for_actor(actor);
+}
+
 /// Request a graceful actor stop without waiting for the actor's release.
 ///
 /// Closing admission preserves every queued message and the active turn. An
@@ -353,13 +371,9 @@ pub(crate) unsafe fn try_terminalize_idle_actor(
 pub(crate) unsafe fn hew_actor_request_stop(actor: *mut HewActor) {
     cabi_guard!(actor.is_null());
     // SAFETY: Caller guarantees `actor` is live throughout this request.
+    unsafe { close_admission(actor) };
+    // SAFETY: as above.
     let a = unsafe { &*actor };
-    let mb = a.mailbox.cast::<HewMailbox>();
-    if !mb.is_null() {
-        // SAFETY: the mailbox remains live with this actor.
-        unsafe { mailbox::mailbox_close(mb) };
-    }
-    crate::timer_periodic::cancel_all_timers_for_actor(actor);
     if a.native
         .as_ref()
         .is_some_and(|native| native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
@@ -379,6 +393,48 @@ pub(crate) unsafe fn hew_actor_request_stop(actor: *mut HewActor) {
     }
 }
 
+/// Cancel the handler turn parked on `actor` and keep the actor: a stall asks
+/// this of every turn nothing can wake (HEW-SPEC-2026 §5.9.5). The turn unwinds
+/// as at any suspension and its caller is answered as by a stopped actor; the
+/// messages queued behind it are discarded, and later ones are served. A turn
+/// in a stop hook or a resource's close is not a handler turn: the stop that
+/// runs it ends it. Returns whether a cancellation was newly asked for.
+///
+/// # Safety
+/// `actor` must be a live actor pointer returned by a spawn function.
+pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
+    // SAFETY: caller guarantees the actor is live for this request.
+    let a = unsafe { &*actor };
+    let state = a.actor_state.load(Ordering::Acquire);
+    let parked = state == HewActorState::Suspended as i32
+        || (state == HewActorState::Runnable as i32 && crate::coro_exec::has_live_parked_cont(a));
+    if !parked
+        || a.checked_invocation.load(Ordering::Acquire).is_null()
+        || a.native
+            .as_ref()
+            .is_some_and(|native| native.cleanup.is_driving())
+    {
+        return false;
+    }
+    let mb = a.mailbox.cast::<HewMailbox>();
+    // SAFETY: the mailbox remains live with this actor.
+    if !unsafe { mailbox::mailbox_request_turn_cancel(mb) } {
+        return false;
+    }
+    if a.actor_state
+        .compare_exchange(
+            HewActorState::Suspended as i32,
+            HewActorState::Runnable as i32,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+    {
+        crate::resume::sched_enqueue(actor);
+    }
+    true
+}
+
 /// Legacy forceful stop entry used by existing runtime teardown until native
 /// lifecycle lowering switches all callers to explicit stop or terminate.
 ///
@@ -388,13 +444,10 @@ pub(crate) unsafe fn hew_actor_request_stop(actor: *mut HewActor) {
 pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
     cabi_guard!(actor.is_null());
     // SAFETY: caller keeps the actor and its mailbox live.
+    unsafe { close_admission(actor) };
+    // SAFETY: as above.
     let a = unsafe { &*actor };
     let mb = a.mailbox.cast::<HewMailbox>();
-    if !mb.is_null() {
-        // SAFETY: the mailbox belongs to the actor.
-        unsafe { mailbox::mailbox_close(mb) };
-    }
-    crate::timer_periodic::cancel_all_timers_for_actor(actor);
     if a.native
         .as_ref()
         .is_some_and(|native| native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
@@ -430,6 +483,13 @@ pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    /// Runs once on the terminating thread right after admission closes.
+    pub(crate) static TERMINATE_ADMISSION_CLOSED_HOOK: Cell<Option<Box<dyn FnOnce()>>> =
+        const { Cell::new(None) };
+}
+
 /// Request forceful actor termination without waiting for release.
 ///
 /// Admission closes immediately, queued messages are discarded by the next
@@ -445,10 +505,17 @@ pub unsafe extern "C" fn hew_actor_terminate(actor: *mut HewActor) {
     let a = unsafe { &*actor };
     let mb = a.mailbox.cast::<HewMailbox>();
     if !mb.is_null() {
-        // SAFETY: the mailbox remains live with this actor.
-        unsafe { mailbox::mailbox_close(mb) };
+        // Record the cause before admission closes: a turn that ends on the
+        // closed mailbox ends the actor itself and reads the cause to decide
+        // whether its stop hooks run.
         // SAFETY: termination is a distinct end reason from legacy stop.
         unsafe { mailbox::mailbox_request_terminate(mb) };
+        // SAFETY: the mailbox remains live with this actor.
+        unsafe { mailbox::mailbox_close(mb) };
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if let Some(hook) = TERMINATE_ADMISSION_CLOSED_HOOK.take() {
+            hook();
+        }
         // SAFETY: the flag is a nonallocating out-of-band cancellation request.
         unsafe { mailbox::mailbox_request_stop(mb) };
     }

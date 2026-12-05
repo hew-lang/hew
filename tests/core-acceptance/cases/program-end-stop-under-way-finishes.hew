@@ -1,0 +1,28 @@
+// A supervisor stop that `main` starts and does not wait for still finishes
+// before the program ends: every child's stop hook runs, latest started
+// first, even a hook that sleeps.
+//
+// Negative control: a program end that does not wait for the stop under way
+// shuts the runtime down beneath it, and the later hooks never run.
+
+actor Worker {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        sleep(20ms);
+        println(f"{name} stop");
+    }
+}
+
+supervisor Crew {
+    child first: Worker { name: "first" };
+    child second: Worker { name: "second" };
+    child third: Worker { name: "third" };
+}
+
+fn main() {
+    let crew = spawn Crew;
+    stop(crew);
+    println("main done");
+}

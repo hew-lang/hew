@@ -1,0 +1,14 @@
+// A `stop:` bound is a duration. A parameter of another type is refused at the
+// bound, as is any other expression that is not a duration.
+actor Worker {
+    let name: string;
+}
+
+supervisor Crew(grace: i64) {
+    child worker: Worker { name: "worker" } stop: grace;
+    child other: Worker { name: "other" } stop: "1s";
+}
+
+fn main() {
+    let _crew = spawn Crew { grace: 5 };
+}

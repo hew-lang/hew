@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-background-pool-and-hook-spawn"
+intent = "#[background] pool members never hold the program open, and a background actor a foreground stop hook starts is terminated quietly too."
+source = "cases/program-end-background-pool-and-hook-spawn.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\ncloser stop\n"
+exit = 0

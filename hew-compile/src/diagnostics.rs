@@ -413,6 +413,21 @@ impl SourceSnapshot {
         &self.modules
     }
 
+    /// The text and diagnostic label of the file a semantic site indexes.
+    #[must_use]
+    pub fn origin_source(
+        &self,
+        origin: &hew_sir::FunctionSourceOrigin,
+    ) -> Option<(Arc<str>, String)> {
+        match origin {
+            hew_sir::FunctionSourceOrigin::RootUnit => {
+                Some((Arc::clone(&self.root_source), self.root_filename.clone()))
+            }
+            hew_sir::FunctionSourceOrigin::Foreign(module) => self.source(module),
+            hew_sir::FunctionSourceOrigin::Unknown => None,
+        }
+    }
+
     pub(crate) fn source(&self, origin: &str) -> Option<(Arc<str>, String)> {
         self.modules.get(origin).cloned().or_else(|| {
             self.documents
@@ -641,14 +656,7 @@ pub fn ownership_diagnostics_to_frontend(
     diagnostics: Vec<hew_sir::SirDiagnostic>,
     sources: &SourceSnapshot,
 ) -> Vec<FrontendDiagnostic> {
-    let source_for = |origin: &hew_sir::FunctionSourceOrigin| match origin {
-        hew_sir::FunctionSourceOrigin::RootUnit => Some((
-            Arc::clone(&sources.root_source),
-            sources.root_filename.clone(),
-        )),
-        hew_sir::FunctionSourceOrigin::Foreign(module) => sources.source(module),
-        hew_sir::FunctionSourceOrigin::Unknown => None,
-    };
+    let source_for = |origin: &hew_sir::FunctionSourceOrigin| sources.origin_source(origin);
     diagnostics
         .into_iter()
         .map(|diagnostic| {

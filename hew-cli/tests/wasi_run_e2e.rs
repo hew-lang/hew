@@ -475,6 +475,68 @@ mod program_end {
     fn deadline_cuts_work() {
         assert_native_wasi_cases(&["program-end-deadline-cuts-work"]);
     }
+
+    #[test]
+    fn stop_order() {
+        assert_native_wasi_cases(&[
+            "program-end-idle-actors-stop-in-reverse-order",
+            "program-end-stop-order-clients-first",
+            "program-end-stop-none-child",
+            "program-end-stop-none-names-a-parameter",
+            "stop-none-scopes",
+        ]);
+    }
+
+    #[test]
+    fn background_actors_end_quietly() {
+        assert_native_wasi_cases(&[
+            "program-end-background-sleeper",
+            "program-end-background-actors-end-quietly",
+            "program-end-background-backoff-is-not-work",
+            "program-end-background-pool-and-hook-spawn",
+        ]);
+    }
+
+    #[test]
+    fn supervised_stall_runs_hooks() {
+        assert_native_wasi_cases(&["program-end-supervised-stall-runs-hooks"]);
+    }
+
+    #[test]
+    fn close_refuses_parked_root_call() {
+        assert_native_wasi_cases(&["program-end-close-refuses-parked-root-call"]);
+    }
+
+    #[test]
+    fn main_parked_on_a_pipe() {
+        assert_native_wasi_cases(&[
+            "program-end-main-stalls-on-a-pipe",
+            "program-end-main-waits-on-a-late-feed",
+        ]);
+    }
+
+    #[test]
+    fn stuck_stop_while_main_waits() {
+        assert_native_wasi_cases(&["program-end-stuck-stop-while-main-waits"]);
+    }
+
+    #[test]
+    fn stop_under_way_runs_beside_main() {
+        assert_native_wasi_cases(&[
+            "program-end-stop-hook-feeds-main",
+            "program-end-stop-waits-on-a-turn-main-feeds",
+        ]);
+    }
+
+    #[test]
+    fn slow_close_has_no_limit() {
+        assert_native_wasi_cases(&["program-end-slow-close-has-no-limit"]);
+    }
+
+    #[test]
+    fn cut_names_waits() {
+        assert_native_wasi_cases(&["program-end-cut-names-waits"]);
+    }
 }
 
 // Each fixture keeps native/WASI and O0/O2 coverage under its own test deadline.
@@ -506,6 +568,26 @@ mod supervised_actor_lifecycle {
     #[test]
     fn supervisor_role_observations() {
         assert_native_wasi_cases(&["supervisor-role-observations"]);
+    }
+
+    #[test]
+    fn supervisor_role_lifecycle() {
+        assert_native_wasi_cases(&["supervisor-role-lifecycle"]);
+    }
+
+    #[test]
+    fn supervisor_role_stop_then_stopped() {
+        assert_native_wasi_cases(&["supervisor-role-stop-then-stopped"]);
+    }
+
+    #[test]
+    fn supervisor_stop_bounds_are_evaluated_at_construction() {
+        assert_native_wasi_cases(&[
+            "supervisor-stop-bound-evaluated",
+            "supervisor-stop-bound-faults-construction",
+            "imported-supervisor-stop-bound",
+            "supervisor-expressions-capture-parameters",
+        ]);
     }
 
     #[test]

@@ -220,8 +220,8 @@ pub(crate) unsafe fn fault_trap_bridge(code: std::ffi::c_int, reported: bool) {
 /// stop every actor and verify that all routes and teardown leases drained.
 /// The driver waits for timers, so a sleeping handler finishes.
 pub(crate) fn drain_to_quiescence() -> i32 {
-    let end = crate::program_end::finish_root();
-    crate::program_end::settle(end);
+    crate::program_end::finish_root();
+    crate::program_end::settle();
     if !stop_actors() {
         return 1;
     }
@@ -240,22 +240,64 @@ pub(crate) fn drain_to_quiescence() -> i32 {
     0
 }
 
-/// Stop roots in reverse registration order, then every remaining actor. A
-/// stop hook may start either, so the order repeats until neither is left.
+/// The stop order (HEW-SPEC-2026 §5.9.4): supervisor stops already under way
+/// finish, `#[background]` actors end quietly, then unsupervised actors in
+/// reverse spawn order, awaited together, then top-level supervisors latest
+/// first. A stop hook may start any of these, so the order repeats until none
+/// is left; then every stopped actor is freed. An actor that not even
+/// termination could end is left behind while the rest stop, and the stop
+/// fails.
 fn stop_actors() -> bool {
+    use crate::lifetime::live_actors::{ActorIncarnation, StopSelection};
+    let mut left: Vec<ActorIncarnation> = Vec::new();
+    let unfinished = |selection, left: &[ActorIncarnation]| {
+        let mut actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(selection);
+        actors.retain(|live| !left.contains(live));
+        actors
+    };
     loop {
-        if !crate::supervisor::roots::stop_registered_supervisors() {
-            return false;
-        }
         // Root teardown can enqueue detached incarnation frees. Drain them
-        // before selecting the remaining process-owned actors.
+        // before selecting what stops next. Only `#[background]` turns may
+        // never be quiet, and the driver returns once they alone remain.
         crate::driver::run_to_quiescence();
-        let actors = crate::lifetime::live_actors::snapshot_live_incarnations();
-        if actors.is_empty() {
-            return true;
+        // A supervisor stop under way, such as one `main` or a stop hook
+        // requested, finishes its own tree first, hooks included: they may
+        // still call any actor the order ends next, a `#[background]` one
+        // included. The driver recovers a stall in it before reporting one.
+        let under_way = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
+        if under_way() {
+            if crate::driver::advance_program(under_way) == crate::driver::Advance::Stuck {
+                return false;
+            }
+            continue;
         }
-        if !await_stops(&actors) {
-            return false;
+        // `#[background]` actors go next, quietly, and so do any that a stop
+        // hook starts (HEW-SPEC-2026 §5.9.1).
+        let background = unfinished(StopSelection::Background, &left);
+        if !background.is_empty() {
+            left.extend(await_ends(&background, Request::Terminate));
+            continue;
+        }
+        let actors = unfinished(StopSelection::Unsupervised, &left);
+        if !actors.is_empty() {
+            left.extend(await_ends(&actors, Request::Stop));
+            continue;
+        }
+        if !crate::supervisor::roots::with_supervisor_roots(|roots| roots.is_empty()) {
+            if !crate::supervisor::roots::stop_registered_supervisors() {
+                return false;
+            }
+            continue;
+        }
+        let mut actors = crate::lifetime::live_actors::snapshot_live_incarnations();
+        actors.retain(|live| !left.contains(live));
+        if actors.is_empty() {
+            return left.is_empty();
+        }
+        let stuck = await_ends(&actors, Request::Stop);
+        if !stuck.is_empty() {
+            left.extend(stuck);
+            continue;
         }
         for target in actors {
             let actor = crate::lifetime::live_actors::with_live_incarnation(
@@ -271,45 +313,64 @@ fn stop_actors() -> bool {
                 return false;
             }
         }
-        crate::driver::run_to_quiescence();
     }
 }
 
-/// Stop `actors` and run their hooks to the end. A hook that nothing can wake
-/// is a stall: it is reported and cancelled, so the others still stop. False
-/// when that cancellation cannot end it either.
-fn await_stops(actors: &[crate::lifetime::live_actors::ActorIncarnation]) -> bool {
+/// How the stop sequence ends an actor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    /// Its `#[on(stop)]` hooks run. One that nothing can wake is a stall.
+    Stop,
+    /// `terminate` semantics for a `#[background]` actor: no hook runs.
+    Terminate,
+}
+
+/// End `actors` and run their hooks to the end. At a stall every parked
+/// handler turn is cancelled, so a hook waiting on one goes on; when nothing
+/// more can be cancelled the stuck ones are terminated. Returns those still
+/// stuck after that: what their cleanup waits for cannot arrive.
+fn await_ends(
+    actors: &[crate::lifetime::live_actors::ActorIncarnation],
+    request: Request,
+) -> Vec<crate::lifetime::live_actors::ActorIncarnation> {
     let mut stopping: Vec<_> = actors
         .iter()
         .filter_map(|&target| {
             crate::lifetime::live_actors::with_live_incarnation(target, |actor| {
-                // A turn that still runs can never finish: it is cancelled.
-                // SAFETY: the exact incarnation pin protects this stop request.
-                unsafe { crate::actor::hew_actor_stop(actor.as_ptr()) };
+                // SAFETY: the exact incarnation pin protects this request.
+                unsafe {
+                    match request {
+                        Request::Stop => crate::actor::hew_actor_stop(actor.as_ptr()),
+                        Request::Terminate => crate::actor::hew_actor_terminate(actor.as_ptr()),
+                    }
+                }
                 actor.actor().native_completion().cloned()
             })
             .flatten()
             .map(|completion| (target, completion))
         })
         .collect();
-    let mut terminated = false;
+    let mut terminated = request == Request::Terminate;
     loop {
         stopping.retain(|(_, completion)| !completion.is_finished());
         if stopping.is_empty() {
-            return true;
+            return Vec::new();
         }
-        if crate::driver::drain_poll(std::time::Duration::ZERO, || {
+        if crate::driver::advance_program(|| {
             stopping
                 .iter()
                 .any(|(_, completion)| !completion.is_finished())
-        }) {
+        }) == crate::driver::Advance::Recheck
+        {
             continue;
         }
+        let Some(_escalation) = crate::program_end::report_stop_stall() else {
+            continue;
+        };
         if terminated {
-            return false;
+            return stopping.into_iter().map(|(target, _)| target).collect();
         }
         terminated = true;
-        crate::program_end::report_stall();
         for (target, _) in &stopping {
             crate::lifetime::live_actors::with_live_incarnation(*target, |actor| {
                 // SAFETY: the exact incarnation pin protects this request.
@@ -329,14 +390,22 @@ pub(crate) fn close_admission_for_shutdown() {
     crate::timer_periodic::close_timer_admission();
 }
 
-/// Ready participants, live tasks, actors in a turn, pending one-shots and
-/// supervisor restarts still to take effect.
+/// Ready participants, live tasks, actors in a turn, pending one-shots,
+/// supervisor restarts still to take effect and supervisor stops under way,
+/// whose hooks are turns still to run. Everything a `#[background]` actor does
+/// is not work.
 pub(crate) fn program_work_remains() -> bool {
-    crate::driver::has_queued_work()
+    let stopping = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
+    let any = crate::driver::has_queued_work()
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || crate::lifetime::live_actors::has_active_guest_actor()
         || crate::timer_periodic::has_pending_one_shots()
         || crate::supervisor::roots::has_pending_guest_work()
+        || stopping();
+    any && (!crate::actor_names::has_background()
+        || stopping()
+        || crate::supervisor::roots::has_pending_guest_transition()
+        || crate::program_end::foreground_work_remains())
 }
 
 /// Only the driver runs on wasm32; it decides progress itself.

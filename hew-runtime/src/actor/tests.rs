@@ -6849,6 +6849,47 @@ fn terminate_fires_on_normal_stop_and_not_on_crash() {
 }
 
 #[test]
+fn a_turn_that_ends_as_termination_closes_admission_runs_no_stop_hook() {
+    let _guard = crate::runtime_test_guard();
+    TERMINATE_CALL_COUNT.store(0, Ordering::SeqCst);
+    let src = crate::mem::buf_try_alloc(8);
+    assert!(!src.is_null());
+    // SAFETY: spawn deep-copies the 8 bytes.
+    let actor = unsafe { hew_actor_spawn(src, 8, Some(noop_dispatch)) };
+    assert!(!actor.is_null());
+    // SAFETY: spawn copied the bytes; release the source.
+    unsafe { crate::mem::buf_free(src) };
+    // SAFETY: the actor is live and idle.
+    unsafe { hew_actor_set_terminate(actor, counting_terminate_callback) };
+    let raw = actor as usize;
+    // A worker's turn ends inside the request: it finds admission closed and
+    // nothing queued, and ends the actor itself.
+    super::send::TERMINATE_ADMISSION_CLOSED_HOOK.set(Some(Box::new(move || {
+        let actor = raw as *mut HewActor;
+        // SAFETY: the test keeps the actor live through the request.
+        unsafe { &*actor }
+            .actor_state
+            .store(HewActorState::Runnable as i32, Ordering::Release);
+        crate::activation::activate_actor_for_test(actor);
+    })));
+    // SAFETY: the actor is live for the request.
+    unsafe { hew_actor_terminate(actor) };
+    assert_eq!(
+        // SAFETY: the actor stays live until the free below.
+        unsafe { &*actor }.actor_state.load(Ordering::Acquire),
+        HewActorState::Stopped as i32,
+        "the turn ended the actor"
+    );
+    assert_eq!(
+        TERMINATE_CALL_COUNT.load(Ordering::SeqCst),
+        0,
+        "termination never runs the stop hook, whichever thread ends the actor"
+    );
+    // SAFETY: the actor is stopped and owned here.
+    assert_eq!(unsafe { hew_actor_free(actor) }, 0);
+}
+
+#[test]
 fn free_actor_resources_times_out_on_hanging_terminate() {
     let _guard = crate::runtime_test_guard();
     // Simulate an actor whose terminate_called is true but
@@ -7462,10 +7503,7 @@ fn a_terminated_pool_keeps_its_retired_count_after_the_free() {
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
     let _hot = HotTier;
     crate::observe::set_hot_tier_enabled(true);
-    crate::profiler::actor_registry::register_dispatch_type(
-        Some(pool_dispatch),
-        "RetiringPool".to_owned(),
-    );
+    crate::actor_names::register_dispatch_type(Some(pool_dispatch), "RetiringPool".to_owned());
     let pool: Vec<_> = (0..3)
         .map(|_| {
             publish_native_test_actor_with(

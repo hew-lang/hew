@@ -184,11 +184,16 @@ impl Verifier {
         self.block(&func.body);
     }
 
-    /// Supervisor declarations contribute their node, owner binding and every
-    /// configuration expression.
+    /// Supervisor declarations contribute their node, owner binding,
+    /// construction parameters and every configuration expression. The
+    /// parameters are in scope for those expressions, a closure's captures
+    /// included.
     fn supervisor(&mut self, sup: &HirSupervisorDecl) {
         self.node(sup.node, sup.span.clone());
         self.binding(sup.owner.id, sup.owner.span.clone());
+        for param in &sup.params {
+            self.binding(param.id, param.span.clone());
+        }
         if let Some(backoff) = &sup.backoff {
             self.expr(backoff);
         }

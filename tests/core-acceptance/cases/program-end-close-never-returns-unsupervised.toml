@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-close-never-returns-unsupervised"
+intent = "An unsupervised actor whose resource close never returns is reported and left behind; its sibling and the supervised child still stop, and the run exits 1."
+source = "cases/program-end-close-never-returns-unsupervised.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\nloose stop\nsupervised stop\n"
+exit = 1

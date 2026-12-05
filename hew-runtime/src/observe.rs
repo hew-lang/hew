@@ -847,8 +847,7 @@ fn push_mailbox_loss_series(out: &mut String) {
     counts.sort_unstable();
     let _ = writeln!(out, "# TYPE {name} counter");
     for (dispatch, retired) in counts {
-        let actor_type =
-            crate::profiler::actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch);
+        let actor_type = crate::actor_names::type_name(dispatch);
         let _ = writeln!(
             out,
             "{name}{{dispatch=\"0x{dispatch:x}\",actor_type=\"{}\"}} {retired}",

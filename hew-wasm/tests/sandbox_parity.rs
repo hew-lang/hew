@@ -111,6 +111,38 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-stopped-after-crash.hew",
     },
     ParityCase {
+        // An ask queued behind the message that crashes its actor is refused
+        // rather than left without a reply.
+        test_name: "actor_ask_queued_behind_crash_refused",
+        source_rel: "tests/core-acceptance/cases/actor-ask-queued-behind-crash-refused.hew",
+    },
+    ParityCase {
+        // `stopped` on a role waits for the incarnation its latest stop
+        // selected, even once a replacement fills the slot.
+        test_name: "supervisor_role_stop_then_stopped",
+        source_rel: "tests/core-acceptance/cases/supervisor-role-stop-then-stopped.hew",
+    },
+    ParityCase {
+        test_name: "supervisor_role_lifecycle",
+        source_rel: "tests/core-acceptance/cases/supervisor-role-lifecycle.hew",
+    },
+    ParityCase {
+        // A `stop:` bound is any duration expression, evaluated once at
+        // construction; one already passed acts as `0s`.
+        test_name: "supervisor_stop_bound_evaluated",
+        source_rel: "tests/core-acceptance/cases/supervisor-stop-bound-evaluated.hew",
+    },
+    ParityCase {
+        // A closure capturing the supervisor's parameters, in each expression
+        // the supervisor evaluates.
+        test_name: "supervisor_expressions_capture_parameters",
+        source_rel: "tests/core-acceptance/cases/supervisor-expressions-capture-parameters.hew",
+    },
+    ParityCase {
+        test_name: "supervisor_stop_bound_faults_construction",
+        source_rel: "tests/core-acceptance/cases/supervisor-stop-bound-faults-construction.hew",
+    },
+    ParityCase {
         // Deferred work runs as the scope ends, in reverse registration order.
         test_name: "defer_order",
         source_rel: "examples/sandbox-graduation/defer_order.hew",
@@ -1143,8 +1175,8 @@ enum ProgramEndReport {
     /// The case's own failure output, compared with the sandbox only.
     Unchecked,
     /// A cut or stall report: its exact first line, a line per listed actor
-    /// (by type prefix and an optional fragment) and the actors it must not
-    /// list. Wait reasons are not pinned here.
+    /// (by type prefix and a fragment, such as its wait) and the actors it
+    /// must not list.
     Report {
         first: &'static str,
         listed: &'static [(&'static str, &'static str)],
@@ -1272,7 +1304,7 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "tests/core-acceptance/cases/program-end-cut-permanent-child.hew",
         ProgramEndReport::Report {
             first: "hew: shutdown deadline (10ms) reached; cancelled 1 actor",
-            listed: &[("hew:   Worker#", "suspended")],
+            listed: &[("hew:   Worker#", "handler work: sleeping, wakes in 59m")],
             unlisted: &[],
         },
     ),
@@ -1338,6 +1370,272 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
     (
         "program-end-exit-skips-queued-work",
         "tests/core-acceptance/cases/program-end-exit-skips-queued-work.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-idle-actors-stop-in-reverse-order",
+        "tests/core-acceptance/cases/program-end-idle-actors-stop-in-reverse-order.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stop-order-clients-first",
+        "tests/core-acceptance/cases/program-end-stop-order-clients-first.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-supervised-stall-runs-hooks",
+        "tests/core-acceptance/cases/program-end-supervised-stall-runs-hooks.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Consumer#", "handler drain: waiting on a stream")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-close-refuses-parked-root-call",
+        "tests/core-acceptance/cases/program-end-close-refuses-parked-root-call.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stop-none-child",
+        "tests/core-acceptance/cases/program-end-stop-none-child.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stop-none-names-a-parameter",
+        "tests/core-acceptance/cases/program-end-stop-none-names-a-parameter.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "supervisor-stop-none-beside-a-function",
+        "tests/core-acceptance/cases/supervisor-stop-none-beside-a-function.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "supervisor-stop-goes-on-beside-other-work",
+        "tests/core-acceptance/cases/supervisor-stop-goes-on-beside-other-work.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-background-sleeper",
+        "tests/core-acceptance/cases/program-end-background-sleeper.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-background-actors-end-quietly",
+        "tests/core-acceptance/cases/program-end-background-actors-end-quietly.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-background-backoff-is-not-work",
+        "tests/core-acceptance/cases/program-end-background-backoff-is-not-work.hew",
+        ProgramEndReport::Unchecked,
+    ),
+    (
+        "program-end-background-pool-and-hook-spawn",
+        "tests/core-acceptance/cases/program-end-background-pool-and-hook-spawn.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-main-stalls-on-a-pipe",
+        "tests/core-acceptance/cases/program-end-main-stalls-on-a-pipe.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: main waits on work that cannot arrive",
+            listed: &[("hew:   main", "suspended")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-cut-names-waits",
+        "tests/core-acceptance/cases/program-end-cut-names-waits.hew",
+        ProgramEndReport::Report {
+            first: "hew: shutdown deadline (1s) reached; cancelled 6 actors",
+            listed: &[
+                ("hew:   Callee#1", " handler slow: sleeping, wakes in 59m"),
+                ("hew:   Caller#2", " handler call: waiting for a reply"),
+                ("hew:   Joiner#3", " handler join: waiting for a task"),
+                ("hew:   Reader#4", " handler read: waiting on a stream"),
+                ("hew:   Picker#7", " handler pick: suspended"),
+            ],
+            unlisted: &["hew:   Keeper#"],
+        },
+    ),
+    (
+        "program-end-main-waits-on-a-late-feed",
+        "tests/core-acceptance/cases/program-end-main-waits-on-a-late-feed.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stuck-stop-in-nested-supervisor",
+        "tests/core-acceptance/cases/program-end-stuck-stop-in-nested-supervisor.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Consumer#", "handler drain: waiting on a stream"),
+            ],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-stuck-stop-of-pool-member",
+        "tests/core-acceptance/cases/program-end-stuck-stop-of-pool-member.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Consumer#", "handler drain: waiting on a stream"),
+            ],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-stop-under-way-finishes",
+        "tests/core-acceptance/cases/program-end-stop-under-way-finishes.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stop-under-way-finishes-first",
+        "tests/core-acceptance/cases/program-end-stop-under-way-finishes-first.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stuck-stop-under-way",
+        "tests/core-acceptance/cases/program-end-stuck-stop-under-way.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Consumer#", "handler drain: waiting on a stream")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-hook-stop-with-stuck-hook",
+        "tests/core-acceptance/cases/program-end-hook-stop-with-stuck-hook.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Consumer#", "waiting on a stream")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-stall-reaches-every-phase",
+        "tests/core-acceptance/cases/program-end-stall-reaches-every-phase.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 2 actors wait on work that cannot arrive",
+            listed: &[
+                ("hew:   Consumer#2", " handler drain: waiting on a stream"),
+                ("hew:   Consumer#3", " handler drain: waiting on a stream"),
+            ],
+            unlisted: &["hew:   Cache#"],
+        },
+    ),
+    (
+        "program-end-stuck-stop-hook-calls-background",
+        "tests/core-acceptance/cases/program-end-stuck-stop-hook-calls-background.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Consumer#", "handler drain: waiting on a stream"),
+            ],
+            unlisted: &["hew:   Cache#"],
+        },
+    ),
+    (
+        "program-end-stuck-stop-while-main-waits",
+        "tests/core-acceptance/cases/program-end-stuck-stop-while-main-waits.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Consumer#", "handler drain: waiting on a stream"),
+            ],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-unsupervised-close-together",
+        "tests/core-acceptance/cases/program-end-unsupervised-close-together.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stall-cancels-turns-before-stopping",
+        "tests/core-acceptance/cases/program-end-stall-cancels-turns-before-stopping.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[(
+                "hew:   Consumer#",
+                "handler drain: waiting on a stream, 1 queued",
+            )],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-close-never-returns-unsupervised",
+        "tests/core-acceptance/cases/program-end-close-never-returns-unsupervised.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Holder#", ": waiting on a stream")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-close-never-returns-supervised",
+        "tests/core-acceptance/cases/program-end-close-never-returns-supervised.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Holder#", ": waiting on a stream")],
+            unlisted: &["hew:   Cache#"],
+        },
+    ),
+    (
+        "program-end-close-never-returns-nested",
+        "tests/core-acceptance/cases/program-end-close-never-returns-nested.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Holder#", ": waiting on a stream")],
+            unlisted: &["hew:   Member#"],
+        },
+    ),
+    (
+        "program-end-close-never-returns-role-stop",
+        "tests/core-acceptance/cases/program-end-close-never-returns-role-stop.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Holder#", ": waiting on a stream"),
+            ],
+            unlisted: &["hew:   Member#"],
+        },
+    ),
+    (
+        "program-end-stall-in-a-stop-another-stop-waits-on",
+        "tests/core-acceptance/cases/program-end-stall-in-a-stop-another-stop-waits-on.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Holder#", ": waiting on a stream"),
+            ],
+            unlisted: &["hew:   Member#"],
+        },
+    ),
+    (
+        "program-end-close-never-returns-while-main-waits",
+        "tests/core-acceptance/cases/program-end-close-never-returns-while-main-waits.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Holder#", ": waiting on a stream"),
+            ],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-background-spinner-yields-the-clock",
+        "tests/core-acceptance/cases/program-end-background-spinner-yields-the-clock.hew",
         ProgramEndReport::Quiet,
     ),
 ];
@@ -2215,6 +2513,52 @@ fn quoted_file_import_aliases_match_native() {
         &ParityCase {
             test_name: "file_import_alias_same_source",
             source_rel: "tests/core-acceptance/fixtures/file-import-alias/same_source.hew",
+        },
+        "",
+        inputs,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn imported_supervisor_stop_bounds_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let mut inputs = hew_compile::SourceSet::in_memory();
+    inputs.insert(
+        "lib.hew",
+        include_str!("../../tests/core-acceptance/fixtures/imported-supervisor-stop-bound/lib.hew"),
+    );
+    assert_case_with_inputs(
+        &ParityCase {
+            test_name: "imported_supervisor_stop_bound",
+            source_rel: "tests/core-acceptance/fixtures/imported-supervisor-stop-bound/main.hew",
+        },
+        "",
+        inputs,
+    );
+}
+
+/// Each module reads `stop: none` in its own scope, including two clauses at
+/// the same byte offset in different files.
+#[cfg(unix)]
+#[test]
+fn stop_none_scopes_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let mut inputs = hew_compile::SourceSet::in_memory();
+    inputs.insert(
+        "lib.hew",
+        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/lib.hew"),
+    );
+    inputs.insert(
+        "clock.hew",
+        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/clock.hew"),
+    );
+    assert_case_with_inputs(
+        &ParityCase {
+            test_name: "stop_none_scopes",
+            source_rel: "tests/core-acceptance/fixtures/stop-none-scopes/main.hew",
         },
         "",
         inputs,

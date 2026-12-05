@@ -49,6 +49,75 @@
 - A range pattern whose bound is a float, string, name or constant, or that
   is written `1...5` or `1..=5..=9`, gets a diagnostic naming that mistake.
 
+### Program lifetime and shutdown
+
+- Add `#[background]` for actors that should never hold a program open: such
+  an actor's turns, waits, timers and restart backoffs are not work, and once
+  everything else is done it is cancelled without its stop hooks, without a
+  report and without changing the exit status. A busy background actor does
+  not hold the clock either: sleeps and timers beside it still come due under
+  the deterministic driver, on WASI and in the sandbox.
+- A child's graceful stop no longer has a five-second default: it has no limit
+  unless its `stop:` clause sets one, and `stop: none` says so explicitly.
+  Unsupervised actors have no stop limit either.
+- Stop now runs in the documented order on every engine: unsupervised actors
+  in reverse spawn order, closed to new messages together and then stopped
+  together, then top-level supervisors, latest first. A supervisor stop
+  already under way, such as one `main` requested, is work: it finishes, hooks
+  included, before `#[background]` actors end and before the stop order
+  begins, so its hooks can still call any actor.
+- A stall is reported once and recovered the same way on every engine. It
+  cancels `main`, when `main` waits, and every handler turn that nothing can
+  wake: each caller is answered as by a stopped actor, the messages queued
+  behind the turn are discarded, and the actor keeps serving and stops in
+  order with its hooks, so a stop hook can still call it. Only when nothing
+  more can be cancelled is a stuck stop hook terminated, and an actor whose
+  cleanup still waits after that is left behind while the rest of the
+  program, its siblings included, stops.
+- Close refuses a root call parked on a full mailbox, as it already refused one
+  that had not yet parked.
+- The held-open, stall and cut reports name actor types without the profiler,
+  so WASI and release builds no longer print every actor as `Actor`. A parked
+  turn's line names its handler and what it waits on: `sleeping, wakes in 58m`,
+  `waiting for a reply`, `waiting on a stream`, `waiting on I/O` or
+  `waiting for a task`, and `suspended` for any other wait.
+- The threaded runtime decides a program's end when its last wake source goes,
+  its last worker parks or `main` parks, instead of polling every 10ms. A
+  `main` parked on work that nothing can wake is reported as a stall and the
+  program exits 1, as under the deterministic driver, instead of running until
+  it is killed.
+
+### Supervision
+
+- A child that stops itself gracefully no longer fails the run when its
+  supervisor stops before restarting it: a graceful stop carries no fault.
+- `stopped(role)` waits for the incarnation the role's latest `stop` or
+  `terminate` selected, so `stop(role); stopped(role);` on a permanent child
+  returns once that incarnation's cleanup is done instead of waiting on its
+  replacement.
+- A child's `stop:` bound may be a constant, a call or arithmetic over the
+  supervisor's parameters, evaluated once at construction; such a bound
+  previously stopped the build with an internal error.
+- A closure in a supervisor's child argument, pool count, backoff policy or
+  `stop:` bound may capture the supervisor's parameters; such a closure
+  previously stopped the build with an internal error.
+- `stop: none` beside a function named `none` still sets no limit, and the
+  compiler now warns that the function is not the bound; `stop: none()` calls
+  it.
+- A supervisor that gives up because a child's graceful stop spent its restart
+  budget leaves no fault, nested or not: a nested give-up of that kind no
+  longer makes the program exit 1.
+- On WASI, a call queued behind a message that crashes its actor is answered
+  as the call to a stopped actor, as on native targets, instead of waiting
+  forever.
+
+### Diagnostics
+
+- An ownership refusal in a function or supervisor declared in an imported
+  module names that module's file, line and column; it previously printed no
+  location. It names the declaration as written, such as `lib.rename`, rather
+  than an internal symbol.
+
 ## [0.11.3] - 2026-12-02
 
 ### Program lifetime and shutdown
@@ -57,9 +126,7 @@
   starts a five-second drain that abandons accepted work and skips stop hooks.
   Queued turns, sleeps, pending `mailbox(self, after: d)` timers and restart
   backoffs finish, `#[every]` handlers keep ticking meanwhile, and the actors
-  then stop in order: unsupervised actors in reverse spawn order, then
-  supervisors. Nothing has a default time limit, including a child's `stop:`;
-  `stop: none` says so explicitly.
+  then stop. Finishing that work has no default time limit.
 - Add the `shutdown` builtin beside `exit`: `shutdown()`,
   `shutdown(within: 25s)`, `shutdown(code: 2)` and
   `shutdown(within: 10s, code: 2)` request an orderly stop and return at once.
@@ -76,9 +143,8 @@
   handling. Both `exit` and `shutdown(code:)` accept an `i64` status.
 - A fault in a fork cancels its scope's parked body and drains cleanup before
   delivering the fault.
-- Add `#[background]` for actors that should never hold a program open, and
-  `hew: ... held open by` reports (SIGQUIT, SIGINFO, Ctrl-Break, stalls, cuts
-  and `hew test` timeouts) that name what keeps a program running. An actor
+- Add `hew: ... held open by` reports (SIGQUIT, SIGINFO, Ctrl-Break, stalls,
+  cuts and `hew test` timeouts) that name what keeps a program running. An actor
   with only an `#[every]` handler no longer keeps a program alive.
 - `HEW_SHUTDOWN_WITHIN=<duration>` bounds the finishing of work after a
   signal-requested shutdown. It does not bound stop hooks, which `stop:` on

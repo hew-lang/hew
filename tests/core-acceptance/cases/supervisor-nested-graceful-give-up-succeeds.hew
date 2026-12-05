@@ -1,0 +1,29 @@
+// A nested supervisor gives up because its child's graceful stop spent its
+// restart budget, and its parent, with no budget either, gives up in turn. A
+// graceful stop carries no fault, so the run succeeds, as it does when the
+// give-up is not nested.
+//
+// Negative control: the nested give-up was ruled an unrecovered crash and the
+// program exited 1.
+actor Worker {
+    receive fn finish() {
+        stop(self);
+    }
+}
+
+supervisor Branch {
+    intensity: 0 within 60s;
+    child worker: Worker;
+}
+
+supervisor Root {
+    intensity: 0 within 60s;
+    child branch: Branch;
+}
+
+fn main() {
+    let root = spawn Root;
+    let _ = root.branch.worker.finish();
+    stopped(root);
+    println("root gave up");
+}

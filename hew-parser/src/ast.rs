@@ -2051,6 +2051,10 @@ pub struct ActorDecl {
     /// Reject transitive ambient acquisition inside this actor.
     #[serde(default)]
     pub is_confined: bool,
+    /// `#[background]`: the actor's turns, waits and timers are not work, and
+    /// it is terminated when the program is done.
+    #[serde(default)]
+    pub is_background: bool,
     pub doc_comment: Option<String>,
     /// Owned managed-payload budget in bytes from `#[max_heap(N)]`.
     ///
@@ -2209,10 +2213,11 @@ pub struct ChildSpec {
     /// Indicates a dynamic pool (`simple_one_for_one` strategy child).
     #[serde(default)]
     pub is_pool: bool,
-    /// Per-child graceful-stop deadline, written `stop: <duration>`.
-    /// `None` means the supervisor default applies.
+    /// Per-child bound on its stop hook, written `stop: <duration>` or
+    /// `stop: none`. Without the clause the hook may take as long as it needs,
+    /// as with `stop: none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop: Option<Spanned<Expr>>,
+    pub stop: Option<StopBound>,
     /// Per-child restart delay, written `backoff: <std.restart.Backoff>`.
     /// Replaces the supervisor's `backoff:` for this child; `None` inherits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2233,6 +2238,36 @@ pub struct ChildSpec {
     /// still carry a caret at the child declaration rather than a sentinel.
     #[serde(default)]
     pub span: Span,
+}
+
+/// A supervised child's `stop:` bound.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StopBound {
+    /// `stop: <duration>`: a stop still running when the bound passes is
+    /// terminated.
+    Within(Spanned<Expr>),
+    /// `stop: none`: the stop hook may take as long as it needs. The word is
+    /// contextual and kept as the identifier it is: where `none` names a
+    /// binding or constant in scope, such as a supervisor parameter, that
+    /// value is the bound, as with `Within`.
+    Unbounded(Spanned<Expr>),
+}
+
+impl StopBound {
+    /// The clause's expression: the duration, or the word `none`.
+    #[must_use]
+    pub fn expr(&self) -> &Spanned<Expr> {
+        match self {
+            Self::Within(expr) | Self::Unbounded(expr) => expr,
+        }
+    }
+
+    /// The clause's expression, mutably.
+    pub fn expr_mut(&mut self) -> &mut Spanned<Expr> {
+        match self {
+            Self::Within(expr) | Self::Unbounded(expr) => expr,
+        }
+    }
 }
 
 /// One supervisor-child suffix clause, recorded for layout.

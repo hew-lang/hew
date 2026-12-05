@@ -1,0 +1,66 @@
+// `main` stops a supervisor and waits for it, but one child's #[resource]
+// close waits on a pipe nothing feeds. The stall is reported once and cancels
+// `main`; the teardown leaves the child behind and stops its earlier sibling,
+// and the stop order then stops the rest. The run exits 1.
+//
+// Negative control: resuming `main` after the teardown leaves a child behind
+// prints "main after stop", as though the stop had ended.
+import std.stream;
+
+#[resource]
+type Lease {
+    input: Stream<i64>;
+    out: Sink<i64>;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println("lease close begins");
+        if let .Some(value) = self.input.recv() {
+            println(f"late {value}");
+        }
+        println("lease closed");
+    }
+}
+
+fn lease() -> Lease {
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    Lease { input: rx, out: tx }
+}
+
+actor Holder {
+    var lease: Lease;
+
+    #[on(stop)]
+    fn finish() {
+        println("holder stop");
+    }
+}
+
+actor Svc {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} stop");
+    }
+}
+
+supervisor First {
+    child svc: Svc { name: "first" };
+}
+
+supervisor App {
+    child a: Svc { name: "a" };
+    child holder: Holder { lease: lease() };
+    child c: Svc { name: "c" };
+}
+
+fn main() {
+    let first = spawn First;
+    let app = spawn App;
+    let loose = spawn Svc { name: "loose" };
+    stop(app);
+    stopped(app);
+    println("main after stop");
+}

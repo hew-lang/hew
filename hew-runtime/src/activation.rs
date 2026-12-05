@@ -290,14 +290,19 @@ pub(crate) unsafe fn park_suspended_activation(actor: *mut HewActor, cont: *mut 
     );
     true
 }
-/// Whether a stop is latched that the parking turn has not yet observed. A
-/// checked turn already cancelled by the latch parks only on its own cleanup,
-/// which its completions wake.
+/// Whether a stop is latched that the parking turn has not yet observed, or a
+/// stall's turn cancellation is asked for. A checked turn already cancelled by
+/// the latch parks only on its own cleanup, which its completions wake.
 ///
 /// # Safety
 /// The caller owns the actor's activation, which keeps its mailbox and checked
 /// invocation live.
 unsafe fn unobserved_stop(a: &HewActor) -> bool {
+    // A stall's turn cancellation is taken by the resume this requeue makes.
+    // SAFETY: the activation keeps the mailbox live.
+    if unsafe { mailbox::mailbox_turn_cancel_pending(a.mailbox.cast::<HewMailbox>()) } {
+        return true;
+    }
     // SAFETY: the activation keeps the mailbox live.
     if !unsafe { mailbox::mailbox_stop_requested(a.mailbox.cast::<HewMailbox>()) } {
         return false;
@@ -636,6 +641,14 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
 
     // The CAS won: keep ownership for the rest of this frame.
     let _activation_ownership = activation_ownership;
+    // Every turn from here counts, terminal cleanup and resumed continuations
+    // included: a turn can end what a stalled program's scan waits for, and
+    // the scan relies on the count moving when it does.
+    let _activation_metrics = ActivationMetricsGuard::new();
+    let _ended = ActivationEnd {
+        without_completion: a.native_completion().is_none(),
+        background: a.is_background(),
+    };
 
     if a.checked_invocation.load(Ordering::Acquire).is_null()
         || a.native
@@ -688,6 +701,17 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             unsafe { cancel_parked_activation_for_stop(actor) };
             return;
         }
+        // A stall cancelled the parked turn: it unwinds on this resume, and
+        // the messages queued behind it are discarded. The actor goes on.
+        // SAFETY: this worker owns the activation, its invocation borrow and
+        // the mailbox's consumer side.
+        if unsafe { mailbox::mailbox_take_turn_cancel(a.mailbox.cast::<HewMailbox>()) } {
+            // SAFETY: as above.
+            unsafe {
+                crate::actor_native::cancel_checked_turn(a);
+                mailbox::mailbox_discard_queued(a.mailbox.cast::<HewMailbox>());
+            }
+        }
         // SAFETY: `actor` is owned by this frame (we hold the Running CAS); the
         // parked handle is the executor-owned frame the suspend edge stored.
         unsafe { resume_suspended_activation(actor) };
@@ -717,8 +741,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
         _ => base_budget,
     };
     let mailbox = a.mailbox.cast::<HewMailbox>();
-
-    let _activation_metrics = ActivationMetricsGuard::new();
 
     let mut msgs_processed: u32 = 0;
     let mut crashed = false;
@@ -761,6 +783,8 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             if msg.is_null() {
                 break;
             }
+            // SAFETY: this activation owns the mailbox's consumer side.
+            unsafe { mailbox::mailbox_begin_turn(mailbox) };
 
             // Route by the node's TYPED provenance. An exhaustive `match`: the
             // two channels are different types, not different values of one
@@ -1577,6 +1601,22 @@ pub(crate) unsafe fn release_scheduler_queue_ref_for_test(actor: *mut HewActor) 
 #[cfg(test)]
 pub(crate) fn activate_actor(actor: *mut HewActor) {
     activate_actor_for_test(actor);
+}
+/// The activation has published its actor's state. A cut that watches the
+/// turn decides it from that state, and so does a supervisor's stop of an
+/// actor without a native completion, which reports its end only there.
+struct ActivationEnd {
+    without_completion: bool,
+    background: bool,
+}
+impl Drop for ActivationEnd {
+    fn drop(&mut self) {
+        if self.without_completion {
+            crate::program_end::idle_edge();
+        } else {
+            crate::program_end::turn_left(self.background);
+        }
+    }
 }
 struct ActivationMetricsGuard;
 impl ActivationMetricsGuard {

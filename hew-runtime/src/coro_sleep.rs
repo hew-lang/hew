@@ -23,6 +23,8 @@ pub struct HewCoroSleep {
     ready: Arc<SleepReady>,
     wheel: *mut HewTimerWheel,
     timer: HewTimerHandle,
+    /// When the sleep ends on the runtime clock, for the program-end reports.
+    pub(crate) wakes_at_ns: u64,
 }
 
 unsafe extern "C" fn timer_ready(context: *mut c_void) {
@@ -68,6 +70,7 @@ impl Drop for HewCoroSleep {
 
 unsafe fn start_at_wheel(
     deadline_ms: Option<crate::timer_deadline::Deadline>,
+    wakes_at_ns: u64,
     waker: &HewWaker,
     wheel: *mut HewTimerWheel,
 ) -> *mut HewCoroSleep {
@@ -106,6 +109,7 @@ unsafe fn start_at_wheel(
         ready,
         wheel,
         timer,
+        wakes_at_ns,
     }))
 }
 
@@ -123,8 +127,9 @@ unsafe fn start_on_wheel(
         )
         .expect("u64 nanosecond clocks and i64 delays fit the millisecond wheel")
     });
+    let wakes_at_ns = now_ns.saturating_add(duration_ns.max(0).cast_unsigned());
     // SAFETY: the caller supplies a live wheel and descriptor.
-    unsafe { start_at_wheel(deadline, waker, wheel) }
+    unsafe { start_at_wheel(deadline, wakes_at_ns, waker, wheel) }
 }
 
 unsafe fn start_until_on_wheel(
@@ -138,7 +143,7 @@ unsafe fn start_until_on_wheel(
         .then(|| crate::timer_deadline::Deadline::from_nanos(deadline_ns.cast_unsigned()));
     // SAFETY: the caller supplies a live wheel and descriptor. An elapsed
     // deadline completes without registering a timer.
-    unsafe { start_at_wheel(deadline, waker, wheel) }
+    unsafe { start_at_wheel(deadline, deadline_ns.max(0).cast_unsigned(), waker, wheel) }
 }
 
 /// Start a nonblocking sleep using the existing process-wide timer wheel.

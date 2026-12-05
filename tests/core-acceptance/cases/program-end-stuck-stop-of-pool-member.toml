@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stuck-stop-of-pool-member"
+intent = "A pool member that waits on nothing while main waits for the pool's stop stalls the program: it is reported, main is cancelled, every member's hook runs and the run exits 1."
+source = "cases/program-end-stuck-stop-of-pool-member.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "consumer stop\nconsumer stop\n"
+exit = 1

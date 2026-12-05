@@ -145,13 +145,28 @@ pub mod blocking {
         /// make progress: it steps the driver until the driver picks this latch,
         /// so the waiter takes its turn in the schedule like any participant.
         pub fn wait(&self) {
+            self.wait_then(|| {});
+        }
+
+        /// [`Self::wait`], calling `woken` once a notification has arrived and
+        /// before it is consumed. While the waiter is the latch's only
+        /// consumer, a look that finds no notification pending therefore finds
+        /// the waiter either still waiting or already past `woken`.
+        pub(crate) fn wait_then(&self, woken: impl Fn()) {
+            let take = || {
+                if !self.pending.load(Ordering::SeqCst) {
+                    return false;
+                }
+                woken();
+                self.pending.swap(false, Ordering::SeqCst)
+            };
             if crate::driver::active() {
-                while self.scheduled.load(Ordering::Acquire) || !self.take_ready() {
+                while self.scheduled.load(Ordering::Acquire) || !take() {
                     crate::driver::step();
                 }
                 return;
             }
-            if self.take_ready() {
+            if take() {
                 return;
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -159,16 +174,22 @@ pub mod blocking {
             // A reply usually lands within a futex round trip; spin for it
             // first so neither side makes a syscall.
             if crate::platform::executor::spin_waiter(|| self.pending.load(Ordering::Acquire))
-                && self.take_ready()
+                && take()
             {
                 return;
             }
             let mut guard = self.lock.lock_or_recover();
             self.blocked.store(true, Ordering::SeqCst);
-            while !self.pending.swap(false, Ordering::SeqCst) {
+            while !take() {
                 guard = self.changed.wait_or_recover(guard);
             }
             self.blocked.store(false, Ordering::Relaxed);
+        }
+
+        /// Whether a notification has arrived that its waiter has yet to
+        /// consume.
+        pub(crate) fn is_pending(&self) -> bool {
+            self.pending.load(Ordering::SeqCst)
         }
 
         /// Consume one readiness notification like [`Self::wait`], giving up

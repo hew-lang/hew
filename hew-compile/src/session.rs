@@ -1,7 +1,5 @@
 //! Semantic compilation session boundary shared across execution targets.
 
-use std::ops::Range;
-
 use crate::frontend_options::FrontendOptions;
 use crate::source_paths::{display_source_path, table_source_path};
 
@@ -142,7 +140,7 @@ impl Session {
             .map_err(|message| SessionError::Lowering {
                 callable: None,
                 error: hew_sir::SirLoweringError::Internal(message),
-                span: None,
+                site: None,
             })?;
         }
         Ok(lowered.module)
@@ -204,7 +202,10 @@ impl Session {
                             error: hew_sir::SirLoweringError::Internal(format!(
                                 "exported source declaration at {span:?} has no checked identity"
                             )),
-                            span: Some(span.clone()),
+                            site: Some(hew_sir::SourceSite {
+                                span: span.clone(),
+                                source: hew_sir::FunctionSourceOrigin::RootUnit,
+                            }),
                         }),
                 )
             })
@@ -252,7 +253,7 @@ impl Session {
                         error: hew_sir::SirLoweringError::Internal(
                             "root selection failed without reporting a cause".into(),
                         ),
-                        span: None,
+                        site: None,
                     };
                 };
                 SessionError::Lowering {
@@ -261,13 +262,17 @@ impl Session {
                         "SIR root `{}`",
                         module.defs.path(error.declaration)
                     )),
-                    span: None,
+                    site: None,
                 }
             })?;
         let mut sir =
             hew_sir::VerifiedModule::new(sir).map_err(SessionError::from_semantic_diagnostics)?;
         let semantic = &sir.lowered().module;
-        require_complete_semantics(sir.lowered(), module.entry_exit_plan.is_some())?;
+        require_complete_semantics(
+            sir.lowered(),
+            module.entry_exit_plan.is_some(),
+            &module.defs,
+        )?;
         if semantic.test_entries.len() != module.test_entry_plans.len()
             || semantic
                 .test_entries
@@ -280,7 +285,7 @@ impl Session {
                 error: hew_sir::SirLoweringError::Internal(
                     "semantic test dispatcher does not match checked entry plans".into(),
                 ),
-                span: None,
+                site: None,
             });
         }
         let body_index = semantic.function_index();
@@ -294,7 +299,7 @@ impl Session {
                         error: hew_sir::SirLoweringError::Internal(format!(
                             "selected declaration {declaration:?} has no semantic callable"
                         )),
-                        span: None,
+                        site: None,
                     })?
                     .id;
                 require_semantic_body(semantic, &body_index, callable)?;
@@ -412,10 +417,11 @@ pub enum SessionError {
     Lowering {
         callable: Option<hew_sir::CallableId>,
         error: hew_sir::SirLoweringError,
-        /// The provoking construct's span, when SIR could attribute one
-        /// (#3384). `None` for a session-level refusal with no declaration
-        /// of its own (a missing entry, an unresolved root).
-        span: Option<Range<usize>>,
+        /// The provoking construct's span and the file it indexes, when SIR
+        /// could attribute one (#3384). `None` for a session-level refusal
+        /// with no declaration of its own (a missing entry, an unresolved
+        /// root).
+        site: Option<hew_sir::SourceSite>,
     },
 }
 
@@ -454,10 +460,12 @@ impl std::fmt::Display for SessionError {
 impl std::error::Error for SessionError {}
 
 /// Headers without bodies are valid SIR, but a selected executable must close
-/// every demanded body. Join by resolved identity, never by emitted names.
+/// every demanded body. Join by resolved identity, never by emitted names: a
+/// refusal names its callable's declaration as `defs` renders it.
 fn require_complete_semantics(
     sir: &hew_sir::LoweredModule,
     entry_required: bool,
+    defs: &hew_types::DefTable,
 ) -> Result<(), SessionError> {
     if entry_required && sir.module.entry_callable.is_none() {
         return Err(SessionError::Lowering {
@@ -465,21 +473,23 @@ fn require_complete_semantics(
             error: hew_sir::SirLoweringError::Internal(
                 "the selected process entry has no semantic callable".into(),
             ),
-            span: None,
+            site: None,
         });
     }
     for (callable, status) in &sir.callable_statuses {
-        if let hew_sir::SirLoweringStatus::Failed { reason, span } = status {
+        if let hew_sir::SirLoweringStatus::Failed { reason, site } = status {
             let name = sir
                 .module
                 .callable(*callable)
-                .map_or("<unknown>", |item| item.symbol.as_str());
+                .map_or("<unknown>".into(), |item| {
+                    defs.callable_diagnostic_path(item.declaration)
+                });
             return Err(SessionError::Lowering {
                 callable: Some(*callable),
                 error: reason
                     .clone()
                     .with_context(&format!("semantic lowering of `{name}`")),
-                span: span.clone(),
+                site: site.clone(),
             });
         }
     }
@@ -524,7 +534,7 @@ fn require_semantic_body(
             error: hew_sir::SirLoweringError::Internal(format!(
                 "required semantic callable `{name}` has no body"
             )),
-            span: None,
+            site: None,
         });
     }
     Ok(())
@@ -535,7 +545,7 @@ mod session_completion_tests {
     use super::*;
     use crate::pipeline::{parse_source, run_file_frontend_to_typecheck};
 
-    fn complete_module() -> hew_sir::LoweredModule {
+    fn complete_module() -> (hew_sir::LoweredModule, std::sync::Arc<hew_types::DefTable>) {
         let program = parse_source(
             "fn leaf() -> i64 { 7 } fn unused() -> i64 { 9 } fn main() -> i64 { leaf() }",
             "completion.hew",
@@ -545,10 +555,11 @@ mod session_completion_tests {
             hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
         let tco = checker.check_program(&program);
         assert!(tco.errors.is_empty(), "{:?}", tco.errors);
-        Session::new(SessionTarget::native(), DiagnosticPolicy::default())
+        let sir = Session::new(SessionTarget::native(), DiagnosticPolicy::default())
             .lower_program(&program, &tco)
             .unwrap()
-            .into_semantics()
+            .into_semantics();
+        (sir, std::sync::Arc::clone(&tco.defs))
     }
 
     /// `unused` is declared and never called. Demand reaches neither its
@@ -557,7 +568,7 @@ mod session_completion_tests {
     /// selected capability plans, not for every declaration in the source.
     #[test]
     fn a_declaration_the_entry_never_reaches_does_not_make_a_module_incomplete() {
-        let sir = complete_module();
+        let (sir, defs) = complete_module();
         assert!(
             sir.module
                 .callables
@@ -566,23 +577,23 @@ mod session_completion_tests {
             "an uncalled declaration must not be admitted a callable: {:?}",
             sir.module.callables
         );
-        require_complete_semantics(&sir, true).unwrap();
+        require_complete_semantics(&sir, true, &defs).unwrap();
     }
 
     #[test]
     fn selected_entry_must_have_a_callable_and_body() {
-        let mut sir = complete_module();
+        let (mut sir, defs) = complete_module();
         let entry = sir.module.entry_callable.unwrap();
         sir.module
             .functions
             .retain(|function| function.callable != entry);
         assert!(matches!(
-            require_complete_semantics(&sir, true),
+            require_complete_semantics(&sir, true, &defs),
             Err(SessionError::Lowering { callable: Some(id), error: hew_sir::SirLoweringError::Internal(_), .. }) if id == entry
         ));
         sir.module.entry_callable = None;
         assert!(matches!(
-            require_complete_semantics(&sir, true),
+            require_complete_semantics(&sir, true, &defs),
             Err(SessionError::Lowering {
                 callable: None,
                 error: hew_sir::SirLoweringError::Internal(_),
@@ -593,7 +604,7 @@ mod session_completion_tests {
 
     #[test]
     fn demanded_callee_must_have_a_body() {
-        let mut sir = complete_module();
+        let (mut sir, defs) = complete_module();
         let callee = sir
             .module
             .functions
@@ -608,14 +619,14 @@ mod session_completion_tests {
             .functions
             .retain(|function| function.callable != callee);
         assert!(matches!(
-            require_complete_semantics(&sir, true),
+            require_complete_semantics(&sir, true, &defs),
             Err(SessionError::Lowering { callable: Some(id), error: hew_sir::SirLoweringError::Internal(_), .. }) if id == callee
         ));
     }
 
     #[test]
     fn lowering_refusal_cannot_be_hidden_by_a_verified_body() {
-        let mut sir = complete_module();
+        let (mut sir, defs) = complete_module();
         let entry = sir.module.entry_callable.unwrap();
         let (_, status) = sir
             .callable_statuses
@@ -627,12 +638,13 @@ mod session_completion_tests {
                 kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
                 message: "deliberate ownership refusal".into(),
             },
-            span: None,
+            site: None,
         };
         assert!(matches!(
-            require_complete_semantics(&sir, true),
+            require_complete_semantics(&sir, true, &defs),
             Err(SessionError::Lowering { callable: Some(id), error, .. })
                 if id == entry && matches!(error, hew_sir::SirLoweringError::Ownership { kind: hew_sir::SirOwnershipError::ConsumeBorrowed, .. }) && error.message().contains("deliberate ownership refusal")
+                    && error.message().contains("semantic lowering of `main`")
         ));
     }
 

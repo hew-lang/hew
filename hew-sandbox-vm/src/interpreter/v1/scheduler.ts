@@ -17,6 +17,8 @@ export class FrameScheduler {
   private readonly replaySteps: Array<{ id: string; ticket: number }>;
   private nextTicket = 0;
   private replayIndex = 0;
+  /// A frame has run since the clock last moved.
+  private ranSinceClock = false;
   private readonly pendingHostOperations = new Set<Promise<void>>();
   private hostReady: (() => void) | undefined;
 
@@ -53,6 +55,8 @@ export class FrameScheduler {
   constructor(
     private readonly trace: TraceBuilder,
     private readonly policy: "round_robin" | "chaos",
+    /// Whether the frame queued under `id` is a `#[background]` actor's turn.
+    private readonly isBackground: (id: string) => boolean = () => false,
   ) {
     this.random = new SeededPrng(trace.replay.seed);
     this.replaySteps = trace.replay.inputs.flatMap((input) => {
@@ -117,6 +121,17 @@ export class FrameScheduler {
     this.fireTimers();
   }
 
+  /// `#[background]` turns never hold the clock (HEW-SPEC-2026 §5.9.1): once
+  /// only they are ready and a frame has run since the clock last moved, it
+  /// moves on to the next timer as though nothing were ready.
+  private idle(): boolean {
+    return (
+      this.ready.length === 0 ||
+      (this.ranSinceClock &&
+        this.ready.every((frame) => this.isBackground(frame.id)))
+    );
+  }
+
   private deadlineDue(): boolean {
     return (
       this.deadline !== null && this.deadline.at <= this.trace.virtualTimeMs
@@ -142,28 +157,38 @@ export class FrameScheduler {
 
   /// Run frames until `pending` reports nothing left to wait for, or until
   /// it still does and nothing can wake a frame. `pending` is consulted only
-  /// when no frame is ready, so it never preempts a runnable turn, and a
-  /// finished wait ends without moving the clock to a later timer. The timers
-  /// due at an instant fire before a deadline at that instant.
-  async run(pending: () => boolean): Promise<"done" | "stalled"> {
+  /// when no frame of the program's own is ready, so it never preempts a
+  /// runnable turn, and a finished wait ends without moving the clock to a
+  /// later timer. The timers due at an instant fire before a deadline at that
+  /// instant.
+  async run(
+    pending: () => boolean,
+    stepwise = false,
+  ): Promise<"done" | "stalled"> {
     for (;;) {
       this.fireDeadline();
-      if (this.ready.length === 0) {
+      // A `#[background]` actor's turns may never drain the ready queue, so a
+      // program that declares one rechecks between steps.
+      if (stepwise && !pending()) return "done";
+      if (this.idle()) {
         if (!pending()) return "done";
         const instants = this.timers.map((timer) => timer.at);
         if (this.deadline) instants.push(this.deadline.at);
         if (instants.length > 0) {
           const next = Math.min(...instants);
           this.trace.advanceVirtualClock(next - this.trace.virtualTimeMs, null);
+          this.ranSinceClock = false;
           this.fireTimers();
-        } else if (this.pendingHostOperations.size > 0) {
+          continue;
+        }
+        // Background turns alone may still answer what `pending` waits for.
+        if (this.ready.length === 0) {
+          if (this.pendingHostOperations.size === 0) return "stalled";
           await new Promise<void>((resolve) => {
             this.hostReady = resolve;
           });
-        } else {
-          return "stalled";
+          continue;
         }
-        continue;
       }
       const replaying = this.replaySteps.length > 0;
       let index =
@@ -179,6 +204,7 @@ export class FrameScheduler {
           );
       }
       const frame = this.ready.splice(index, 1)[0]!;
+      this.ranSinceClock = true;
       this.trace.stepCommitted("actor.scheduler-step", frame.id);
       this.trace.recordReplayInput(
         {

@@ -1,0 +1,149 @@
+// `stopped` on a supervised role waits for the incarnation the latest `stop`
+// or `terminate` through that role selected, even once a replacement fills
+// the slot. With no stop through the role, it waits for the incarnation the
+// role holds.
+import std.stream;
+
+actor Gate {
+    let input: Stream<i64>;
+    receive fn pass() {
+        let _ = input.recv();
+    }
+}
+
+// Its stop hook, once armed, waits until `main` opens the gate.
+actor Quitter {
+    let gate: Gate;
+    var armed: bool = false;
+    receive fn arm() {
+        armed = true;
+    }
+    receive fn quit() {
+        stop(self);
+    }
+    #[on(stop)]
+    fn finish() {
+        if armed {
+            let _ = gate.pass();
+        }
+    }
+}
+
+actor Worker {
+    var count: i64 = 0;
+    receive fn put(next: i64) {
+        count = next;
+    }
+    receive fn get() -> i64 {
+        count
+    }
+    receive fn quit() {
+        stop(self);
+    }
+    #[on(stop)]
+    fn finish() {
+        println("worker stop");
+    }
+}
+
+supervisor Branch {
+    child worker: Worker;
+}
+
+supervisor Crew {
+    strategy: simple_one_for_one;
+    pool members: Worker count: 2;
+}
+
+supervisor Root(gate: Gate) {
+    child cache: Worker;
+    child branch: Branch;
+    child once: Worker restart: temporary;
+    child crew: Crew;
+    child quitter: Quitter { gate: gate };
+}
+
+actor Stopper {
+    receive fn stop_it(target: Worker) {
+        stop(target);
+    }
+}
+
+fn halt(root: Root) {
+    stop(root.cache);
+}
+
+fn main() {
+    let (open, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let gate = spawn Gate { input: input };
+    let root = spawn Root { gate: gate };
+    // The role's only handle is the one `halt` drops.
+    halt(root);
+    restarted(root.cache);
+    stopped(root.cache);
+    println("cache stopped through a temporary handle");
+
+    let cache = root.cache;
+    cache.put(42).expect("put");
+    stop(cache);
+    restarted(cache);
+    stopped(cache);
+    stopped(cache);
+    assert(cache.get().expect("replacement") == 0);
+    println("cache replaced");
+
+    cache.put(7).expect("put");
+    terminate(cache);
+    stopped(cache);
+    restarted(cache);
+    assert(cache.get().expect("replacement") == 0);
+    println("cache terminated");
+
+    let stopper = spawn Stopper;
+    stopper.stop_it(root.cache).expect("stop through another actor");
+    restarted(root.cache);
+    stopped(root.cache);
+    println("cache stopped by another actor");
+
+    let branch = root.branch;
+    stop(branch);
+    restarted(branch);
+    stopped(branch);
+    println("branch replaced");
+
+    let inner = branch.worker;
+    stop(inner);
+    restarted(inner);
+    stopped(inner);
+    println("inner worker replaced");
+
+    let member = root.crew.members[1];
+    stop(member);
+    restarted(member);
+    stopped(member);
+    println("pool member replaced");
+
+    // The replacement stops itself: no stop went through the role since the
+    // last one, so `stopped` still answers for the incarnation that one chose.
+    let quitter = root.quitter;
+    stop(quitter);
+    restarted(quitter);
+    stopped(quitter);
+    quitter.arm().expect("arm");
+    quitter.quit().expect("quit");
+    stopped(quitter);
+    let _ = open.send(1);
+    println("quitter answered for its stopped incarnation");
+
+    root.once.quit().expect("quit");
+    stopped(root.once);
+    println("once stopped");
+
+    stop(stopper);
+    stopped(stopper);
+    stop(gate);
+    stopped(gate);
+    stop(root);
+    stopped(root);
+    println("done");
+}

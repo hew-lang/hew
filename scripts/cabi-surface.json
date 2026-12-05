@@ -861,6 +861,21 @@
       ],
       "classification": "non-declarable",
       "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_actor_register_background( *const c_void)",
+        "wasm32-wasip1": "fn hew_actor_register_background( *const c_void)"
+      },
+      "symbol": "hew_actor_register_background"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
@@ -23020,6 +23035,36 @@
         "wasm32-wasip1": "fn hew_trap_with_code( i32)"
       },
       "symbol": "hew_trap_with_code"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_turn_sleeps( *const HewCoroSleep)",
+        "wasm32-wasip1": "fn hew_turn_sleeps( *const HewCoroSleep)"
+      },
+      "symbol": "hew_turn_sleeps"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_turn_waits( i32)",
+        "wasm32-wasip1": "fn hew_turn_waits( i32)"
+      },
+      "symbol": "hew_turn_waits"
     },
     {
       "availability": [

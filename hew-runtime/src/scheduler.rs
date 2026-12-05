@@ -339,6 +339,26 @@ fn settled_claim_epochs(sched: &Scheduler) -> Option<u64> {
     Some(sum)
 }
 
+/// Whether a worker is awake: running a turn, looking for one, about to park,
+/// notified and not yet out of its wait, or waiting out a watch interval. Each
+/// runs again with nothing else happening; the last one to park raises an
+/// idle edge.
+pub(crate) fn worker_awake() -> bool {
+    get_scheduler().is_some_and(|sched| !all_asleep(sched))
+}
+
+/// Whether every worker sleeps until something wakes it. A notified worker
+/// still counts itself parked until it leaves its wait, and so does the slot
+/// watcher through the interval it waits out; either will run regardless.
+fn all_asleep(sched: &Scheduler) -> bool {
+    usize::try_from(sched.parked_workers.load(Ordering::SeqCst)) == Ok(sched.worker_count)
+        && sched.watcher.load(Ordering::SeqCst) != WATCH_HELD
+        && sched
+            .parkers
+            .iter()
+            .all(|parker| parker.parked.load(Ordering::SeqCst))
+}
+
 /// Whether another activation or continuation can use a yielded worker.
 pub(crate) fn has_runnable_work() -> bool {
     let bound = CURRENT_WORKER.with(std::cell::Cell::get);
@@ -781,13 +801,10 @@ pub extern "C" fn hew_sched_init() -> c_int {
     };
     sched.worker_handles.access(|lock| *lock = handles);
 
-    // Register subsystem reset hooks for JIT session lifecycle.
-    // Tracing first so events are cleared before the profiler type registry.
+    // Register subsystem reset hooks for JIT session lifecycle. Tracing first
+    // so events are cleared before the type names they refer to.
     crate::tracing::register_trace_reset_hook();
-    // Profiler dispatch-registry clear second (native + profiler feature only;
-    // the stub profiler module does not expose register_reset_hooks).
-    #[cfg(all(not(target_arch = "wasm32"), feature = "profiler"))]
-    crate::profiler::register_reset_hooks();
+    crate::actor_names::register_reset_hook();
 
     // Start the profiler if HEW_PPROF is set.
     crate::profiler::maybe_start();
@@ -870,6 +887,9 @@ fn teardown_workers(
     for parker in &sched.parkers {
         parker.notify_one();
     }
+    // A teardown thread waiting on a child hands its tree back once no
+    // worker can run the child.
+    crate::program_end::idle_edge();
 
     loop {
         match sched.worker_join_state.load(Ordering::Acquire) {
@@ -1002,9 +1022,7 @@ pub extern "C" fn hew_sched_shutdown() {
     // Both waits are bounded: an actor that never yields cannot hold exit open.
     quiesce_before_worker_teardown(SHUTDOWN_QUIESCE_TIMEOUT);
 
-    if !sched.shutdown.load(Ordering::Acquire)
-        && !crate::shutdown::drain_native_actor_cleanup(Duration::from_secs(5))
-    {
+    if !sched.shutdown.load(Ordering::Acquire) && !crate::shutdown::stop_remaining_actors() {
         return;
     }
 
@@ -1019,22 +1037,28 @@ pub extern "C" fn hew_sched_shutdown() {
 /// to cost a bounded wait. A healthy program observes idle on the first poll.
 const SHUTDOWN_QUIESCE_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Poll interval for [`quiesce_before_worker_teardown`].
-const SHUTDOWN_QUIESCE_POLL: Duration = Duration::from_millis(1);
-
 /// Wait, bounded, until `settled` holds. The one wait loop every termination
-/// path runs; what each waits FOR is the only thing that differs.
+/// path runs; what each waits FOR is the only thing that differs. The driver
+/// steps until nothing it could run would change the answer, within the
+/// window on its clock; threads wait for idle edges within the window.
 fn quiesce_until(timeout: Duration, settled: impl Fn() -> bool) {
-    let mut deadline = crate::clock::RuntimeDeadline::after(timeout);
+    if crate::driver::active() {
+        let until = crate::clock::runtime_now_ns()
+            .saturating_add(u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX));
+        while !settled()
+            && crate::clock::runtime_now_ns() < until
+            && crate::driver::advance_program(|| !settled()) == crate::driver::Advance::Recheck
+        {
+        }
+        return;
+    }
+    let until = Instant::now() + timeout;
     loop {
-        if settled() {
+        let edge = crate::program_end::EdgeSample::take();
+        if settled() || Instant::now() >= until {
             return;
         }
-        if deadline.remaining().is_zero() {
-            return;
-        }
-        crate::driver::drain_poll(SHUTDOWN_QUIESCE_POLL, || !settled());
-        deadline.polled(SHUTDOWN_QUIESCE_POLL);
+        edge.wait(Some(until));
     }
 }
 
@@ -1299,6 +1323,8 @@ pub(crate) fn publish_requeue_entry(mut entry: SchedulerQueueEntry) {
     #[cfg(test)]
     run_scheduler_queue_handoff_hook(&SCHED_ENQUEUE_PRE_PUBLISH_HOOK, actor);
     TASKS_SPAWNED.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: the queue entry holds a reference to the actor it schedules.
+    crate::program_end::count_foreground_move(unsafe { &*actor });
     sched.global_queue.push(actor.cast::<()>());
     entry.disarm();
     wake_one_worker(sched);
@@ -1422,6 +1448,8 @@ fn sched_enqueue_owned_inner(sched: &Scheduler, mut entry: SchedulerQueueEntry) 
     #[cfg(test)]
     run_scheduler_queue_handoff_hook(&SCHED_ENQUEUE_PRE_PUBLISH_HOOK, actor);
     TASKS_SPAWNED.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: the queue entry holds a reference to the actor it schedules.
+    crate::program_end::count_foreground_move(unsafe { &*actor });
     let bound = CURRENT_WORKER.with(std::cell::Cell::get);
     if !std::ptr::eq(bound.sched, sched) || bound.local.is_null() {
         sched.global_queue.push(actor.cast::<()>());
@@ -1514,6 +1542,16 @@ fn release_abandoned_global_queue_refs(sched: &Scheduler) {
 pub fn sched_try_wake() {
     if let Some(sched) = get_scheduler() {
         wake_one_worker(sched);
+    }
+}
+
+/// Wake one worker when every worker sleeps, so that it parks again as the
+/// last one and looks at the program anew.
+pub(crate) fn wake_a_parked_worker() {
+    if let Some(sched) = get_scheduler() {
+        if sched.worker_count != 0 && all_asleep(sched) {
+            let _ = notify_parked_worker_inner(sched, 0);
+        }
     }
 }
 
@@ -2321,6 +2359,26 @@ fn park_worker(
         }
         watch.due = true;
         return WorkerParkOutcome::Watched;
+    }
+    if all_asleep(sched) {
+        // The last busy worker parks: the program may have gone idle. A
+        // watcher decides this when it gives up its role at a later park. A
+        // notifier clears `parked` under the mutex, which the wait below reads
+        // before it sleeps.
+        drop(guard);
+        crate::program_end::all_idle();
+        guard = parker.mutex.lock_or_recover();
+        // A stall found there cancels parked turns, and this worker's own
+        // wakes go to its slot unannounced: it runs them rather than sleep.
+        if !sched.workers[id].lifo.load(Ordering::SeqCst).is_null() || work_visible(sched, local) {
+            parker.parked.store(false, Ordering::SeqCst);
+            if mask_bit != 0 {
+                sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
+            }
+            drop(guard);
+            wake_handshake::leave_parked(&sched.parked_workers);
+            return WorkerParkOutcome::WorkAvailable;
+        }
     }
     while parker.parked.load(Ordering::Acquire) {
         guard = parker.cond.wait_or_recover(guard);
@@ -4121,6 +4179,53 @@ mod tests {
         ));
         release_slot_watch(&sched, 1, &mut pick.watch);
         drop(claim);
+    }
+
+    /// A woken worker counts itself parked until it leaves its wait, yet it
+    /// runs again with nothing else happening. A stall check that took it for
+    /// asleep reported a stop still finishing under load as one that nothing
+    /// could finish.
+    #[test]
+    fn a_woken_worker_still_in_its_wait_can_progress() {
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = RealSchedulerForTest::install_with_workers(2);
+        let sched = get_scheduler().expect("real scheduler installed");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !all_asleep(sched) {
+            assert!(Instant::now() < deadline, "the idle workers park");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!worker_awake());
+
+        // Wake worker 0 as a notifier does, and hold its mutex so that it
+        // cannot leave the wait.
+        let parker = &sched.parkers[0];
+        let held = parker.mutex.lock_or_recover();
+        parker.parked.store(false, Ordering::SeqCst);
+        parker.cond.notify_one();
+        assert_eq!(
+            sched.parked_workers.load(Ordering::SeqCst),
+            2,
+            "the woken worker has yet to leave its wait"
+        );
+        assert!(worker_awake());
+        assert!(crate::shutdown::can_progress());
+        drop(held);
+    }
+
+    /// The slot watcher counts itself parked through the interval it waits
+    /// out, and runs again when the interval ends: the scheduler is not
+    /// asleep while it holds the role.
+    #[test]
+    fn a_held_slot_watch_keeps_the_scheduler_awake() {
+        let (sched, _local0, _local1) = two_worker_scheduler();
+        for id in 0..2 {
+            sched.parkers[id].parked.store(true, Ordering::SeqCst);
+        }
+        sched.parked_workers.store(2, Ordering::SeqCst);
+        assert!(all_asleep(&sched));
+        sched.watcher.store(WATCH_HELD, Ordering::SeqCst);
+        assert!(!all_asleep(&sched));
     }
 
     /// With nothing to watch a parker does not take the role, and it settles

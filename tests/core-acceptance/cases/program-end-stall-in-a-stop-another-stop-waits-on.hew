@@ -1,0 +1,96 @@
+// `main` stops a nested supervisor by its role, then stops the outer one and
+// waits for it, so two stops are under way at once. A stop hook in the nested
+// tree waits on a pipe nothing feeds. The stall is reported once and cancels
+// `main`; the nested tree's own stop terminates that hook and goes on, and the
+// outer stop waits for the nested tree to end before it stops the pool, whose
+// closes never return and are left behind, and then its first child. The run
+// exits 1.
+//
+// Negative control: letting the outer stop recover the stall itself leaves the
+// nested tree behind while it still stops, and the pool's closes begin before
+// `inner first` stops.
+import std.stream;
+
+#[resource]
+type Lease {
+    input: Stream<i64>;
+    out: Sink<i64>;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println("lease close begins");
+        if let .Some(value) = self.input.recv() {
+            println(f"late {value}");
+        }
+        println("lease closed");
+    }
+}
+
+fn lease() -> Lease {
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    Lease { input: rx, out: tx }
+}
+
+actor Holder {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("holder stop begins");
+        if let .Some(value) = input.recv() {
+            println(f"late {value}");
+        }
+        println("holder stop ends");
+    }
+}
+
+actor Member {
+    var lease: Lease;
+}
+
+actor Svc {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} stop");
+    }
+}
+
+actor Quiet {
+    receive fn ping() {}
+}
+
+supervisor Inner {
+    child a: Svc { name: "inner first" };
+    child holder: Holder;
+    child c: Svc { name: "inner last" };
+}
+
+supervisor Pool {
+    strategy: simple_one_for_one;
+    pool members: Member { lease: lease() } count: 2;
+}
+
+supervisor Outer {
+    child first: Svc { name: "outer first" };
+    child pool: Pool;
+    child inner: Inner;
+    child last: Quiet;
+}
+
+fn main() {
+    let outer = spawn Outer;
+    stop(outer.inner);
+    stop(outer);
+    stopped(outer);
+    println("main done");
+}

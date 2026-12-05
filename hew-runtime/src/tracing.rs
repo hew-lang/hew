@@ -1935,10 +1935,9 @@ pub fn drain_events_json() -> String {
             // Owned variant: the name is copied under DISPATCH_TYPE_REGISTRY's
             // lock, so a concurrent `clear_dispatch_registry` cannot free the
             // backing allocation between lookup and copy.
-            let type_name =
-                crate::profiler::actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch_ptr);
+            let type_name = crate::actor_names::type_name(dispatch_ptr);
             let hname = if event_carries_handler(ev.event_type) {
-                crate::profiler::actor_registry::handler_name_by_ptr(dispatch_ptr, ev.msg_type)
+                crate::actor_names::handler_name(dispatch_ptr, ev.msg_type)
             } else {
                 None
             };

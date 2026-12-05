@@ -1,0 +1,45 @@
+// A #[background] actor's turns, waits and timers are not work. Its handler
+// sleeps forever, yet the program is done as soon as main returns: the
+// actor is cancelled with terminate semantics, so its stop hook does not run,
+// its #[resource] field is still closed, nothing is reported and the status
+// is 0.
+//
+// Negative control: without #[background] the sleeper holds the program open
+// for as long as it loops.
+#[resource]
+type Lease {
+    started: instant;
+}
+
+impl Lease {
+    fn close(consume self) {
+        let waited = instant.now().duration_since(self.started).millis();
+        if waited < 1000 {
+            println("lease closed at once");
+        } else {
+            println(f"lease closed after {waited}ms");
+        }
+    }
+}
+
+#[background]
+actor Refresher {
+    var lease: Lease;
+
+    receive fn run() {
+        loop {
+            sleep(1h);
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("refresher stop");
+    }
+}
+
+fn main() {
+    let refresher = spawn Refresher { lease: Lease { started: instant.now() } };
+    let _ = mailbox(refresher).run();
+    println("report written");
+}

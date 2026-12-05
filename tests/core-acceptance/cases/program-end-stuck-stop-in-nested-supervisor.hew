@@ -1,0 +1,45 @@
+// A stop of a nested supervisor's child that waits on nothing, while main
+// waits for the outer stop, stalls the program: it is reported, main is
+// cancelled, the stuck turn is cancelled so the child's hook still runs, and
+// the run exits 1.
+
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop");
+    }
+}
+
+supervisor Inner {
+    child consumer: Consumer;
+}
+
+supervisor Outer {
+    child inner: Inner;
+}
+
+fn main() {
+    let outer = spawn Outer;
+    let _ = mailbox(outer.inner.consumer).drain();
+    sleep(10ms);
+    stop(outer);
+    stopped(outer);
+    println("main after stop");
+}

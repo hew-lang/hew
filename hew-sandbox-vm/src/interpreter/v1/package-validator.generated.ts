@@ -11,6 +11,11 @@ const schema19 = {
       description:
         "One demanded actor: its state seats, its lifecycle callables and the\nhandlers its mailbox dispatches, all as function indexes.",
       properties: {
+        background: {
+          description:
+            "`#[background]`: its turns, waits and timers are not the program's\nwork, and it is terminated when the program is done.",
+          type: "boolean",
+        },
         coalesce: { anyOf: [{ $ref: "#/$defs/Coalesce" }, { type: "null" }] },
         crash: {
           format: "uint32",
@@ -5134,7 +5139,11 @@ const schema19 = {
           minimum: 0,
           type: "integer",
         },
-        stop_config: { format: "uint", minimum: 0, type: ["integer", "null"] },
+        stop_bound: {
+          description:
+            "Construction transfers this child's evaluated stop bound as one\nduration argument after the delay pairs, in declaration order. A\nnegative bound has already passed and acts as `0s`.",
+          type: "boolean",
+        },
         stop_ns: {
           format: "uint64",
           maximum: 9223372036854776000,
@@ -6690,6 +6699,11 @@ const schema20 = {
   description:
     "One demanded actor: its state seats, its lifecycle callables and the\nhandlers its mailbox dispatches, all as function indexes.",
   properties: {
+    background: {
+      description:
+        "`#[background]`: its turns, waits and timers are not the program's\nwork, and it is terminated when the program is done.",
+      type: "boolean",
+    },
     coalesce: { anyOf: [{ $ref: "#/$defs/Coalesce" }, { type: "null" }] },
     crash: {
       format: "uint32",
@@ -7913,142 +7927,104 @@ function validate53(
         ];
         return false;
       } else {
-        if (data.coalesce !== undefined) {
-          let data0 = data.coalesce;
+        if (data.background !== undefined) {
           const _errs1 = errors;
-          const _errs2 = errors;
-          let valid1 = false;
-          const _errs3 = errors;
-          if (
-            !validate54(data0, {
-              instancePath: instancePath + "/coalesce",
-              parentData: data,
-              parentDataProperty: "coalesce",
-              rootData,
-              dynamicAnchors,
-            })
-          ) {
-            vErrors =
-              vErrors === null
-                ? validate54.errors
-                : vErrors.concat(validate54.errors);
-            errors = vErrors.length;
-          }
-          var _valid0 = _errs3 === errors;
-          valid1 = valid1 || _valid0;
-          if (_valid0) {
-            var props0 = {};
-            props0.fallback = true;
-            props0.keys = true;
-          }
-          const _errs4 = errors;
-          if (data0 !== null) {
-            const err0 = {
-              instancePath: instancePath + "/coalesce",
-              schemaPath: "#/properties/coalesce/anyOf/1/type",
-              keyword: "type",
-              params: { type: "null" },
-              message: "must be null",
-            };
-            if (vErrors === null) {
-              vErrors = [err0];
-            } else {
-              vErrors.push(err0);
-            }
-            errors++;
-          }
-          var _valid0 = _errs4 === errors;
-          valid1 = valid1 || _valid0;
-          if (!valid1) {
-            const err1 = {
-              instancePath: instancePath + "/coalesce",
-              schemaPath: "#/properties/coalesce/anyOf",
-              keyword: "anyOf",
-              params: {},
-              message: "must match a schema in anyOf",
-            };
-            if (vErrors === null) {
-              vErrors = [err1];
-            } else {
-              vErrors.push(err1);
-            }
-            errors++;
-            validate53.errors = vErrors;
+          if (typeof data.background !== "boolean") {
+            validate53.errors = [
+              {
+                instancePath: instancePath + "/background",
+                schemaPath: "#/properties/background/type",
+                keyword: "type",
+                params: { type: "boolean" },
+                message: "must be boolean",
+              },
+            ];
             return false;
-          } else {
-            errors = _errs2;
-            if (vErrors !== null) {
-              if (_errs2) {
-                vErrors.length = _errs2;
-              } else {
-                vErrors = null;
-              }
-            }
           }
           var valid0 = _errs1 === errors;
         } else {
           var valid0 = true;
         }
         if (valid0) {
-          if (data.crash !== undefined) {
-            let data1 = data.crash;
-            const _errs6 = errors;
+          if (data.coalesce !== undefined) {
+            let data1 = data.coalesce;
+            const _errs3 = errors;
+            const _errs4 = errors;
+            let valid1 = false;
+            const _errs5 = errors;
             if (
-              !(
-                typeof data1 == "number" &&
-                !(data1 % 1) &&
-                !isNaN(data1) &&
-                isFinite(data1)
-              ) &&
-              data1 !== null
+              !validate54(data1, {
+                instancePath: instancePath + "/coalesce",
+                parentData: data,
+                parentDataProperty: "coalesce",
+                rootData,
+                dynamicAnchors,
+              })
             ) {
-              validate53.errors = [
-                {
-                  instancePath: instancePath + "/crash",
-                  schemaPath: "#/properties/crash/type",
-                  keyword: "type",
-                  params: { type: schema20.properties.crash.type },
-                  message: "must be integer,null",
-                },
-              ];
-              return false;
+              vErrors =
+                vErrors === null
+                  ? validate54.errors
+                  : vErrors.concat(validate54.errors);
+              errors = vErrors.length;
             }
-            if (errors === _errs6) {
-              if (typeof data1 == "number" && isFinite(data1)) {
-                if (data1 > 4294967295 || isNaN(data1)) {
-                  validate53.errors = [
-                    {
-                      instancePath: instancePath + "/crash",
-                      schemaPath: "#/properties/crash/maximum",
-                      keyword: "maximum",
-                      params: { comparison: "<=", limit: 4294967295 },
-                      message: "must be <= 4294967295",
-                    },
-                  ];
-                  return false;
+            var _valid0 = _errs5 === errors;
+            valid1 = valid1 || _valid0;
+            if (_valid0) {
+              var props0 = {};
+              props0.fallback = true;
+              props0.keys = true;
+            }
+            const _errs6 = errors;
+            if (data1 !== null) {
+              const err0 = {
+                instancePath: instancePath + "/coalesce",
+                schemaPath: "#/properties/coalesce/anyOf/1/type",
+                keyword: "type",
+                params: { type: "null" },
+                message: "must be null",
+              };
+              if (vErrors === null) {
+                vErrors = [err0];
+              } else {
+                vErrors.push(err0);
+              }
+              errors++;
+            }
+            var _valid0 = _errs6 === errors;
+            valid1 = valid1 || _valid0;
+            if (!valid1) {
+              const err1 = {
+                instancePath: instancePath + "/coalesce",
+                schemaPath: "#/properties/coalesce/anyOf",
+                keyword: "anyOf",
+                params: {},
+                message: "must match a schema in anyOf",
+              };
+              if (vErrors === null) {
+                vErrors = [err1];
+              } else {
+                vErrors.push(err1);
+              }
+              errors++;
+              validate53.errors = vErrors;
+              return false;
+            } else {
+              errors = _errs4;
+              if (vErrors !== null) {
+                if (_errs4) {
+                  vErrors.length = _errs4;
                 } else {
-                  if (data1 < 0 || isNaN(data1)) {
-                    validate53.errors = [
-                      {
-                        instancePath: instancePath + "/crash",
-                        schemaPath: "#/properties/crash/minimum",
-                        keyword: "minimum",
-                        params: { comparison: ">=", limit: 0 },
-                        message: "must be >= 0",
-                      },
-                    ];
-                    return false;
-                  }
+                  vErrors = null;
                 }
               }
             }
-            var valid0 = _errs6 === errors;
+            var valid0 = _errs3 === errors;
           } else {
             var valid0 = true;
           }
           if (valid0) {
-            if (data.crash_action !== undefined) {
-              let data2 = data.crash_action;
+            if (data.crash !== undefined) {
+              let data2 = data.crash;
               const _errs8 = errors;
               if (
                 !(
@@ -8061,10 +8037,10 @@ function validate53(
               ) {
                 validate53.errors = [
                   {
-                    instancePath: instancePath + "/crash_action",
-                    schemaPath: "#/properties/crash_action/type",
+                    instancePath: instancePath + "/crash",
+                    schemaPath: "#/properties/crash/type",
                     keyword: "type",
-                    params: { type: schema20.properties.crash_action.type },
+                    params: { type: schema20.properties.crash.type },
                     message: "must be integer,null",
                   },
                 ];
@@ -8075,8 +8051,8 @@ function validate53(
                   if (data2 > 4294967295 || isNaN(data2)) {
                     validate53.errors = [
                       {
-                        instancePath: instancePath + "/crash_action",
-                        schemaPath: "#/properties/crash_action/maximum",
+                        instancePath: instancePath + "/crash",
+                        schemaPath: "#/properties/crash/maximum",
                         keyword: "maximum",
                         params: { comparison: "<=", limit: 4294967295 },
                         message: "must be <= 4294967295",
@@ -8087,8 +8063,8 @@ function validate53(
                     if (data2 < 0 || isNaN(data2)) {
                       validate53.errors = [
                         {
-                          instancePath: instancePath + "/crash_action",
-                          schemaPath: "#/properties/crash_action/minimum",
+                          instancePath: instancePath + "/crash",
+                          schemaPath: "#/properties/crash/minimum",
                           keyword: "minimum",
                           params: { comparison: ">=", limit: 0 },
                           message: "must be >= 0",
@@ -8104,8 +8080,8 @@ function validate53(
               var valid0 = true;
             }
             if (valid0) {
-              if (data.crash_info !== undefined) {
-                let data3 = data.crash_info;
+              if (data.crash_action !== undefined) {
+                let data3 = data.crash_action;
                 const _errs10 = errors;
                 if (
                   !(
@@ -8118,10 +8094,10 @@ function validate53(
                 ) {
                   validate53.errors = [
                     {
-                      instancePath: instancePath + "/crash_info",
-                      schemaPath: "#/properties/crash_info/type",
+                      instancePath: instancePath + "/crash_action",
+                      schemaPath: "#/properties/crash_action/type",
                       keyword: "type",
-                      params: { type: schema20.properties.crash_info.type },
+                      params: { type: schema20.properties.crash_action.type },
                       message: "must be integer,null",
                     },
                   ];
@@ -8132,8 +8108,8 @@ function validate53(
                     if (data3 > 4294967295 || isNaN(data3)) {
                       validate53.errors = [
                         {
-                          instancePath: instancePath + "/crash_info",
-                          schemaPath: "#/properties/crash_info/maximum",
+                          instancePath: instancePath + "/crash_action",
+                          schemaPath: "#/properties/crash_action/maximum",
                           keyword: "maximum",
                           params: { comparison: "<=", limit: 4294967295 },
                           message: "must be <= 4294967295",
@@ -8144,8 +8120,8 @@ function validate53(
                       if (data3 < 0 || isNaN(data3)) {
                         validate53.errors = [
                           {
-                            instancePath: instancePath + "/crash_info",
-                            schemaPath: "#/properties/crash_info/minimum",
+                            instancePath: instancePath + "/crash_action",
+                            schemaPath: "#/properties/crash_action/minimum",
                             keyword: "minimum",
                             params: { comparison: ">=", limit: 0 },
                             message: "must be >= 0",
@@ -8161,8 +8137,8 @@ function validate53(
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.crash_kind !== undefined) {
-                  let data4 = data.crash_kind;
+                if (data.crash_info !== undefined) {
+                  let data4 = data.crash_info;
                   const _errs12 = errors;
                   if (
                     !(
@@ -8175,10 +8151,10 @@ function validate53(
                   ) {
                     validate53.errors = [
                       {
-                        instancePath: instancePath + "/crash_kind",
-                        schemaPath: "#/properties/crash_kind/type",
+                        instancePath: instancePath + "/crash_info",
+                        schemaPath: "#/properties/crash_info/type",
                         keyword: "type",
-                        params: { type: schema20.properties.crash_kind.type },
+                        params: { type: schema20.properties.crash_info.type },
                         message: "must be integer,null",
                       },
                     ];
@@ -8189,8 +8165,8 @@ function validate53(
                       if (data4 > 4294967295 || isNaN(data4)) {
                         validate53.errors = [
                           {
-                            instancePath: instancePath + "/crash_kind",
-                            schemaPath: "#/properties/crash_kind/maximum",
+                            instancePath: instancePath + "/crash_info",
+                            schemaPath: "#/properties/crash_info/maximum",
                             keyword: "maximum",
                             params: { comparison: "<=", limit: 4294967295 },
                             message: "must be <= 4294967295",
@@ -8201,8 +8177,8 @@ function validate53(
                         if (data4 < 0 || isNaN(data4)) {
                           validate53.errors = [
                             {
-                              instancePath: instancePath + "/crash_kind",
-                              schemaPath: "#/properties/crash_kind/minimum",
+                              instancePath: instancePath + "/crash_info",
+                              schemaPath: "#/properties/crash_info/minimum",
                               keyword: "minimum",
                               params: { comparison: ">=", limit: 0 },
                               message: "must be >= 0",
@@ -8218,8 +8194,8 @@ function validate53(
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.down !== undefined) {
-                    let data5 = data.down;
+                  if (data.crash_kind !== undefined) {
+                    let data5 = data.crash_kind;
                     const _errs14 = errors;
                     if (
                       !(
@@ -8232,10 +8208,10 @@ function validate53(
                     ) {
                       validate53.errors = [
                         {
-                          instancePath: instancePath + "/down",
-                          schemaPath: "#/properties/down/type",
+                          instancePath: instancePath + "/crash_kind",
+                          schemaPath: "#/properties/crash_kind/type",
                           keyword: "type",
-                          params: { type: schema20.properties.down.type },
+                          params: { type: schema20.properties.crash_kind.type },
                           message: "must be integer,null",
                         },
                       ];
@@ -8246,8 +8222,8 @@ function validate53(
                         if (data5 > 4294967295 || isNaN(data5)) {
                           validate53.errors = [
                             {
-                              instancePath: instancePath + "/down",
-                              schemaPath: "#/properties/down/maximum",
+                              instancePath: instancePath + "/crash_kind",
+                              schemaPath: "#/properties/crash_kind/maximum",
                               keyword: "maximum",
                               params: { comparison: "<=", limit: 4294967295 },
                               message: "must be <= 4294967295",
@@ -8258,8 +8234,8 @@ function validate53(
                           if (data5 < 0 || isNaN(data5)) {
                             validate53.errors = [
                               {
-                                instancePath: instancePath + "/down",
-                                schemaPath: "#/properties/down/minimum",
+                                instancePath: instancePath + "/crash_kind",
+                                schemaPath: "#/properties/crash_kind/minimum",
                                 keyword: "minimum",
                                 params: { comparison: ">=", limit: 0 },
                                 message: "must be >= 0",
@@ -8275,8 +8251,8 @@ function validate53(
                     var valid0 = true;
                   }
                   if (valid0) {
-                    if (data.exit !== undefined) {
-                      let data6 = data.exit;
+                    if (data.down !== undefined) {
+                      let data6 = data.down;
                       const _errs16 = errors;
                       if (
                         !(
@@ -8289,10 +8265,10 @@ function validate53(
                       ) {
                         validate53.errors = [
                           {
-                            instancePath: instancePath + "/exit",
-                            schemaPath: "#/properties/exit/type",
+                            instancePath: instancePath + "/down",
+                            schemaPath: "#/properties/down/type",
                             keyword: "type",
-                            params: { type: schema20.properties.exit.type },
+                            params: { type: schema20.properties.down.type },
                             message: "must be integer,null",
                           },
                         ];
@@ -8303,8 +8279,8 @@ function validate53(
                           if (data6 > 4294967295 || isNaN(data6)) {
                             validate53.errors = [
                               {
-                                instancePath: instancePath + "/exit",
-                                schemaPath: "#/properties/exit/maximum",
+                                instancePath: instancePath + "/down",
+                                schemaPath: "#/properties/down/maximum",
                                 keyword: "maximum",
                                 params: { comparison: "<=", limit: 4294967295 },
                                 message: "must be <= 4294967295",
@@ -8315,8 +8291,8 @@ function validate53(
                             if (data6 < 0 || isNaN(data6)) {
                               validate53.errors = [
                                 {
-                                  instancePath: instancePath + "/exit",
-                                  schemaPath: "#/properties/exit/minimum",
+                                  instancePath: instancePath + "/down",
+                                  schemaPath: "#/properties/down/minimum",
                                   keyword: "minimum",
                                   params: { comparison: ">=", limit: 0 },
                                   message: "must be >= 0",
@@ -8332,47 +8308,59 @@ function validate53(
                       var valid0 = true;
                     }
                     if (valid0) {
-                      if (data.handlers !== undefined) {
-                        let data7 = data.handlers;
+                      if (data.exit !== undefined) {
+                        let data7 = data.exit;
                         const _errs18 = errors;
+                        if (
+                          !(
+                            typeof data7 == "number" &&
+                            !(data7 % 1) &&
+                            !isNaN(data7) &&
+                            isFinite(data7)
+                          ) &&
+                          data7 !== null
+                        ) {
+                          validate53.errors = [
+                            {
+                              instancePath: instancePath + "/exit",
+                              schemaPath: "#/properties/exit/type",
+                              keyword: "type",
+                              params: { type: schema20.properties.exit.type },
+                              message: "must be integer,null",
+                            },
+                          ];
+                          return false;
+                        }
                         if (errors === _errs18) {
-                          if (Array.isArray(data7)) {
-                            var valid2 = true;
-                            const len0 = data7.length;
-                            for (let i0 = 0; i0 < len0; i0++) {
-                              const _errs20 = errors;
-                              if (
-                                !validate60(data7[i0], {
-                                  instancePath:
-                                    instancePath + "/handlers/" + i0,
-                                  parentData: data7,
-                                  parentDataProperty: i0,
-                                  rootData,
-                                  dynamicAnchors,
-                                })
-                              ) {
-                                vErrors =
-                                  vErrors === null
-                                    ? validate60.errors
-                                    : vErrors.concat(validate60.errors);
-                                errors = vErrors.length;
-                              }
-                              var valid2 = _errs20 === errors;
-                              if (!valid2) {
-                                break;
+                          if (typeof data7 == "number" && isFinite(data7)) {
+                            if (data7 > 4294967295 || isNaN(data7)) {
+                              validate53.errors = [
+                                {
+                                  instancePath: instancePath + "/exit",
+                                  schemaPath: "#/properties/exit/maximum",
+                                  keyword: "maximum",
+                                  params: {
+                                    comparison: "<=",
+                                    limit: 4294967295,
+                                  },
+                                  message: "must be <= 4294967295",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data7 < 0 || isNaN(data7)) {
+                                validate53.errors = [
+                                  {
+                                    instancePath: instancePath + "/exit",
+                                    schemaPath: "#/properties/exit/minimum",
+                                    keyword: "minimum",
+                                    params: { comparison: ">=", limit: 0 },
+                                    message: "must be >= 0",
+                                  },
+                                ];
+                                return false;
                               }
                             }
-                          } else {
-                            validate53.errors = [
-                              {
-                                instancePath: instancePath + "/handlers",
-                                schemaPath: "#/properties/handlers/type",
-                                keyword: "type",
-                                params: { type: "array" },
-                                message: "must be array",
-                              },
-                            ];
-                            return false;
                           }
                         }
                         var valid0 = _errs18 === errors;
@@ -8380,67 +8368,56 @@ function validate53(
                         var valid0 = true;
                       }
                       if (valid0) {
-                        if (data.id !== undefined) {
-                          let data9 = data.id;
-                          const _errs21 = errors;
-                          if (
-                            !(
-                              typeof data9 == "number" &&
-                              !(data9 % 1) &&
-                              !isNaN(data9) &&
-                              isFinite(data9)
-                            )
-                          ) {
-                            validate53.errors = [
-                              {
-                                instancePath: instancePath + "/id",
-                                schemaPath: "#/properties/id/type",
-                                keyword: "type",
-                                params: { type: "integer" },
-                                message: "must be integer",
-                              },
-                            ];
-                            return false;
-                          }
-                          if (errors === _errs21) {
-                            if (typeof data9 == "number" && isFinite(data9)) {
-                              if (data9 > 4294967295 || isNaN(data9)) {
-                                validate53.errors = [
-                                  {
-                                    instancePath: instancePath + "/id",
-                                    schemaPath: "#/properties/id/maximum",
-                                    keyword: "maximum",
-                                    params: {
-                                      comparison: "<=",
-                                      limit: 4294967295,
-                                    },
-                                    message: "must be <= 4294967295",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                if (data9 < 0 || isNaN(data9)) {
-                                  validate53.errors = [
-                                    {
-                                      instancePath: instancePath + "/id",
-                                      schemaPath: "#/properties/id/minimum",
-                                      keyword: "minimum",
-                                      params: { comparison: ">=", limit: 0 },
-                                      message: "must be >= 0",
-                                    },
-                                  ];
-                                  return false;
+                        if (data.handlers !== undefined) {
+                          let data8 = data.handlers;
+                          const _errs20 = errors;
+                          if (errors === _errs20) {
+                            if (Array.isArray(data8)) {
+                              var valid2 = true;
+                              const len0 = data8.length;
+                              for (let i0 = 0; i0 < len0; i0++) {
+                                const _errs22 = errors;
+                                if (
+                                  !validate60(data8[i0], {
+                                    instancePath:
+                                      instancePath + "/handlers/" + i0,
+                                    parentData: data8,
+                                    parentDataProperty: i0,
+                                    rootData,
+                                    dynamicAnchors,
+                                  })
+                                ) {
+                                  vErrors =
+                                    vErrors === null
+                                      ? validate60.errors
+                                      : vErrors.concat(validate60.errors);
+                                  errors = vErrors.length;
+                                }
+                                var valid2 = _errs22 === errors;
+                                if (!valid2) {
+                                  break;
                                 }
                               }
+                            } else {
+                              validate53.errors = [
+                                {
+                                  instancePath: instancePath + "/handlers",
+                                  schemaPath: "#/properties/handlers/type",
+                                  keyword: "type",
+                                  params: { type: "array" },
+                                  message: "must be array",
+                                },
+                              ];
+                              return false;
                             }
                           }
-                          var valid0 = _errs21 === errors;
+                          var valid0 = _errs20 === errors;
                         } else {
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.init !== undefined) {
-                            let data10 = data.init;
+                          if (data.id !== undefined) {
+                            let data10 = data.id;
                             const _errs23 = errors;
                             if (
                               !(
@@ -8448,18 +8425,15 @@ function validate53(
                                 !(data10 % 1) &&
                                 !isNaN(data10) &&
                                 isFinite(data10)
-                              ) &&
-                              data10 !== null
+                              )
                             ) {
                               validate53.errors = [
                                 {
-                                  instancePath: instancePath + "/init",
-                                  schemaPath: "#/properties/init/type",
+                                  instancePath: instancePath + "/id",
+                                  schemaPath: "#/properties/id/type",
                                   keyword: "type",
-                                  params: {
-                                    type: schema20.properties.init.type,
-                                  },
-                                  message: "must be integer,null",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
                                 },
                               ];
                               return false;
@@ -8472,8 +8446,8 @@ function validate53(
                                 if (data10 > 4294967295 || isNaN(data10)) {
                                   validate53.errors = [
                                     {
-                                      instancePath: instancePath + "/init",
-                                      schemaPath: "#/properties/init/maximum",
+                                      instancePath: instancePath + "/id",
+                                      schemaPath: "#/properties/id/maximum",
                                       keyword: "maximum",
                                       params: {
                                         comparison: "<=",
@@ -8487,8 +8461,8 @@ function validate53(
                                   if (data10 < 0 || isNaN(data10)) {
                                     validate53.errors = [
                                       {
-                                        instancePath: instancePath + "/init",
-                                        schemaPath: "#/properties/init/minimum",
+                                        instancePath: instancePath + "/id",
+                                        schemaPath: "#/properties/id/minimum",
                                         keyword: "minimum",
                                         params: { comparison: ">=", limit: 0 },
                                         message: "must be >= 0",
@@ -8504,8 +8478,8 @@ function validate53(
                             var valid0 = true;
                           }
                           if (valid0) {
-                            if (data.mailbox_capacity !== undefined) {
-                              let data11 = data.mailbox_capacity;
+                            if (data.init !== undefined) {
+                              let data11 = data.init;
                               const _errs25 = errors;
                               if (
                                 !(
@@ -8518,14 +8492,11 @@ function validate53(
                               ) {
                                 validate53.errors = [
                                   {
-                                    instancePath:
-                                      instancePath + "/mailbox_capacity",
-                                    schemaPath:
-                                      "#/properties/mailbox_capacity/type",
+                                    instancePath: instancePath + "/init",
+                                    schemaPath: "#/properties/init/type",
                                     keyword: "type",
                                     params: {
-                                      type: schema20.properties.mailbox_capacity
-                                        .type,
+                                      type: schema20.properties.init.type,
                                     },
                                     message: "must be integer,null",
                                   },
@@ -8540,10 +8511,8 @@ function validate53(
                                   if (data11 > 4294967295 || isNaN(data11)) {
                                     validate53.errors = [
                                       {
-                                        instancePath:
-                                          instancePath + "/mailbox_capacity",
-                                        schemaPath:
-                                          "#/properties/mailbox_capacity/maximum",
+                                        instancePath: instancePath + "/init",
+                                        schemaPath: "#/properties/init/maximum",
                                         keyword: "maximum",
                                         params: {
                                           comparison: "<=",
@@ -8557,10 +8526,9 @@ function validate53(
                                     if (data11 < 0 || isNaN(data11)) {
                                       validate53.errors = [
                                         {
-                                          instancePath:
-                                            instancePath + "/mailbox_capacity",
+                                          instancePath: instancePath + "/init",
                                           schemaPath:
-                                            "#/properties/mailbox_capacity/minimum",
+                                            "#/properties/init/minimum",
                                           keyword: "minimum",
                                           params: {
                                             comparison: ">=",
@@ -8579,44 +8547,101 @@ function validate53(
                               var valid0 = true;
                             }
                             if (valid0) {
-                              if (data.max_heap_bytes !== undefined) {
-                                let data12 = data.max_heap_bytes;
+                              if (data.mailbox_capacity !== undefined) {
+                                let data12 = data.mailbox_capacity;
                                 const _errs27 = errors;
                                 if (
-                                  typeof data12 !== "string" &&
+                                  !(
+                                    typeof data12 == "number" &&
+                                    !(data12 % 1) &&
+                                    !isNaN(data12) &&
+                                    isFinite(data12)
+                                  ) &&
                                   data12 !== null
                                 ) {
                                   validate53.errors = [
                                     {
                                       instancePath:
-                                        instancePath + "/max_heap_bytes",
+                                        instancePath + "/mailbox_capacity",
                                       schemaPath:
-                                        "#/properties/max_heap_bytes/type",
+                                        "#/properties/mailbox_capacity/type",
                                       keyword: "type",
                                       params: {
-                                        type: schema20.properties.max_heap_bytes
-                                          .type,
+                                        type: schema20.properties
+                                          .mailbox_capacity.type,
                                       },
-                                      message: "must be string,null",
+                                      message: "must be integer,null",
                                     },
                                   ];
                                   return false;
+                                }
+                                if (errors === _errs27) {
+                                  if (
+                                    typeof data12 == "number" &&
+                                    isFinite(data12)
+                                  ) {
+                                    if (data12 > 4294967295 || isNaN(data12)) {
+                                      validate53.errors = [
+                                        {
+                                          instancePath:
+                                            instancePath + "/mailbox_capacity",
+                                          schemaPath:
+                                            "#/properties/mailbox_capacity/maximum",
+                                          keyword: "maximum",
+                                          params: {
+                                            comparison: "<=",
+                                            limit: 4294967295,
+                                          },
+                                          message: "must be <= 4294967295",
+                                        },
+                                      ];
+                                      return false;
+                                    } else {
+                                      if (data12 < 0 || isNaN(data12)) {
+                                        validate53.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath +
+                                              "/mailbox_capacity",
+                                            schemaPath:
+                                              "#/properties/mailbox_capacity/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                    }
+                                  }
                                 }
                                 var valid0 = _errs27 === errors;
                               } else {
                                 var valid0 = true;
                               }
                               if (valid0) {
-                                if (data.name !== undefined) {
+                                if (data.max_heap_bytes !== undefined) {
+                                  let data13 = data.max_heap_bytes;
                                   const _errs29 = errors;
-                                  if (typeof data.name !== "string") {
+                                  if (
+                                    typeof data13 !== "string" &&
+                                    data13 !== null
+                                  ) {
                                     validate53.errors = [
                                       {
-                                        instancePath: instancePath + "/name",
-                                        schemaPath: "#/properties/name/type",
+                                        instancePath:
+                                          instancePath + "/max_heap_bytes",
+                                        schemaPath:
+                                          "#/properties/max_heap_bytes/type",
                                         keyword: "type",
-                                        params: { type: "string" },
-                                        message: "must be string",
+                                        params: {
+                                          type: schema20.properties
+                                            .max_heap_bytes.type,
+                                        },
+                                        message: "must be string,null",
                                       },
                                     ];
                                     return false;
@@ -8626,156 +8651,120 @@ function validate53(
                                   var valid0 = true;
                                 }
                                 if (valid0) {
-                                  if (data.overflow !== undefined) {
+                                  if (data.name !== undefined) {
                                     const _errs31 = errors;
-                                    if (
-                                      !validate62(data.overflow, {
-                                        instancePath:
-                                          instancePath + "/overflow",
-                                        parentData: data,
-                                        parentDataProperty: "overflow",
-                                        rootData,
-                                        dynamicAnchors,
-                                      })
-                                    ) {
-                                      vErrors =
-                                        vErrors === null
-                                          ? validate62.errors
-                                          : vErrors.concat(validate62.errors);
-                                      errors = vErrors.length;
+                                    if (typeof data.name !== "string") {
+                                      validate53.errors = [
+                                        {
+                                          instancePath: instancePath + "/name",
+                                          schemaPath: "#/properties/name/type",
+                                          keyword: "type",
+                                          params: { type: "string" },
+                                          message: "must be string",
+                                        },
+                                      ];
+                                      return false;
                                     }
                                     var valid0 = _errs31 === errors;
                                   } else {
                                     var valid0 = true;
                                   }
                                   if (valid0) {
-                                    if (data.start !== undefined) {
-                                      let data15 = data.start;
-                                      const _errs32 = errors;
+                                    if (data.overflow !== undefined) {
+                                      const _errs33 = errors;
                                       if (
-                                        !(
-                                          typeof data15 == "number" &&
-                                          !(data15 % 1) &&
-                                          !isNaN(data15) &&
-                                          isFinite(data15)
-                                        ) &&
-                                        data15 !== null
+                                        !validate62(data.overflow, {
+                                          instancePath:
+                                            instancePath + "/overflow",
+                                          parentData: data,
+                                          parentDataProperty: "overflow",
+                                          rootData,
+                                          dynamicAnchors,
+                                        })
                                       ) {
-                                        validate53.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/start",
-                                            schemaPath:
-                                              "#/properties/start/type",
-                                            keyword: "type",
-                                            params: {
-                                              type: schema20.properties.start
-                                                .type,
-                                            },
-                                            message: "must be integer,null",
-                                          },
-                                        ];
-                                        return false;
+                                        vErrors =
+                                          vErrors === null
+                                            ? validate62.errors
+                                            : vErrors.concat(validate62.errors);
+                                        errors = vErrors.length;
                                       }
-                                      if (errors === _errs32) {
+                                      var valid0 = _errs33 === errors;
+                                    } else {
+                                      var valid0 = true;
+                                    }
+                                    if (valid0) {
+                                      if (data.start !== undefined) {
+                                        let data16 = data.start;
+                                        const _errs34 = errors;
                                         if (
-                                          typeof data15 == "number" &&
-                                          isFinite(data15)
+                                          !(
+                                            typeof data16 == "number" &&
+                                            !(data16 % 1) &&
+                                            !isNaN(data16) &&
+                                            isFinite(data16)
+                                          ) &&
+                                          data16 !== null
                                         ) {
-                                          if (
-                                            data15 > 4294967295 ||
-                                            isNaN(data15)
-                                          ) {
-                                            validate53.errors = [
-                                              {
-                                                instancePath:
-                                                  instancePath + "/start",
-                                                schemaPath:
-                                                  "#/properties/start/maximum",
-                                                keyword: "maximum",
-                                                params: {
-                                                  comparison: "<=",
-                                                  limit: 4294967295,
-                                                },
-                                                message:
-                                                  "must be <= 4294967295",
+                                          validate53.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath + "/start",
+                                              schemaPath:
+                                                "#/properties/start/type",
+                                              keyword: "type",
+                                              params: {
+                                                type: schema20.properties.start
+                                                  .type,
                                               },
-                                            ];
-                                            return false;
-                                          } else {
-                                            if (data15 < 0 || isNaN(data15)) {
+                                              message: "must be integer,null",
+                                            },
+                                          ];
+                                          return false;
+                                        }
+                                        if (errors === _errs34) {
+                                          if (
+                                            typeof data16 == "number" &&
+                                            isFinite(data16)
+                                          ) {
+                                            if (
+                                              data16 > 4294967295 ||
+                                              isNaN(data16)
+                                            ) {
                                               validate53.errors = [
                                                 {
                                                   instancePath:
                                                     instancePath + "/start",
                                                   schemaPath:
-                                                    "#/properties/start/minimum",
-                                                  keyword: "minimum",
+                                                    "#/properties/start/maximum",
+                                                  keyword: "maximum",
                                                   params: {
-                                                    comparison: ">=",
-                                                    limit: 0,
+                                                    comparison: "<=",
+                                                    limit: 4294967295,
                                                   },
-                                                  message: "must be >= 0",
+                                                  message:
+                                                    "must be <= 4294967295",
                                                 },
                                               ];
                                               return false;
-                                            }
-                                          }
-                                        }
-                                      }
-                                      var valid0 = _errs32 === errors;
-                                    } else {
-                                      var valid0 = true;
-                                    }
-                                    if (valid0) {
-                                      if (data.state_fields !== undefined) {
-                                        let data16 = data.state_fields;
-                                        const _errs34 = errors;
-                                        if (errors === _errs34) {
-                                          if (Array.isArray(data16)) {
-                                            var valid3 = true;
-                                            const len1 = data16.length;
-                                            for (let i1 = 0; i1 < len1; i1++) {
-                                              const _errs36 = errors;
-                                              if (
-                                                !validate64(data16[i1], {
-                                                  instancePath:
-                                                    instancePath +
-                                                    "/state_fields/" +
-                                                    i1,
-                                                  parentData: data16,
-                                                  parentDataProperty: i1,
-                                                  rootData,
-                                                  dynamicAnchors,
-                                                })
-                                              ) {
-                                                vErrors =
-                                                  vErrors === null
-                                                    ? validate64.errors
-                                                    : vErrors.concat(
-                                                        validate64.errors,
-                                                      );
-                                                errors = vErrors.length;
-                                              }
-                                              var valid3 = _errs36 === errors;
-                                              if (!valid3) {
-                                                break;
+                                            } else {
+                                              if (data16 < 0 || isNaN(data16)) {
+                                                validate53.errors = [
+                                                  {
+                                                    instancePath:
+                                                      instancePath + "/start",
+                                                    schemaPath:
+                                                      "#/properties/start/minimum",
+                                                    keyword: "minimum",
+                                                    params: {
+                                                      comparison: ">=",
+                                                      limit: 0,
+                                                    },
+                                                    message: "must be >= 0",
+                                                  },
+                                                ];
+                                                return false;
                                               }
                                             }
-                                          } else {
-                                            validate53.errors = [
-                                              {
-                                                instancePath:
-                                                  instancePath +
-                                                  "/state_fields",
-                                                schemaPath:
-                                                  "#/properties/state_fields/type",
-                                                keyword: "type",
-                                                params: { type: "array" },
-                                                message: "must be array",
-                                              },
-                                            ];
-                                            return false;
                                           }
                                         }
                                         var valid0 = _errs34 === errors;
@@ -8783,64 +8772,103 @@ function validate53(
                                         var valid0 = true;
                                       }
                                       if (valid0) {
-                                        if (data.state_type !== undefined) {
-                                          let data18 = data.state_type;
-                                          const _errs37 = errors;
-                                          if (
-                                            !(
-                                              typeof data18 == "number" &&
-                                              !(data18 % 1) &&
-                                              !isNaN(data18) &&
-                                              isFinite(data18)
-                                            ) &&
-                                            data18 !== null
-                                          ) {
-                                            validate53.errors = [
-                                              {
-                                                instancePath:
-                                                  instancePath + "/state_type",
-                                                schemaPath:
-                                                  "#/properties/state_type/type",
-                                                keyword: "type",
-                                                params: {
-                                                  type: schema20.properties
-                                                    .state_type.type,
-                                                },
-                                                message: "must be integer,null",
-                                              },
-                                            ];
-                                            return false;
-                                          }
-                                          if (errors === _errs37) {
-                                            if (
-                                              typeof data18 == "number" &&
-                                              isFinite(data18)
-                                            ) {
-                                              if (
-                                                data18 > 4294967295 ||
-                                                isNaN(data18)
+                                        if (data.state_fields !== undefined) {
+                                          let data17 = data.state_fields;
+                                          const _errs36 = errors;
+                                          if (errors === _errs36) {
+                                            if (Array.isArray(data17)) {
+                                              var valid3 = true;
+                                              const len1 = data17.length;
+                                              for (
+                                                let i1 = 0;
+                                                i1 < len1;
+                                                i1++
                                               ) {
-                                                validate53.errors = [
-                                                  {
+                                                const _errs38 = errors;
+                                                if (
+                                                  !validate64(data17[i1], {
                                                     instancePath:
                                                       instancePath +
-                                                      "/state_type",
-                                                    schemaPath:
-                                                      "#/properties/state_type/maximum",
-                                                    keyword: "maximum",
-                                                    params: {
-                                                      comparison: "<=",
-                                                      limit: 4294967295,
-                                                    },
-                                                    message:
-                                                      "must be <= 4294967295",
+                                                      "/state_fields/" +
+                                                      i1,
+                                                    parentData: data17,
+                                                    parentDataProperty: i1,
+                                                    rootData,
+                                                    dynamicAnchors,
+                                                  })
+                                                ) {
+                                                  vErrors =
+                                                    vErrors === null
+                                                      ? validate64.errors
+                                                      : vErrors.concat(
+                                                          validate64.errors,
+                                                        );
+                                                  errors = vErrors.length;
+                                                }
+                                                var valid3 = _errs38 === errors;
+                                                if (!valid3) {
+                                                  break;
+                                                }
+                                              }
+                                            } else {
+                                              validate53.errors = [
+                                                {
+                                                  instancePath:
+                                                    instancePath +
+                                                    "/state_fields",
+                                                  schemaPath:
+                                                    "#/properties/state_fields/type",
+                                                  keyword: "type",
+                                                  params: { type: "array" },
+                                                  message: "must be array",
+                                                },
+                                              ];
+                                              return false;
+                                            }
+                                          }
+                                          var valid0 = _errs36 === errors;
+                                        } else {
+                                          var valid0 = true;
+                                        }
+                                        if (valid0) {
+                                          if (data.state_type !== undefined) {
+                                            let data19 = data.state_type;
+                                            const _errs39 = errors;
+                                            if (
+                                              !(
+                                                typeof data19 == "number" &&
+                                                !(data19 % 1) &&
+                                                !isNaN(data19) &&
+                                                isFinite(data19)
+                                              ) &&
+                                              data19 !== null
+                                            ) {
+                                              validate53.errors = [
+                                                {
+                                                  instancePath:
+                                                    instancePath +
+                                                    "/state_type",
+                                                  schemaPath:
+                                                    "#/properties/state_type/type",
+                                                  keyword: "type",
+                                                  params: {
+                                                    type: schema20.properties
+                                                      .state_type.type,
                                                   },
-                                                ];
-                                                return false;
-                                              } else {
+                                                  message:
+                                                    "must be integer,null",
+                                                },
+                                              ];
+                                              return false;
+                                            }
+                                            if (errors === _errs39) {
+                                              if (
+                                                typeof data19 == "number" &&
+                                                isFinite(data19)
+                                              ) {
                                                 if (
-                                                  data18 < 0 ||
-                                                  isNaN(data18)
+                                                  data19 > 4294967295 ||
+                                                  isNaN(data19)
                                                 ) {
                                                   validate53.errors = [
                                                     {
@@ -8848,98 +8876,97 @@ function validate53(
                                                         instancePath +
                                                         "/state_type",
                                                       schemaPath:
-                                                        "#/properties/state_type/minimum",
-                                                      keyword: "minimum",
+                                                        "#/properties/state_type/maximum",
+                                                      keyword: "maximum",
                                                       params: {
-                                                        comparison: ">=",
-                                                        limit: 0,
+                                                        comparison: "<=",
+                                                        limit: 4294967295,
                                                       },
-                                                      message: "must be >= 0",
+                                                      message:
+                                                        "must be <= 4294967295",
                                                     },
                                                   ];
                                                   return false;
-                                                }
-                                              }
-                                            }
-                                          }
-                                          var valid0 = _errs37 === errors;
-                                        } else {
-                                          var valid0 = true;
-                                        }
-                                        if (valid0) {
-                                          if (data.stop !== undefined) {
-                                            let data19 = data.stop;
-                                            const _errs39 = errors;
-                                            if (errors === _errs39) {
-                                              if (Array.isArray(data19)) {
-                                                var valid4 = true;
-                                                const len2 = data19.length;
-                                                for (
-                                                  let i2 = 0;
-                                                  i2 < len2;
-                                                  i2++
-                                                ) {
-                                                  let data20 = data19[i2];
-                                                  const _errs41 = errors;
+                                                } else {
                                                   if (
-                                                    !(
-                                                      typeof data20 ==
-                                                        "number" &&
-                                                      !(data20 % 1) &&
-                                                      !isNaN(data20) &&
-                                                      isFinite(data20)
-                                                    )
+                                                    data19 < 0 ||
+                                                    isNaN(data19)
                                                   ) {
                                                     validate53.errors = [
                                                       {
                                                         instancePath:
                                                           instancePath +
-                                                          "/stop/" +
-                                                          i2,
+                                                          "/state_type",
                                                         schemaPath:
-                                                          "#/properties/stop/items/type",
-                                                        keyword: "type",
+                                                          "#/properties/state_type/minimum",
+                                                        keyword: "minimum",
                                                         params: {
-                                                          type: "integer",
+                                                          comparison: ">=",
+                                                          limit: 0,
                                                         },
-                                                        message:
-                                                          "must be integer",
+                                                        message: "must be >= 0",
                                                       },
                                                     ];
                                                     return false;
                                                   }
-                                                  if (errors === _errs41) {
+                                                }
+                                              }
+                                            }
+                                            var valid0 = _errs39 === errors;
+                                          } else {
+                                            var valid0 = true;
+                                          }
+                                          if (valid0) {
+                                            if (data.stop !== undefined) {
+                                              let data20 = data.stop;
+                                              const _errs41 = errors;
+                                              if (errors === _errs41) {
+                                                if (Array.isArray(data20)) {
+                                                  var valid4 = true;
+                                                  const len2 = data20.length;
+                                                  for (
+                                                    let i2 = 0;
+                                                    i2 < len2;
+                                                    i2++
+                                                  ) {
+                                                    let data21 = data20[i2];
+                                                    const _errs43 = errors;
                                                     if (
-                                                      typeof data20 ==
-                                                        "number" &&
-                                                      isFinite(data20)
+                                                      !(
+                                                        typeof data21 ==
+                                                          "number" &&
+                                                        !(data21 % 1) &&
+                                                        !isNaN(data21) &&
+                                                        isFinite(data21)
+                                                      )
                                                     ) {
-                                                      if (
-                                                        data20 > 4294967295 ||
-                                                        isNaN(data20)
-                                                      ) {
-                                                        validate53.errors = [
-                                                          {
-                                                            instancePath:
-                                                              instancePath +
-                                                              "/stop/" +
-                                                              i2,
-                                                            schemaPath:
-                                                              "#/properties/stop/items/maximum",
-                                                            keyword: "maximum",
-                                                            params: {
-                                                              comparison: "<=",
-                                                              limit: 4294967295,
-                                                            },
-                                                            message:
-                                                              "must be <= 4294967295",
+                                                      validate53.errors = [
+                                                        {
+                                                          instancePath:
+                                                            instancePath +
+                                                            "/stop/" +
+                                                            i2,
+                                                          schemaPath:
+                                                            "#/properties/stop/items/type",
+                                                          keyword: "type",
+                                                          params: {
+                                                            type: "integer",
                                                           },
-                                                        ];
-                                                        return false;
-                                                      } else {
+                                                          message:
+                                                            "must be integer",
+                                                        },
+                                                      ];
+                                                      return false;
+                                                    }
+                                                    if (errors === _errs43) {
+                                                      if (
+                                                        typeof data21 ==
+                                                          "number" &&
+                                                        isFinite(data21)
+                                                      ) {
                                                         if (
-                                                          data20 < 0 ||
-                                                          isNaN(data20)
+                                                          data21 > 4294967295 ||
+                                                          isNaN(data21)
                                                         ) {
                                                           validate53.errors = [
                                                             {
@@ -8948,47 +8975,74 @@ function validate53(
                                                                 "/stop/" +
                                                                 i2,
                                                               schemaPath:
-                                                                "#/properties/stop/items/minimum",
+                                                                "#/properties/stop/items/maximum",
                                                               keyword:
-                                                                "minimum",
+                                                                "maximum",
                                                               params: {
                                                                 comparison:
-                                                                  ">=",
-                                                                limit: 0,
+                                                                  "<=",
+                                                                limit: 4294967295,
                                                               },
                                                               message:
-                                                                "must be >= 0",
+                                                                "must be <= 4294967295",
                                                             },
                                                           ];
                                                           return false;
+                                                        } else {
+                                                          if (
+                                                            data21 < 0 ||
+                                                            isNaN(data21)
+                                                          ) {
+                                                            validate53.errors =
+                                                              [
+                                                                {
+                                                                  instancePath:
+                                                                    instancePath +
+                                                                    "/stop/" +
+                                                                    i2,
+                                                                  schemaPath:
+                                                                    "#/properties/stop/items/minimum",
+                                                                  keyword:
+                                                                    "minimum",
+                                                                  params: {
+                                                                    comparison:
+                                                                      ">=",
+                                                                    limit: 0,
+                                                                  },
+                                                                  message:
+                                                                    "must be >= 0",
+                                                                },
+                                                              ];
+                                                            return false;
+                                                          }
                                                         }
                                                       }
                                                     }
+                                                    var valid4 =
+                                                      _errs43 === errors;
+                                                    if (!valid4) {
+                                                      break;
+                                                    }
                                                   }
-                                                  var valid4 =
-                                                    _errs41 === errors;
-                                                  if (!valid4) {
-                                                    break;
-                                                  }
+                                                } else {
+                                                  validate53.errors = [
+                                                    {
+                                                      instancePath:
+                                                        instancePath + "/stop",
+                                                      schemaPath:
+                                                        "#/properties/stop/type",
+                                                      keyword: "type",
+                                                      params: { type: "array" },
+                                                      message: "must be array",
+                                                    },
+                                                  ];
+                                                  return false;
                                                 }
-                                              } else {
-                                                validate53.errors = [
-                                                  {
-                                                    instancePath:
-                                                      instancePath + "/stop",
-                                                    schemaPath:
-                                                      "#/properties/stop/type",
-                                                    keyword: "type",
-                                                    params: { type: "array" },
-                                                    message: "must be array",
-                                                  },
-                                                ];
-                                                return false;
                                               }
+                                              var valid0 = _errs41 === errors;
+                                            } else {
+                                              var valid0 = true;
                                             }
-                                            var valid0 = _errs39 === errors;
-                                          } else {
-                                            var valid0 = true;
                                           }
                                         }
                                       }
@@ -9026,6 +9080,7 @@ function validate53(
 }
 validate53.evaluated = {
   props: {
+    background: true,
     coalesce: true,
     crash: true,
     crash_action: true,
@@ -73538,7 +73593,11 @@ const schema113 = {
       minimum: 0,
       type: "integer",
     },
-    stop_config: { format: "uint", minimum: 0, type: ["integer", "null"] },
+    stop_bound: {
+      description:
+        "Construction transfers this child's evaluated stop bound as one\nduration argument after the delay pairs, in declaration order. A\nnegative bound has already passed and acts as `0s`.",
+      type: "boolean",
+    },
     stop_ns: {
       format: "uint64",
       maximum: 9223372036854776000,
@@ -74203,47 +74262,19 @@ function validate329(
                       var valid0 = true;
                     }
                     if (valid0) {
-                      if (data.stop_config !== undefined) {
-                        let data8 = data.stop_config;
+                      if (data.stop_bound !== undefined) {
                         const _errs15 = errors;
-                        if (
-                          !(
-                            typeof data8 == "number" &&
-                            !(data8 % 1) &&
-                            !isNaN(data8) &&
-                            isFinite(data8)
-                          ) &&
-                          data8 !== null
-                        ) {
+                        if (typeof data.stop_bound !== "boolean") {
                           validate329.errors = [
                             {
-                              instancePath: instancePath + "/stop_config",
-                              schemaPath: "#/properties/stop_config/type",
+                              instancePath: instancePath + "/stop_bound",
+                              schemaPath: "#/properties/stop_bound/type",
                               keyword: "type",
-                              params: {
-                                type: schema113.properties.stop_config.type,
-                              },
-                              message: "must be integer,null",
+                              params: { type: "boolean" },
+                              message: "must be boolean",
                             },
                           ];
                           return false;
-                        }
-                        if (errors === _errs15) {
-                          if (typeof data8 == "number" && isFinite(data8)) {
-                            if (data8 < 0 || isNaN(data8)) {
-                              validate329.errors = [
-                                {
-                                  instancePath: instancePath + "/stop_config",
-                                  schemaPath:
-                                    "#/properties/stop_config/minimum",
-                                  keyword: "minimum",
-                                  params: { comparison: ">=", limit: 0 },
-                                  message: "must be >= 0",
-                                },
-                              ];
-                              return false;
-                            }
-                          }
                         }
                         var valid0 = _errs15 === errors;
                       } else {
@@ -74346,7 +74377,7 @@ validate329.evaluated = {
     restart: true,
     role: true,
     spawn: true,
-    stop_config: true,
+    stop_bound: true,
     stop_ns: true,
   },
   dynamicProps: false,

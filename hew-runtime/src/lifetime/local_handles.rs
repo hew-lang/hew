@@ -151,6 +151,9 @@ struct SupervisorRole {
     slot: u32,
     /// Handle values naming this role, plus the nested roles it owns.
     refs: usize,
+    /// The incarnation the latest `stop` or `terminate` through this role
+    /// selected, which `stopped` on the role waits for while its owner runs.
+    stopped: Option<crate::actor_native::NativeWaitTarget>,
 }
 
 impl LocalHandleState {
@@ -204,6 +207,7 @@ impl LocalHandleState {
                 owner,
                 slot,
                 refs: 1,
+                stopped: None,
             },
         );
         self.supervisor_role_tokens
@@ -340,6 +344,10 @@ pub(crate) struct SupervisorControl {
     /// cleanup as a root and kept its claim. A losing stop reads this through
     /// its control reference, never through the allocation.
     handed_back: AtomicBool,
+    /// The claimed teardown owner stopped driving the tree without reclaiming
+    /// it: a child in it could not end. Nothing finishes it while the program
+    /// runs, so a parent stop waiting on it goes on without it.
+    left_behind: AtomicBool,
     /// Forceful request remains reachable after the direct route closes so a
     /// terminate can escalate an in-progress graceful supervisor stop.
     terminate_requested: AtomicBool,
@@ -374,6 +382,7 @@ impl SupervisorControl {
             runtime_id,
             pins: PinState::new(),
             handed_back: AtomicBool::new(false),
+            left_behind: AtomicBool::new(false),
             terminate_requested: AtomicBool::new(false),
             stop_constraint: Mutex::new(None),
             completion: Arc::default(),
@@ -387,6 +396,7 @@ impl SupervisorControl {
 
     pub(crate) fn request_terminate(&self) {
         self.terminate_requested.store(true, Ordering::Release);
+        crate::program_end::idle_edge();
     }
 
     pub(crate) fn terminating(&self) -> bool {
@@ -531,9 +541,18 @@ impl SupervisorControl {
         self.pins.release_teardown();
     }
 
-    #[cfg(test)]
     pub(crate) fn teardown_is_claimed(&self) -> bool {
         self.pins.teardown_is_claimed()
+    }
+
+    /// Record that the claimed owner stopped driving the teardown unfinished.
+    pub(crate) fn leave_behind(&self) {
+        self.left_behind.store(true, Ordering::Release);
+    }
+
+    /// Whether a teardown owner still drives the tree to its end.
+    pub(crate) fn teardown_under_way(&self) -> bool {
+        self.teardown_is_claimed() && !self.left_behind.load(Ordering::Acquire)
     }
 
     /// Whether stable access is closed and every admitted operation drained.
@@ -546,6 +565,12 @@ impl SupervisorControl {
         self.pins.begin_close()
     }
 
+    /// Whether an admitted operation still holds a pin.
+    pub(crate) fn has_pins(&self) -> bool {
+        self.pins.has_pins()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait_for_pins(&self, timeout: Duration) -> bool {
         let deadline = Instant::now().checked_add(timeout);
         let mut guard = self
@@ -604,6 +629,7 @@ impl Drop for SupervisorPin {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             self.0.drained.notify_all();
+            crate::program_end::idle_edge();
         }
     }
 }
@@ -677,6 +703,9 @@ impl Drop for SupervisorTeardownOwner {
             .expect("supervisor teardown count underflow");
         if state.in_flight == 0 {
             handles.supervisor_teardown_gate.idle.notify_all();
+            drop(state);
+            // The program's stop waits for the stops already under way.
+            crate::program_end::idle_edge();
         }
     }
 }
@@ -766,6 +795,16 @@ impl LocalHandles {
                 handles: ptr::from_ref(self),
             }),
         })
+    }
+
+    /// Whether a supervisor's teardown is under way.
+    fn supervisor_teardowns_in_flight(&self) -> bool {
+        self.supervisor_teardown_gate
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .in_flight
+            != 0
     }
 
     pub(crate) fn close_supervisor_teardown_admission(&self) {
@@ -973,6 +1012,46 @@ impl LocalHandles {
             let role = state.supervisor_roles.get(&token)?;
             state.supervisor_in(runtime_id, role.root)?;
             Some((role.owner, role.slot, role.kind))
+        })
+    }
+
+    /// Record `target` as the incarnation a stop through the role `(owner,
+    /// slot, kind)` selected.
+    fn record_role_stop(
+        &self,
+        runtime_id: RuntimeId,
+        owner: HewLocalPidId,
+        slot: u32,
+        kind: SupervisorRoleKind,
+        target: crate::actor_native::NativeWaitTarget,
+    ) {
+        self.state.access(|state| {
+            let Some(&token) = state.supervisor_role_tokens.get(&(owner, slot, kind)) else {
+                return;
+            };
+            let root = state.supervisor_roles.get(&token).map(|role| role.root);
+            if root.is_some_and(|root| state.supervisor_in(runtime_id, root).is_some()) {
+                if let Some(role) = state.supervisor_roles.get_mut(&token) {
+                    role.stopped = Some(target);
+                }
+            }
+        });
+    }
+
+    /// The incarnation the latest stop through the role `(owner, slot, kind)`
+    /// selected, if one did.
+    fn role_stop(
+        &self,
+        runtime_id: RuntimeId,
+        owner: HewLocalPidId,
+        slot: u32,
+        kind: SupervisorRoleKind,
+    ) -> Option<crate::actor_native::NativeWaitTarget> {
+        self.state.access(|state| {
+            let token = state.supervisor_role_tokens.get(&(owner, slot, kind))?;
+            let role = state.supervisor_roles.get(token)?;
+            state.supervisor_in(runtime_id, role.root)?;
+            role.stopped.clone()
         })
     }
 
@@ -1223,6 +1302,11 @@ pub(crate) fn close_current_supervisor_teardown_admission() {
     }
 }
 
+/// Whether a supervisor's teardown is under way on the current runtime.
+pub(crate) fn current_supervisor_teardowns_in_flight() -> bool {
+    current_handles().is_some_and(LocalHandles::supervisor_teardowns_in_flight)
+}
+
 pub(crate) fn wait_for_current_supervisor_teardowns(timeout: Duration) -> bool {
     current_handles().is_none_or(|handles| handles.wait_for_supervisor_teardowns(timeout))
 }
@@ -1300,6 +1384,33 @@ pub(crate) fn current_actor_role_owner_slot(
     let handles = current_handles()?;
     let runtime_id = current_runtime_id()?;
     handles.actor_role_owner_slot(runtime_id, token)
+}
+
+/// Record the incarnation a `stop` or `terminate` through the role `(owner,
+/// slot, kind)` selected. A later `stopped` on the role waits for it rather
+/// than for a replacement that has filled the slot since.
+pub(crate) fn record_current_role_stop(
+    owner: HewLocalPidId,
+    slot: u32,
+    kind: SupervisorRoleKind,
+    target: crate::actor_native::NativeWaitTarget,
+) {
+    let (Some(handles), Some(runtime_id)) = (current_handles(), current_runtime_id()) else {
+        return;
+    };
+    handles.record_role_stop(runtime_id, owner, slot, kind, target);
+}
+
+/// The incarnation the latest `stop` or `terminate` through the role `(owner,
+/// slot, kind)` selected, if one did.
+pub(crate) fn current_role_stop(
+    owner: HewLocalPidId,
+    slot: u32,
+    kind: SupervisorRoleKind,
+) -> Option<crate::actor_native::NativeWaitTarget> {
+    let handles = current_handles()?;
+    let runtime_id = current_runtime_id()?;
+    handles.role_stop(runtime_id, owner, slot, kind)
 }
 
 /// Recover only an existing canonical actor-role token from carried metadata.

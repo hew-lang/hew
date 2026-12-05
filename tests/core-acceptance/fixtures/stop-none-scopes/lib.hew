@@ -1,0 +1,27 @@
+// This module's constant named `none` bounds its child's stop: the hook
+// outlasts it, is cut and prints nothing. The clause below sits at the
+// same byte offset as the root file's own `stop: none`, which names no
+// value and sets no limit, so a reading keyed by offset alone, without
+// the file, would give the two clauses one meaning. Keep the two offsets
+// equal when editing either of the files.
+pub const none: duration = 20ms;
+
+actor Flusher {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        sleep(300ms);
+        println(f"{name} flushed");
+    }
+}
+
+supervisor Store {
+    child cut: Flusher { name: "cut" } stop: none;
+}
+
+pub fn run() {
+    let store = spawn Store;
+    stop(store);
+    stopped(store);
+}

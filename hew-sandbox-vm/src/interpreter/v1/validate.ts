@@ -290,7 +290,10 @@ export function admitPackage(
           term.args.length -
           (supervisor?.children.some((child) => child.is_pool) ? 1 : 0) -
           2 *
-            (supervisor?.children.filter((child) => child.backoff).length ?? 0);
+            (supervisor?.children.filter((child) => child.backoff).length ??
+              0) -
+          (supervisor?.children.filter((child) => child.stop_bound).length ??
+            0);
         if (
           !supervisor ||
           config < 0 ||

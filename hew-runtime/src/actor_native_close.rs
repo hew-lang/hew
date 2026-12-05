@@ -18,10 +18,15 @@ pub(crate) struct NativeActor {
     pub(crate) cleanup: super::cleanup::Cleanup,
     pub(crate) crash: Option<crate::actor::HewNativeCrashFn>,
     pub(crate) crash_action: AtomicI32,
+    /// `#[background]`: its turns, waits and timers are not work, and it is
+    /// terminated when the program is done.
+    pub(crate) background: bool,
     /// Wake target shared by every turn of this incarnation, created on the
     /// first turn instead of once per message.
     pub(crate) turn_wake:
         std::sync::OnceLock<std::sync::Arc<crate::lifetime::live_actors::ActorIncarnation>>,
+    /// The turn in flight, which the program-end reports describe.
+    pub(crate) turn: crate::turn_wait::TurnRecord,
     pub(crate) construction: Mutex<Option<crate::coro_state::RetainedCancellation>>,
     pub(crate) construction_budget:
         Mutex<Option<crate::owned_value_budget::actor::ConstructionBudget>>,
@@ -232,6 +237,7 @@ impl NativeActorCompletion {
         self.code.store(code, Ordering::Relaxed);
         self.phase.store(2, Ordering::Release);
         self.ready.finish();
+        crate::program_end::idle_edge();
     }
 }
 
@@ -382,6 +388,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
 #[no_mangle]
 pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
     local_handles::with_current_actor(token, |actor| {
+        record_role_stop(token, actor);
         // SAFETY: the guard pins the actor while admission closes.
         unsafe { crate::actor::hew_actor_request_stop(actor) };
     });
@@ -391,9 +398,29 @@ pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
 #[no_mangle]
 pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId) {
     local_handles::with_current_actor(token, |actor| {
+        record_role_stop(token, actor);
         // SAFETY: the guard pins the actor while cancellation is latched.
         unsafe { crate::actor::hew_actor_terminate(actor) };
     });
+}
+
+/// A stop through a supervised role selects the incarnation `stopped` on that
+/// role then waits for, even once a replacement fills the slot.
+fn record_role_stop(token: local_handles::HewLocalPidId, actor: *mut crate::actor::HewActor) {
+    let Some((owner, slot, kind)) = local_handles::current_actor_role_owner_slot(token) else {
+        return;
+    };
+    // SAFETY: the caller's pin retains this exact incarnation.
+    let Some(completion) = unsafe { &*actor }.native_completion().cloned() else {
+        return;
+    };
+    let target = NativeWaitTarget {
+        completion,
+        // SAFETY: as above.
+        actor: unsafe { live_actors::ActorIncarnation::of(actor) },
+        supervisor_token: None,
+    };
+    local_handles::record_current_role_stop(owner, slot, kind, target);
 }
 
 #[derive(Debug)]
@@ -651,6 +678,42 @@ mod tests {
         assert!(completion.is_finished());
         assert!(!late_ready.take_ready());
         assert_eq!(Arc::weak_count(&late), 0);
+    }
+
+    /// A turn that only runs an actor's terminal cleanup is an activation like
+    /// any other. It can finish the end a stalled program's scan waits for, and
+    /// the scan relies on the activation count moving when it does.
+    #[test]
+    fn a_terminal_cleanup_turn_counts_as_an_activation() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let mut actor = crate::test_actor::stub_actor();
+        let native = NativeActor::default();
+        let completion = native.completion.clone();
+        actor.native = Some(native);
+        let cleanup = &actor.native.as_ref().expect("native actor").cleanup;
+        // A payload still in flight defers the actor's end to a cleanup turn.
+        assert!(cleanup.register());
+        actor
+            .actor_state
+            .store(HewActorState::Stopped as i32, Ordering::Release);
+        actor.terminate_finished.store(true, Ordering::Release);
+        // SAFETY: the fixture owns the terminal actor and its empty state.
+        unsafe { finish_native_terminal(&actor) };
+        let queued = sched.pop_global().expect("the cleanup turn is queued");
+        assert!(std::ptr::eq(queued, &raw const actor));
+        cleanup.retire_without_release();
+        let completed = crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Acquire);
+        crate::scheduler::activate_actor_for_test(&raw mut actor);
+        assert!(completion.is_finished());
+        assert_eq!(
+            crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Acquire),
+            completed + 1
+        );
+        assert_eq!(
+            crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire),
+            0
+        );
     }
 
     #[test]

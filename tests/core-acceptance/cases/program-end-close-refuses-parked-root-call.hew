@@ -1,0 +1,72 @@
+// Close refuses a root call parked on a full mailbox, as it refuses a new
+// root call, while a call an accepted turn parked the same way waits for its
+// slot and delivers. main's third call is refused at 10ms, when Close runs,
+// not when the first message finishes at 1 000 ms; the relay's turn, accepted
+// before Close, delivers all three.
+//
+// Negative control: a Close that leaves parked root calls waiting refuses the
+// third call at 1000ms.
+actor Slow {
+    mailbox 1;
+    let name: string;
+    var done: i64 = 0;
+
+    receive fn work() {
+        sleep(1s);
+        done += 1;
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} did {done}");
+    }
+}
+
+actor Relay {
+    let slow: Slow;
+    var delivered: i64 = 0;
+
+    receive fn forward() {
+        for _ in 0..3 {
+            if mailbox(slow, on_full: .Wait).work().is_ok() {
+                delivered += 1;
+            }
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"relay delivered {delivered}");
+    }
+}
+
+actor Stopper {
+    receive fn stop_soon() {
+        sleep(10ms);
+        shutdown();
+    }
+}
+
+fn main() {
+    let started = instant.now();
+    let direct = spawn Slow { name: "direct" };
+    let relayed = spawn Slow { name: "relayed" };
+    let relay = spawn Relay { slow: relayed };
+    let stopper = spawn Stopper;
+    let _ = mailbox(relay).forward();
+    let _ = mailbox(stopper).stop_soon();
+    var sent = 0;
+    var refused = 0;
+    for _ in 0..5 {
+        match mailbox(direct, on_full: .Wait).work() {
+            .Ok(_) => {
+                sent += 1;
+            }
+            .Err(_) => {
+                refused += 1;
+            }
+        }
+    }
+    let at = instant.now().duration_since(started).millis();
+    println(f"main sent {sent}, refused {refused} at {at}ms");
+}

@@ -4,6 +4,10 @@
     "Actor": {
       "description": "One demanded actor: its state seats, its lifecycle callables and the\nhandlers its mailbox dispatches, all as function indexes.",
       "properties": {
+        "background": {
+          "description": "`#[background]`: its turns, waits and timers are not the program's\nwork, and it is terminated when the program is done.",
+          "type": "boolean"
+        },
         "coalesce": {
           "anyOf": [
             {
@@ -7014,10 +7018,9 @@
           "minimum": 0,
           "type": "integer"
         },
-        "stop_config": {
-          "format": "uint",
-          "minimum": 0,
-          "type": ["integer", "null"]
+        "stop_bound": {
+          "description": "Construction transfers this child's evaluated stop bound as one\nduration argument after the delay pairs, in declaration order. A\nnegative bound has already passed and acts as `0s`.",
+          "type": "boolean"
         },
         "stop_ns": {
           "format": "uint64",

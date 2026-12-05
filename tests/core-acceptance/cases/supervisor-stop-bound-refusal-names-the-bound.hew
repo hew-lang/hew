@@ -1,0 +1,24 @@
+// A `stop:` bound is evaluated over the supervisor's parameters, which it
+// borrows. A bound that would take a parameter apart is refused, and the
+// refusal points at the bound.
+type Job {
+    name: string;
+    run: fn() -> string;
+}
+
+actor Worker {
+    let name: string;
+}
+
+fn grace(job: Job) -> duration {
+    1s
+}
+
+supervisor Crew(job: Job) {
+    child worker: Worker { name: "worker" } stop: grace(Job { ..job, name: "renamed" });
+}
+
+fn main() {
+    let job = Job { name: "made", run: || -> string { "answer" } };
+    let _crew = spawn Crew { job: job };
+}

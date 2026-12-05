@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-stuck-stop-in-nested-supervisor"
+intent = "A nested supervisor's child that waits on nothing while main waits for the outer stop stalls the program: it is reported, main is cancelled, the child's hook runs and the run exits 1."
+source = "cases/program-end-stuck-stop-in-nested-supervisor.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "consumer stop\n"
+exit = 1

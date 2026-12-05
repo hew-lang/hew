@@ -237,8 +237,8 @@ enum Participant {
     Task(Arc<dyn crate::wake::scheduled::ReadyWork>),
     /// A parked root or hosting boundary whose readiness latch is set.
     Root(Arc<Readiness>),
-    /// An admitted supervisor teardown. Teardown may step the driver while
-    /// children finish, but its source-level requester has already returned.
+    /// An admitted supervisor teardown; its source-level requester has already
+    /// returned. It runs until its first wait, then parks.
     SupervisorStop(crate::supervisor::QueuedSupervisorStop),
     #[cfg(target_arch = "wasm32")]
     ActorFree(Vec<*mut crate::actor::HewActor>),
@@ -258,6 +258,18 @@ pub(crate) enum ProgramEvent {
 // SAFETY: the ready list is the only holder of the actor queue reference while
 // the entry is queued, and it hands it to exactly one activation.
 unsafe impl Send for Participant {}
+
+impl Participant {
+    /// Whether the entry is the program's own work: anything but a
+    /// `#[background]` actor's turn.
+    fn is_foreground(&self) -> bool {
+        match self {
+            // SAFETY: the entry's queue reference keeps the actor live.
+            Self::Actor(actor) => !unsafe { &**actor }.is_background(),
+            _ => true,
+        }
+    }
+}
 
 /// splitmix64, bit-for-bit the sandbox VM's `SeededPrng`.
 struct SplitMix64(u64);
@@ -286,18 +298,37 @@ impl SplitMix64 {
 struct ReadyList {
     entries: VecDeque<Participant>,
     random: Option<SplitMix64>,
+    /// Entries that are the program's own work, kept with `entries`.
+    foreground: usize,
+}
+
+impl ReadyList {
+    fn push(&mut self, participant: Participant) {
+        self.foreground += usize::from(participant.is_foreground());
+        self.entries.push_back(participant);
+    }
+
+    fn remove(&mut self, index: usize) -> Option<Participant> {
+        let participant = self.entries.remove(index)?;
+        self.foreground -= usize::from(participant.is_foreground());
+        Some(participant)
+    }
 }
 
 static READY: Mutex<ReadyList> = Mutex::new(ReadyList {
     entries: VecDeque::new(),
     random: None,
+    foreground: 0,
 });
 
 /// Picks taken so far.
 static STEPS: AtomicU64 = AtomicU64::new(0);
 
+/// The pick count when the virtual clock last moved.
+static CLOCK_MOVED_AT: AtomicU64 = AtomicU64::new(0);
+
 fn publish(participant: Participant) {
-    READY.lock_or_recover().entries.push_back(participant);
+    READY.lock_or_recover().push(participant);
     crate::platform::clock::notify_driver_host_published();
 }
 
@@ -333,10 +364,32 @@ pub(crate) fn publish_program_event(event: ProgramEvent) {
 /// Drop program-end events not yet run; runtime cleanup has begun.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn discard_program_events() {
-    READY
-        .lock_or_recover()
+    let mut ready = READY.lock_or_recover();
+    ready
         .entries
         .retain(|entry| !matches!(entry, Participant::ProgramEnd(_)));
+    ready.foreground = ready
+        .entries
+        .iter()
+        .filter(|entry| entry.is_foreground())
+        .count();
+}
+
+/// Whether the program's own work waits to run: a participant other than a
+/// `#[background]` actor's turn, or a parked teardown an edge has woken.
+fn has_queued_foreground_work() -> bool {
+    READY.lock_or_recover().foreground != 0 || parked_stops_due()
+}
+
+/// `#[background]` turns never hold the virtual clock (HEW-SPEC-2026 §5.9.1):
+/// once only they are ready and a turn has run since the clock last moved, it
+/// moves on to the next timer as though nothing were ready. A host clock moves
+/// on its own, and a timer that comes due goes ahead of the next turn.
+fn background_holds_clock() -> bool {
+    active_config().virtual_clock
+        && STEPS.load(Ordering::Relaxed) != CLOCK_MOVED_AT.load(Ordering::Relaxed)
+        && has_queued_work()
+        && !has_queued_foreground_work()
 }
 
 /// Whether any participant is waiting to run.
@@ -345,6 +398,108 @@ pub(crate) fn has_queued_work() -> bool {
         return false;
     }
     !READY.lock_or_recover().entries.is_empty()
+}
+
+/// Supervisor teardowns parked at a wait, oldest first, and the idle edges as
+/// they stood before the teardowns' last poll. Each wait ends on an edge its
+/// owner raises, so the teardowns go on at the first pick after one, and when
+/// nothing else is ready; they never hold the process thread while they wait.
+struct ParkedStops {
+    stops: Vec<crate::supervisor::SupervisorTeardown>,
+    /// None when they are to be polled at the next pick.
+    edge: Option<crate::program_end::EdgeSample>,
+}
+
+static PARKED_STOPS: Mutex<ParkedStops> = Mutex::new(ParkedStops {
+    stops: Vec::new(),
+    edge: None,
+});
+
+/// Park a teardown at its wait. `edge` was sampled before its last poll.
+pub(crate) fn park_supervisor_stop(
+    stop: crate::supervisor::SupervisorTeardown,
+    edge: crate::program_end::EdgeSample,
+) {
+    let mut parked = PARKED_STOPS.lock_or_recover();
+    parked.stops.push(stop);
+    // An older sample, or a pending poll, already covers this teardown.
+    if parked.stops.len() == 1 {
+        parked.edge = Some(edge);
+    }
+}
+
+/// Whether a parked teardown is due a poll: an edge was raised since its last.
+fn parked_stops_due() -> bool {
+    let parked = PARKED_STOPS.lock_or_recover();
+    !parked.stops.is_empty()
+        && !parked
+            .edge
+            .as_ref()
+            .is_some_and(crate::program_end::EdgeSample::is_current)
+}
+
+/// Take the parked teardowns out to poll them; a poll may park another.
+fn take_parked_stops() -> Vec<crate::supervisor::SupervisorTeardown> {
+    let mut parked = PARKED_STOPS.lock_or_recover();
+    parked.edge = None;
+    std::mem::take(&mut parked.stops)
+}
+
+/// Put the polled teardowns back ahead of any parked meanwhile. `edge`
+/// predates the poll; none has them polled again at the next pick.
+fn restore_parked_stops(
+    stops: Vec<crate::supervisor::SupervisorTeardown>,
+    edge: Option<crate::program_end::EdgeSample>,
+) {
+    let mut parked = PARKED_STOPS.lock_or_recover();
+    let newer = std::mem::replace(&mut parked.stops, stops);
+    parked.stops.extend(newer);
+    parked.edge = if parked.stops.is_empty() { None } else { edge };
+}
+
+/// Take each parked teardown as far as it can go, once an edge was raised
+/// since their last poll or, when `idle`, regardless. Returns whether any
+/// moved.
+fn poll_parked_stops(idle: bool) -> bool {
+    {
+        let parked = PARKED_STOPS.lock_or_recover();
+        let quiet = parked
+            .edge
+            .as_ref()
+            .is_some_and(crate::program_end::EdgeSample::is_current);
+        if parked.stops.is_empty() || (quiet && !idle) {
+            return false;
+        }
+    }
+    let mut stops = take_parked_stops();
+    let edge = crate::program_end::EdgeSample::take();
+    let mut moved = false;
+    stops.retain_mut(|stop| match stop.poll() {
+        crate::supervisor::TeardownPoll::Done(_) => {
+            moved = true;
+            false
+        }
+        crate::supervisor::TeardownPoll::Waiting { moved: further } => {
+            moved |= further;
+            true
+        }
+    });
+    // A teardown that moved may go further without an edge of its own.
+    restore_parked_stops(stops, (!moved).then_some(edge));
+    moved
+}
+
+/// Nothing can wake what the parked teardowns wait for: each cancels the stop
+/// hook it waits on, or gives its tree back to runtime cleanup when it has
+/// none to cancel. Returns whether there was one.
+fn offer_parked_stall() -> bool {
+    let mut stops = take_parked_stops();
+    if stops.is_empty() {
+        return false;
+    }
+    stops.retain_mut(|stop| stop.stalled() || stop.give_up());
+    restore_parked_stops(stops, None);
+    true
 }
 
 /// Whether something would go ahead of a participant that yields: another one
@@ -380,7 +535,7 @@ fn pick() -> Option<Participant> {
             .get_or_insert_with(|| SplitMix64::new(config.seed))
             .next_index(len),
     };
-    let participant = ready.entries.remove(index);
+    let participant = ready.remove(index);
     drop(ready);
     let steps = STEPS.fetch_add(1, Ordering::Relaxed) + 1;
     if steps > config.step_budget {
@@ -393,16 +548,26 @@ fn pick() -> Option<Participant> {
 }
 
 /// Run the next participant. A shutdown deadline that is due goes ahead of them
-/// all, after the timers due with it. Returns whether anything ran.
+/// all, after the timers due with it, and the parked teardowns go next once an
+/// edge was raised. Returns whether anything ran.
 fn run_next() -> bool {
+    if !active_config().virtual_clock {
+        // The host clock moved while the last turn ran: a timer that came
+        // due goes ahead of the next one, so a busy participant cannot starve
+        // it.
+        fire_due_timers();
+    }
     if crate::program_end::deadline_due() {
         fire_due_timers();
         if crate::program_end::cut_if_due() {
             return true;
         }
     }
+    if poll_parked_stops(false) {
+        return true;
+    }
     let Some(participant) = pick() else {
-        return false;
+        return poll_parked_stops(true);
     };
     run_participant(participant);
     true
@@ -467,6 +632,7 @@ fn move_clock_to(deadline: crate::timer_deadline::Deadline) {
     if active_config().virtual_clock {
         // The simulation/guest clock protocol deliberately uses milliseconds.
         // Round only at that host boundary, never inside the timer wheel.
+        CLOCK_MOVED_AT.store(STEPS.load(Ordering::Relaxed), Ordering::Relaxed);
         let deadline_ms = deadline.ceil_millis().unwrap_or(u64::MAX);
         if deadline_ms > now_ms() {
             let _ = crate::deterministic::hew_simtime_set_ms(
@@ -504,8 +670,14 @@ pub(crate) enum Advance {
 /// Runs ready work and due timers without moving the clock, so the end loop
 /// sees the program done before any later timer fires. Otherwise moves the
 /// clock to the next timer, periodic ones and a shutdown deadline included.
+/// The caller found its wait unfinished, so `#[background]` turns that alone
+/// are ready do not hold the clock.
 pub(crate) fn advance_program(still_waiting: impl FnOnce() -> bool) -> Advance {
-    if run_to_quiescence() || advance_to_next_timer() {
+    if background_holds_clock() && advance_to_next_timer() {
+        return Advance::Recheck;
+    }
+    let ran = run_to_quiescence();
+    if ran || advance_to_next_timer() {
         return Advance::Recheck;
     }
     if await_host() {
@@ -515,6 +687,9 @@ pub(crate) fn advance_program(still_waiting: impl FnOnce() -> bool) -> Advance {
     // It may have finished the last wait since the caller sampled it. Conversely
     // a wake can land during this new sample: read its sources before the queue.
     if !still_waiting() || host_work_in_flight() || next_timer().is_some() || has_queued_work() {
+        return Advance::Recheck;
+    }
+    if offer_parked_stall() {
         return Advance::Recheck;
     }
     Advance::Stuck
@@ -550,12 +725,16 @@ fn fail(reason: &str) -> ! {
 /// Advance the process one step while a participant waits.
 ///
 /// Runs one ready participant; with none ready, fires the timers due now; with
-/// none due, moves the clock to the next timer. A host operation in flight is
+/// none due, moves the clock to the next timer. `#[background]` turns that
+/// alone are ready do not hold the clock. A host operation in flight is
 /// waited for. With nothing left that could make progress the waiter can never
 /// resume. When that waiter is `main` the program has stalled: it is reported
 /// and `main` is cancelled. Any other waiter is a deadlock of the runtime's
 /// own, and the run fails closed at once.
 pub(crate) fn step() {
+    if background_holds_clock() && advance_to_next_timer() {
+        return;
+    }
     if run_next() {
         return;
     }
@@ -565,7 +744,7 @@ pub(crate) fn step() {
     if await_host() {
         return;
     }
-    if crate::program_end::stall_main() {
+    if offer_parked_stall() || crate::program_end::stall_main() {
         return;
     }
     fail("deadlock: nothing is runnable and no timer can come due");
@@ -585,10 +764,20 @@ fn wait_for_host() {
 ///
 /// A periodic handler re-arms its timer, so the wheel is never permanently
 /// empty while one is live; quiescence is therefore "nothing ready and no timer
-/// due now". Returns whether anything ran.
+/// due now". A `#[background]` actor's turns may never drain the ready list:
+/// once only they remain ready, after at least one participant has run, the
+/// program has nothing more of its own to run now. Returns whether anything
+/// ran.
 pub(crate) fn run_to_quiescence() -> bool {
+    let background = crate::actor_names::has_background();
     let mut progressed = false;
     loop {
+        if background && progressed && !has_queued_foreground_work() {
+            if fire_due_timers() == 0 {
+                return true;
+            }
+            continue;
+        }
         if run_next() {
             progressed = true;
             continue;
@@ -674,31 +863,6 @@ pub extern "C" fn hew_guest_is_drained() -> bool {
 #[no_mangle]
 pub extern "C" fn hew_guest_resume() {
     GUEST_INGRESS_OPEN.store(true, Ordering::Release);
-}
-
-/// A bounded shutdown wait's poll: where the threaded runtime sleeps while
-/// workers finish, the driver runs the work itself, moving the clock to the
-/// next timer once nothing is ready so cleanup that sleeps still completes.
-///
-/// Returns whether the poll could make progress. On the driver, false means
-/// nothing ran, no timer can come due and no host operation is in flight, so
-/// whatever the caller waits for can never happen. The clock never moves to
-/// end a wait: a wait the driver cannot satisfy is stuck, not late. The
-/// threaded runtime always reports progress; its workers move on their own.
-/// On the driver, confirm the caller is still waiting before declaring a stall.
-pub(crate) fn drain_poll(
-    interval: std::time::Duration,
-    still_waiting: impl FnOnce() -> bool,
-) -> bool {
-    if !active() {
-        if crate::deterministic::simtime_now().is_some() {
-            std::thread::yield_now();
-        } else {
-            std::thread::sleep(interval);
-        }
-        return true;
-    }
-    advance_program(still_waiting) == Advance::Recheck
 }
 
 #[cfg(test)]

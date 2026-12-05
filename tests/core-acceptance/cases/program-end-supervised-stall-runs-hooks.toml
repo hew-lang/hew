@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-supervised-stall-runs-hooks"
+intent = "A supervised child stuck in a turn nothing can wake is reported as a stall; its turn is cancelled and its stop hook still runs in the stop order, and the run exits 1."
+source = "cases/program-end-supervised-stall-runs-hooks.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "main done\nconsumer stop\n"
+exit = 1

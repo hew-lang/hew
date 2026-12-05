@@ -487,12 +487,13 @@ pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
 pub const RESTART_TEMPORARY: c_int = 2;
 
-/// Read the declared child's stop budget while its incarnation remains owned.
+/// Read the declared child's stop bound while its incarnation remains owned:
+/// nanoseconds, or `-1` when it has none.
 /// # Safety
 /// The actor and its supervising tree remain live through this lookup.
 pub(crate) unsafe fn actor_stop_budget(actor: &HewActor) -> i64 {
     if actor.supervisor.is_null() {
-        return actor::DEFAULT_STOP_BUDGET_NS;
+        return -1;
     }
     // SAFETY: the active incarnation retains its supervising tree; the roster
     // lock protects the matching child and its declaration from replacement.
@@ -502,7 +503,7 @@ pub(crate) unsafe fn actor_stop_budget(actor: &HewActor) -> i64 {
         .iter()
         .position(|child| std::ptr::eq(*child, actor))
         .and_then(|index| roster.child_specs.get(index))
-        .map_or(actor::DEFAULT_STOP_BUDGET_NS, |spec| spec.stop_ns)
+        .map_or(-1, |spec| spec.stop_ns)
 }
 
 // ── CrashAction return tags (M-4) ─────────────────────────────────────────
@@ -689,9 +690,14 @@ impl ConstructionReadiness {
         *self.ready.lock_or_recover() = false;
     }
 
+    fn is_ready(&self) -> bool {
+        *self.ready.lock_or_recover()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn wait(&self, deadline: Instant) {
         if crate::driver::active() {
-            crate::driver::drain_poll(Duration::ZERO, || !*self.ready.lock_or_recover());
+            crate::driver::advance_program(|| !*self.ready.lock_or_recover());
         } else {
             let ready = self.ready.lock_or_recover();
             if !*ready {
@@ -719,6 +725,7 @@ fn group_restart_waker(
         let target = unsafe { &*context.cast::<Target>() };
         *target.readiness.ready.lock_or_recover() = true;
         target.readiness.changed.notify_one();
+        crate::program_end::idle_edge();
         signal_group_restart(target.supervisor);
     }
     unsafe extern "C" fn retain(context: *mut c_void) {
@@ -1199,13 +1206,8 @@ impl HewSupervisor {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const SUPERVISOR_PIN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
-/// A public stop must never spin forever when a failed worker left a
-/// supervisor/child activation Runnable or Running.  This matches the
-/// actor-termination quiescence window: on expiry we preserve the allocation
-/// and hand it back to canonical post-worker cleanup rather than free live
-/// state.
-const SUPERVISOR_QUIESCENCE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Canonical cleanup runs after workers have stopped, but an in-flight
 /// delayed-restart callback can still hold a raw supervisor borrow. Its
 /// bounded lease retains the allocation instead of freeing under that borrow.
@@ -1297,6 +1299,16 @@ impl RestartTimerControl {
         }
     }
 
+    /// Wait until no delayed restart still borrows the supervisor. Called
+    /// after [`Self::cancel`], whose timers each let go on their own.
+    fn wait_until_drained(&self) {
+        let mut state = self.state.lock_or_recover();
+        while state.pending != 0 {
+            state = self.changed.wait_or_recover(state);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn wait_for_drain(&self, deadline: Instant) -> bool {
         let mut state = self.state.lock_or_recover();
         while state.pending != 0 {
@@ -1672,6 +1684,7 @@ unsafe fn begin_supervisor_access_close(
     Some((control, std::ptr::from_ref(handles)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 unsafe fn close_supervisor_access(
     sup: *mut HewSupervisor,
     timeout: Duration,
@@ -1839,7 +1852,8 @@ struct InternalChildSpec {
     dispatch: Option<HewDispatchFn>,
     sys_dispatch: Option<HewSysDispatchFn>,
     restart_policy: c_int,
-    /// Graceful stop deadline in nanoseconds; zero terminates at once.
+    /// Graceful stop deadline in nanoseconds; zero terminates at once and
+    /// `-1` has no bound.
     stop_ns: i64,
     mailbox_capacity: c_int,
     overflow: c_int,
@@ -1993,7 +2007,7 @@ impl Default for InternalChildSpec {
             dispatch: None,
             sys_dispatch: None,
             restart_policy: RESTART_PERMANENT,
-            stop_ns: actor::DEFAULT_STOP_BUDGET_NS,
+            stop_ns: -1,
             mailbox_capacity: -1,
             overflow: OVERFLOW_DROP_NEW,
             coalesce_match_fn: None,
@@ -2704,13 +2718,15 @@ fn current_thread_owns_supervisor_tree(sup: *mut HewSupervisor) -> bool {
     false
 }
 
+/// Retain a nested supervisor's completion among `sup`'s retiring children,
+/// and return it.
 fn retain_nested_completion(
     sup: *mut HewSupervisor,
     token: crate::lifetime::local_handles::HewLocalPidId,
-) {
-    if let Some(completion) = crate::lifetime::local_handles::current_supervisor_completion(token) {
-        retain_child_completion(sup, completion);
-    }
+) -> Option<Arc<crate::actor_native::NativeActorCompletion>> {
+    let completion = crate::lifetime::local_handles::current_supervisor_completion(token)?;
+    retain_child_completion(sup, Arc::clone(&completion));
+    Some(completion)
 }
 
 fn retain_child_completion(

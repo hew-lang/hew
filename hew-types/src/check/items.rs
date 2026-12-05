@@ -484,7 +484,14 @@ impl Checker {
             self.check_supervisor_backoff(backoff);
         }
         for child in &sd.children {
-            if let Some(duration) = &child.stop {
+            let bound = match &child.stop {
+                Some(hew_parser::ast::StopBound::Within(duration)) => Some(duration),
+                Some(hew_parser::ast::StopBound::Unbounded(word)) => {
+                    self.stop_none_names_a_bound(word).then_some(word)
+                }
+                None => None,
+            };
+            if let Some(duration) = bound {
                 self.check_against(&duration.0, &duration.1, &Ty::Duration);
             }
             if let Some(backoff) = &child.backoff {
@@ -505,6 +512,52 @@ impl Checker {
         }
 
         self.env.pop_scope();
+    }
+
+    /// Whether `stop: none` is a bound: `none` names a binding in scope, such
+    /// as a supervisor parameter, or a constant. Otherwise the word means no
+    /// limit, published for lowering; a declaration of another kind named
+    /// `none`, such as a function, is not the bound, and a warning says so.
+    fn stop_none_names_a_bound(&mut self, word: &Spanned<Expr>) -> bool {
+        let named = match word.0 {
+            Expr::Ident(name) => self
+                .scope_site()
+                .and_then(|site| self.scopes.value_head(&self.env, site, name)),
+            _ => None,
+        };
+        match named {
+            Some(scope::Resolution::Local(_)) => return true,
+            Some(scope::Resolution::Def(id))
+                if self.defs.kind(id) == crate::DeclarationKind::Const =>
+            {
+                return true;
+            }
+            Some(other) => {
+                let callable = matches!(other, scope::Resolution::Def(id)
+                    if self.defs.kind(id) == crate::DeclarationKind::Function);
+                self.warnings.push(TypeError {
+                    fixes: Vec::new(),
+                    severity: crate::error::Severity::Warning,
+                    kind: TypeErrorKind::SupervisorError {
+                        subkind: SupervisorErrorKind::StopNoneNamesNoValue,
+                    },
+                    span: word.1.clone(),
+                    message: "`stop: none` sets no limit here; the declaration named `none` is not the bound"
+                        .to_string(),
+                    notes: vec![],
+                    suggestions: if callable {
+                        vec!["write `stop: none()` to bound the stop by its result".to_string()]
+                    } else {
+                        vec![]
+                    },
+                    source_module: self.current_module.clone(),
+                });
+            }
+            None => {}
+        }
+        self.unbounded_stops
+            .insert(SpanKey::in_module(&word.1, self.current_module_idx));
+        false
     }
 
     /// A supervisor or child `backoff:` clause is an ordinary `std.restart.Backoff`.

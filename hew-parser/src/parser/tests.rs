@@ -129,8 +129,28 @@ fn supervisor_stop_clause_carries_a_duration_expression() {
     };
     assert!(matches!(
         supervisor.children[0].stop,
-        Some((Expr::Literal(Literal::Duration(50_000_000)), _))
+        Some(StopBound::Within((
+            Expr::Literal(Literal::Duration(50_000_000)),
+            _
+        )))
     ));
+}
+
+#[test]
+fn supervisor_stop_none_is_an_unbounded_stop() {
+    let result = parse(
+        "actor Worker { receive fn work() {} }\n\
+         supervisor Team { child journal: Worker stop: none; child worker: Worker; }",
+    );
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let Item::Supervisor(supervisor) = &result.program.items[1].0 else {
+        panic!("expected supervisor");
+    };
+    assert!(matches!(
+        supervisor.children[0].stop,
+        Some(StopBound::Unbounded((Expr::Ident(_), _)))
+    ));
+    assert_eq!(supervisor.children[1].stop, None);
 }
 
 /// A child's `backoff:` clause is an ordinary expression beside `restart:` and
@@ -4617,6 +4637,51 @@ fn deprecated_attr_on_type_is_accepted() {
     let result = parse("#[deprecated]\ntype Old {\n    x: int;\n}\n");
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 }
+// ── #[background] attribute tests ─────────────────────────────────────
+
+#[test]
+fn background_marks_an_actor_and_refuses_other_shapes() {
+    let result = parse("#[background]\nactor Refresher {\n    receive fn run() {}\n}\n");
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let Item::Actor(actor) = &result.program.items[0].0 else {
+        panic!("expected actor");
+    };
+    assert!(actor.is_background);
+
+    let plain = parse("actor Plain {}");
+    let Item::Actor(actor) = &plain.program.items[0].0 else {
+        panic!("expected actor");
+    };
+    assert!(!actor.is_background);
+
+    let with_argument = parse("#[background(1)] actor Refresher {}");
+    assert!(
+        with_argument
+            .errors
+            .iter()
+            .any(|e| e.message.contains("E_ATTRIBUTE_ARGUMENT")),
+        "{:?}",
+        with_argument.errors
+    );
+
+    for misplaced in [
+        "#[background] fn helper() {}",
+        "#[background] supervisor Group { strategy: one_for_one; }",
+        "#[background] type Note { x: i32; }",
+    ] {
+        let result = parse(misplaced);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|e| e.message.contains("background")
+                    && e.message.contains("E_UNKNOWN_ATTRIBUTE")),
+            "{misplaced}: {:?}",
+            result.errors
+        );
+    }
+}
+
 // ── #[max_heap] attribute tests ──────────────────────────────────────────
 
 #[test]

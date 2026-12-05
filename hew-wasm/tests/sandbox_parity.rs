@@ -1195,6 +1195,28 @@ fn deferred_ownership_matches_native() {
     }
 }
 
+// A pattern borrows the enum it tests and an arm that binds a payload by value
+// takes it, so both targets close each resource once, where the arm took it or
+// where its owner ends.
+#[cfg(unix)]
+#[test]
+fn match_reads_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "match-borrows-scrutinee",
+            source_rel: "tests/core-acceptance/cases/match-borrows-scrutinee.hew",
+        },
+        ParityCase {
+            test_name: "generic-match-borrows-scrutinee",
+            source_rel: "tests/core-acceptance/cases/generic-match-borrows-scrutinee.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn machine_parallel_regions_match_native() {

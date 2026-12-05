@@ -1085,8 +1085,8 @@ impl LowerCtx<'_> {
         arms: &[hew_parser::ast::MatchArm],
         span: &std::ops::Range<usize>,
     ) -> (HirExprKind, ResolvedTy) {
-        let scrutinee_hir = self.lower_expr(scrutinee, IntentKind::Read);
         let pattern_arms = pattern_arms_from_match(arms);
+        let scrutinee_hir = self.lower_expr(scrutinee, self.scrutinee_intent(&pattern_arms));
         let Some((hir_arms, _)) =
             self.lower_pattern_arms(&scrutinee_hir, &pattern_arms, &ResolvedTy::Unit)
         else {
@@ -1131,6 +1131,21 @@ impl LowerCtx<'_> {
             },
             ty,
         )
+    }
+
+    /// How a pattern match reads its scrutinee: through a borrow when the
+    /// checker borrows the place it names, otherwise whole. Every arm leaf of
+    /// one match carries the same answer, so the first one decides.
+    pub(super) fn scrutinee_intent(&self, arms: &[PatternArm<'_>]) -> IntentKind {
+        let borrowed = arms
+            .first()
+            .and_then(|arm| self.pattern_resolutions.get(&self.mk_key(&arm.pattern.1)))
+            .is_some_and(|resolution| resolution.scrutinee_read != hew_types::ScrutineeRead::Value);
+        if borrowed {
+            IntentKind::Borrow
+        } else {
+            IntentKind::Read
+        }
     }
 
     /// Lower a list of pattern arms — the single authority for the pattern
@@ -1648,6 +1663,7 @@ impl LowerCtx<'_> {
                 pattern_bindings: body_prelude,
                 guard: guard_hir,
                 body: body_hir,
+                takes_scrutinee: resolution.scrutinee_read == hew_types::ScrutineeRead::Take,
                 span: arm.pattern.1.start..arm.body_end(),
             });
         }
@@ -1771,10 +1787,6 @@ impl LowerCtx<'_> {
 
         match first {
             ConditionItem::Let { pattern, expr } => {
-                let scrutinee_hir = self.lower_expr(expr, IntentKind::Read);
-                // Register a generic-enum instantiation so MIR/codegen find the
-                // mangled layout — matches the Match path.
-
                 let arms: Vec<PatternArm<'_>> = flatten_or_pattern(pattern)
                     .into_iter()
                     .map(|leaf| PatternArm {
@@ -1788,6 +1800,7 @@ impl LowerCtx<'_> {
                         },
                     })
                     .collect();
+                let scrutinee_hir = self.lower_expr(expr, self.scrutinee_intent(&arms));
                 let Some((hir_arms, _)) = self.lower_pattern_arms(&scrutinee_hir, &arms, result_ty)
                 else {
                     let _ = self.lower_condition_fallthrough(fallthrough, span);

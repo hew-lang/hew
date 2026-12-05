@@ -90,6 +90,7 @@ impl LowerCtx<'_> {
             pattern_bindings: Vec::new(),
             guard: None,
             body: fallthrough,
+            takes_scrutinee: false,
             span: span.clone(),
         });
         HirExpr {

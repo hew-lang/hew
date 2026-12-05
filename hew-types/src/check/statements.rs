@@ -1221,8 +1221,7 @@ impl Checker {
                 body,
                 else_body,
             } => {
-                let entry = self.env.ownership_snapshot();
-                self.check_condition(conditions);
+                let entry = self.check_condition(conditions, span);
                 if let Some(else_expr) = else_body {
                     let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                         &entry,
@@ -2125,8 +2124,7 @@ impl Checker {
                 body,
                 else_body,
             } => {
-                let entry = self.env.ownership_snapshot();
-                self.check_condition(conditions);
+                let entry = self.check_condition(conditions, span);
                 let then_ty = self.check_block(body, None);
                 let then_exit = BranchArmExit {
                     ownership: self.env.ownership_snapshot(),
@@ -2464,8 +2462,13 @@ impl Checker {
                     label.map(|ident| ident.name.as_str()),
                     &SpanKey::in_module(span, self.current_module_idx),
                 );
-                self.check_condition(conditions);
+                // The loop leaves where the condition fails, before its
+                // pattern takes the scrutinee.
+                let failure = self.check_condition(conditions, span);
+                let success = self.env.ownership_snapshot();
+                self.env.restore_ownership(&failure);
                 self.env.note_loop_condition();
+                self.env.restore_ownership(&success);
                 if let Some(lbl) = label {
                     self.loop_labels.push(lbl.to_string());
                 }

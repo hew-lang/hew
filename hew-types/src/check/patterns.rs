@@ -1371,6 +1371,60 @@ impl Checker {
         span: &Span,
     ) {
         self.prepare_record_pattern_plan(pattern, ty, span);
+        // An enum node over a place binds through a borrow of it; it takes
+        // the place only when it binds a payload by value.
+        let variant_place = self
+            .pattern_place
+            .clone()
+            .filter(|_| !matches!(pattern, Pattern::Wildcard))
+            .filter(|_| self.is_variant_ty(&self.subst.resolve(ty)));
+        let bound_before: HashSet<crate::env::TypeBindingId> = if variant_place.is_some() {
+            self.env
+                .current_scope_bindings()
+                .map(|(_, id)| id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        self.bind_pattern_node(pattern, ty, is_mutable, span);
+        if let Some((root, path)) = variant_place {
+            self.take_variant_place(pattern, ty, span, root, path, &bound_before);
+        }
+    }
+
+    /// A variant node that bound a payload which may own takes the place it
+    /// tests, on this pattern's path only. A whole binder (`o => …`) has
+    /// already taken it as its own transfer.
+    fn take_variant_place(
+        &mut self,
+        pattern: &Pattern,
+        ty: &Ty,
+        span: &Span,
+        root: Ident,
+        path: crate::env::PlacePath,
+        bound_before: &HashSet<crate::env::TypeBindingId>,
+    ) {
+        let bound: Vec<Ident> = self
+            .env
+            .current_scope_bindings()
+            .filter(|(_, id)| !bound_before.contains(id))
+            .map(|(name, _)| name)
+            .collect();
+        let takes = bound.into_iter().any(|name| {
+            self.env
+                .lookup_ref(name)
+                .is_some_and(|binding| self.binder_may_own(&binding.ty))
+        });
+        if !takes || !self.owns_scrutinee_place(root, &path) {
+            return;
+        }
+        if !matches!(pattern, Pattern::Identifier(_)) {
+            self.record_pattern_place_transfer(root, path, ty, span);
+        }
+        self.mark_arm_reads(pattern, span, ScrutineeRead::Take);
+    }
+
+    fn bind_pattern_node(&mut self, pattern: &Pattern, ty: &Ty, is_mutable: bool, span: &Span) {
         if self.bind_pattern_recording {
             // Nested sub-pattern: its binders belong to the top-level delta
             // already being recorded by an enclosing call.
@@ -2113,6 +2167,7 @@ impl Checker {
             variant_match: Some(payload.variant_match),
             payload_bindings: payload.bindings,
             payload_variant_patterns: payload.nested,
+            scrutinee_read: ScrutineeRead::Value,
         })
     }
 
@@ -2190,6 +2245,7 @@ impl Checker {
             variant_match,
             payload_bindings,
             payload_variant_patterns,
+            scrutinee_read: ScrutineeRead::Value,
         })
     }
 
@@ -2201,8 +2257,17 @@ impl Checker {
     /// The scope stays open for the caller to check the then block in; the
     /// caller pops it, which is what keeps the condition's bindings out of the
     /// `else` arm.
-    pub(super) fn check_condition(&mut self, conditions: &[ConditionItem]) {
+    ///
+    /// Returns the ownership state where the condition fails: the join of
+    /// each operand's failure, after its scrutinee or test ran and before a
+    /// `let` takes anything.
+    pub(super) fn check_condition(
+        &mut self,
+        conditions: &[ConditionItem],
+        span: &Span,
+    ) -> crate::env::OwnershipSnapshot {
         self.env.push_scope();
+        let mut failures = Vec::with_capacity(conditions.len());
         for item in conditions {
             match item {
                 ConditionItem::Let { pattern, expr } => {
@@ -2210,6 +2275,7 @@ impl Checker {
                     let place = self.expr_place(&expr.0);
                     let loan = self.collection_borrow_origin(&expr.0, &expr.1);
                     self.record_scrutinee_take(expr, &scrutinee_ty, loan.as_ref());
+                    failures.push(self.env.ownership_snapshot());
                     self.bind_scrutinee_pattern(pattern, &scrutinee_ty, false, place, loan);
                     // Record the pattern resolution so HIR lowering consumes the
                     // same `pattern_resolutions` side-table that powers `match`.
@@ -2218,9 +2284,29 @@ impl Checker {
                 }
                 ConditionItem::Expr(expr) => {
                     self.check_against(&expr.0, &expr.1, &Ty::Bool);
+                    failures.push(self.env.ownership_snapshot());
                 }
             }
         }
+        let success = self.env.ownership_snapshot();
+        let Some((first, _)) = failures.split_first() else {
+            return success;
+        };
+        if failures.len() == 1 {
+            return first.clone();
+        }
+        let first = first.clone();
+        let arms: Vec<super::branch_join::BranchArmExit> = failures
+            .into_iter()
+            .map(|ownership| super::branch_join::BranchArmExit {
+                ownership,
+                diverges: false,
+            })
+            .collect();
+        self.join_branch_ownership(&first, &arms, span);
+        let failure = self.env.ownership_snapshot();
+        self.env.restore_ownership(&success);
+        failure
     }
 
     /// Classify an arm pattern into an [`ArmResolution`] and record it in
@@ -2254,18 +2340,20 @@ impl Checker {
         let scrutinee_ty = &self.project_assoc_types(&self.subst.resolve(scrutinee_ty));
         let key = super::types::SpanKey::in_module(pattern_span, self.current_module_idx);
 
-        let resolution = match pattern {
+        let mut resolution = match pattern {
             Pattern::Wildcard => ArmResolution {
                 pattern_kind: PatternKind::Wildcard,
                 variant_match: None,
                 payload_bindings: vec![],
                 payload_variant_patterns: vec![],
+                scrutinee_read: ScrutineeRead::Value,
             },
             Pattern::Literal(_) | Pattern::Range { .. } => ArmResolution {
                 pattern_kind: PatternKind::Literal,
                 variant_match: None,
                 payload_bindings: vec![],
                 payload_variant_patterns: vec![],
+                scrutinee_read: ScrutineeRead::Value,
             },
             Pattern::Identifier(name) => {
                 // Resolve whether this identifier names a unit-variant constructor
@@ -2284,6 +2372,7 @@ impl Checker {
                         variant_match,
                         payload_bindings: vec![],
                         payload_variant_patterns: vec![],
+                        scrutinee_read: ScrutineeRead::Value,
                     }
                 } else {
                     let variant_match =
@@ -2294,6 +2383,7 @@ impl Checker {
                             variant_match,
                             payload_bindings: vec![],
                             payload_variant_patterns: vec![],
+                            scrutinee_read: ScrutineeRead::Value,
                         }
                     } else {
                         ArmResolution {
@@ -2301,6 +2391,7 @@ impl Checker {
                             variant_match: None,
                             payload_bindings: vec![],
                             payload_variant_patterns: vec![],
+                            scrutinee_read: ScrutineeRead::Value,
                         }
                     }
                 }
@@ -2462,6 +2553,7 @@ impl Checker {
                     variant_match: None,
                     payload_bindings,
                     payload_variant_patterns,
+                    scrutinee_read: ScrutineeRead::Value,
                 }
             }
             // Shorthand `{ a, b }` stands only where a binding cannot fail, in
@@ -2547,6 +2639,7 @@ impl Checker {
                     variant_match: None,
                     payload_bindings,
                     payload_variant_patterns,
+                    scrutinee_read: ScrutineeRead::Value,
                 }
             }
             Pattern::Or(alternatives) => {
@@ -2564,6 +2657,7 @@ impl Checker {
                         .resolve_variant_match(context.name.name.as_str(), scrutinee_ty),
                     payload_bindings: Vec::new(),
                     payload_variant_patterns: Vec::new(),
+                    scrutinee_read: ScrutineeRead::Value,
                 },
                 Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) => {
                     let Some(resolution) = self.tuple_variant_arm_resolution(
@@ -2599,6 +2693,7 @@ impl Checker {
                             variant_match: self.resolve_variant_path_match(path, scrutinee_ty),
                             payload_bindings: Vec::new(),
                             payload_variant_patterns: Vec::new(),
+                            scrutinee_read: ScrutineeRead::Value,
                         },
                         Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) => {
                             let Some(resolution) = self.tuple_variant_arm_resolution(
@@ -2629,11 +2724,16 @@ impl Checker {
                         variant_match: None,
                         payload_bindings: Vec::new(),
                         payload_variant_patterns: Vec::new(),
+                        scrutinee_read: ScrutineeRead::Value,
                     }
                 }
             }
         };
 
+        resolution.scrutinee_read = self
+            .pattern_reads
+            .remove(&key)
+            .unwrap_or(ScrutineeRead::Value);
         self.pending_pattern_resolutions.insert(key, resolution);
     }
 

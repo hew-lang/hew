@@ -2546,6 +2546,11 @@ pub struct HirMatchArm {
     pub guard: Option<HirExpr>,
     /// Arm body expression. Evaluates only when this arm's predicate wins.
     pub body: HirExpr,
+    /// The selected arm takes the scrutinee's place: the match borrowed the
+    /// place to test it, and this arm binds a payload by value. The checker
+    /// decides it from the pattern's binding modes; lowering copies instead
+    /// for an instantiation whose bound payloads have a copy.
+    pub takes_scrutinee: bool,
     /// Source span of the arm (pattern through body).
     pub span: std::ops::Range<usize>,
 }
@@ -2776,6 +2781,7 @@ mod chain_tests {
             pattern_bindings: Vec::new(),
             guard: None,
             body,
+            takes_scrutinee: false,
             span: 0..1,
         }
     }

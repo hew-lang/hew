@@ -1,0 +1,82 @@
+// A `match`, `if let`, `while let` or `let ... else` borrows the enum it
+// tests. Only an arm that binds a payload by value takes it, on that arm's
+// path, so a cursor loop and a wildcard inspection leave the value usable.
+#[resource]
+type Conn { id: i64; }
+impl Conn { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn take(consume c: Conn) -> i64 { c.id }
+
+fn advance(consume c: Conn) -> Option<Conn> {
+    let n = c.id;
+    if n < 2 { .Some(Conn { id: n + 1 }) } else { .None }
+}
+
+enum Slot { Full { conn: Conn; tag: i64; } Empty; }
+enum Pair { Left(Conn); Right(Conn); Neither; }
+type Holder { slot: Option<Conn>; tag: i64; }
+
+fn cursor() {
+    var cur: Option<Conn> = .Some(Conn { id: 0 });
+    while let .Some(c) = cur {
+        cur = advance(c);
+    }
+    println(f"drained {cur.is_none()}");
+}
+
+fn inspect_then_take() {
+    let oc: Option<Conn> = .Some(Conn { id: 10 });
+    match oc { .Some(_) => println("has"), .None => println("none") }
+    if let .None = oc { println("empty"); }
+    println(match oc { .Some(c) => take(c), .None => 0 });
+}
+
+fn guard_declines() {
+    let oc: Option<Conn> = .Some(Conn { id: 20 });
+    let n = match oc { .Some(c) if c.id > 100 => take(c), _ => 0 };
+    println(f"declined {n}");
+    let again: Option<Conn> = .Some(Conn { id: 21 });
+    let m = match again { .Some(c) if c.id > 100 => take(c), .Some(c) => take(c) + 1, .None => -1 };
+    println(f"fell {m}");
+}
+
+fn shapes() {
+    let s = Slot.Full { conn: Conn { id: 30 }, tag: 3 };
+    match s { Slot.Full { tag, .. } => println(f"tag {tag}"), Slot.Empty => println("empty") }
+    println(match s { Slot.Full { conn, .. } => take(conn), Slot.Empty => 0 });
+    let p = Pair.Right(Conn { id: 31 });
+    match p { Pair.Left(_) | Pair.Right(_) => println("one"), Pair.Neither => println("none") }
+    println(match p { Pair.Left(c) | Pair.Right(c) => take(c), Pair.Neither => 0 });
+    let r: Option<Result<Conn, string>> = .Some(.Ok(Conn { id: 32 }));
+    match r { .Some(.Ok(_)) => println("ok"), .Some(.Err(e)) => println(e), .None => println("none") }
+    println(match r { .Some(.Ok(c)) => take(c), _ => -1 });
+    let pair = (Option.Some(Conn { id: 33 }), 4);
+    match pair { (.Some(_), n) => println(f"second {n}"), (.None, _) => println("none") }
+    let (o, _) = pair;
+    println(match o { .None => 0, whole => whole.is_some() as i64 });
+}
+
+fn fields() {
+    var h = Holder { slot: .Some(Conn { id: 40 }), tag: 9 };
+    match h.slot { .Some(_) => println("held"), .None => println("none") }
+    while let .Some(c) = h.slot {
+        h.slot = .None;
+        println(take(c));
+    }
+    println(h.tag);
+}
+
+fn first(consume oc: Option<Conn>) -> i64 {
+    let .Some(c) = oc else { return -1; };
+    take(c)
+}
+
+fn main() {
+    cursor();
+    inspect_then_take();
+    guard_declines();
+    shapes();
+    fields();
+    println(first(.Some(Conn { id: 50 })));
+    println(first(.None));
+}

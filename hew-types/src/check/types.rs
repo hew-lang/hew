@@ -1758,6 +1758,28 @@ pub struct ArmResolution {
     /// `VariantCtor` arm, declaration-order fields for `StructPattern`, and
     /// element positions for `TuplePattern`.
     pub payload_variant_patterns: Vec<PayloadVariantPattern>,
+    /// How this arm reads the place its scrutinee names.
+    pub scrutinee_read: ScrutineeRead,
+}
+
+/// How a pattern arm reads its scrutinee.
+///
+/// A `match`, `if let`, `while let` or `let … else` over an enum held in a
+/// place this body owns borrows the place to test it. Only an arm that binds
+/// a payload by value takes the place, and only on that arm's path, so a
+/// cursor loop and a wildcard inspection leave the place full. A payload whose
+/// type is a type parameter is listed as taken; lowering copies it instead
+/// for an instantiation whose payload has a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrutineeRead {
+    /// The scrutinee is a value the match reads whole: a temporary, a value
+    /// with a copy, or a loan.
+    Value,
+    /// The match borrows the scrutinee's place, and this arm leaves it there.
+    Borrow,
+    /// The match borrows the scrutinee's place, and this arm takes it once
+    /// selected.
+    Take,
 }
 
 impl TypeCheckOutput {
@@ -4461,9 +4483,9 @@ pub struct Checker {
     /// it identifies the OUTERMOST target place, which is exactly the place a
     /// plain `=` re-initializes.
     pub(super) place_write_depth: usize,
-    /// The sites where a `match` or `while let` took its scrutinee whole, so
-    /// a later use's refusal can say why the value left.
-    pub(super) scrutinee_takes: HashSet<SpanKey>,
+    /// How each arm leaf over a borrowed scrutinee place reads it, keyed by
+    /// the leaf's pattern span until its resolution is recorded.
+    pub(super) pattern_reads: HashMap<SpanKey, ScrutineeRead>,
     /// The place the pattern about to be bound destructures, when the source
     /// is a place at all (`match booking { … }`, `let Booking { … } = booking`).
     ///
@@ -5007,7 +5029,7 @@ impl Checker {
             crash_hook_consumed_fields: HashMap::new(),
             place_base_depth: 0,
             place_write_depth: 0,
-            scrutinee_takes: HashSet::new(),
+            pattern_reads: HashMap::new(),
             pattern_place: None,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),

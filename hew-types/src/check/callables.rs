@@ -1,8 +1,8 @@
 //! Binding-resolved callable construction and invocation contracts.
 
 use super::{
-    Checker, ClosureCaptureFact, Expr, FnSig, HashMap, MarkerTrait, ResolvedTy, Span, Spanned, Ty,
-    TypeError, TypeErrorKind,
+    Checker, ClosureCaptureFact, Expr, FnSig, HashMap, MarkerTrait, ResolvedTy, ScrutineeRead,
+    Span, Spanned, Ty, TypeDefKind, TypeError, TypeErrorKind,
 };
 use crate::env::TypeEnv;
 use crate::{
@@ -348,6 +348,9 @@ impl Checker {
     /// value: binding reads through the loan and takes nothing out of the
     /// place, while a later consuming use of a binder is refused as a
     /// consumption of the loan.
+    ///
+    /// An enum held in a place is borrowed to test it: the pattern's own
+    /// variant node takes the place only when it binds a payload by value.
     pub(super) fn bind_scrutinee_pattern(
         &mut self,
         pattern: &Spanned<hew_parser::ast::Pattern>,
@@ -356,7 +359,11 @@ impl Checker {
         place: Option<(hew_parser::ast::Ident, crate::env::PlacePath)>,
         loan: Option<Span>,
     ) {
-        self.pattern_place = if loan.is_some() { None } else { place };
+        let place = if loan.is_some() { None } else { place };
+        if place.is_some() && self.borrows_variant_place(ty) {
+            self.mark_arm_reads(&pattern.0, &pattern.1, ScrutineeRead::Borrow);
+        }
+        self.pattern_place = place;
         self.bind_pattern(&pattern.0, ty, is_mutable, &pattern.1);
         self.pattern_place = None;
         let Some(loan) = loan else {
@@ -382,13 +389,14 @@ impl Checker {
         }
     }
 
-    /// A pattern that cannot read its scrutinee's fields where they live - an
-    /// enum, a resource or another value kept whole - takes the value out of
-    /// the place it names once, before any arm, whatever the arms bind. A
-    /// tuple or plain record is read in place and gives up only the fields its
-    /// binders take. A scrutinee read through a loan gives up nothing: a
-    /// collection element, a borrowed parameter or receiver, an actor state
-    /// field or a closure capture.
+    /// A pattern over a value kept whole that is not an enum - a resource or
+    /// another record whose fields are not places of their own - takes the
+    /// value out of the place it names once, before any arm, since the
+    /// pattern takes it apart. A tuple or plain record is read in place and
+    /// gives up only the fields its binders take, and an enum is borrowed to
+    /// test it (`bind_scrutinee_pattern`). A scrutinee read through a loan
+    /// gives up nothing: a collection element, a borrowed parameter or
+    /// receiver, an actor state field or a closure capture.
     pub(super) fn record_scrutinee_take(
         &mut self,
         scrutinee: &Spanned<Expr>,
@@ -406,36 +414,99 @@ impl Checker {
         // the payload at fault; its generated step matches the staged copy.
         if !self.place_read_transfers_ownership(&ty)
             || self.has_independent_fields(&ty)
-            || ty
-                .head()
-                .and_then(crate::TypeHead::nominal)
-                .is_some_and(|nominal| {
-                    self.defs.kind(nominal.declaration()) == crate::DeclarationKind::Machine
-                })
+            || self.is_variant_ty(&ty)
+            || self.is_machine_ty(&ty)
         {
             return;
         }
-        let Some(binding) = self.env.lookup_ref(root) else {
-            return;
-        };
-        let borrowed_receiver = binding.is_receiver()
-            && !binding.is_mutable
-            && binding.parameter_ownership == crate::env::ParameterOwnership::Borrow;
-        if borrowed_receiver
-            || self.actor_field_binding_ids.contains_key(&binding.id)
-            || self.is_current_closure_capture(root)
-            || self.env.place_borrows_parameter(root, &path)
-        {
+        if !self.owns_scrutinee_place(root, &path) {
             return;
         }
-        self.scrutinee_takes.insert(super::SpanKey::in_module(
-            &scrutinee.1,
-            self.current_module_idx,
-        ));
         if path.is_empty() {
             self.move_binding(root, &scrutinee.1);
         } else {
             self.move_place(root, path, &scrutinee.1);
+        }
+    }
+
+    /// Whether `ty` is an enum: `Option`, `Result` or a declared enum. A
+    /// machine is not one: a step matches the staged copy it works on.
+    pub(super) fn is_variant_ty(&self, ty: &Ty) -> bool {
+        ty.as_option().is_some()
+            || ty.as_result().is_some()
+            || (!self.is_machine_ty(ty)
+                && self
+                    .ty_type_def(ty)
+                    .is_some_and(|definition| definition.kind == TypeDefKind::Enum))
+    }
+
+    fn is_machine_ty(&self, ty: &Ty) -> bool {
+        ty.head()
+            .and_then(crate::TypeHead::nominal)
+            .is_some_and(|nominal| {
+                self.defs.kind(nominal.declaration()) == crate::DeclarationKind::Machine
+            })
+    }
+
+    /// Whether a match over an enum in a place borrows that place: when
+    /// reading it could transfer ownership, in this body or in an
+    /// instantiation of it. An enum with a copy is read whole as before.
+    fn borrows_variant_place(&self, ty: &Ty) -> bool {
+        let ty = self.subst.resolve(ty);
+        self.is_variant_ty(&ty)
+            && (self.place_read_transfers_ownership(&ty) || ty.has_type_parameters())
+    }
+
+    /// Whether a value of `ty` bound out of a payload may own it: it has no
+    /// copy here, or in some instantiation of this body.
+    pub(super) fn binder_may_own(&self, ty: &Ty) -> bool {
+        let ty = self.subst.resolve(ty);
+        self.place_read_transfers_ownership(&ty) || ty.has_type_parameters()
+    }
+
+    /// Whether this body owns the place `root.path` names, so an arm may take
+    /// it: not a borrowed receiver or parameter, an actor state field or a
+    /// closure capture. Over those the arm's names read through the loan.
+    pub(super) fn owns_scrutinee_place(
+        &self,
+        root: hew_parser::ast::Ident,
+        path: &[String],
+    ) -> bool {
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return false;
+        };
+        let borrowed_receiver = binding.is_receiver()
+            && !binding.is_mutable
+            && binding.parameter_ownership == crate::env::ParameterOwnership::Borrow;
+        !(borrowed_receiver
+            || self.actor_field_binding_ids.contains_key(&binding.id)
+            || self.is_current_closure_capture(root)
+            || self.env.place_borrows_parameter(root, path))
+    }
+
+    /// Record how each arm leaf of `pattern` reads a borrowed scrutinee. An
+    /// or-pattern's alternatives are the leaves, each lowered as its own arm.
+    /// A take only upgrades a leaf already borrowing: a node that is not an
+    /// arm leaf has no read of its own.
+    pub(super) fn mark_arm_reads(
+        &mut self,
+        pattern: &hew_parser::ast::Pattern,
+        span: &Span,
+        read: ScrutineeRead,
+    ) {
+        if let hew_parser::ast::Pattern::Or(alternatives) = pattern {
+            for (alternative, alternative_span) in alternatives {
+                self.mark_arm_reads(alternative, alternative_span, read);
+            }
+            return;
+        }
+        let key = super::SpanKey::in_module(span, self.current_module_idx);
+        if read == ScrutineeRead::Take {
+            if let Some(leaf) = self.pattern_reads.get_mut(&key) {
+                *leaf = read;
+            }
+        } else {
+            self.pattern_reads.insert(key, read);
         }
     }
 

@@ -2,7 +2,7 @@
 mod wire;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use crate::model::dyn_passing_admits;
@@ -2035,6 +2035,9 @@ struct Builder<'hir, 'service> {
     /// A terminating path must end these loans before owner cleanup; a probe
     /// loan also ends before its candidate fails or its owner transfers.
     argument_receiver_loans: Vec<ValueId>,
+    /// Names a guard binds that its arm would own once selected. A guard
+    /// that consumes one meets the guard rule, not the loan it reads through.
+    guard_owners: HashSet<BindingId>,
     defers: Vec<deferred::PendingDefer>,
     defer_bodies: Vec<deferred::BodyBoundary>,
     recovery_bodies: Vec<deferred::BodyBoundary>,

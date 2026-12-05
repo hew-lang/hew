@@ -1,6 +1,8 @@
-// A `match` that binds a payload by value takes its scrutinee whole, so a
-// second `match` that binds it again, including one in a deferred action
-// that runs after the first, uses a moved value.
+// An arm that binds a payload by value takes the scrutinee on that arm's
+// path. A later `match` that binds it again, including one in a deferred
+// action that runs after the first, or the `else` of an `if let` whose
+// later condition failed after its pattern took the value, uses a value that
+// may have moved.
 #[resource]
 type Conn { id: i64; }
 impl Conn { fn close(consume self) { println(f"close {self.id}"); } }
@@ -20,7 +22,13 @@ fn deferred() -> i64 {
     match oc { .Some(c) => take(c), .None => 0 }
 }
 
+fn chained() {
+    let oc: Option<Conn> = .Some(Conn { id: 3 });
+    if let .Some(c) = oc && c.id > 5 { println(take(c)); } else { println(oc.is_some()); }
+}
+
 fn main() {
     println(twice());
     println(deferred());
+    chained();
 }

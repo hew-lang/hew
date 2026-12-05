@@ -1356,8 +1356,7 @@ impl Checker {
         else_body: Option<&Spanned<Expr>>,
         span: &Span,
     ) -> Ty {
-        let entry = self.env.ownership_snapshot();
-        self.check_condition(conditions);
+        let entry = self.check_condition(conditions, span);
         if let Some(else_expr) = else_body {
             let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                 &entry,
@@ -1463,9 +1462,7 @@ impl Checker {
         } else if is_moved && !is_write_target {
             let mut err = self.use_after_move_error(name, &ty, span);
             if let Some(moved_span) = moved_at {
-                err = self
-                    .with_scrutinee_take_hint(err, name, &moved_span)
-                    .with_note(moved_span, "value was consumed here");
+                err = err.with_note(moved_span, "value was consumed here");
             }
             self.errors.push(err);
         }

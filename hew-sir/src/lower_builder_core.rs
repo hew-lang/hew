@@ -139,6 +139,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             capture_places: HashMap::new(),
             session_places: HashMap::new(),
             argument_receiver_loans: Vec::new(),
+            guard_owners: std::collections::HashSet::new(),
             defers: Vec::new(),
             defer_bodies: Vec::new(),
             recovery_bodies: Vec::new(),
@@ -865,7 +866,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             || self.argument_receiver_loans.contains(&value)
         {
             let name = &self.source_bindings[self.binding_declarations[&binding]].name;
-            if borrowed {
+            if borrowed && !self.guard_owners.contains(&binding) {
                 // A loaned payload never becomes an owner, in a guard or in the
                 // arm body: the consume wall, not the guard rule, is what it
                 // meets.

@@ -31,6 +31,12 @@
   on. After `let n = scope { issue(1).id }; println(n);` the value from
   `issue(1)` is released before the `println`, where it was released at the
   function's exit.
+- An enum that a `match` only tests stays with its owner and is released
+  where the owner ends, not at the end of the `match`. After
+  `match o { .Some(_) => println("has"), .None => {} } println("after");`
+  a resource inside `o` closes after `after`, where it closed before it. To
+  release it at the `match`, bind the payload and close it in the arm, as in
+  `.Some(c) => { println("has"); c.close(); }`.
 - A `for` loop over a collection whose elements have no clone holds the
   collection until the loop ends, so pushing to, draining or replacing it in
   the loop body is refused. `for s in seats { seats.push(next()); }`
@@ -65,10 +71,15 @@
   that recovers, a later use of the value is refused, including a read
   through one of the actor's own methods. Preparing the refill value before
   the move keeps such code valid.
-- A `match` or `while let` on a local holding an enum or a resource takes
-  it whole, whatever its arms bind, so a later use of the local reports a
-  use of a moved value, with a hint naming the `match`, instead of failing
-  inside the compiler.
+- A `match`, `if let`, `while let` or `let ... else` over an enum held in a
+  local, a parameter the function consumes or a field borrows it to test it.
+  Only an arm that binds a payload by value takes the value, and only on that
+  arm's path. A cursor loop such as
+  `while let .Some(n) = cur { cur = next(n); }` followed by
+  `cur.is_none()`, and an inspection such as `match o { .Some(_) => … }`
+  followed by a use of `o`, compile and run where they failed inside the
+  compiler, including in generic code. A second arm that binds the payload
+  again after the first took it is a use of a moved value.
 - A local or field that a recovered `scope` or a deferred action can leave
   empty in one loop iteration is refused where the next iteration uses it,
   instead of failing inside the compiler.

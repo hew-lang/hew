@@ -828,6 +828,7 @@ impl LowerCtx<'_> {
                         pattern_bindings: Vec::new(),
                         guard: None,
                         body: some_body,
+                        takes_scrutinee: false,
                         span: span.clone(),
                     },
                     HirMatchArm {
@@ -845,6 +846,7 @@ impl LowerCtx<'_> {
                         pattern_bindings: Vec::new(),
                         guard: None,
                         body: none_body,
+                        takes_scrutinee: false,
                         span: iterable.1.clone(),
                     },
                 ],

@@ -1,6 +1,6 @@
 // A stop hook that faults after suspending ends the hook sequence exactly as
 // a synchronous fault does: the next hook is skipped, the resource field still
-// closes once, and the closing observer receives the retained diagnostic.
+// closes once, the fault keeps the crash exit, and `stopped` returns.
 #[resource]
 type Ledger {
     name: string;
@@ -37,5 +37,5 @@ fn main() {
     }
     stop(keeper);
     stopped(keeper);
-    println("unreachable");
+    println("stopped returned");
 }

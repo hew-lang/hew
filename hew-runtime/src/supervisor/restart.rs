@@ -361,7 +361,7 @@ unsafe fn begin_sibling_stop(child: *mut HewActor, stop_ns: i64) -> SiblingStop 
         SiblingStop::Stopped
     } else if stop_ns == 0 {
         // SAFETY: the caller owns the live child.
-        unsafe { actor::hew_actor_terminate(child) };
+        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Bound) };
         SiblingStop::Terminated
     } else {
         // SAFETY: the caller owns the live child.
@@ -710,6 +710,7 @@ unsafe fn apply_restart(
     sup: *mut HewSupervisor,
     failed_identity: u64,
     end_reason: crate::internal::types::ActorEndReason,
+    ruled: crate::internal::types::ActorEndReason,
     crash_code: c_int,
     record: FaultRecord,
     native_action: Option<i32>,
@@ -719,7 +720,7 @@ unsafe fn apply_restart(
         decide_child_failure(
             sup,
             failed_identity,
-            end_reason,
+            ruled,
             crash_code,
             record,
             native_action,
@@ -964,8 +965,12 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
     crate::tracing::ensure_supervisor_trace_root();
 
     let idx = event.child_index as usize;
-    let Some((child, spec_identity, native_action)) =
-        take_child_slot_for_event(sup, idx, event.child_id, event.end_reason, event.crash_code)
+    let Some(TakenChild {
+        child,
+        identity: spec_identity,
+        native_action,
+        ruled,
+    }) = take_child_slot_for_event(sup, idx, event.child_id, event.end_reason, event.crash_code)
     else {
         // The slot no longer names this child (retired, or already
         // replaced): no ruling can be made, so the record it carried
@@ -998,6 +1003,7 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
             sup,
             spec_identity,
             event.end_reason,
+            ruled,
             event.crash_code,
             FaultRecord::from_raw(event.fault_record),
             native_action,

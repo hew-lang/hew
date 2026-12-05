@@ -2,7 +2,8 @@
 // replacement that stops itself after an earlier stop or terminate through
 // the role is that latest end, and so is a nested role's occupant after its
 // supervisor was replaced. Each stop hook pauses, so a `stopped` that answered
-// for an older incarnation would print before the hook.
+// for an older incarnation would print before the hook. Each `restarted` comes
+// after the print, so it cannot wait out the hook in place of `stopped`.
 actor Worker {
     let name: string;
     receive fn quit() {
@@ -33,16 +34,16 @@ fn main() {
     restarted(a);
     a.quit().expect("quit");
     stopped(a);
-    restarted(a);
     println("stopped waited for the quit after a stop");
+    restarted(a);
 
     let t = root.after_terminate;
     terminate(t);
     restarted(t);
     t.quit().expect("quit");
     stopped(t);
-    restarted(t);
     println("stopped waited for the quit after a terminate");
+    restarted(t);
 
     let inner = root.branch.worker;
     stop(inner);
@@ -52,8 +53,8 @@ fn main() {
     let again = root.branch.worker;
     again.quit().expect("quit");
     stopped(again);
-    restarted(again);
     println("stopped waited for the nested quit");
+    restarted(again);
 
     stop(root);
     stopped(root);

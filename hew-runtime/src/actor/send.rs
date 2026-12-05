@@ -375,7 +375,10 @@ pub(crate) unsafe fn begin_end(actor: *mut HewActor, cause: crate::actor_native:
     match cause {
         // SAFETY: as above.
         crate::actor_native::EndCause::Stop => unsafe { request_stop(actor) },
-        crate::actor_native::EndCause::Terminate | crate::actor_native::EndCause::OwnStop => {
+        crate::actor_native::EndCause::Terminate
+        | crate::actor_native::EndCause::OwnStop
+        | crate::actor_native::EndCause::Bound
+        | crate::actor_native::EndCause::Stall => {
             // SAFETY: as above.
             unsafe { request_terminate(actor) }
         }
@@ -384,10 +387,21 @@ pub(crate) unsafe fn begin_end(actor: *mut HewActor, cause: crate::actor_native:
     }
 }
 
+/// Record `cause` on the incarnation's completion. A fault that came first is
+/// recorded before it, so a stop of an actor that has already faulted is not
+/// the request its ruling follows.
 fn record_end_cause(a: &HewActor, cause: crate::actor_native::EndCause) {
-    if let Some(completion) = a.native_completion() {
-        completion.begin(cause);
+    let Some(completion) = a.native_completion() else {
+        return;
+    };
+    let state = a.actor_state.load(Ordering::Acquire);
+    if state == HewActorState::Crashing as i32
+        || state == HewActorState::Crashed as i32
+        || a.pending_external_trap_code.load(Ordering::Acquire) != 0
+    {
+        completion.begin(crate::actor_native::EndCause::Crash);
     }
+    completion.begin(cause);
 }
 
 /// A graceful stop: closing admission preserves every queued message and the

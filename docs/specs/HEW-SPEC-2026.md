@@ -6245,9 +6245,10 @@ joined. These operations are idempotent once the actor is terminal.
 `stopped(pid)` on an actor that crashed returns once its cleanup is complete.
 The crash was reported when it happened and counts toward the exit status on
 its own (§5.8); the waiter does not raise it again, and a later call on the
-actor reports `ActorError.Dead`. A distinct fault from a terminal hook or
-state release, including cleanup after a crash, passes to the caller waiting
-in `stopped`, which can recover it like any other fault.
+actor reports `ActorError.Dead`. A fault from a stop hook or state release,
+including cleanup after a crash, is not passed to the caller waiting in
+`stopped` either: `stopped` returns, and the fault ends the actor as
+`Crashed(kind)` for its monitors, its links and the exit status (§5.10.3).
 
 A call on a receive handler waits for that handler's completion, not the
 actor's entire lifetime. `fork pid.method(args)` runs it concurrently; `await`
@@ -6848,9 +6849,12 @@ Then:
 - `temporary`: never restart
 - `transient`: restart after `Terminated` or `Crashed`, but not `Stopped`
 
-A fault inside a stop hook does not turn a requested stop into a restart: a
-`transient` child asked to stop is not restarted when its hook faults,
-although its monitors see `Crashed(kind)` (§5.10.3).
+The restart kind reads the end that was requested, not the end that happened.
+A `transient` child asked to stop is not restarted when its hook finishes,
+when its `stop:` bound cuts it, when `stop: 0s` terminates it at once, when
+its hook faults, or when a turn queued before the stop faults while it
+drains. Its monitors and links still see the end that happened: `Terminated`
+for a cut and `Crashed(kind)` for a fault (§5.10.3).
 
 ### 5.3 Restart Strategies
 
@@ -7432,6 +7436,9 @@ Each child is bounded by its own `stop:` clause (§5.10.4): `stop: 0s`
 terminates at once, `stop: 10s` allows ten seconds, and a child with
 `stop: none`, or with no `stop:` clause, may take as long as its hook needs.
 A stop that overruns its bound is terminated and its hook does not finish.
+Only a child's own clause bounds it: a nested supervisor's `stop:` clause
+bounds the nested supervisor's own end, and each of its children is bounded by
+its own clause.
 
 A `within` deadline never bounds Stop: it bounds Finish only. The bounds on
 Stop are the children's `stop:` clauses, and an unsupervised actor's hook has
@@ -7906,7 +7913,7 @@ in §5.10.3 reads it:
 |---|---|
 | `Live` | The role holds a `Running` incarnation and no fault that restarts it is unsettled. |
 | `Returning` | The occupant is ending, or the slot is vacant, and the restart kind, the budget and the crash hook, once it has answered, bring the role back. This includes a backoff delay, an open circuit breaker, a crash hook that has yet to answer, and a group restart that takes the role. |
-| `Gone` | The budget is spent, the restart kind declines, the crash hook answered `GiveUp`, or the supervisor or any supervisor above it is ending. |
+| `Gone` | The budget is spent, the restart kind declines, the crash hook answered `GiveUp`, or the occupant has begun to end, or the slot is vacant, while the supervisor or any supervisor above it is ending. |
 
 An unsupervised actor reads as `Gone` once it has begun to end.
 
@@ -7950,17 +7957,25 @@ Four rules make every answer independent of scheduling:
 1. **The ruling is settled before anything it explains is released.** When a
    supervised incarnation begins to end, its ruling is set before its mailbox
    closes or drains, from the cause that began the end. The supervisor's
-   later ruling only confirms it or changes it to `Gone`. A discarded request
-   is answered from the ruling, never from the actor's state.
+   later ruling only confirms it or changes it to `Gone`, never from `Gone`
+   back to `Returning`: a turn queued before a requested stop that faults
+   while the actor drains does not turn the stop into a restart, although
+   monitors and links see `Crashed(kind)`. A discarded request is answered
+   from the ruling, never from the actor's state.
 2. **An ending supervisor is marked before its own fault settles and before
    its waiters wake.** A supervisor is ending when it, or any supervisor above
-   it, has begun to stop.
+   it, has begun to stop. Its ending does not end its children early: a child
+   still `Running` serves calls as `Live` until its own end begins (§5.9.4),
+   so a dependent's stop hook can still call the sibling it is wired to. From
+   then on the child's role is `Gone`.
 3. **A turn that a stall cancels answers `Dead`** and its queued messages are
    discarded, although the actor lives on and serves later messages. The
    ruling is not consulted, because nothing ended.
 4. **A fault inside a stop hook** ends the incarnation as `Crashed(kind)` for
-   monitors, links and the exit status (§5.8), but the ruling stays the one the
-   stop set: a requested stop is not turned into a restart.
+   monitors, links and the exit status (§5.8), whether the monitor or link was
+   made before the stop or while the hook ran, but the ruling stays the one
+   the stop set: a requested stop is not turned into a restart. The fault is
+   not passed to a caller waiting in `stopped`, which returns (§4.10).
 
 #### 5.10.4 Waiting for an end, and stop bounds
 
@@ -7977,7 +7992,7 @@ code that waits for a live incarnation's later end monitors it (§5.7.1).
 `stopped` is unit-typed; a program that must tell a cut from a finished stop
 monitors the role and reads `Terminated`.
 
-```hew,ignore
+```hew
 actor Worker {
     receive fn quit() {
         stop(self);

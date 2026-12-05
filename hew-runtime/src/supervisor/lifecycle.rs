@@ -4011,23 +4011,22 @@ mod tests {
         assert!(result.handle.is_null());
     }
 
-    /// After `hew_supervisor_stop`, the supervisor has `running == 0` and
-    /// subsequent lookups return Dead(SupervisorShutdown).
+    /// A supervisor that has begun to stop does not end its children early:
+    /// a child that still runs answers Live until its own end begins.
     #[test]
-    fn child_get_stopped_supervisor_returns_dead_supervisor_shutdown() {
+    fn child_get_under_a_stopping_supervisor_answers_live_while_the_child_runs() {
         let _rt = crate::runtime_test_guard();
         // SAFETY: test owns the supervisor tree; stop is called before the
         // pointer is last used.
         unsafe {
             let (sup, _child, _self_actor) = make_supervisor_with_child();
 
-            // Force running to 0 directly so we can query without spawning threads.
+            // Mark the supervisor stopping without running its teardown.
             (*sup).running.store(0, Ordering::Release);
 
             let result = hew_supervisor_child_get(sup, 0);
-            assert_eq!(result.tag, 2, "expected Dead (tag=2)");
-            assert_eq!(result.reason, ChildSlotReason::SupervisorShutdown as u8);
-            assert!(result.handle.is_null());
+            assert_eq!(result.tag, 0, "expected Live (tag=0)");
+            assert!(!result.handle.is_null());
 
             // Restore to allow normal stop.
             (*sup).running.store(1, Ordering::Release);
@@ -4183,8 +4182,8 @@ mod tests {
             (*old_inner).cancelled.store(true, Ordering::Release);
             assert_eq!(
                 hew_supervisor_native_restart_wait_poll(wait),
-                0,
-                "the ending owner does not decide the stable leaf role"
+                1,
+                "a running leaf under an ending owner is still live"
             );
             (*old_inner).cancelled.store(false, Ordering::Release);
             let new_inner = restart_child_supervisor_from_spec(root, 0);
@@ -4276,7 +4275,9 @@ mod tests {
             let answer = || super::current_actor_role(leaf);
 
             actor::hew_actor_trap(child, 1);
-            wait_until(|| hew_supervisor_child_get(inner, 0).tag == 2);
+            // The lookup answers Dead from the ruling as soon as the crash
+            // begins; the role is read once the slot has emptied.
+            wait_until(|| matches!(answer(), RoleOccupant::Vacant(_)));
             let crashed = answer();
             assert!(
                 matches!(crashed, RoleOccupant::Vacant(end) if end.code == 1 && end.link_crash().is_some()),
@@ -4619,6 +4620,7 @@ mod tests {
             let (sup, _child, _self_actor) = make_supervisor_with_child();
             let child_sup = hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 1, 1);
             assert!(!child_sup.is_null());
+            assert_eq!(hew_supervisor_start(child_sup), 0);
             assert_eq!(hew_supervisor_add_child_supervisor(sup, child_sup), 0);
 
             let result = hew_supervisor_nested_get(sup, 0);

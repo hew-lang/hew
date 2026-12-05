@@ -404,15 +404,26 @@ fn add_link_locked(shard: &mut LinkShard, from_id: u64, to_actor_id: u64) -> boo
 }
 
 /// Read a pinned actor's end. The crash code is published before the
-/// terminal state, so a crashed state always carries its code.
+/// terminal state, so a crashed state always carries its code. A stopped
+/// actor's end is the one its terminal cleanup publishes, which is a crash
+/// when cleanup faulted: until then it is still ending, and the link is
+/// installed for that publication to answer, under this shard lock.
 fn linked_end(actor: &HewActor) -> LinkedEnd {
     let actor_state = actor.actor_state.load(std::sync::atomic::Ordering::Acquire);
     if actor_state == HewActorState::Crashed as i32 {
-        LinkedEnd::Crashed(actor.error_code.load(std::sync::atomic::Ordering::Acquire))
-    } else if actor_state == HewActorState::Stopped as i32 {
-        LinkedEnd::Clean
-    } else {
-        LinkedEnd::Running
+        return LinkedEnd::Crashed(actor.error_code.load(std::sync::atomic::Ordering::Acquire));
+    }
+    if actor_state != HewActorState::Stopped as i32 {
+        return LinkedEnd::Running;
+    }
+    match actor.native_completion() {
+        None => LinkedEnd::Clean,
+        Some(completion) => match completion.end() {
+            None => LinkedEnd::Running,
+            Some(end) => end
+                .link_crash()
+                .map_or(LinkedEnd::Clean, LinkedEnd::Crashed),
+        },
     }
 }
 

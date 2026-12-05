@@ -756,7 +756,9 @@ fn end_together(actors: &[ActorIncarnation], request: Request) -> Ended {
             if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(*live) {
                 // SAFETY: the identity pin retains this exact allocation for
                 // the request.
-                unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
+                unsafe {
+                    crate::actor::begin_end(pin.as_ptr(), crate::actor_native::EndCause::Stall);
+                };
             }
         }
     }

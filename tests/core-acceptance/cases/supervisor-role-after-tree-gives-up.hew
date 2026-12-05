@@ -1,8 +1,8 @@
 // A supervisor that gives up takes every role below it with it, however deep.
-// Once `restarted` returns for a role whose tree gave up, a call to it answers
-// `Dead`, even while the nested supervisor that holds it has yet to stop the
-// child: the ruling, not the teardown, ends the role. Neither crash is
-// recovered, so the program exits 1.
+// A running child keeps serving until its own end begins, so the call waits
+// for the tree: once the supervisor that gave up has stopped, the role answers
+// `Dead`, and `restarted` returns at once, because no replacement will come.
+// Neither crash is recovered, so the program exits 1.
 actor Store {
     var value: i64 = 0;
 
@@ -58,11 +58,13 @@ fn main() {
     let flat = spawn Flat;
     let _ = flat.store.set(7);
     let _ = flat.fragile.fail();
+    stopped(flat);
     restarted(flat.store);
     println(f"a child of the supervisor that gave up: {answer(flat.store.get())}");
     let deep = spawn Deep;
     let _ = deep.middle.holder.store.set(7);
     let _ = deep.fragile.fail();
+    stopped(deep);
     restarted(deep.middle.holder.store);
     println(f"a child two supervisors below it: {answer(deep.middle.holder.store.get())}");
 }

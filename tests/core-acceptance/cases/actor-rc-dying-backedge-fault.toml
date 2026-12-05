@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-rc-dying-backedge-fault"
+intent = "A close that reads its dying Rc backedge faults without stranding the later payloads of the same cleanup; `stopped` returns and the fault counts toward the exit status."
+source = "cases/actor-rc-dying-backedge-fault.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "copied dead backedge\nclose 5\nstopped returned\n"
+exit = 1

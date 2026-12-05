@@ -1,10 +1,12 @@
 [[case]]
 id = "supervisor-role-after-tree-gives-up"
-intent = "Once restarted returns for a role whose tree gave up, a call to it answers Dead on a multi-worker runtime, including two nested supervisors below the one that gave up, before they stop the child."
+intent = "Once the supervisor that gave up has stopped, a role below it answers Dead and `restarted` returns at once, including a role two nested supervisors below it."
 source = "cases/supervisor-role-after-tree-gives-up.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "a child of the supervisor that gave up: Dead\na child two supervisors below it: Dead\n"

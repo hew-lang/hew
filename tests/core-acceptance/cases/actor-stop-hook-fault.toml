@@ -1,11 +1,11 @@
 [[case]]
 id = "actor-stop-hook-fault"
-intent = "A faulting stop hook ends the hook sequence, reaches the closing observer as a fault with the lifecycle diagnostic retained, and still releases the resource field once."
+intent = "A faulting stop hook ends the hook sequence, keeps the lifecycle diagnostic and the crash exit, still releases the resource field once, and `stopped` returns to its caller."
 source = "cases/actor-stop-hook-fault.hew"
 fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 
 [case.expected]
-stdout = "1\nstop\n"
+stdout = "1\nstop\nstopped returned\n"
 exit = 1

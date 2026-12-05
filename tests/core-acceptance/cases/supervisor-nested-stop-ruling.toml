@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-nested-stop-ruling"
+intent = "A nested supervisor asked to stop is ruled by its restart kind from the start of its stop: a role below a temporary branch answers Dead, one below a permanent branch answers Restarting and returns."
+source = "cases/supervisor-nested-stop-ruling.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "temporary branch, while its child stops: Dead\nafter restarted: Dead\npermanent branch, while its child stops: Restarting\nafter restarted: Ok(7)\ndone\n"
+exit = 0

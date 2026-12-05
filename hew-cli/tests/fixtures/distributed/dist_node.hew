@@ -642,22 +642,18 @@ fn scenario_remote_stopped(kx: string, fail_close: bool) -> i64 {
     let target = peer.receive_service<RemoteClosingActor>().expect("terminal observation service");
     mailbox(target).crash().expect("crash request admitted");
     assert(wait_for_file(f"{kx}/close.entered") == "1");
+    // `stopped` returns once the remote cleanup has finished, whether or not
+    // that cleanup faulted: the fault stays with the target's report.
     for pass in 0..2 {
-        let cleanup_failed = scope within 10s {
+        scope within 10s {
             stopped(target);
-            false
         } handle failure {
             match failure {
-                .Fault { message } => {
-                    assert(message.contains("remote secondary cleanup fault"));
-                    assert(!message.contains("remote original handler fault"));
-                    true
-                }
+                .Fault { message } => panic(message),
                 .Deadline { message } => panic(message),
             }
         };
-        assert(cleanup_failed == fail_close);
-        println(f"PASS remote_stopped pass={pass} cleanup={cleanup_failed}");
+        println(f"PASS remote_stopped pass={pass} cleanup={fail_close}");
     }
     publish_atomic(kx, "close.observed", "1");
     0

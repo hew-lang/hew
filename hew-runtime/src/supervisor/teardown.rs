@@ -48,6 +48,7 @@ pub(crate) fn request_supervisor_shutdown(sup: *mut HewSupervisor) {
     if sup.is_null() {
         return;
     }
+    begin_supervisor_end(sup, crate::actor_native::EndCause::Stop);
     publish_supervisor_cancellation(sup);
     // SAFETY: caller guarantees `sup` is a valid live supervisor pointer.
     unsafe { (*sup).running.store(0, Ordering::Release) };
@@ -59,6 +60,16 @@ thread_local! {
     /// pending constructor, before the rest of the publication.
     pub(crate) static CONSTRUCTION_CANCELLED_HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Record why `sup`'s end begins on the completion its observers hold, before
+/// its stop is published: a nested role is ruled by it (spec 5.10.1).
+pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_native::EndCause) {
+    // SAFETY: callers keep `sup` live; its identity is immutable.
+    let token = unsafe { (*sup).local_pid_id };
+    if let Some(completion) = crate::lifetime::local_handles::current_supervisor_completion(token) {
+        completion.begin(cause);
+    }
 }
 
 pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
@@ -514,7 +525,7 @@ impl SupervisorTeardown {
             Stage::Stopping(wait) => {
                 if let Some(_escalation) = crate::program_end::report_stop_stall() {
                     // SAFETY: the teardown keeps the child live.
-                    unsafe { actor::hew_actor_terminate(wait.child) };
+                    unsafe { actor::begin_end(wait.child, crate::actor_native::EndCause::Stall) };
                     self.stage = Stage::Ending(wait.ending());
                 }
                 true
@@ -672,7 +683,7 @@ impl SupervisorTeardown {
                 }
                 if wait.overran(self.control()) {
                     // SAFETY: the teardown keeps the child live.
-                    unsafe { actor::hew_actor_terminate(wait.child) };
+                    unsafe { actor::begin_end(wait.child, crate::actor_native::EndCause::Bound) };
                     return Move::To(Stage::Ending(wait.ending()));
                 }
                 Move::Wait(Stage::Stopping(wait), false)
@@ -867,9 +878,12 @@ impl SupervisorTeardown {
             // could run there.
             // SAFETY: this unique teardown owner keeps the child live.
             unsafe { actor::hew_actor_stop(child) };
-        } else if stop_ns == 0 || self.control().terminating() {
+        } else if stop_ns == 0 {
             // SAFETY: the child remains live until its completion.
-            unsafe { actor::hew_actor_terminate(child) };
+            unsafe { actor::begin_end(child, crate::actor_native::EndCause::Bound) };
+        } else if self.control().terminating() {
+            // SAFETY: as above.
+            unsafe { actor::begin_end(child, crate::actor_native::EndCause::Terminate) };
         } else {
             // SAFETY: as above.
             let wait = unsafe { ChildStopWait::start(child, index, stop_ns, self.control()) };

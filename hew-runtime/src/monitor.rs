@@ -3383,7 +3383,7 @@ mod tests {
                 212,
                 "late cleanup failure".into(),
             ));
-            completion.finish(212);
+            completion.finish(0);
             let expected = RemoteTerminal {
                 reason: TerminalMonitorReason {
                     state: HewActorState::Stopped as i32,

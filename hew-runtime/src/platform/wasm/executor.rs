@@ -374,7 +374,9 @@ fn await_ends(
         for (target, _) in &stopping {
             crate::lifetime::live_actors::with_live_incarnation(*target, |actor| {
                 // SAFETY: the exact incarnation pin protects this request.
-                unsafe { crate::actor::hew_actor_terminate(actor.as_ptr()) };
+                unsafe {
+                    crate::actor::begin_end(actor.as_ptr(), crate::actor_native::EndCause::Stall);
+                };
             });
         }
     }

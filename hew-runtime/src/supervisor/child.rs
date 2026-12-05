@@ -307,58 +307,29 @@ fn child_get_from_supervisor(
     key: u32,
     handle_kind: ChildHandleKind,
 ) -> ChildLookupResult {
-    // Fast-path: an ending supervisor holds no live role (no lock required).
-    // SAFETY: caller keeps `sup` live for these atomic reads.
-    if unsafe { role::supervisor_ending(sup) } {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
-    }
-
-    // Critical section: read the slot pointer AND the per-slot discriminator
-    // fields under `roster` so the (pointer, CB-state, backoff-timer) triple is
-    // consistent with one lifecycle state from the FSM in §2.2. The default
-    // scheduler runs one worker per core, so readers here race the restart
-    // machinery (store_child_slot / restart_child_from_spec) on other workers.
+    // The role's ruling classifies the slot (spec 5.10.1), read under one
+    // `roster` critical section with the occupant it names.
     // SAFETY: caller keeps `sup` live through the classified roster lookup.
-    let guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard protects this scoped child/spec access.
-    let s = &*guard;
-
-    // Re-check shutdown under the lock (the supervisor could have been
-    // cancelled or run out of budget between the atomic check above and
-    // acquiring the lock).
-    // SAFETY: the stable-identity pin keeps the allocation live through this
-    // atomic re-check.
-    if unsafe { role::supervisor_ending(sup) } {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
+    let (ruling, slot) = unsafe { role::actor_slot_lookup(sup, key) };
+    if ruling != role::Ruling::Live {
+        return ruling.lookup();
     }
-
-    let i = key as usize;
-    if i >= s.child_count {
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    }
-
-    let slot = s.children.get(i).copied().unwrap_or(ptr::null_mut());
-    if !slot.is_null() {
-        let handle = match handle_kind {
-            ChildHandleKind::RawPointer => slot,
-            ChildHandleKind::StableLocalPid => {
-                // SAFETY: a non-null slot is owned by this supervisor and the
-                // children lock prevents replacement/reclamation through this
-                // read. Actor publication installs the token before publishing
-                // the slot; an invalid token is an invariant failure and must
-                // fail closed rather than exposing the allocation address.
-                let token = unsafe { (*slot).local_pid_id };
-                if token == crate::lifetime::local_handles::HewLocalPidId::INVALID {
-                    return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-                }
-                usize::from(token) as *mut HewActor
+    let handle = match handle_kind {
+        ChildHandleKind::RawPointer => slot,
+        ChildHandleKind::StableLocalPid => {
+            // SAFETY: a live occupant was read under the roster; its token is
+            // immutable. Actor publication installs the token before
+            // publishing the slot; an invalid token is an invariant failure
+            // and must fail closed rather than exposing the allocation
+            // address.
+            let token = unsafe { (*slot).local_pid_id };
+            if token == crate::lifetime::local_handles::HewLocalPidId::INVALID {
+                return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
             }
-        };
-        return ChildLookupResult::live(handle);
-    }
-
-    // Slot is null — the role's ruling says why.
-    role::vacant_ruling(&s.child_specs[i]).lookup()
+            usize::from(token) as *mut HewActor
+        }
+    };
+    ChildLookupResult::live(handle)
 }
 
 /// Look up a static child through a stable supervisor identity.

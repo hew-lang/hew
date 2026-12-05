@@ -7577,9 +7577,10 @@ fn stale_token_after_slot_recycle_fails_closed() {
 }
 
 /// `stopped` issued after the allocation is freed still observes the
-/// incarnation's own terminal result, including a cleanup fault.
+/// incarnation's own terminal result: it returns over a cleanup fault, which
+/// counts toward the exit status on its own.
 #[test]
-fn stopped_after_reclamation_reads_the_retained_close_fault() {
+fn stopped_after_reclamation_returns_over_a_close_fault() {
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
     crate::exit_status::reset_process_exit_status();
     let token = publish_native_test_actor();
@@ -7601,12 +7602,10 @@ fn stopped_after_reclamation_reads_the_retained_close_fault() {
     // SAFETY: the waker and the owned token remain live for the observer.
     unsafe {
         let wait = crate::actor_native::hew_actor_wait_new(token, waker.descriptor());
-        assert_eq!(crate::actor_native::hew_actor_wait_poll(wait), 2);
-        let fault = crate::actor_native::hew_actor_wait_take_fault(wait);
-        assert_eq!(crate::fault::hew_fault_code(fault), 212);
-        crate::fault::hew_fault_drop(fault);
+        assert_eq!(crate::actor_native::hew_actor_wait_poll(wait), 1);
         crate::actor_native::hew_actor_wait_free(wait);
     }
+    assert_eq!(crate::exit_status::hew_runtime_exit_status(), 1);
     crate::lifetime::local_handles::hew_actor_handle_release(token);
     crate::exit_status::reset_process_exit_status();
 }

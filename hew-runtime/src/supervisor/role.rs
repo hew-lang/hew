@@ -177,26 +177,26 @@ pub(super) fn vacant_ruling(spec: &InternalChildSpec) -> Ruling {
     Ruling::Returning(ChildSlotReason::Restarting)
 }
 
-/// How an occupant whose end has begun ends, for the ruling: a fault ends it
-/// as a crash, otherwise the cause its requested end began with. A fault in
-/// the stop hooks that terminal cleanup runs for a requested end keeps that
-/// end's cause, so a requested stop is not restarted because its hook failed
-/// (D631(3)); its observers still see the crash. `None` while it runs.
+/// The end an occupant whose end has begun is ruled by, or `None` while it
+/// runs: the request its end began with (spec 5.10.3, rule 1), or for an end
+/// no one requested, a crash. A fault after a requested end, in a queued turn
+/// or in a stop hook, does not change it: a requested stop is not restarted
+/// because the actor then failed (D633(1)), although its observers see the
+/// crash.
 pub(super) fn occupant_end(actor: &HewActor) -> Option<crate::internal::types::ActorEndReason> {
-    use crate::actor_native::EndCause;
     use crate::internal::types::ActorEndReason;
     let completion = actor.native_completion();
-    let cause = completion.and_then(|completion| completion.cause());
     let state = actor.actor_state.load(Ordering::Acquire);
     let faulted = state == HewActorState::Crashed as i32
         || state == HewActorState::Crashing as i32
         || actor.pending_external_trap_code.load(Ordering::Acquire) != 0;
-    let in_hooks = completion.is_some_and(|completion| completion.cleanup_in_progress());
-    match cause {
-        Some(EndCause::Crash) => Some(ActorEndReason::Crashed),
-        Some(cause) if !faulted || in_hooks => Some(cause.end()),
-        _ => faulted.then_some(ActorEndReason::Crashed),
-    }
+    let cause = completion.and_then(|completion| completion.cause());
+    let observed = if faulted {
+        ActorEndReason::Crashed
+    } else {
+        cause?.end()
+    };
+    Some(completion.map_or(observed, |completion| completion.ruling_end(observed)))
 }
 
 /// Whether the supervisor brings a role back after its occupant ends with
@@ -262,6 +262,8 @@ fn role_path(
 struct RoleRead {
     ruling: Ruling,
     occupant: Option<ActorIncarnation>,
+    /// The occupant's allocation, for the raw lookup ABI.
+    child: *mut HewActor,
 }
 
 impl RoleRead {
@@ -269,6 +271,7 @@ impl RoleRead {
         Self {
             ruling,
             occupant: None,
+            child: ptr::null_mut(),
         }
     }
 }
@@ -277,8 +280,11 @@ impl RoleRead {
 /// root of its role path down, asking each supervisor on the way for the
 /// ruling of the nested role that leads to the next: a role under a nested
 /// owner that is being replaced comes back with it, and one under an owner
-/// that is gone is gone. `waker`, when given, is registered at each supervisor
-/// read, so a change to any of them wakes it.
+/// that is gone is gone. An owner that is ending does not end its roles early
+/// (D633(2)): a role whose occupant still runs is `Live` until its own end
+/// begins, and from then answers by the ruling of the outermost owner that is
+/// ending. `waker`, when given, is registered at each supervisor read, so a
+/// change to any of them wakes it.
 fn read_role(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: u32,
@@ -289,13 +295,19 @@ fn read_role(
         return RoleRead::ruled(Ruling::Gone(ChildSlotReason::SupervisorShutdown));
     };
     let Some(root_pin) = crate::lifetime::local_handles::pin_current_supervisor(root) else {
-        return RoleRead::ruled(Ruling::Gone(ChildSlotReason::SupervisorShutdown));
+        // The tree's stop has closed its handle access: a role answers from
+        // the ends it recorded.
+        return closed_tree_read(
+            owner,
+            slot,
+            nested,
+            Ruling::Gone(ChildSlotReason::SupervisorShutdown),
+        );
     };
     let mut sup = root_pin.supervisor();
     // SAFETY: the root pin retains `sup`.
-    if unsafe { stopping(sup) } {
-        return RoleRead::ruled(Ruling::Gone(ChildSlotReason::SupervisorShutdown));
-    }
+    let mut ending =
+        unsafe { stopping(sup) }.then_some(Ruling::Gone(ChildSlotReason::SupervisorShutdown));
     let mut pins = Vec::with_capacity(path.len());
     for (role, parent_slot) in path {
         if let Some(waker) = waker {
@@ -303,16 +315,22 @@ fn read_role(
             unsafe { &(*sup).native_restart_wakers }.register(waker);
         }
         // SAFETY: as above.
-        let (ruling, child) = unsafe { nested_slot_ruling(sup, parent_slot, false) };
-        if ruling != Ruling::Live {
-            return RoleRead::ruled(ruling);
-        }
+        let child = match unsafe { nested_slot_read(sup, parent_slot, false, ending) } {
+            NestedRead::Ruled(ruling) => return RoleRead::ruled(ruling),
+            NestedRead::Closed(ruling) => return closed_tree_read(owner, slot, nested, ruling),
+            NestedRead::Held { child, ending: own } => {
+                ending = ending.or(own);
+                child
+            }
+        };
         let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(role)
             .filter(|pin| pin.supervisor() == child)
         else {
             // The role path names an incarnation the owner no longer holds:
             // its replacement is in flight.
-            return RoleRead::ruled(Ruling::Returning(ChildSlotReason::Restarting));
+            return RoleRead::ruled(
+                ending.unwrap_or(Ruling::Returning(ChildSlotReason::Restarting)),
+            );
         };
         sup = pin.supervisor();
         pins.push(pin);
@@ -323,100 +341,255 @@ fn read_role(
     }
     if nested {
         // SAFETY: the root pin or the last hop's pin retains `sup`.
-        RoleRead::ruled(unsafe { nested_slot_ruling(sup, slot, true) }.0)
+        RoleRead::ruled(match unsafe { nested_slot_read(sup, slot, true, ending) } {
+            NestedRead::Ruled(ruling) | NestedRead::Closed(ruling) => ruling,
+            NestedRead::Held { ending: own, .. } => ending.or(own).unwrap_or(Ruling::Live),
+        })
     } else {
         // SAFETY: as above.
-        unsafe { actor_slot_read(sup, slot) }
+        unsafe { actor_slot_read(sup, slot, ending) }
     }
 }
 
-/// The ruling of nested role `slot` of `sup`, which is not stopping, with the
-/// supervisor it holds. A nested supervisor that has begun to stop leaves the
-/// ruling to `sup`, which rules on it once it ends. A fault below the role is
-/// pending on every role above it too, so only the observed role reads its
-/// own pending fault (`observed`); a role on the way to it reads only a
-/// sibling's.
+/// Read role `slot` under `owner` once the stop of a supervisor on its path,
+/// ruled `ending`, has closed that supervisor's handle access. An actor role's
+/// child that the stop found running still serves until its own end begins
+/// (D633(2)), read from the ends the stop recorded; otherwise the role
+/// answers `ending`.
+fn closed_tree_read(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+    slot: u32,
+    nested: bool,
+    ending: Ruling,
+) -> RoleRead {
+    if nested {
+        return RoleRead::ruled(ending);
+    }
+    let Some(LastOccupant::Child { actor, .. }) = last_role_occupant(owner, slot) else {
+        return RoleRead::ruled(ending);
+    };
+    let Some(pin) = crate::lifetime::live_actors::pin_incarnation(actor) else {
+        return RoleRead::ruled(ending);
+    };
+    if occupant_end(pin.actor()).is_some() {
+        return RoleRead::ruled(ending);
+    }
+    RoleRead {
+        ruling: Ruling::Live,
+        occupant: Some(actor),
+        child: ptr::null_mut(),
+    }
+}
+
+/// What one supervisor answers for its nested role on a role path.
+enum NestedRead {
+    /// The role answers this, and nothing below it is read.
+    Ruled(Ruling),
+    /// The role's supervisor is ending with this ruling and has closed its
+    /// handle access: the roles below it are read from its recorded ends.
+    Closed(Ruling),
+    /// The role holds `child`; `ending` is its ruling when it has begun to
+    /// stop, which the roles below it answer by once their own ends begin.
+    Held {
+        child: *mut HewSupervisor,
+        ending: Option<Ruling>,
+    },
+}
+
+/// Read nested role `slot` of `sup`. `ending` is the ruling of an owner above
+/// it that is ending: a vacant role answers it, and a pending fault no longer
+/// brings anything back. A nested supervisor that has begun to stop is ruled
+/// by its restart kind for how it stops, as an actor role is by its request:
+/// a stop, or a give-up ruled as a crash. A fault below the role is pending on
+/// every role above it too, so only the observed role reads its own pending
+/// fault (`observed`); a role on the way to it reads only a sibling's.
 ///
 /// # Safety
 ///
 /// The caller's pin retains `sup`.
-unsafe fn nested_slot_ruling(
+unsafe fn nested_slot_read(
     sup: *mut HewSupervisor,
     slot: u32,
     observed: bool,
-) -> (Ruling, *mut HewSupervisor) {
+    ending: Option<Ruling>,
+) -> NestedRead {
     let faults = pending_fault_roles(sup);
     // SAFETY: the caller's pin retains `sup`.
-    let Some((child, token, spent)) = (unsafe { nested_slot_occupant(sup, slot) }) else {
-        return (Ruling::Gone(ChildSlotReason::UnknownSlot), ptr::null_mut());
+    let Some(occupant) = (unsafe { nested_slot_occupant(sup, slot) }) else {
+        return NestedRead::Ruled(Ruling::Gone(ChildSlotReason::UnknownSlot));
     };
+    let NestedOccupant {
+        child,
+        token,
+        spent,
+        restart_policy,
+    } = occupant;
     // The roster is released before the token is pinned: no roster and
     // handle-registry nesting.
     let held = crate::lifetime::local_handles::pin_current_supervisor(token)
         .is_some_and(|pin| pin.supervisor() == child);
+    // A nested supervisor whose end has begun is ruled by how it began.
+    let own = crate::lifetime::local_handles::current_supervisor_completion(token)
+        .filter(|completion| !completion.is_finished())
+        .and_then(|completion| completion.cause())
+        .map(|cause| nested_stop_ruling(spent, restart_policy, cause.end()));
     if !held {
-        let ruling = if spent {
-            Ruling::Gone(ChildSlotReason::SupervisorShutdown)
-        } else {
-            Ruling::Returning(ChildSlotReason::Restarting)
+        return match own {
+            Some(own) => NestedRead::Closed(ending.unwrap_or(own)),
+            None => NestedRead::Ruled(ending.unwrap_or(if spent {
+                Ruling::Gone(ChildSlotReason::SupervisorShutdown)
+            } else {
+                Ruling::Returning(ChildSlotReason::Restarting)
+            })),
         };
-        return (ruling, ptr::null_mut());
     }
     // SAFETY: the parent's pin and the nested token keep `child` live; the
     // flags are atomics.
-    if unsafe { stopping(child) } {
-        return (Ruling::Returning(ChildSlotReason::Restarting), child);
+    if own.is_some() || unsafe { stopping(child) } {
+        return NestedRead::Held {
+            child,
+            ending: Some(own.unwrap_or_else(|| {
+                nested_stop_ruling(
+                    spent,
+                    restart_policy,
+                    crate::internal::types::ActorEndReason::Stopped,
+                )
+            })),
+        };
     }
-    // SAFETY: the caller's pin retains `sup`; its identity is immutable.
-    let owner = unsafe { (*sup).local_pid_id };
-    let role = RoleKey {
-        owner,
-        slot,
-        nested: true,
-    };
-    // SAFETY: the caller's pin retains `sup` and its roster.
-    let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    if (observed && faults.contains(&role))
-        || sibling_fault_restarts_role(sup, &roster, &faults, slot, true)
-    {
-        return (Ruling::Returning(ChildSlotReason::Restarting), child);
+    if ending.is_none() {
+        // SAFETY: the caller's pin retains `sup`; its identity is immutable.
+        let owner = unsafe { (*sup).local_pid_id };
+        let role = RoleKey {
+            owner,
+            slot,
+            nested: true,
+        };
+        // SAFETY: the caller's pin retains `sup` and its roster.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        if (observed && faults.contains(&role))
+            || sibling_fault_restarts_role(sup, &roster, &faults, slot, true)
+        {
+            return NestedRead::Ruled(Ruling::Returning(ChildSlotReason::Restarting));
+        }
     }
-    (Ruling::Live, child)
+    NestedRead::Held {
+        child,
+        ending: None,
+    }
 }
 
-/// Nested role `slot` of `sup`: its occupant, the occupant's token and
-/// whether the role is spent, or `None` for an unknown slot.
+/// The ruling of a nested role whose supervisor has begun to end as `end`:
+/// its restart kind applied to that end, unless the role is spent.
+fn nested_stop_ruling(
+    spent: bool,
+    restart_policy: c_int,
+    end: crate::internal::types::ActorEndReason,
+) -> Ruling {
+    if !spent && restart_policy_restarts(restart_policy, end) {
+        Ruling::Returning(ChildSlotReason::Restarting)
+    } else {
+        Ruling::Gone(ChildSlotReason::SupervisorShutdown)
+    }
+}
+
+/// The ruling of the outermost supervisor at or above `sup` that has begun to
+/// stop, which the roles below it answer by once their own ends begin, or
+/// `None` while none has: a root is gone, a nested one is ruled by how it
+/// began to end.
+///
+/// # Safety
+///
+/// The caller's pin keeps `sup` live; each parent outlives its children.
+unsafe fn ending_ruling(sup: *mut HewSupervisor) -> Option<Ruling> {
+    let mut ending = None;
+    let mut current = sup;
+    while !current.is_null() {
+        // SAFETY: `sup` is pinned and each parent outlives its children; the
+        // links are immutable after registration.
+        let (parent, index) = unsafe { ((*current).parent, (*current).index_in_parent) };
+        // SAFETY: as above.
+        if unsafe { stopping(current) } {
+            ending = Some(if parent.is_null() {
+                Ruling::Gone(ChildSlotReason::SupervisorShutdown)
+            } else {
+                // SAFETY: the parent outlives `current`.
+                let occupant = u32::try_from(index)
+                    .ok()
+                    .and_then(|slot| unsafe { nested_slot_occupant(parent, slot) });
+                // SAFETY: as above; its identity is immutable.
+                let token = unsafe { (*current).local_pid_id };
+                let end = crate::lifetime::local_handles::current_supervisor_completion(token)
+                    .and_then(|completion| completion.cause())
+                    .map_or(crate::internal::types::ActorEndReason::Stopped, |cause| {
+                        cause.end()
+                    });
+                occupant.map_or(
+                    Ruling::Gone(ChildSlotReason::SupervisorShutdown),
+                    |occupant| nested_stop_ruling(occupant.spent, occupant.restart_policy, end),
+                )
+            });
+        }
+        current = parent;
+    }
+    ending
+}
+
+/// Classify actor role `key` of `sup` for the raw lookup ABIs, by the ruling
+/// [`read_role`] gives it, with the allocation of a live occupant.
+///
+/// # Safety
+///
+/// The caller keeps `sup` live.
+pub(super) unsafe fn actor_slot_lookup(
+    sup: *mut HewSupervisor,
+    key: u32,
+) -> (Ruling, *mut HewActor) {
+    // SAFETY: forwarded from the caller.
+    let read = unsafe { actor_slot_read(sup, key, ending_ruling(sup)) };
+    (read.ruling, read.child)
+}
+
+/// Nested role `slot` of a supervisor, read under its roster.
+struct NestedOccupant {
+    child: *mut HewSupervisor,
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    spent: bool,
+    restart_policy: c_int,
+}
+
+/// Nested role `slot` of `sup`: its occupant, the occupant's token, whether
+/// the role is spent and its restart kind, or `None` for an unknown slot.
 ///
 /// # Safety
 ///
 /// The caller's pin retains `sup`.
-unsafe fn nested_slot_occupant(
-    sup: *mut HewSupervisor,
-    slot: u32,
-) -> Option<(
-    *mut HewSupervisor,
-    crate::lifetime::local_handles::HewLocalPidId,
-    bool,
-)> {
+unsafe fn nested_slot_occupant(sup: *mut HewSupervisor, slot: u32) -> Option<NestedOccupant> {
     let index = slot as usize;
     // SAFETY: the caller's pin retains `sup` and its roster.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
     let child = *roster.child_supervisors.get(index)?;
-    let spent = roster
+    let spec = roster
         .child_supervisor_specs
         .get(index)
-        .and_then(Option::as_ref)
-        .is_some_and(|spec| spec.spent);
-    Some((child, roster.child_supervisor_tokens[index], spent))
+        .and_then(Option::as_ref);
+    Some(NestedOccupant {
+        child,
+        token: roster.child_supervisor_tokens[index],
+        spent: spec.is_some_and(|spec| spec.spent),
+        restart_policy: spec.map_or(RESTART_TEMPORARY, |spec| spec.restart_policy),
+    })
 }
 
-/// Read actor role `slot` of `sup`, which is not stopping, in one roster
-/// critical section: its ruling and its occupant.
+/// Read actor role `slot` of `sup` in one roster critical section: its ruling
+/// and its occupant. `ending` is the ruling of an owner that is ending, which
+/// the role answers once its occupant's end has begun or its slot is vacant;
+/// an occupant that still runs serves until then (D633(2)).
 ///
 /// # Safety
 ///
 /// The caller's pin retains `sup`.
-unsafe fn actor_slot_read(sup: *mut HewSupervisor, slot: u32) -> RoleRead {
+unsafe fn actor_slot_read(sup: *mut HewSupervisor, slot: u32, ending: Option<Ruling>) -> RoleRead {
     let faults = pending_fault_roles(sup);
     // SAFETY: the caller's pin retains `sup` and its roster.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -431,7 +604,7 @@ unsafe fn actor_slot_read(sup: *mut HewSupervisor, slot: u32) -> RoleRead {
         .unwrap_or(ptr::null_mut());
     let spec = &roster.child_specs[index];
     if child.is_null() {
-        return RoleRead::ruled(vacant_ruling(spec));
+        return RoleRead::ruled(ending.unwrap_or_else(|| vacant_ruling(spec)));
     }
     #[cfg(test)]
     fire_role_ask_submit_gap_hook();
@@ -444,12 +617,16 @@ unsafe fn actor_slot_read(sup: *mut HewSupervisor, slot: u32) -> RoleRead {
             .native
             .as_ref()
             .and_then(crate::actor_native::NativeActor::crash_action);
-        // SAFETY: the caller's pin retains `sup`; `roster` is its roster.
-        if unsafe { role_returns(sup, &roster, spec, end, native_action) } {
-            Ruling::Returning(ChildSlotReason::Restarting)
-        } else {
-            Ruling::Gone(ChildSlotReason::BudgetExhausted)
-        }
+        ending.unwrap_or_else(|| {
+            // SAFETY: the caller's pin retains `sup`; `roster` is its roster.
+            if unsafe { role_returns(sup, &roster, spec, end, native_action) } {
+                Ruling::Returning(ChildSlotReason::Restarting)
+            } else {
+                Ruling::Gone(ChildSlotReason::BudgetExhausted)
+            }
+        })
+    } else if ending.is_some() {
+        Ruling::Live
     } else {
         // SAFETY: the caller's pin retains `sup`; its identity is immutable.
         let owner = unsafe { (*sup).local_pid_id };
@@ -465,7 +642,11 @@ unsafe fn actor_slot_read(sup: *mut HewSupervisor, slot: u32) -> RoleRead {
             Ruling::Live
         }
     };
-    RoleRead { ruling, occupant }
+    RoleRead {
+        ruling,
+        occupant,
+        child,
+    }
 }
 
 /// The ruling of the role `owner` and `slot` name.
@@ -918,52 +1099,18 @@ pub unsafe extern "C" fn hew_supervisor_nested_get(
         return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
     }
     // SAFETY: the caller keeps `sup` live.
-    if unsafe { supervisor_ending(sup) } {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
+    let ending = unsafe { ending_ruling(sup) };
+    // SAFETY: as above.
+    match unsafe { nested_slot_read(sup, key, true, ending) } {
+        NestedRead::Ruled(ruling) | NestedRead::Closed(ruling) => ruling.lookup(),
+        NestedRead::Held { child, ending: own } => match ending.or(own) {
+            // Reinterpret the supervisor pointer as HewActor* for the shared
+            // result struct. Codegen reconstructs the *mut HewSupervisor at
+            // the typed call site; neither type is read through here.
+            None => ChildLookupResult::live(child.cast::<HewActor>()),
+            Some(ruling) => ruling.lookup(),
+        },
     }
-
-    let i = key as usize;
-    // The pointer, its stable token and the spec are one parallel-roster entry
-    // protected by `roster`; restart, nested stop, and public lookup cannot
-    // observe different generations of the triple. The roster is released
-    // before the token is pinned, so no roster/handle-registry nesting.
-    let entry = {
-        // SAFETY: caller keeps `sup` live through this nested-roster lookup.
-        let guard = unsafe { &(*sup).roster }.lock_or_recover();
-        // SAFETY: the guard protects this scoped parallel-roster access.
-        let s = &*guard;
-        debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_tokens.len());
-        if i >= s.child_supervisors.len() {
-            return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-        }
-        let spent = s
-            .child_supervisor_specs
-            .get(i)
-            .and_then(Option::as_ref)
-            .is_some_and(|spec| spec.spent);
-        (s.child_supervisors[i], s.child_supervisor_tokens[i], spent)
-    };
-    let (child_sup, token, spent) = entry;
-
-    if crate::lifetime::local_handles::pin_current_supervisor(token)
-        .is_some_and(|pin| pin.supervisor() == child_sup)
-    {
-        // Reinterpret the supervisor pointer as HewActor* for the shared
-        // result struct. Codegen reconstructs the *mut HewSupervisor at the
-        // typed call site. The cast is a bit-pattern reinterpretation only;
-        // neither type is read through at this point.
-        // SAFETY: cast is a pointer-size-preserving reinterpretation; the
-        // MIR call site at the dotted-access lowering casts back to
-        // *mut HewSupervisor before dereferencing.
-        return ChildLookupResult::live(child_sup.cast::<HewActor>());
-    }
-
-    if spent {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
-    }
-    // Empty or retired slot — the child supervisor is being restarted, was
-    // never started, or its occupant is already retired.
-    ChildLookupResult::transient(ChildSlotReason::Restarting)
 }
 
 /// Return whether the supervisor is still running (1) or stopped (0).

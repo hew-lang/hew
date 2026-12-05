@@ -5,7 +5,7 @@ use crate::internal::types::HewActorState;
 use crate::lifetime::{live_actors, local_handles};
 use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker, ReadinessRegistrations};
-use std::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What a native actor allocation owns for its turns and terminal cleanup:
@@ -139,12 +139,13 @@ impl NativeActor {
     }
 
     /// Retain a fault raised by terminal hooks or state release separately
-    /// from the crash that caused cleanup. `stopped` observes only this fault.
+    /// from the crash that caused cleanup: it settles how the incarnation
+    /// ended for its monitors and links.
     pub(crate) fn record_close_fault(&self, fault: crate::fault::HewFault) -> i32 {
         let retained = self.completion.retain_close_fault(fault);
         let code = retained.code();
         // Preserve the original crash as the primary report while keeping
-        // cleanup diagnostics separate for `stopped`. HewFault clones share
+        // cleanup diagnostics separate for monitors. HewFault clones share
         // each diagnostic's reported flag, so observers cannot print it twice.
         let original = self.fault.lock_or_recover().clone();
         let report = if let Some(mut original) = original {
@@ -160,11 +161,11 @@ impl NativeActor {
     /// Give the completion the fault its result reports, and copy the source
     /// facts of what it keeps while this allocation still holds the code root:
     /// a completion that outlives the allocation never reads the code image.
-    /// A crash that ends without a close fault reports none, so its own fault
-    /// goes with the allocation.
+    /// An end that `stopped` returns over, a crash or a cleanup fault, reports
+    /// none, so the crash's own fault goes with the allocation.
     fn publish_result_fault(&self, code: i32) {
         let completion = &self.completion;
-        if code != 0 && completion.close_fault.lock_or_recover().is_none() {
+        if code != 0 {
             let ended = self.fault.lock_or_recover().clone();
             *completion.fault.lock_or_recover() = ended;
         }
@@ -189,15 +190,19 @@ pub struct NativeActorCompletion {
     phase: AtomicU8,
     code: AtomicI32,
     ready: ReadinessRegistrations,
-    close_fault_record: AtomicU64,
     /// The fault a failed result reports when cleanup raised none of its own.
     fault: Mutex<Option<crate::fault::HewFault>>,
     close_fault: Mutex<Option<crate::fault::HewFault>>,
     /// How an actor incarnation ended, as its monitors heard it: set before
     /// they hear it, and before the allocation can retire.
     end: std::sync::OnceLock<crate::monitor::TerminalMonitorReason>,
-    /// Why a requested end began ([`EndCause`]), or 0 before one did.
+    /// Why the end began ([`EndCause`]), escalated by later causes, or 0
+    /// before one did.
     cause: AtomicU8,
+    /// The cause a requested end began with, kept when a later cause
+    /// escalates it, or 0 when no end was requested before a fault. The
+    /// role's ruling follows it (spec 5.10.3, rule 1).
+    request: AtomicU8,
 }
 
 /// Why an incarnation's end began (spec 5.10.1). A requested end stores it
@@ -210,13 +215,17 @@ pub(crate) enum EndCause {
     /// `stop(x)`, `stop(self)`, a supervisor's or the program's stop.
     Stop = 1,
     /// `terminate(x)`, a `#[background]` actor at the program's end, or a
-    /// stop cut short.
+    /// `within` cut.
     Terminate = 2,
     /// The ending actor's turn waited with `restarted` on a role its own stop
     /// takes.
     OwnStop = 3,
     /// A fault, once terminal cleanup claims it.
     Crash = 4,
+    /// A stop whose `stop:` bound passed, or `stop: 0s`.
+    Bound = 5,
+    /// A stop hook that a stall cut.
+    Stall = 6,
 }
 
 impl EndCause {
@@ -226,6 +235,8 @@ impl EndCause {
             2 => Some(Self::Terminate),
             3 => Some(Self::OwnStop),
             4 => Some(Self::Crash),
+            5 => Some(Self::Bound),
+            6 => Some(Self::Stall),
             _ => None,
         }
     }
@@ -234,17 +245,33 @@ impl EndCause {
     pub(crate) const fn end(self) -> crate::internal::types::ActorEndReason {
         match self {
             Self::Stop => crate::internal::types::ActorEndReason::Stopped,
-            Self::Terminate | Self::OwnStop => crate::internal::types::ActorEndReason::Terminated,
+            Self::Terminate | Self::OwnStop | Self::Bound | Self::Stall => {
+                crate::internal::types::ActorEndReason::Terminated
+            }
             Self::Crash => crate::internal::types::ActorEndReason::Crashed,
+        }
+    }
+
+    /// The end a requested end is ruled as: the restart kind follows the
+    /// request, not the cut or fault that ends it (D633(3)). A stop cut by its
+    /// bound, a stall or its own wait was still asked to stop.
+    const fn requested_end(self) -> crate::internal::types::ActorEndReason {
+        match self {
+            Self::Terminate => crate::internal::types::ActorEndReason::Terminated,
+            Self::Crash => crate::internal::types::ActorEndReason::Crashed,
+            Self::Stop | Self::OwnStop | Self::Bound | Self::Stall => {
+                crate::internal::types::ActorEndReason::Stopped
+            }
         }
     }
 }
 
 impl NativeActorCompletion {
     /// Record why the end begins. Only the first cause is kept, or a cut that
-    /// follows a stop, or a crash that follows any end.
+    /// follows a stop, or a crash that follows any end. The first cause, when
+    /// it is a request, is kept as the request the ruling follows.
     pub(crate) fn begin(&self, cause: EndCause) {
-        let _ =
+        let previous =
             self.cause
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                     match EndCause::from_raw(current) {
@@ -255,11 +282,26 @@ impl NativeActorCompletion {
                         Some(_) => None,
                     }
                 });
+        if previous == Ok(0) && cause != EndCause::Crash {
+            self.request.store(cause as u8, Ordering::Release);
+        }
     }
 
-    /// Why the requested end began, if one has.
+    /// Why the end began, as escalated since.
     pub(crate) fn cause(&self) -> Option<EndCause> {
         EndCause::from_raw(self.cause.load(Ordering::Acquire))
+    }
+
+    /// The end the role's ruling follows: the request an end began with, or
+    /// `observed` when no end was requested before it (spec 5.10.3, rule 1).
+    /// A fault after a requested end, in a queued turn or a stop hook, does
+    /// not change it.
+    pub(crate) fn ruling_end(
+        &self,
+        observed: crate::internal::types::ActorEndReason,
+    ) -> crate::internal::types::ActorEndReason {
+        EndCause::from_raw(self.request.load(Ordering::Acquire))
+            .map_or(observed, EndCause::requested_end)
     }
 
     pub(crate) fn is_finished(&self) -> bool {
@@ -299,10 +341,11 @@ impl NativeActorCompletion {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_remote(&self, close_fault: Option<(i32, String)>) {
-        let code = close_fault.as_ref().map_or(0, |(code, _)| *code);
+        // A fault in the remote actor's cleanup reaches its monitors; a
+        // caller waiting in `stopped` returns (spec 4.10).
         *self.close_fault.lock_or_recover() =
             close_fault.map(|(code, message)| crate::fault::HewFault::from_remote(code, message));
-        self.finish(code);
+        self.finish(0);
     }
 
     /// Wake `waker` when this incarnation's terminal cleanup finishes. The
@@ -397,42 +440,59 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
         .as_ref()
         .map(crate::fault::HewFault::code);
     // A crash was reported when it happened and already counts toward the
-    // exit status (or its supervisor's ruling). Only a distinct fault raised
-    // by terminal cleanup passes through `stopped`.
-    let result = close_fault_code.unwrap_or({
-        if state == HewActorState::Crashed as i32 {
-            0
-        } else {
-            actor.error_code.load(Ordering::Acquire)
-        }
-    });
+    // exit status (or its supervisor's ruling). A fault raised by terminal
+    // cleanup, in a stop hook or a close, is reported to observers as the
+    // crash it ends in and counts toward the exit status on its own; it does
+    // not pass to a caller waiting in `stopped`, which returns (D633(5)).
+    let result = if state == HewActorState::Crashed as i32 || close_fault_code.is_some() {
+        0
+    } else {
+        actor.error_code.load(Ordering::Acquire)
+    };
     // Retirement can free the allocation, and its code root with it, while
     // observers keep the completion.
     native.publish_result_fault(result);
     if state == HewActorState::Stopped as i32 && close_fault_code.is_some() {
-        // A clean stop has no crash record to account for failed cleanup. A
-        // crashed actor's existing record remains owned by its supervisor;
-        // observing its close fault must not settle that crash or create a
-        // second record that restart cannot rule on.
-        let record = crate::exit_status::open_pending_fault();
-        completion
-            .close_fault_record
-            .store(record.as_raw(), Ordering::Release);
+        // A stop has no crash record to account for failed cleanup, and no
+        // supervisor restarts a requested stop, so the fault counts toward the
+        // exit status here. A crashed actor's existing record remains owned
+        // by its supervisor.
+        crate::exit_status::record_unrecovered_actor_fault();
     }
     let actor_id = actor.id;
     crate::platform::host_io::retire_current_actor_names(actor_id);
     let notice = native.terminal_notice.lock_or_recover().take();
     // The end every observer hears, kept for the ones that outlive the
-    // allocation, such as the role this incarnation last held.
+    // allocation, such as the role this incarnation last held: a fault in
+    // terminal cleanup ends it as a crash, and otherwise the cause that began
+    // its end settles it (spec 5.10.1).
     let ended = notice.as_ref().map_or_else(
         || {
-            crate::monitor::TerminalMonitorReason::new(
-                crate::internal::types::ActorEndReason::from_terminal(
-                    state,
-                    // SAFETY: terminal publication retains the actor and mailbox.
-                    unsafe { crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()) },
-                ),
-                0,
+            close_fault_code.map_or_else(
+                || {
+                    let end = completion.cause().map_or_else(
+                        || {
+                            crate::internal::types::ActorEndReason::from_terminal(
+                                state,
+                                // SAFETY: terminal publication retains the actor
+                                // and mailbox.
+                                unsafe {
+                                    crate::mailbox::mailbox_terminate_requested(
+                                        actor.mailbox.cast(),
+                                    )
+                                },
+                            )
+                        },
+                        EndCause::end,
+                    );
+                    crate::monitor::TerminalMonitorReason::new(end, 0)
+                },
+                |code| {
+                    crate::monitor::TerminalMonitorReason::new(
+                        crate::internal::types::ActorEndReason::Crashed,
+                        code,
+                    )
+                },
             )
         },
         crate::actor::TerminalNotification::reason,
@@ -445,6 +505,9 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
         // SAFETY: terminal ownership retains the supervisor across publication.
         unsafe { notice.publish_terminal_notification(completion.close_fault_payload().as_ref()) };
     } else if state == HewActorState::Stopped as i32 {
+        // Links hear only a crash, whether they were made before or after it
+        // (spec 5.10.3); a clean end retires them.
+        crate::link::propagate_exit_to_links(actor_id, ended.link_crash());
         crate::monitor::notify_monitors_on_end(
             live_actors::ActorIncarnation::from_parts(actor_id, actor.local_pid_id),
             ended,
@@ -464,7 +527,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
                         actor_id,
                         state,
                         ended.end,
-                        0,
+                        ended.code,
                         0,
                     );
                 }
@@ -589,7 +652,10 @@ pub unsafe extern "C" fn hew_actor_wait_new(
     unsafe { wait_from_target(target, waker) }
 }
 
-/// Returns 0 while pending, 1 after clean termination, or 2 after a failure.
+/// Returns 0 while pending, 1 once the target has ended, or 2 when the
+/// observation itself failed, such as a remote `stopped` whose watch was lost.
+/// The target's own end, a crash or a cleanup fault included, returns 1
+/// (spec 4.10).
 ///
 /// # Safety
 /// The caller uniquely owns the wait until it detaches or consumes completion.
@@ -619,16 +685,8 @@ pub unsafe extern "C" fn hew_actor_wait_take_fault(
     let Some(completion) = &(unsafe { &*wait }).completion else {
         return crate::fault::hew_fault_new(0);
     };
-    let record = crate::exit_status::FaultRecord::from_raw(
-        completion.close_fault_record.swap(0, Ordering::AcqRel),
-    );
-    crate::exit_status::settle_supervised_fault(record, crate::exit_status::FaultRuling::Handled);
     let code = completion.code.load(Ordering::Relaxed);
-    let fault = completion
-        .close_fault
-        .lock_or_recover()
-        .clone()
-        .or_else(|| completion.fault.lock_or_recover().clone());
+    let fault = completion.fault.lock_or_recover().clone();
     fault.map_or_else(
         || crate::fault::hew_fault_new(code),
         |fault| Box::into_raw(Box::new(fault)),
@@ -791,9 +849,9 @@ mod tests {
     }
 
     #[test]
-    fn close_fault_requires_transfer_to_a_close_observer() {
+    fn a_close_fault_counts_toward_the_exit_status_and_stopped_returns() {
         let _runtime = crate::runtime_test_guard();
-        for observe in [false, true] {
+        {
             crate::exit_status::reset_process_exit_status();
             let mut actor = crate::test_actor::stub_actor();
             let native = NativeActor::default();
@@ -821,25 +879,10 @@ mod tests {
             }));
             // SAFETY: this test owns the unique observer until its final free.
             unsafe {
-                assert_eq!(hew_actor_wait_poll(wait), 2);
-                if observe {
-                    for _ in 0..2 {
-                        let fault = hew_actor_wait_take_fault(wait);
-                        assert_eq!(crate::fault::hew_fault_code(fault), 212);
-                        let message = crate::fault::hew_fault_take_message(fault);
-                        assert_eq!(
-                            hew_cabi::string::string_as_str(message),
-                            "state close failed"
-                        );
-                        hew_cabi::string::string_release(message);
-                    }
-                }
+                assert_eq!(hew_actor_wait_poll(wait), 1);
                 hew_actor_wait_free(wait);
             }
-            assert_eq!(
-                crate::exit_status::hew_runtime_exit_status(),
-                i32::from(!observe)
-            );
+            assert_eq!(crate::exit_status::hew_runtime_exit_status(), 1);
         }
         crate::exit_status::reset_process_exit_status();
     }
@@ -932,7 +975,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn remote_completion_observes_only_cleanup_faults() {
+    fn remote_stopped_returns_over_a_cleanup_fault() {
         for close_fault in [None, Some((213, "remote state close failed".to_owned()))] {
             let completion = Arc::new(NativeActorCompletion::default());
             let payload = crate::envelope::MonitorDownPayload {
@@ -960,17 +1003,7 @@ mod tests {
             }));
             // SAFETY: this test owns its completed observation until final release.
             unsafe {
-                assert_eq!(
-                    hew_actor_wait_poll(wait),
-                    if close_fault.is_some() { 2 } else { 1 }
-                );
-                if let Some((code, message)) = close_fault {
-                    let fault = hew_actor_wait_take_fault(wait);
-                    assert_eq!(crate::fault::hew_fault_code(fault), code);
-                    let text = crate::fault::hew_fault_take_message(fault);
-                    assert!(hew_cabi::string::string_as_str(text).contains(&message));
-                    hew_cabi::string::string_release(text);
-                }
+                assert_eq!(hew_actor_wait_poll(wait), 1);
                 hew_actor_wait_free(wait);
             }
         }
@@ -1037,11 +1070,8 @@ mod tests {
         }));
         // SAFETY: the test owns the unique observer until its final free.
         unsafe {
-            assert_eq!(hew_actor_wait_poll(wait), 2);
-            let fault = hew_actor_wait_take_fault(wait);
-            assert_eq!(crate::fault::hew_fault_code(fault), 213);
-            crate::fault::hew_fault_drop(fault);
-            // `stopped` observes the close failure but cannot rule on the
+            assert_eq!(hew_actor_wait_poll(wait), 1);
+            // `stopped` returns over the close failure and cannot rule on the
             // original supervised crash; only effective restart owns that.
             assert_eq!(crate::exit_status::hew_runtime_exit_status(), 1);
             crate::exit_status::settle_supervised_fault(

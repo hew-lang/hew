@@ -64,40 +64,6 @@ actor Worker {
     }
 }
 
-#[resource]
-type BadNode {
-    edge: Rc<Option<BadNode>>;
-}
-
-impl BadNode {
-    fn close(consume self) {
-        let copied = self.edge;
-        let remaining = self.edge;
-        let _ = remaining;
-        println("copied dead backedge");
-        let _ = copied.strong_count();
-        println("dead backedge was read");
-        panic("dead backedge was read");
-    }
-}
-
-fn bad_cycle() -> Rc<Option<BadNode>> {
-    let empty: Option<BadNode> = .None;
-    let owner = Rc.new(empty);
-    let linked: Option<BadNode> = .Some(BadNode { edge: owner.clone() });
-    owner.set(linked);
-    owner
-}
-
-actor Faulting {
-    let root: Rc<Option<BadNode>> = bad_cycle();
-    init() {
-        let later = cycle(5, false);
-        let _ = later;
-    }
-    receive fn ready() {}
-}
-
 actor Broken {
     let root: Rc<Option<Node>> = cycle(6, false);
     init() {
@@ -128,20 +94,6 @@ fn main() {
     assert(external.strong_count() == 1);
     assert(observer.upgrade().is_some());
     println("stopped");
-    let faulting = spawn Faulting;
-    faulting.ready().expect("faulting ready");
-    scope {
-        stop(faulting);
-        stopped(faulting);
-        panic("cleanup must fail");
-    } handle failure {
-        match failure {
-            .Fault { message } => {
-                println("backedge refused");
-            }
-            .Deadline { message } => panic("unexpected cleanup deadline"),
-        }
-    };
     scope {
         let _broken = spawn Broken;
         panic("construction must fail");

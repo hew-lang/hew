@@ -1,3 +1,8 @@
+// Both resource closes of a stopping actor run although each faults. The
+// faults end the actor as a crash for its monitor and count toward the exit
+// status, while `stopped` returns to its caller.
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+
 #[resource]
 type Ticket {
     id: i64;
@@ -16,22 +21,32 @@ actor Worker {
     receive fn ready() {}
 }
 
+actor Watcher {
+    var seen: string = "nothing";
+    var refs: Vec<MonitorRef> = Vec<MonitorRef>.new();
+    receive fn watch(target: Worker) {
+        refs.push(monitor(target).expect("monitor"));
+    }
+    receive fn seen() -> string {
+        seen
+    }
+    #[on(down)]
+    fn down(note: DownNotification) {
+        seen = match note.reason {
+            DownReason.Crashed(_) => "Crashed",
+            DownReason.Stopped => "Stopped",
+            _ => "another end",
+        };
+    }
+}
+
 fn main() {
     let worker = spawn Worker;
+    let watcher = spawn Watcher;
     worker.ready().expect("ready");
-    scope {
-        stop(worker);
-        stopped(worker);
-        panic("close must fail");
-    } handle failure {
-        match failure {
-            .Fault { message } => {
-                assert(message.contains("close 2 failed"));
-                assert(message.contains("close 1 failed"));
-                println("recovered complete close fault");
-            }
-            .Deadline { message } => panic("unexpected deadline"),
-        }
-    };
-    println("ready after recovery");
+    watcher.watch(worker).expect("watch");
+    stop(worker);
+    stopped(worker);
+    println("stopped returned");
+    println(f"its monitor: {watcher.seen().expect("seen")}");
 }

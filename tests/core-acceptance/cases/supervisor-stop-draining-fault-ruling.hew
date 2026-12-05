@@ -1,0 +1,75 @@
+// A transient role asked to stop is ruled by the stop: a turn queued before
+// the stop that then faults while the role drains does not bring it back. A
+// call made while it drains, after `stopped` and after `restarted` all answer
+// `Dead`; the crash is still reported and the program exits 1.
+import std.stream;
+
+actor Gate {
+    let input: Stream<i64>;
+    receive fn pass() {
+        let _ = input.recv();
+    }
+}
+
+actor Signal {
+    let out: Sink<i64>;
+    receive fn raise() {
+        let _ = out.send(1);
+    }
+}
+
+actor Cache {
+    let begun: Signal;
+    let gate: Gate;
+    receive fn slow() {
+        let _ = begun.raise();
+        let _ = gate.pass();
+        println("slow done");
+    }
+    receive fn boom() {
+        println("boom");
+        panic("queued fault");
+    }
+    receive fn get() -> i64 {
+        1
+    }
+}
+
+supervisor App(begun: Signal, gate: Gate) {
+    child cache: Cache { begun: begun, gate: gate } restart: transient;
+}
+
+fn answer(result: Result<i64, ActorError>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let (open, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (out, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let gate = spawn Gate { input: input };
+    let begun = spawn Signal { out: out };
+    let app = spawn App { begun: begun, gate: gate };
+    let cache = app.cache;
+    let _ = mailbox(cache).slow();
+    let _ = started.recv();
+    let _ = mailbox(cache).boom();
+    stop(cache);
+    println(f"draining: {answer(cache.get())}");
+    let _ = open.send(1);
+    stopped(cache);
+    println(f"after stopped: {answer(cache.get())}");
+    restarted(cache);
+    println(f"after restarted: {answer(cache.get())}");
+    stop(app);
+    stopped(app);
+    stop(gate);
+    stopped(gate);
+    stop(begun);
+    stopped(begun);
+    println("done");
+}

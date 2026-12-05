@@ -710,7 +710,7 @@ impl StoppedIncarnation {
         self.deadline = None;
         // SAFETY: the group owns this detached incarnation until it finishes,
         // and an unfinished one has not been freed.
-        unsafe { actor::hew_actor_terminate(self.actor) };
+        unsafe { actor::begin_end(self.actor, crate::actor_native::EndCause::Bound) };
     }
 }
 
@@ -2874,13 +2874,22 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> (*mut 
 
 /// Detach the incarnation an end event names, with the native hook's ruling,
 /// and record the role's vacancy in the same roster transaction.
+/// The child an end event took from its slot, with the end its role is ruled
+/// by.
+struct TakenChild {
+    child: *mut HewActor,
+    identity: u64,
+    native_action: Option<i32>,
+    ruled: crate::internal::types::ActorEndReason,
+}
+
 fn take_child_slot_for_event(
     sup: *mut HewSupervisor,
     index: usize,
     actor_id: u64,
     end: crate::internal::types::ActorEndReason,
     crash_code: c_int,
-) -> Option<(*mut HewActor, u64, Option<i32>)> {
+) -> Option<TakenChild> {
     // SAFETY: dispatcher keeps `sup` live; the guard makes event validation,
     // stable-spec capture, and slot detachment one roster transaction.
     let mut guard = unsafe { &(*sup).roster }.lock_or_recover();
@@ -2898,9 +2907,14 @@ fn take_child_slot_for_event(
         .native
         .as_ref()
         .and_then(crate::actor_native::NativeActor::crash_action);
+    // The role is ruled by the request its end began with, not by a fault
+    // that followed it (spec 5.10.3, rule 1); observers keep `end`.
+    let ruled = child_ref
+        .native_completion()
+        .map_or(end, |completion| completion.ruling_end(end));
     let spec = roster.child_specs.get(index)?;
     // SAFETY: the dispatcher keeps `sup` live for this roster transaction.
-    let returns = unsafe { role::role_returns(sup, roster, spec, end, native_action) };
+    let returns = unsafe { role::role_returns(sup, roster, spec, ruled, native_action) };
     let vacancy = Vacancy {
         last: LastOccupant::Ended(crate::monitor::TerminalMonitorReason::new(end, crash_code)),
         returns,
@@ -2913,7 +2927,12 @@ fn take_child_slot_for_event(
     spec.vacated = Some(vacancy);
     let identity = spec.identity;
     roster.children[index] = ptr::null_mut();
-    Some((child, identity, native_action))
+    Some(TakenChild {
+        child,
+        identity,
+        native_action,
+        ruled,
+    })
 }
 
 /// Stop this supervisor, notify waiters, and escalate `record` to the parent if
@@ -2930,6 +2949,8 @@ fn take_child_slot_for_event(
 /// reached no new authority and is `Unrecovered`. A non-null parent POINTER is
 /// not a recovery; a delivered escalation is a transfer.
 fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> FaultRuling {
+    // A supervisor that gives up ends as a crash: its role is ruled so.
+    begin_supervisor_end(sup, crate::actor_native::EndCause::Crash);
     // SAFETY: callers keep the allocation live through cancellation.
     publish_supervisor_cancellation(sup);
     // SAFETY: callers keep the allocation live through these field operations.

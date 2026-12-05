@@ -2922,9 +2922,9 @@ outside the actor. `stopped(worker)` waits for terminal cleanup, while
 handler finishes and queued messages drain before `#[on(stop)]` runs.
 `stopped(worker)` does not raise an actor's original crash again: the crash
 was reported when it happened and still counts toward the exit status. The
-wait finishes after terminal cleanup. A distinct fault from a stop or crash
-hook, or from releasing actor state, passes to the waiting caller, including
-when cleanup follows a crash.
+wait finishes after terminal cleanup. A fault from a stop or crash hook, or
+from releasing actor state, does not pass to the waiting caller either:
+`stopped` returns, and monitors and links see the actor end as a crash.
 
 ### Accepting connections and reading in a handler
 

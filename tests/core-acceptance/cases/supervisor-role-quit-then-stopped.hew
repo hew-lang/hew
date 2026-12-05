@@ -1,0 +1,34 @@
+// The example of the specification's §5.10.4. `stopped(w)` after a quit waits
+// for the incarnation that is quitting, not for the replacement, and
+// `restarted(w)` then waits for that replacement, so the program's stop runs
+// its hook before `done` on every schedule.
+actor Worker {
+    receive fn quit() {
+        stop(self);
+    }
+
+    #[on(stop)]
+    fn finish() {
+        sleep(50ms);
+        println("worker stop");
+    }
+}
+
+supervisor Root {
+    child w: Worker;
+}
+
+fn main() {
+    let root = spawn Root;
+    let w = root.w;
+    stop(w);
+    restarted(w);
+    println("replaced");
+    w.quit().expect("quit");
+    stopped(w);
+    println("after stopped");
+    restarted(w);
+    stop(root);
+    stopped(root);
+    println("done");
+}

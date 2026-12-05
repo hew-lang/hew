@@ -1,0 +1,96 @@
+// A fault inside a stop hook ends the incarnation as a crash for its
+// observers: a monitor reports `Crashed` and a link is notified, whether it
+// was made before the stop or after the end. `stopped` returns rather than
+// raising the fault, and a transient role asked to stop is not restarted.
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+import std.failure.{CrashNotification};
+
+actor Backend {
+    receive fn get() -> i64 {
+        1
+    }
+    #[on(stop)]
+    fn finish() {
+        panic("hook failed");
+    }
+}
+
+supervisor Cluster {
+    child east: Backend restart: transient;
+}
+
+actor Watcher {
+    var seen: string = "nothing";
+    var refs: Vec<MonitorRef> = Vec<MonitorRef>.new();
+    receive fn watch(target: Backend) {
+        refs.push(monitor(target).expect("monitor"));
+    }
+    receive fn tie(target: Backend) {
+        link(target).expect("link");
+    }
+    receive fn seen() -> string {
+        seen
+    }
+    #[on(down)]
+    fn down(note: DownNotification) {
+        seen = match note.reason {
+            DownReason.Crashed(_) => "Crashed",
+            DownReason.Stopped => "Stopped",
+            DownReason.Terminated => "Terminated",
+            _ => "another end",
+        };
+    }
+    #[on(link)]
+    fn peer_crashed(note: CrashNotification) {
+        seen = "a link notice";
+    }
+}
+
+fn answer(result: Result<i64, ActorError>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn report(label: string, watcher: Watcher) {
+    println(f"{label}: {watcher.seen().expect("seen")}");
+}
+
+fn main() {
+    let loose = spawn Backend;
+    let loose_monitor = spawn Watcher;
+    let loose_link = spawn Watcher;
+    loose_monitor.watch(loose).expect("watch");
+    loose_link.tie(loose).expect("tie");
+    stop(loose);
+    stopped(loose);
+    println("stopped returned for an actor");
+    report("its monitor", loose_monitor);
+    report("its link", loose_link);
+
+    let cluster = spawn Cluster;
+    let east = cluster.east;
+    let early_monitor = spawn Watcher;
+    let early_link = spawn Watcher;
+    early_monitor.watch(east).expect("watch");
+    early_link.tie(east).expect("tie");
+    stop(east);
+    stopped(east);
+    println("stopped returned for a role");
+    let late_monitor = spawn Watcher;
+    let late_link = spawn Watcher;
+    late_monitor.watch(east).expect("watch");
+    late_link.tie(east).expect("tie");
+    report("early monitor", early_monitor);
+    report("early link", early_link);
+    report("late monitor", late_monitor);
+    report("late link", late_link);
+    restarted(east);
+    println(f"after restarted: {answer(east.get())}");
+    stop(cluster);
+    stopped(cluster);
+    println("done");
+}

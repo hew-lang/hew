@@ -1706,9 +1706,9 @@ fn actor_stop_drains_owned_work_in_both_runtimes() {
             .iter()
             .map(|event| event["rc_sweep"]["count"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        // Worker includes its later close allocation; Faulting and failed
-        // Broken construction each drain their two remaining cycles.
-        ["132", "2", "2"]
+        // Worker includes its later close allocation; failed Broken
+        // construction drains its two remaining cycles.
+        ["132", "2"]
     );
 }
 

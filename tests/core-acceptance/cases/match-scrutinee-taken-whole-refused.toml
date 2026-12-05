@@ -1,0 +1,19 @@
+[[case]]
+id = "match-scrutinee-taken-whole-refused"
+intent = "A `while let` or `match` on a local holding a resource takes it whole, whatever its arms bind, so a later read is a use of a moved value."
+source = "cases/match-scrutinee-taken-whole-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UseAfterMove"
+line = 19
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UseAfterMove"
+line = 25
+column = 13

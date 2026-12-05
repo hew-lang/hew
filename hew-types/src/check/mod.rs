@@ -3321,6 +3321,7 @@ impl Checker {
             crash_hook_consumed_fields: self.crash_hook_consumed_fields.clone(),
             place_base_depth: self.place_base_depth.clone(),
             place_write_depth: self.place_write_depth.clone(),
+            scrutinee_takes: self.scrutinee_takes.clone(),
             pattern_place: self.pattern_place.clone(),
             actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
             lambda_actor_declarations: self.lambda_actor_declarations.clone(),

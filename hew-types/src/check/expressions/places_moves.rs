@@ -637,6 +637,28 @@ impl Checker {
         err
     }
 
+    /// Say why `place` left when a `match` or `while let` took it whole at
+    /// `moved_at`: the arms bind nothing back, and a failed pattern takes it
+    /// too.
+    pub(in crate::check) fn with_scrutinee_take_hint(
+        &self,
+        error: TypeError,
+        place: &str,
+        moved_at: &Span,
+    ) -> TypeError {
+        if !self
+            .scrutinee_takes
+            .contains(&SpanKey::in_module(moved_at, self.current_module_idx))
+        {
+            return error;
+        }
+        error.with_suggestion(format!(
+            "a `match` or `while let` on `{place}` takes it whole, whatever its arms bind, so it \
+             has left even where no arm or pattern used it; assign `{place}` again before this \
+             use, or test it with a method such as `is_some()` instead of matching it"
+        ))
+    }
+
     /// Report a use of `root`'s place at `path` that collides with a place
     /// already consumed on this path, if it does.
     ///
@@ -671,10 +693,13 @@ impl Checker {
         if conflict == PlaceConflict::WholeOfPartial && self.place_base_depth > 0 {
             return;
         }
-        let error = self
-            .place_use_after_move_error(root, path, conflict, &moved_path, span)
-            .with_note(moved_at, "value was consumed here");
-        self.errors.push(error);
+        let error = self.with_scrutinee_take_hint(
+            self.place_use_after_move_error(root, path, conflict, &moved_path, span),
+            &Self::render_place(root, &moved_path),
+            &moved_at,
+        );
+        self.errors
+            .push(error.with_note(moved_at, "value was consumed here"));
     }
 
     /// The error for a use of `root`'s place at `path` that collides with the

@@ -1,0 +1,26 @@
+// A `while let` or `match` on a local holding a resource takes it whole,
+// whatever its arms bind, so the local has left even when the pattern fails.
+// A later read is a use of a moved value, reported at the read with the
+// `while let` that took it.
+#[resource]
+type Conn { id: i64; }
+impl Conn { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn advance(consume c: Conn) -> Option<Conn> {
+    let n = c.id;
+    if n < 3 { .Some(Conn { id: n + 1 }) } else { .None }
+}
+
+fn main() {
+    var cursor: Option<Conn> = .Some(Conn { id: 0 });
+    while let .Some(c) = cursor {
+        cursor = advance(c);
+    }
+    println(cursor.is_none());
+    let peeked: Option<Conn> = .Some(Conn { id: 5 });
+    match peeked {
+        .Some(_) => println("has"),
+        .None => println("none"),
+    }
+    println(peeked.is_some());
+}

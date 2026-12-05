@@ -4400,6 +4400,9 @@ pub struct Checker {
     /// it identifies the OUTERMOST target place, which is exactly the place a
     /// plain `=` re-initializes.
     pub(super) place_write_depth: usize,
+    /// The sites where a `match` or `while let` took its scrutinee whole, so
+    /// a later use's refusal can say why the value left.
+    pub(super) scrutinee_takes: HashSet<SpanKey>,
     /// The place the pattern about to be bound destructures, when the source
     /// is a place at all (`match booking { … }`, `let Booking { … } = booking`).
     ///
@@ -4935,6 +4938,7 @@ impl Checker {
             crash_hook_consumed_fields: HashMap::new(),
             place_base_depth: 0,
             place_write_depth: 0,
+            scrutinee_takes: HashSet::new(),
             pattern_place: None,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),

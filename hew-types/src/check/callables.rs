@@ -428,6 +428,10 @@ impl Checker {
         {
             return;
         }
+        self.scrutinee_takes.insert(super::SpanKey::in_module(
+            &scrutinee.1,
+            self.current_module_idx,
+        ));
         if path.is_empty() {
             self.move_binding(root, &scrutinee.1);
         } else {

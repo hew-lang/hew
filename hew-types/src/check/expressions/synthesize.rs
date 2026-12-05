@@ -1410,7 +1410,9 @@ impl Checker {
         } else if is_moved && !is_write_target {
             let mut err = self.use_after_move_error(name, &ty, span);
             if let Some(moved_span) = moved_at {
-                err = err.with_note(moved_span, "value was consumed here");
+                err = self
+                    .with_scrutinee_take_hint(err, name, &moved_span)
+                    .with_note(moved_span, "value was consumed here");
             }
             self.errors.push(err);
         }

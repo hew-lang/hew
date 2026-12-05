@@ -49,9 +49,9 @@ make without running it.
 `[case.expected]` may carry `reports`, the program-end lines of stderr (the
 shutdown cut, the stall and the stop-order notices) with a worker's number
 written `N`. An empty string says the program ends without a report; absent,
-stderr is not compared. Every engine compares it. `threaded_reports` lists the
-reports a `threads` run may write instead, for a state a worker snapshots as it
-moves.
+stderr is not compared. Every engine compares it, so a case has one expected
+output. A program whose report differs by engine has one manifest per output, each
+naming the engines whose output it holds.
 
 ## Expectation kinds
 

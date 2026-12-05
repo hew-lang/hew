@@ -136,39 +136,6 @@ impl Case {
     }
 }
 
-/// The program-end reports of a run's stderr, the lines the runtime writes
-/// when a program cannot end as asked, with a worker's number removed: which
-/// worker ran a turn is not part of the report.
-pub(crate) fn program_end_reports(stderr: &str) -> String {
-    const HEADINGS: [&str; 5] = [
-        "hew: program cannot finish",
-        "hew: shutdown deadline",
-        "hew: stopping",
-        "hew: main ",
-        "hew: exiting without",
-    ];
-    let mut reported = String::new();
-    let mut within = false;
-    for line in stderr.lines() {
-        let detail = line
-            .strip_prefix("hew:   ")
-            .filter(|detail| !detail.starts_with("in actor") && !detail.starts_with("supervised"));
-        within = match detail {
-            Some(_) => within,
-            None => HEADINGS.iter().any(|heading| line.starts_with(heading)),
-        };
-        if within {
-            if let Some((before, after)) = line.split_once("running on worker ") {
-                let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
-                let _ = writeln!(reported, "{before}running on worker N{rest}");
-            } else {
-                let _ = writeln!(reported, "{line}");
-            }
-        }
-    }
-    reported
-}
-
 /// What a case proves.
 ///
 /// - `Run` (the default) compiles and executes the source at O0 and O2
@@ -245,14 +212,10 @@ struct ExpectedOutcome {
     #[serde(default)]
     diagnostics: Vec<ExpectedDiagnostic>,
     /// `kind = "run"` only: the program-end reports on stderr, normalised by
-    /// `program_end_reports`. Absent, stderr is not compared; an empty string
+    /// `hew_testutil::program_end_reports`. Absent, stderr is not compared; an empty string
     /// says the program ends without a report. Every engine compares it.
     #[serde(default)]
     reports: Option<String>,
-    /// The reports a `threads` run may write instead of `reports`, for a
-    /// state a worker snapshots as it moves.
-    #[serde(default)]
-    threaded_reports: Vec<String>,
 }
 
 impl ExpectedOutcome {
@@ -937,8 +900,7 @@ fn validate_case(case: &Case, root: &Path) -> Result<()> {
 /// other and of its environment and expectation.
 fn validate_engines(case: &Case) -> Result<()> {
     let id = &case.id;
-    let reports_expected =
-        case.expected.reports.is_some() || !case.expected.threaded_reports.is_empty();
+    let reports_expected = case.expected.reports.is_some();
     if case.engines.is_empty() {
         if !case.workers.is_empty() || case.deterministic.is_some() || reports_expected {
             return Err(format!(
@@ -984,14 +946,6 @@ fn validate_engines(case: &Case) -> Result<()> {
         return Err(format!(
             "{id} declares deterministic without the driver engine"
         ));
-    }
-    if !case.expected.threaded_reports.is_empty() && !case.engines.contains(&Engine::Threads) {
-        return Err(format!(
-            "{id} declares threaded_reports without the threads engine"
-        ));
-    }
-    if !case.expected.threaded_reports.is_empty() && case.expected.reports.is_none() {
-        return Err(format!("{id} declares threaded_reports without reports"));
     }
     Ok(())
 }
@@ -1521,14 +1475,7 @@ impl Runner<'_> {
                 stderr,
             } => {
                 let actual_exit = status.code().expect("checked above");
-                self.report_run(
-                    case,
-                    (&profile_label, row),
-                    actual_exit,
-                    &stdout,
-                    &stderr,
-                    log,
-                )
+                self.report_run(case, &profile_label, actual_exit, &stdout, &stderr, log)
             }
         }
     }
@@ -1537,7 +1484,7 @@ impl Runner<'_> {
     fn report_run(
         &self,
         case: &Case,
-        (profile_label, row): (&str, &Row),
+        profile_label: &str,
         actual_exit: i32,
         stdout: &str,
         stderr: &str,
@@ -1588,18 +1535,12 @@ impl Runner<'_> {
             return false;
         }
         if let Some(expected) = &case.expected.reports {
-            let actual = program_end_reports(stderr);
-            let threaded = &case.expected.threaded_reports;
-            let matches = if !row.driver && !threaded.is_empty() {
-                threaded.contains(&actual)
-            } else {
-                actual == *expected
-            };
-            if !matches {
+            let actual = hew_testutil::program_end_reports(stderr);
+            if actual != *expected {
                 let _ = writeln!(
                     log,
-                    "FAIL {} profile={} class=wrong-reports expected={:?} alternatives={:?} actual={:?}",
-                    case.id, profile_label, expected, threaded, actual
+                    "FAIL {} profile={} class=wrong-reports expected={:?} actual={:?}",
+                    case.id, profile_label, expected, actual
                 );
                 return false;
             }
@@ -2214,7 +2155,6 @@ mod tests {
                 exit: None,
                 diagnostics,
                 reports: None,
-                threaded_reports: Vec::new(),
             },
         }
     }
@@ -2710,17 +2650,30 @@ exit 1
     #[test]
     fn engines_refuse_what_the_runner_owns_or_cannot_run() {
         for (extra, refusal) in [
-            ("engines = [\"threads\"]\n[case.env]\nHEW_WORKERS = \"1\"\n", "HEW_WORKERS"),
-            ("engines = [\"driver\"]\n[case.env]\nHEW_DETERMINISTIC = \"\"\n", "HEW_DETERMINISTIC"),
-            ("engines = [\"driver\"]\nworkers = [1]\n", "workers without the threads"),
-            ("engines = [\"threads\"]\ndeterministic = \"x\"\n", "deterministic without the driver"),
+            (
+                "engines = [\"threads\"]\n[case.env]\nHEW_WORKERS = \"1\"\n",
+                "HEW_WORKERS",
+            ),
+            (
+                "engines = [\"driver\"]\n[case.env]\nHEW_DETERMINISTIC = \"\"\n",
+                "HEW_DETERMINISTIC",
+            ),
+            (
+                "engines = [\"driver\"]\nworkers = [1]\n",
+                "workers without the threads",
+            ),
+            (
+                "engines = [\"threads\"]\ndeterministic = \"x\"\n",
+                "deterministic without the driver",
+            ),
             ("engines = [\"wasi\", \"vm\"]\n", "threads or the driver"),
             ("engines = [\"threads\", \"threads\"]\n", "twice"),
-            ("engines = [\"threads\"]\nworkers = [2, 2]\n", "worker count"),
+            (
+                "engines = [\"threads\"]\nworkers = [2, 2]\n",
+                "worker count",
+            ),
             ("workers = [1]\n", "without engines"),
             ("[case.expected]\nreports = \"\"\n", "without engines"),
-            ("engines = [\"driver\"]\n[case.expected]\nreports = \"\"\nthreaded_reports = [\"\"]\n", "threaded_reports without the threads"),
-            ("engines = [\"threads\"]\n[case.expected]\nthreaded_reports = [\"\"]\n", "threaded_reports without reports"),
         ] {
             let case = engine_case(extra);
             let error = validate_engines(&case).expect_err(extra);
@@ -2729,24 +2682,7 @@ exit 1
     }
 
     #[test]
-    fn program_end_reports_keep_the_report_lines_and_drop_the_worker_number() {
-        let stderr = "hew: failure: Boom (1)\nhew:   in actor X#1 handler h\n\
-                      hew: shutdown deadline (20ms) reached; cancelled 1 actor\n\
-                      hew:   Spin#1 handler turn: running on worker 3\n\
-                      hew:   in actor Spin#1 handler turn\n\
-                      hew:   supervised as roles\nunrelated line\n\
-                      hew: exiting without 1 actor\n";
-        assert_eq!(
-            program_end_reports(stderr),
-            "hew: shutdown deadline (20ms) reached; cancelled 1 actor\n\
-             hew:   Spin#1 handler turn: running on worker N\n\
-             hew: exiting without 1 actor\n"
-        );
-        assert_eq!(program_end_reports("hew: failure: Boom (1)\n"), "");
-    }
-
-    #[test]
-    fn a_threaded_run_may_match_an_alternative_report() {
+    fn a_run_compares_the_one_report() {
         let directory = tempfile::tempdir().unwrap();
         let options = Options {
             suite: "acceptance".into(),
@@ -2770,15 +2706,10 @@ exit 1
             run_expectation()
         ));
         case.expected.reports = Some("hew: main \n".to_string());
-        case.expected.threaded_reports = vec!["hew: main  threaded\n".to_string()];
-        let (threads, driver) = (&case.rows()[0], &case.rows()[1]);
-        let check = |row: &Row, stderr: &str| {
-            runner.report_run(&case, ("label", row), 0, "", stderr, &mut String::new())
-        };
-        assert!(check(threads, "hew: main  threaded\n"));
-        assert!(!check(threads, "hew: main \n"));
-        assert!(check(driver, "hew: main \n"));
-        assert!(!check(driver, "hew: main  threaded\n"));
-        assert!(!check(driver, ""));
+        let check =
+            |stderr: &str| runner.report_run(&case, "label", 0, "", stderr, &mut String::new());
+        assert!(check("hew: main \n"));
+        assert!(!check("hew: main  threaded\n"));
+        assert!(!check(""));
     }
 }

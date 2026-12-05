@@ -1815,6 +1815,65 @@ mod hew_lib_bootstrap_tests {
     }
 }
 
+/// The program-end reports of a run's stderr, the lines the runtime writes
+/// when a program cannot end as asked, with a worker's number removed: which
+/// worker ran a turn is not part of the report. Every core-acceptance engine
+/// compares a case's `reports` through this filter.
+#[must_use]
+pub fn program_end_reports(stderr: &str) -> String {
+    const HEADINGS: [&str; 5] = [
+        "hew: program cannot finish",
+        "hew: shutdown deadline",
+        "hew: stopping",
+        "hew: main ",
+        "hew: exiting without",
+    ];
+    let mut reported = String::new();
+    let mut within = false;
+    for line in stderr.lines() {
+        let detail = line
+            .strip_prefix("hew:   ")
+            .filter(|detail| !detail.starts_with("in actor") && !detail.starts_with("supervised"));
+        within = match detail {
+            Some(_) => within,
+            None => HEADINGS.iter().any(|heading| line.starts_with(heading)),
+        };
+        if within {
+            if let Some((before, after)) = line.split_once("running on worker ") {
+                reported.push_str(before);
+                reported.push_str("running on worker N");
+                reported.push_str(after.trim_start_matches(|c: char| c.is_ascii_digit()));
+            } else {
+                reported.push_str(line);
+            }
+            reported.push('\n');
+        }
+    }
+    reported
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::program_end_reports;
+
+    #[test]
+    fn program_end_reports_keep_the_report_lines_and_drop_the_worker_number() {
+        let stderr = "hew: failure: Boom (1)\nhew:   in actor X#1 handler h\n\
+                      hew: shutdown deadline (20ms) reached; cancelled 1 actor\n\
+                      hew:   Spin#1 handler turn: running on worker 3\n\
+                      hew:   in actor Spin#1 handler turn\n\
+                      hew:   supervised as roles\nunrelated line\n\
+                      hew: exiting without 1 actor\n";
+        assert_eq!(
+            program_end_reports(stderr),
+            "hew: shutdown deadline (20ms) reached; cancelled 1 actor\n\
+             hew:   Spin#1 handler turn: running on worker N\n\
+             hew: exiting without 1 actor\n"
+        );
+        assert_eq!(program_end_reports("hew: failure: Boom (1)\n"), "");
+    }
+}
+
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {

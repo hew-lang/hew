@@ -5,7 +5,6 @@ mod parity_runner;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 #[cfg(unix)]
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Output;
@@ -787,39 +786,6 @@ fn language_cohort_semaphore_waits_match_native() {
     );
 }
 
-/// The program-end reports in a run's stderr, with a worker's number removed:
-/// the filter `xtask core-acceptance` applies to every native row.
-#[cfg(unix)]
-fn program_end_reports(stderr: &str) -> String {
-    const HEADINGS: [&str; 5] = [
-        "hew: program cannot finish",
-        "hew: shutdown deadline",
-        "hew: stopping",
-        "hew: main ",
-        "hew: exiting without",
-    ];
-    let mut reported = String::new();
-    let mut within = false;
-    for line in stderr.lines() {
-        let detail = line
-            .strip_prefix("hew:   ")
-            .filter(|detail| !detail.starts_with("in actor") && !detail.starts_with("supervised"));
-        within = match detail {
-            Some(_) => within,
-            None => HEADINGS.iter().any(|heading| line.starts_with(heading)),
-        };
-        if within {
-            if let Some((before, after)) = line.split_once("running on worker ") {
-                let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
-                let _ = writeln!(reported, "{before}running on worker N{rest}");
-            } else {
-                let _ = writeln!(reported, "{line}");
-            }
-        }
-    }
-    reported
-}
-
 /// A core-acceptance case that names the `vm` engine.
 #[cfg(unix)]
 struct VmCase {
@@ -936,7 +902,7 @@ fn assert_vm_shard(shard: u64, shards: u64) {
             );
             if let Some(reports) = &case.reports {
                 assert_eq!(
-                    program_end_reports(&String::from_utf8_lossy(&sandbox.stderr)),
+                    hew_testutil::program_end_reports(&String::from_utf8_lossy(&sandbox.stderr)),
                     *reports,
                     "{} sandbox reports differ from its manifest",
                     case.parity.test_name

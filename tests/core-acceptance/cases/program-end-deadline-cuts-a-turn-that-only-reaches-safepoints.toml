@@ -1,15 +1,12 @@
 [[case]]
 id = "program-end-deadline-cuts-a-turn-that-only-reaches-safepoints"
-intent = "The turn is cut at a safepoint, `main` having returned."
+intent = "The turn is cut at a safepoint, `main` having returned; a single-threaded engine reports the actor as runnable."
 source = "cases/program-end-deadline-cuts-a-turn-that-only-reaches-safepoints.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi"]
+engines = ["driver", "wasi"]
 
 [case.expected]
 stdout = ""
 exit = 1
 reports = "hew: shutdown deadline (20ms) reached; cancelled 1 actor\nhew:   Spin#1: runnable\n"
-threaded_reports = [
-  "hew: shutdown deadline (20ms) reached; cancelled 1 actor\nhew:   Spin#1 handler turn: running on worker N\n",
-]

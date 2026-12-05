@@ -1,6 +1,5 @@
 mod support;
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -699,39 +698,6 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
     );
 }
 
-/// The program-end reports in a run's stderr, as the runtime writes them when
-/// a program cannot end as asked, with a worker's number removed. This is the
-/// filter `xtask core-acceptance` applies to every native row.
-fn program_end_reports(stderr: &str) -> String {
-    const HEADINGS: [&str; 5] = [
-        "hew: program cannot finish",
-        "hew: shutdown deadline",
-        "hew: stopping",
-        "hew: main ",
-        "hew: exiting without",
-    ];
-    let mut reported = String::new();
-    let mut within = false;
-    for line in stderr.lines() {
-        let detail = line
-            .strip_prefix("hew:   ")
-            .filter(|detail| !detail.starts_with("in actor") && !detail.starts_with("supervised"));
-        within = match detail {
-            Some(_) => within,
-            None => HEADINGS.iter().any(|heading| line.starts_with(heading)),
-        };
-        if within {
-            if let Some((before, after)) = line.split_once("running on worker ") {
-                let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
-                let _ = writeln!(reported, "{before}running on worker N{rest}");
-            } else {
-                let _ = writeln!(reported, "{line}");
-            }
-        }
-    }
-    reported
-}
-
 /// A core-acceptance case that names the `wasi` engine: its source, the
 /// environment and arguments it runs under, and what it must produce.
 struct WasiCase {
@@ -875,7 +841,7 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
                     case.stdout
                 ));
             } else if let Some(reports) = &case.reports {
-                let actual = program_end_reports(&stderr);
+                let actual = hew_testutil::program_end_reports(&stderr);
                 if actual != *reports {
                     failures.push(format!("{label}: reports {actual:?}, expected {reports:?}"));
                 }

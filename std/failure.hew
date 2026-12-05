@@ -72,6 +72,8 @@ pub enum TrapKind {
     StackOverflow;
     /// A `fails` error escaped the program entry.
     Failed;
+    /// A turn's wait closed a cycle of actor waits that can never finish.
+    ActorWaitCycle;
 }
 // END GENERATED TRAP KINDS
 
@@ -135,4 +137,6 @@ pub enum CrashKind {
     TimerOverdue;
     /// A call exhausted the actor's stack.
     StackOverflow;
+    /// A turn's wait closed a cycle of actor waits that can never finish.
+    WaitCycle;
 }

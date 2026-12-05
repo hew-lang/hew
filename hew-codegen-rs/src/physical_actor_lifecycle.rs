@@ -1100,6 +1100,7 @@ mod abi_tests {
             (CrashKind::HandlerFailed, "HandlerFailed"),
             (CrashKind::TimerOverdue, "TimerOverdue"),
             (CrashKind::StackOverflow, "StackOverflow"),
+            (CrashKind::WaitCycle, "WaitCycle"),
         ];
         assert_eq!(source.variants.len(), kinds.len());
         for (runtime, name) in kinds {

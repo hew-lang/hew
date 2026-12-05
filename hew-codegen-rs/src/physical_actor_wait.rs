@@ -350,7 +350,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             ptr.fn_type(&[ptr.into()], false),
         )?;
         let fault = call_value(&self.builder, fault, &[edge.into()], "actor.wait.fault")?;
-        self.store_active_fault(fault, HEW_TRAP_USER_PANIC)
+        self.store_active_fault(fault, HEW_TRAP_ACTOR_WAIT_CYCLE)
     }
 
     pub(super) fn discard_pending_message(&self, source: StorageId) -> CodegenResult<()> {

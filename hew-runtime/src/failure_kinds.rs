@@ -42,6 +42,8 @@ pub const HEW_TRAP_ACTOR_TIMER_OVERDUE: i32 = 214;
 pub const HEW_TRAP_STACK_OVERFLOW: i32 = 215;
 /// A `fails` error escaped the program entry.
 pub const HEW_TRAP_FAILED: i32 = 216;
+/// A turn's wait closed a cycle of actor waits that can never finish.
+pub const HEW_TRAP_ACTOR_WAIT_CYCLE: i32 = 217;
 
 /// Every coded failure kind: `(code, name)`, in code order.
 pub const FAILURE_KINDS: &[(i32, &str)] = &[
@@ -62,6 +64,7 @@ pub const FAILURE_KINDS: &[(i32, &str)] = &[
     (214, "ActorTimerOverdue"),
     (215, "StackOverflow"),
     (216, "Failed"),
+    (217, "ActorWaitCycle"),
 ];
 
 /// Declaration-order tag of a public `TrapKind`, when known.
@@ -85,6 +88,7 @@ pub const fn trap_kind_tag(code: i32) -> Option<u32> {
         214 => Some(14),
         215 => Some(15),
         216 => Some(16),
+        217 => Some(17),
         _ => None,
     }
 }
@@ -119,6 +123,7 @@ pub const fn kind_cstr(code: i32) -> Option<&'static CStr> {
         214 => Some(c"ActorTimerOverdue"),
         215 => Some(c"StackOverflow"),
         216 => Some(c"Failed"),
+        217 => Some(c"ActorWaitCycle"),
         _ => None,
     }
 }
@@ -151,6 +156,7 @@ pub const TRAP_KIND_LABEL_VALUES: &[&str] = &[
     "ActorTimerOverdue",
     "StackOverflow",
     "Failed",
+    "ActorWaitCycle",
     "Signal",
     "UnknownFault",
     "Cancelled",

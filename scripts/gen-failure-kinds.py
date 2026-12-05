@@ -119,6 +119,12 @@ KINDS = [
         "A call exhausted its stack, or a thread hit its stack guard.",
     ),
     (216, "FAILED", "Failed", "A `fails` error escaped the program entry."),
+    (
+        217,
+        "ACTOR_WAIT_CYCLE",
+        "ActorWaitCycle",
+        "A turn's wait closed a cycle of actor waits that can never finish.",
+    ),
 ]
 
 # Kinds a crash can carry that have no trap code of their own.

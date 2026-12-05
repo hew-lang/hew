@@ -379,3 +379,17 @@ fn fstring_legacy_turbofish_reports_exact_cutover_diagnostic() {
 
     assert_eq!(diagnostic.span, 26..28);
 }
+
+/// A `{{` that no `}` closes is still the one diagnostic: the literal ends at
+/// its own quote instead of running on to the end of the file.
+#[test]
+fn fstring_unclosed_double_brace_is_one_diagnostic() {
+    let src = "fn main() { let s = f\"a {{ b\"; }\nfn other() { let t = \"x\"; }";
+    let result = parse(src);
+    assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+    assert!(
+        result.errors[0].message.contains("`{{`"),
+        "{:?}",
+        result.errors
+    );
+}

@@ -307,13 +307,22 @@ fn interpolated_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s 
 }
 
 /// The index just past the `"` that closes an `f"..."` body starting at
-/// `start`, or `None` when the input ends first.
+/// `start`, or `None` when the input ends first. The parser refuses `{{`
+/// and names it; when no `}` closes it, the `{{` is read as text so the
+/// literal still ends at its own `"`.
 fn interpolated_body_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut i = start;
     while i < bytes.len() {
         match bytes[i] {
             b'\\' => i += 2,
-            b'{' => i = interpolation_end(bytes, i + 1) + 1,
+            b'{' => {
+                let end = interpolation_end(bytes, i + 1);
+                i = if end == bytes.len() && bytes.get(i + 1) == Some(&b'{') {
+                    i + 2
+                } else {
+                    end + 1
+                };
+            }
             b'"' => return Some(i + 1),
             _ => i += 1,
         }
@@ -1373,6 +1382,19 @@ mod tests {
             vec![
                 Token::Error(LexError::UnterminatedChar),
                 Token::Error(LexError::UnterminatedChar)
+            ]
+        );
+    }
+
+    #[test]
+    fn doubled_brace_ends_the_literal_at_its_own_quote() {
+        // `{{` is refused by the parser, which names it; the literal still
+        // ends at its closing quote rather than running on as unterminated.
+        assert_eq!(
+            tokens(r#"f"a {{ b" x"#),
+            vec![
+                Token::InterpolatedString(r#"f"a {{ b""#),
+                Token::Identifier("x"),
             ]
         );
     }

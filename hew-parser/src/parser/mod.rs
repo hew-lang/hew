@@ -784,9 +784,9 @@ fn split_string_parts(
 
 /// Expression ranges inside an interpolated string, using its ordinary scanner.
 #[must_use]
-pub fn interpolation_spans(raw: &str, offset: usize) -> Vec<Span> {
+pub fn interpolation_spans(raw: &str, offset: usize, errors: &mut Vec<ParseError>) -> Vec<Span> {
     let mut spans = Vec::new();
-    split_string_parts(raw, 2, 1, "{", offset, &mut Vec::new(), |text, base| {
+    split_string_parts(raw, 2, 1, "{", offset, errors, |text, base| {
         let span = base..base + text.len();
         spans.push(span.clone());
         (

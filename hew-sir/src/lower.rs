@@ -1040,6 +1040,7 @@ pub(crate) fn runtime_variant_tags(
             (Role::CrashKindHandlerFailed, "HandlerFailed"),
             (Role::CrashKindTimerOverdue, "TimerOverdue"),
             (Role::CrashKindStackOverflow, "StackOverflow"),
+            (Role::CrashKindWaitCycle, "WaitCycle"),
         ],
         head if *head == KnownDecl::Delivery.head() => &[
             (Role::DeliveryAccepted, "Accepted"),

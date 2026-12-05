@@ -8820,6 +8820,12 @@
               "minimum": 0,
               "type": "integer"
             },
+            "CrashKindWaitCycle": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "DeliveryAccepted": {
               "format": "uint32",
               "maximum": 4294967295,

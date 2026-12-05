@@ -4,8 +4,8 @@ intent = "A turn whose wait closes a cycle crashes with CrashKind.WaitCycle and 
 source = "cases/wait-cycle-crash-kind.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi"]
-workers = [1, 2]
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 
 [case.expected]

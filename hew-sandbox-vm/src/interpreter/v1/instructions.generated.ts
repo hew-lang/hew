@@ -990,6 +990,7 @@ export type RuntimeVariantRole =
   | "CrashKindHandlerFailed"
   | "CrashKindTimerOverdue"
   | "CrashKindStackOverflow"
+  | "CrashKindWaitCycle"
   | "OptionSome"
   | "OptionNone"
   | "ResultOk"

@@ -722,6 +722,7 @@ pub enum RuntimeVariantRole {
     CrashKindHandlerFailed,
     CrashKindTimerOverdue,
     CrashKindStackOverflow,
+    CrashKindWaitCycle,
     OptionSome,
     OptionNone,
     ResultOk,

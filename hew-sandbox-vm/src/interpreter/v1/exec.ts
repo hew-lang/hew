@@ -5843,7 +5843,9 @@ class ExecutorV1 {
             ? "CrashKindHandlerFailed"
             : code === 215
               ? "CrashKindStackOverflow"
-              : "CrashKindFault",
+              : code === 217
+                ? "CrashKindWaitCycle"
+                : "CrashKindFault",
     );
     const trap = variant(someType(trapType));
     const trapTag = this.pkg.variants[trap.shape]!.cases.findIndex(

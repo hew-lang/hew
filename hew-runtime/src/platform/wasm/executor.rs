@@ -240,33 +240,35 @@ pub(crate) fn drain_to_quiescence() -> i32 {
     0
 }
 
-/// The stop order (HEW-SPEC-2026 §5.9.4): unsupervised actors in reverse
-/// spawn order, awaited together, then top-level supervisors latest first. A
-/// stop hook may start either, so the order repeats until neither is left;
-/// then every stopped actor is freed.
+/// The stop order (HEW-SPEC-2026 §5.9.4): supervisor stops already under way
+/// finish, `#[background]` actors end quietly, then unsupervised actors in
+/// reverse spawn order, awaited together, then top-level supervisors latest
+/// first. A stop hook may start any of these, so the order repeats until none
+/// is left; then every stopped actor is freed.
 fn stop_actors() -> bool {
     loop {
-        // `#[background]` actors go first, quietly, and so do any that a stop
-        // hook starts (HEW-SPEC-2026 §5.9.1). One may never be quiet, so
-        // they end before the driver runs to quiescence.
+        // Root teardown can enqueue detached incarnation frees. Drain them
+        // before selecting what stops next. Only `#[background]` turns may
+        // never be quiet, and the driver returns once they alone remain.
+        crate::driver::run_to_quiescence();
+        // A supervisor stop under way, such as one `main` or a stop hook
+        // requested, finishes its own tree first, hooks included: they may
+        // still call any actor the order ends next, a `#[background]` one
+        // included. The driver recovers a stall in it before reporting one.
+        let under_way = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
+        if under_way() {
+            if crate::driver::advance_program(under_way) == crate::driver::Advance::Stuck {
+                return false;
+            }
+            continue;
+        }
+        // `#[background]` actors go next, quietly, and so do any that a stop
+        // hook starts (HEW-SPEC-2026 §5.9.1).
         let background = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
             crate::lifetime::live_actors::StopSelection::Background,
         );
         if !background.is_empty() {
             if !await_ends(&background, Request::Terminate) {
-                return false;
-            }
-            continue;
-        }
-        // Root teardown can enqueue detached incarnation frees. Drain them
-        // before selecting what stops next.
-        crate::driver::run_to_quiescence();
-        // A supervisor stop under way, such as one a stop hook requested,
-        // finishes its own tree, hooks included, before anything else stops:
-        // those hooks may still call the actors the order stops next.
-        let under_way = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
-        if under_way() {
-            if crate::driver::advance_program(under_way) == crate::driver::Advance::Stuck {
                 return false;
             }
             continue;

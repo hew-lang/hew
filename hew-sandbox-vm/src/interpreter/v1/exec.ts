@@ -8704,10 +8704,12 @@ class ExecutorV1 {
   }
 
   /// The stop order (HEW-SPEC-2026 §5.9.4), once no work remains or what
-  /// remained was cancelled. Unsupervised actors stop first, in reverse spawn
-  /// order and awaited together, so their stop hooks can still call supervised
-  /// services; then each top-level supervisor, in reverse spawn order. Stop
-  /// hooks may spawn, so the order repeats until nothing is left.
+  /// remained was cancelled. A supervisor stop under way finishes first, then
+  /// `#[background]` actors end quietly. Unsupervised actors stop next, in
+  /// reverse spawn order and awaited together, so their stop hooks can still
+  /// call supervised services; then each top-level supervisor, in reverse
+  /// spawn order. Stop hooks may spawn, so the order repeats until nothing is
+  /// left.
   private async stopProgram(): Promise<void> {
     this.phase = "stopping";
     this.ended = true;
@@ -8724,7 +8726,18 @@ class ExecutorV1 {
         )
         .reverse();
     for (;;) {
-      // `#[background]` actors go first, quietly, and so do any that a stop
+      // A supervisor stop under way, such as one a stop hook requested,
+      // finishes first, hooks included: they may still call any actor the
+      // order ends next, a `#[background]` one included.
+      const underWay = [...this.supervisors.values()].filter(
+        (owner) => !owner.alive && !owner.completed,
+      );
+      if (underWay.length > 0) {
+        await this.settle(() => underWay.some((owner) => !owner.completed));
+        // One that nothing could end stays behind; the order goes on.
+        if (underWay.every((owner) => owner.completed)) continue;
+      }
+      // `#[background]` actors go next, quietly, and so do any that a stop
       // hook starts (HEW-SPEC-2026 §5.9.1).
       const background = [...this.actors.values()]
         .filter((actor) => actor.layout.background && !actor.completed)

@@ -811,6 +811,43 @@ fn a_stuck_stop_while_main_waits_is_a_stall() {
     });
 }
 
+/// A stall that holds a turn in each later phase of the stop order: every phase
+/// settles on its own actors, so the turn of each phase is cancelled when its
+/// phase comes and both hooks run.
+#[test]
+fn a_stall_is_cancelled_by_the_phase_that_owns_it() {
+    check(&Case {
+        intent: "an unsupervised and a supervised stuck turn beside a background actor both run their hooks",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stall-reaches-every-phase.hew"
+        ),
+        stdout: "main done\nunsupervised stop\nsupervised stop\n",
+        report: "hew: program cannot finish: 2 actors wait on work that cannot arrive\n\
+                 hew:   Consumer#2 handler drain: waiting on a stream\n\
+                 hew:   Consumer#3 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
+/// A stuck stop under way finishes, hooks included, before `#[background]`
+/// actors end, so its recovered hook can still call one.
+#[test]
+fn a_stuck_stop_finishes_before_background_actors_end() {
+    check(&Case {
+        intent: "the recovered hook of a stop main waits for reaches a background actor",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/program-end-stuck-stop-hook-calls-background.hew"
+        ),
+        stdout: "consumer stop saw 7\n",
+        report: "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+                 hew:   main: suspended\n\
+                 hew:   Consumer#2 handler drain: waiting on a stream\n",
+        exit: 1,
+        ..QUIET
+    });
+}
+
 /// The same stall under a nested supervisor, and for a pool member: the stuck
 /// turn is found through the teardown of each.
 #[test]

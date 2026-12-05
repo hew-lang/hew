@@ -1501,6 +1501,30 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         },
     ),
     (
+        "program-end-stall-reaches-every-phase",
+        "tests/core-acceptance/cases/program-end-stall-reaches-every-phase.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 2 actors wait on work that cannot arrive",
+            listed: &[
+                ("hew:   Consumer#2", " handler drain: waiting on a stream"),
+                ("hew:   Consumer#3", " handler drain: waiting on a stream"),
+            ],
+            unlisted: &["hew:   Cache#"],
+        },
+    ),
+    (
+        "program-end-stuck-stop-hook-calls-background",
+        "tests/core-acceptance/cases/program-end-stuck-stop-hook-calls-background.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Consumer#", "handler drain: waiting on a stream"),
+            ],
+            unlisted: &["hew:   Cache#"],
+        },
+    ),
+    (
         "program-end-stuck-stop-while-main-waits",
         "tests/core-acceptance/cases/program-end-stuck-stop-while-main-waits.hew",
         ProgramEndReport::Report {

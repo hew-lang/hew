@@ -1,0 +1,55 @@
+// A program stalls with an unsupervised actor and a supervised child each stuck
+// in a turn that nothing can wake, beside an idle #[background] actor. Each
+// phase of the stop order settles on its own actors and leaves the rest of the
+// stall to the phase that owns it: the #[background] actor ends quietly, the
+// unsupervised actor's turn is cancelled and its hook runs, then the
+// supervisor's stop cancels its child's turn and that hook runs too. The stall
+// is reported once and the run exits 1.
+//
+// Negative control: a phase that waits for the whole runtime to go quiet
+// finds the later phase's stuck turn, has nothing of its own to cancel and
+// gives up the stop, so neither hook runs.
+import std.stream;
+
+#[background]
+actor Cache {
+    receive fn get() -> i64 {
+        7
+    }
+}
+
+actor Consumer {
+    let name: string;
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} stop");
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer { name: "supervised" };
+}
+
+fn main() {
+    let cache = spawn Cache;
+    let loose = spawn Consumer { name: "unsupervised" };
+    let pipeline = spawn Pipeline;
+    let _ = mailbox(loose).drain();
+    let _ = mailbox(pipeline.consumer).drain();
+    println("main done");
+}

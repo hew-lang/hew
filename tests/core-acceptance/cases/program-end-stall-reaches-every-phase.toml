@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-stall-reaches-every-phase"
+intent = "A stall that holds an unsupervised actor and a supervised child beside a #[background] actor is cancelled phase by phase: each phase settles on its own actors, both stop hooks run, and the run exits 1."
+source = "cases/program-end-stall-reaches-every-phase.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\nunsupervised stop\nsupervised stop\n"
+exit = 1

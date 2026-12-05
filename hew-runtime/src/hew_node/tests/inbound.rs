@@ -9,6 +9,49 @@ use crate::peer_binding::{ClaimState, ConnectionOrigin};
 use crate::util::CondvarExt;
 use std::sync::LazyLock;
 
+/// The test pairs expose bound listeners before returning. The dial completes
+/// its own publication synchronously; the accept worker signals its exit.
+pub(super) fn connect_started_nodes(initiator: &TestNode, responder: &TestNode, address: &CStr) {
+    // SAFETY: both fixtures own their started nodes throughout the handshake.
+    unsafe {
+        assert_eq!(
+            hew_node_connect(initiator.as_ptr(), address.as_ptr()),
+            0,
+            "dial failed: {:?}",
+            crate::stream_error::take_last_error()
+        );
+        assert!(
+            (&*(*responder.as_ptr()).conn_mgr)
+                .wait_for_inbound_admissions_for_test(Duration::from_secs(5)),
+            "accepted handshake did not finish"
+        );
+        for (node, peer) in [(initiator, responder), (responder, initiator)] {
+            let manager = &*(*node.as_ptr()).conn_mgr;
+            let peer = &*peer.as_ptr();
+            let identity = peer.auth.node_identity().expect("peer identity");
+            let claim = connection::claim_send_by_identity(manager, identity, None)
+                .expect("published carrier for the authenticated peer");
+            assert_eq!(
+                connection::authenticated_peer_node_id_for_conn(manager, claim.connection_id()),
+                peer.route_slot
+            );
+        }
+    }
+}
+
+/// Observe state with no notification interface until its owner publishes it.
+#[track_caller]
+pub(super) fn wait_for(description: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+        thread::yield_now();
+    }
+}
+
 #[test]
 fn secondary_node_stop_does_not_fail_current_node_pending_asks() {
     let _guard = crate::runtime_test_guard();
@@ -91,8 +134,7 @@ fn replies_select_the_request_publication_during_connection_overlap() {
     let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
     // SAFETY: both test nodes retain their managers and routing tables.
     let (client_manager, server_manager, client_routes, server_routes) = unsafe {
-        connect_with_retry(client.as_ptr(), &address);
-        wait_for_handshake(client.as_ptr(), server.as_ptr());
+        connect_started_nodes(&client, &server, &address);
         (
             (*client.as_ptr()).conn_mgr,
             (*server.as_ptr()).conn_mgr,
@@ -112,12 +154,6 @@ fn replies_select_the_request_publication_during_connection_overlap() {
         connection::claim_send_by_identity(unsafe { &*server_manager }, client_identity, None)
             .unwrap()
             .publication_token;
-    // The accepted publisher must finish before these probes can belong to
-    // its successor. The client's dial already completed synchronously.
-    assert!(
-        // SAFETY: the server retains its manager through this complete test.
-        unsafe { &*server_manager }.wait_for_inbound_admissions_for_test(Duration::from_secs(5))
-    );
     let (client_entered, client_wait) = std::sync::mpsc::channel();
     let (client_release, client_resume) = std::sync::mpsc::channel();
     let (server_entered, server_wait) = std::sync::mpsc::channel();
@@ -327,26 +363,24 @@ fn node_stop_drains_inbound_ask_active() {
             .expect("conn_mgr must have inbound_ask_active");
 
     per_mgr_active.fetch_add(1, Ordering::AcqRel);
-    let per_mgr_clone = Arc::clone(&per_mgr_active);
-    let (stopping_tx, stopping_rx) = std::sync::mpsc::channel::<()>();
-    let decrement_handle = thread::spawn(move || {
-        stopping_rx.recv().expect("stop start signal");
-        per_mgr_clone.fetch_sub(1, Ordering::AcqRel);
-    });
+    // SAFETY: acquire the gate while the running node still owns its manager.
+    let closed =
+        unsafe { connection::hew_connmgr_inbound_spawn_closed_flag((*node.as_ptr()).conn_mgr) }
+            .unwrap();
 
     let node_ptr = node.as_ptr() as usize;
+    let active_at_return = Arc::clone(&per_mgr_active);
     let stop_handle = thread::spawn(move || {
-        // SAFETY: node stays owned by TestNode until this thread joins.
-        unsafe { hew_node_stop(node_ptr as *mut HewNode) }
+        // SAFETY: the fixture owns the node until this thread joins.
+        let status = unsafe { hew_node_stop(node_ptr as *mut HewNode) };
+        (status, active_at_return.load(Ordering::Acquire))
     });
-    stopping_tx.send(()).expect("decrement thread live");
-    assert_eq!(stop_handle.join().expect("stop thread panicked"), 0);
-    decrement_handle.join().expect("decrement thread panicked");
-
+    wait_for("stop to close admission", || closed.load(Ordering::SeqCst));
+    per_mgr_active.fetch_sub(1, Ordering::AcqRel);
     assert_eq!(
-        per_mgr_active.load(Ordering::Acquire),
-        0,
-        "per-manager counter must be zero after node_stop"
+        stop_handle.join().expect("stop thread panicked"),
+        (0, 0),
+        "stop must return after the last inbound request drains"
     );
 
     crate::registry::hew_registry_clear();
@@ -386,10 +420,7 @@ fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 354);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until teardown.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     // SAFETY: node2 was started above and its conn_mgr is live here.
     let per_mgr_active =
@@ -423,7 +454,7 @@ fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
     });
 
     assert!(
-        INBOUND_ASK_ERROR_REPLY_HOOK.wait_until_entered(),
+        INBOUND_ASK_ERROR_REPLY_HOOK.wait_for_enter(Duration::from_secs(5)),
         "inbound ask error path never reached the feature-flags lookup hook"
     );
     assert_eq!(
@@ -432,33 +463,35 @@ fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
         "worker must remain counted while the error path is blocked"
     );
 
+    // SAFETY: capture the manager's gate before starting teardown.
+    let closed =
+        unsafe { connection::hew_connmgr_inbound_spawn_closed_flag((*node2.as_ptr()).conn_mgr) }
+            .unwrap();
     let (stop_tx, stop_rx) = std::sync::mpsc::channel();
     let node2_ptr = node2.as_ptr() as usize;
     let stop_handle = thread::spawn(move || {
         // SAFETY: node2_ptr comes from the live TestNode allocation above
         // and remains valid until this stop thread joins.
         let rc = unsafe { hew_node_stop(node2_ptr as *mut HewNode) };
-        stop_tx.send(rc).expect("stop result receiver dropped");
+        let reached_free = NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_until_entered();
+        let _ = stop_tx.send((rc, reached_free));
     });
 
+    wait_for("stop to close admission", || closed.load(Ordering::SeqCst));
     assert!(
-        !NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_for_enter(Duration::from_millis(100)),
+        !NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_for_enter(Duration::ZERO),
         "hew_node_stop must not reach conn_mgr free while an inbound-ask error worker still holds the manager"
     );
 
     INBOUND_ASK_ERROR_REPLY_HOOK.release();
     router.join().expect("router completed");
 
-    assert!(
-        NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_until_entered(),
-        "hew_node_stop should reach conn_mgr free after the worker drains"
-    );
     assert_eq!(
         stop_rx
-            .recv()
+            .recv_timeout(Duration::from_secs(5))
             .expect("hew_node_stop did not finish after the worker drained"),
-        0,
-        "hew_node_stop should succeed once the inbound-ask worker drains"
+        (0, true),
+        "stop must free the manager and finish after the worker drains"
     );
     stop_handle.join().expect("stop thread panicked");
 
@@ -543,7 +576,7 @@ fn node_stop_drain_waits_for_router_wedged_after_counter_increment() {
     });
 
     assert!(
-        INBOUND_ROUTER_AFTER_INCREMENT_HOOK.wait_until_entered(),
+        INBOUND_ROUTER_AFTER_INCREMENT_HOOK.wait_for_enter(Duration::from_secs(5)),
         "router never reached the post-increment hook"
     );
     assert_eq!(
@@ -554,6 +587,10 @@ fn node_stop_drain_waits_for_router_wedged_after_counter_increment() {
 
     // Start stop on another thread. It closes the spawn gate (SeqCst) and
     // drains; the drain MUST block on the wedged router's increment.
+    // SAFETY: capture the manager's gate before starting teardown.
+    let closed =
+        unsafe { connection::hew_connmgr_inbound_spawn_closed_flag((*node.as_ptr()).conn_mgr) }
+            .unwrap();
     let node_ptr = node.as_ptr() as usize;
     let (stop_tx, stop_rx) = std::sync::mpsc::channel();
     let stop_handle = thread::spawn(move || {
@@ -564,13 +601,17 @@ fn node_stop_drain_waits_for_router_wedged_after_counter_increment() {
 
     // The drain is wedged: stop must NOT reach the conn_mgr free while the
     // counted router is still parked at the hook.
+    wait_for("stop to close admission", || closed.load(Ordering::SeqCst));
     assert!(
-        !NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_for_enter(Duration::from_millis(200)),
+        !NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_for_enter(Duration::ZERO),
         "hew_node_stop reached conn_mgr free while a router counted by the drain was still wedged \
          — the spawn-gate/counter protocol failed to keep the worker visible to the drain"
     );
     assert!(
-        stop_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+        matches!(
+            stop_rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ),
         "hew_node_stop returned before the wedged router drained"
     );
 
@@ -582,12 +623,12 @@ fn node_stop_drain_waits_for_router_wedged_after_counter_increment() {
     router_handle.join().expect("router thread panicked");
 
     assert!(
-        NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_until_entered(),
+        NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_for_enter(Duration::from_secs(5)),
         "hew_node_stop never reached conn_mgr free after the wedged router drained"
     );
     assert_eq!(
         stop_rx
-            .recv()
+            .recv_timeout(Duration::from_secs(5))
             .expect("hew_node_stop did not finish after the router drained"),
         0,
         "hew_node_stop should succeed once the wedged router drained"
@@ -668,10 +709,7 @@ fn handle_inbound_ask_capture_safe_for_secondary_node_freed_connmgr() {
     // back to node1 — the entry `feature_flags_for_node` would walk if the
     // capture dereferenced the (soon-to-be-freed) manager.
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until teardown.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     // Capture node2's manager pointer (as an integer to ferry across the
     // thread) and a clone of its `shutdown_started` (`reconnect_shutdown`)
@@ -705,7 +743,7 @@ fn handle_inbound_ask_capture_safe_for_secondary_node_freed_connmgr() {
     });
 
     assert!(
-        INBOUND_ASK_REPLY_ADMISSION_HOOK.wait_until_entered(),
+        INBOUND_ASK_REPLY_ADMISSION_HOOK.wait_for_enter(Duration::from_secs(5)),
         "straggler worker never reached the feature-flags capture hook"
     );
 
@@ -763,18 +801,10 @@ fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
     let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
     let mut previous_publication = None;
     for iteration in 0..2 {
-        // SAFETY: both authenticated nodes remain live through the reconnect.
-        unsafe { connect_with_retry(peer.as_ptr(), &address) };
-        // The old connection can remain authenticated while its replacement is
-        // being published. Wait for the receiver's new claim before exporting.
-        let claim = loop {
-            if let Some(claim) = connection::claim_send_by_identity(manager, peer_id, None) {
-                if Some(claim.publication_token) != previous_publication {
-                    break claim;
-                }
-            }
-            thread::yield_now();
-        };
+        connect_started_nodes(&peer, &node, &address);
+        let claim = connection::claim_send_by_identity(manager, peer_id, None)
+            .expect("receiver must publish the new claim");
+        assert_ne!(Some(claim.publication_token), previous_publication);
         let publication = claim.publication_token;
         let location = connection::local_location_for_actor(manager, actor_id).unwrap();
         let (_export, offer) = manager
@@ -872,8 +902,7 @@ fn service_revocation_refuses_an_already_queued_dispatch_claim() {
     let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
     // SAFETY: this test retains both nodes and the actor until all requests retire.
     let (actor_id, incarnation, manager, peer_id) = unsafe {
-        connect_with_retry(peer.as_ptr(), &address);
-        wait_for_handshake(peer.as_ptr(), node.as_ptr());
+        connect_started_nodes(&peer, &node, &address);
         (
             (*actor).id,
             crate::lifetime::live_actors::ActorIncarnation::of(actor),
@@ -1053,8 +1082,7 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
             let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
             // SAFETY: this test retains both nodes and the actor until all requests retire.
             let (actor_id, incarnation, manager, peer_id) = unsafe {
-                connect_with_retry(peer.as_ptr(), &address);
-                wait_for_handshake(peer.as_ptr(), node.as_ptr());
+                connect_started_nodes(&peer, &node, &address);
                 (
                     (*actor).id,
                     crate::lifetime::live_actors::ActorIncarnation::of(actor),
@@ -1187,15 +1215,17 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
     }
 }
 
-fn await_observation_setup(operation: *mut crate::actor_observe::HewNativeActorObservation) {
+fn await_observation_setup(
+    operation: *mut crate::actor_observe::HewNativeActorObservation,
+    readiness: &crate::wake::blocking::Readiness,
+) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     // SAFETY: each fixture retains its unique operation until this helper returns.
     while unsafe { crate::actor_observe::hew_native_actor_observe_poll(operation) } == -1 {
         assert!(
-            std::time::Instant::now() < deadline,
+            readiness.wait_until(deadline),
             "peer setup acknowledgement timed out"
         );
-        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
@@ -1220,8 +1250,7 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
     let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
     // SAFETY: both nodes and actor allocations remain live through all observers.
     unsafe {
-        connect_with_retry(client.as_ptr(), &address);
-        wait_for_handshake(client.as_ptr(), server.as_ptr());
+        connect_started_nodes(&client, &server, &address);
         let client_manager = &*(*client.as_ptr()).conn_mgr;
         let server_manager = &*(*server.as_ptr()).conn_mgr;
         let client_identity = (*client.as_ptr()).auth.node_identity().unwrap();
@@ -1283,7 +1312,7 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         let previous = crate::execution_context::set_current_context(&raw mut context);
         let monitor =
             crate::actor_observe::hew_native_actor_observe_new(token, 0, waker.descriptor());
-        await_observation_setup(monitor);
+        await_observation_setup(monitor, &readiness);
         let mut monitor_id = 0;
         assert_eq!(
             crate::actor_observe::hew_native_actor_observe_take(monitor, &raw mut monitor_id),
@@ -1295,7 +1324,7 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         // A counterfeit grant cannot subscribe even though it has the exact Location.
         let refused =
             crate::actor_observe::hew_native_actor_observe_new(same, 0, waker.descriptor());
-        await_observation_setup(refused);
+        await_observation_setup(refused, &readiness);
         assert!(
             crate::actor_observe::hew_native_actor_observe_take(refused, &raw mut monitor_id) < 0
         );
@@ -1303,25 +1332,19 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
 
         // The reciprocal half completes before the original link is acknowledged.
         let link = crate::actor_observe::hew_native_actor_observe_new(token, 1, waker.descriptor());
-        await_observation_setup(link);
+        await_observation_setup(link, &readiness);
         assert_eq!(
             crate::actor_observe::hew_native_actor_observe_take(link, &raw mut monitor_id),
             0
         );
         crate::actor_observe::hew_native_actor_observe_free(link);
         crate::link::hew_native_actor_unlink(token);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while crate::runtime::rt_current()
-            .monitors
-            .pending_observation_count()
-            > 2
-        {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "unlink retained a reciprocal observation"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        wait_for("unlink to release the reciprocal observation", || {
+            crate::runtime::rt_current()
+                .monitors
+                .pending_observation_count()
+                <= 2
+        });
         drop(export);
         assert_eq!(
             hew_actor_handle_identical(token, same),
@@ -1330,7 +1353,7 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         );
         let revoked =
             crate::actor_observe::hew_native_actor_observe_new(token, 1, waker.descriptor());
-        await_observation_setup(revoked);
+        await_observation_setup(revoked, &readiness);
         assert!(
             crate::actor_observe::hew_native_actor_observe_take(revoked, &raw mut monitor_id) < 0
         );
@@ -1350,11 +1373,9 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while hew_actor_wait_poll(stopped) == 0 {
             assert!(
-                std::time::Instant::now() < deadline,
+                readiness.wait_until(deadline),
                 "stopped missed the peer terminal notice"
             );
-            let _ = readiness.take_ready();
-            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(hew_actor_wait_poll(stopped), 1);
         assert!(
@@ -1492,7 +1513,7 @@ unsafe fn await_kept_connection(node: &TestNode, peer: &TestNode, origin: Connec
             std::time::Instant::now() < deadline,
             "never kept only the {origin:?} connection: {view:?}"
         );
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::thread::yield_now();
     }
 }
 
@@ -1606,8 +1627,7 @@ struct CrossingProgress {
 
 type Progress = Arc<(Mutex<CrossingProgress>, std::sync::Condvar)>;
 
-/// Block until `ready` holds, re-checking it as the progress changes and
-/// every millisecond for conditions read off a node; records a timeout.
+/// Block until the script reports the next event or its deadline expires.
 fn await_progress(progress: &Progress, ready: impl Fn(&CrossingProgress) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let (lock, condvar) = &**progress;
@@ -1617,9 +1637,7 @@ fn await_progress(progress: &Progress, ready: impl Fn(&CrossingProgress) -> bool
             state.timed_out = true;
             return;
         };
-        state = condvar
-            .wait_timeout_or_recover(state, left.min(std::time::Duration::from_millis(1)))
-            .0;
+        state = condvar.wait_timeout_or_recover(state, left).0;
     }
 }
 
@@ -1772,21 +1790,17 @@ fn peer_without_responder_commit_is_refused_at_both_ends() {
                     .is_some_and(|error| error.contains("requires cluster protocol feature 4")),
                 "{case}: the dial reports the missing feature: {dial:?}"
             );
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                let views = (peer_view(lower, higher), peer_view(higher, lower));
-                if views.0.installed == 0
-                    && views.1.installed == 0
-                    && views.0.owner.is_none()
-                    && views.1.owner.is_none()
-                {
-                    break;
-                }
+            for (local, peer) in [(lower, higher), (higher, lower)] {
                 assert!(
-                    std::time::Instant::now() < deadline,
-                    "{case}: neither end admits the other: {views:?}"
+                    (&*(*local.as_ptr()).conn_mgr)
+                        .wait_for_inbound_admissions_for_test(Duration::from_secs(5)),
+                    "{case}: admission did not finish"
                 );
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                let view = peer_view(local, peer);
+                assert!(
+                    view.installed == 0 && view.owner.is_none(),
+                    "{case}: peer was admitted: {view:?}"
+                );
             }
             assert_eq!(hew_node_stop(b.as_ptr()), 0);
             assert_eq!(hew_node_stop(a.as_ptr()), 0);
@@ -1890,10 +1904,22 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
                     // Hold the higher node's own dial until the lower node's
                     // dial has published here, so the higher dial yields.
                     (Point::Authenticated, ConnectionOrigin::Dialled) => {
-                        await_progress(&progress, |_| {
-                            connection::peer_connection_view(mgr, lower_identity).owner
-                                == Some((ClaimState::Published, ConnectionOrigin::Accepted))
-                        });
+                        let (claims, changed) = &mgr.claims;
+                        let (_claims, timeout) = changed
+                            .wait_timeout_while(
+                                claims.lock_or_recover(),
+                                Duration::from_secs(5),
+                                |claims| {
+                                    !claims.get(&lower_identity).is_some_and(|claim| {
+                                        claim.state == ClaimState::Published
+                                            && claim.origin == ConnectionOrigin::Accepted
+                                    })
+                                },
+                            )
+                            .unwrap();
+                        if timeout.timed_out() {
+                            progress.0.lock_or_recover().timed_out = true;
+                        }
                     }
                     (Point::Admitted(conn_id), ConnectionOrigin::Dialled) => {
                         connection::install_stand_in_for_test(mgr, conn_id);
@@ -1987,33 +2013,85 @@ fn later_redial_replaces_the_lower_node_dial() {
     crate::registry::hew_registry_clear();
 }
 
-/// Forward one accepted connection to `upstream_port` after `delay`.
-fn delayed_proxy(upstream_port: u16, delay: std::time::Duration) -> u16 {
+/// Accept the dial at the proxy without forwarding its first frame.
+fn begin_proxied_dial(
+    node: &TestNode,
+) -> (
+    thread::JoinHandle<(c_int, Option<String>)>,
+    std::net::TcpStream,
+) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("proxy listener");
+    listener.set_nonblocking(true).expect("non-blocking accept");
     let port = listener.local_addr().expect("proxy address").port();
-    std::thread::spawn(move || {
-        let Ok((client, _)) = listener.accept() else {
-            return;
-        };
-        std::thread::sleep(delay);
-        let Ok(upstream) = std::net::TcpStream::connect(("127.0.0.1", upstream_port)) else {
-            return;
-        };
-        let pipe = |mut from: std::net::TcpStream, mut to: std::net::TcpStream| {
-            std::thread::spawn(move || {
-                let _ = std::io::copy(&mut from, &mut to);
-                let _ = to.shutdown(std::net::Shutdown::Both);
-                let _ = from.shutdown(std::net::Shutdown::Both);
-            });
-        };
-        let (client_copy, upstream_copy) = (
-            client.try_clone().expect("clone client"),
-            upstream.try_clone().expect("clone upstream"),
-        );
-        pipe(client, upstream);
-        pipe(upstream_copy, client_copy);
-    });
-    port
+    let dial = spawn_dial(node, port, &Arc::new(std::sync::Barrier::new(1)), None);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match listener.accept() {
+            Ok((client, _)) => {
+                client
+                    .set_nonblocking(false)
+                    .expect("blocking proxy stream");
+                return (dial, client);
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                thread::yield_now();
+            }
+            Err(error) => {
+                drop(listener);
+                let result = dial.join().expect("proxied dial");
+                panic!("proxy accept failed: {error}, dial {result:?}");
+            }
+        }
+    }
+}
+
+fn forward_proxy(client: std::net::TcpStream, upstream_port: u16) {
+    let upstream =
+        std::net::TcpStream::connect(("127.0.0.1", upstream_port)).expect("proxy upstream");
+    let pipe = |mut from: std::net::TcpStream, mut to: std::net::TcpStream| {
+        thread::spawn(move || {
+            let _ = std::io::copy(&mut from, &mut to);
+            let _ = to.shutdown(std::net::Shutdown::Both);
+            let _ = from.shutdown(std::net::Shutdown::Both);
+        });
+    };
+    pipe(
+        client.try_clone().expect("clone client"),
+        upstream.try_clone().expect("clone upstream"),
+    );
+    pipe(upstream, client);
+}
+
+pub(super) struct SimulatedNodeClock;
+
+impl SimulatedNodeClock {
+    pub(super) fn start(start_ms: i64) -> Self {
+        crate::deterministic::hew_simtime_enable(start_ms);
+        Self
+    }
+
+    pub(super) fn for_process_wheel() -> Self {
+        // SAFETY: sample the wheel's monotonic timeline before freezing it.
+        let now = unsafe { crate::clock::hew_now_ms() };
+        Self::start(i64::try_from(now).unwrap())
+    }
+
+    pub(super) fn advance_wheel(millis: u64) {
+        crate::deterministic::hew_simtime_advance_ms(i64::try_from(millis).unwrap());
+        // SAFETY: the runtime retains its process wheel while this test runs.
+        unsafe {
+            crate::timer_wheel::hew_timer_wheel_tick(crate::timer_periodic::global_wheel());
+        }
+    }
+}
+
+impl Drop for SimulatedNodeClock {
+    fn drop(&mut self) {
+        crate::deterministic::hew_simtime_disable();
+    }
 }
 
 /// Crossing dials whose paths differ in latency still settle on one
@@ -2026,6 +2104,7 @@ fn delayed_proxy(upstream_port: u16, delay: std::time::Duration) -> u16 {
 #[test]
 fn crossing_dials_with_skewed_latency_keep_one_connection() {
     let _guard = crate::runtime_test_guard();
+    let _clock = SimulatedNodeClock::start(0);
     crate::registry::hew_registry_clear();
     for (delay_ms, redial) in [
         (0, false),
@@ -2044,32 +2123,34 @@ fn crossing_dials_with_skewed_latency_keep_one_connection() {
                     } else {
                         ((&b, port_b), (&a, port_a))
                     };
-                let delay = std::time::Duration::from_millis(delay_ms);
-                let (slow, slow_target, slow_direct, fast, fast_target) = if slow_higher {
-                    (
-                        higher,
-                        delayed_proxy(lower_port, delay),
-                        lower_port,
-                        lower,
-                        higher_port,
-                    )
+                let (slow, slow_direct, fast, fast_target) = if slow_higher {
+                    (higher, lower_port, lower, higher_port)
                 } else {
-                    (
-                        lower,
-                        delayed_proxy(higher_port, delay),
-                        higher_port,
-                        higher,
-                        lower_port,
-                    )
+                    (lower, higher_port, higher, lower_port)
                 };
                 let start = Arc::new(std::sync::Barrier::new(1));
-                let slow_dial = spawn_dial(slow, slow_target, &start, None);
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                let (slow_dial, client) = begin_proxied_dial(slow);
+                let mut held = Some(client);
+                if delay_ms == 0 {
+                    forward_proxy(held.take().unwrap(), slow_direct);
+                    wait_for("first dial to settle", || slow_dial.is_finished());
+                }
+                crate::deterministic::hew_simtime_advance_ms(100);
                 let fast_dial = spawn_dial(fast, fast_target, &start, None);
+                // The direct dial has authenticated and settled before the
+                // proxy releases the delayed dial or the slow node redials.
+                wait_for("direct dial to settle", || fast_dial.is_finished());
                 let redial = redial.then(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    spawn_dial(slow, slow_direct, &start, None)
+                    crate::deterministic::hew_simtime_advance_ms(50);
+                    let dial = spawn_dial(slow, slow_direct, &start, None);
+                    wait_for("direct redial to settle", || dial.is_finished());
+                    dial
                 });
+                if let Some(client) = held {
+                    let elapsed = if redial.is_some() { 150 } else { 100 };
+                    crate::deterministic::hew_simtime_advance_ms(delay_ms - elapsed);
+                    forward_proxy(client, slow_direct);
+                }
                 let dials = (
                     slow_dial.join().expect("slow dial"),
                     fast_dial.join().expect("fast dial"),
@@ -2096,6 +2177,7 @@ fn crossing_dials_with_skewed_latency_keep_one_connection() {
 #[test]
 fn initiator_that_gives_up_after_the_commit_keeps_the_shared_connection() {
     let _guard = crate::runtime_test_guard();
+    let _clock = SimulatedNodeClock::start(0);
     crate::registry::hew_registry_clear();
     let (a, port_a, b, port_b) = start_authorized_tcp_pair(357, 358);
     // SAFETY: both nodes stay started until the stops below.
@@ -2117,16 +2199,34 @@ fn initiator_that_gives_up_after_the_commit_keeps_the_shared_connection() {
         );
         // Hold the redial past its attempt budget once it is waiting for the
         // commit, so it gives up after the responder has committed.
-        let lower_hook: connection::admission_script::Hook = Arc::new(|point, origin| {
-            if point == connection::admission_script::Point::AwaitingCommit
-                && origin == ConnectionOrigin::Dialled
-            {
-                std::thread::sleep(
-                    crate::transport::CONNECTION_ATTEMPT_TIMEOUT
-                        + std::time::Duration::from_millis(100),
-                );
-            }
-        });
+        let higher_mgr = (*higher.as_ptr()).conn_mgr as usize;
+        let peer_id = (*lower.as_ptr()).auth.node_identity().unwrap();
+        let reserved = Arc::new(AtomicBool::new(false));
+        let lower_hook: connection::admission_script::Hook = {
+            let reserved = Arc::clone(&reserved);
+            Arc::new(move |point, origin| {
+                if point == connection::admission_script::Point::AwaitingCommit
+                    && origin == ConnectionOrigin::Dialled
+                {
+                    // The higher node retains its manager through the dial.
+                    let manager = &*(higher_mgr as *const connection::HewConnMgr);
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while connection::peer_connection_view(manager, peer_id).owner
+                        != Some((ClaimState::Reserved, ConnectionOrigin::Accepted))
+                    {
+                        if std::time::Instant::now() >= deadline {
+                            return;
+                        }
+                        thread::yield_now();
+                    }
+                    reserved.store(true, Ordering::Release);
+                    let budget_ms =
+                        i64::try_from(crate::transport::CONNECTION_ATTEMPT_TIMEOUT.as_millis())
+                            .unwrap();
+                    crate::deterministic::hew_simtime_advance_ms(budget_ms + 1);
+                }
+            })
+        };
         let script = connection::admission_script::install(&[(
             (*lower.as_ptr()).conn_mgr.cast_const(),
             lower_hook,
@@ -2135,6 +2235,10 @@ fn initiator_that_gives_up_after_the_commit_keeps_the_shared_connection() {
             hew_node_connect(lower.as_ptr(), higher_address.as_ptr()),
             0,
             "the redial gave up"
+        );
+        assert!(
+            reserved.load(Ordering::Acquire),
+            "responder never reserved the redial"
         );
         drop(script);
         await_one_shared_connection(lower, higher, "after the abandoned redial");
@@ -2225,7 +2329,7 @@ fn responder_keeps_the_shared_connection_while_it_awaits_the_echo() {
                 if std::time::Instant::now() >= deadline {
                     return Err("the responder never reserved the redial".into());
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::yield_now();
             }
             let shared = connection::claim_send_by_identity(&*higher_mgr, lower_identity, None)
                 .ok_or("the responder cannot send on the shared connection")?;
@@ -2284,6 +2388,7 @@ fn responder_keeps_the_shared_connection_while_it_awaits_the_echo() {
 #[test]
 fn late_redial_through_a_slow_path_keeps_one_shared_connection() {
     let _guard = crate::runtime_test_guard();
+    let _clock = SimulatedNodeClock::start(0);
     crate::registry::hew_registry_clear();
     for round in 0..3 {
         let (a, port_a, b, port_b) = start_authorized_tcp_pair(355, 356);
@@ -2297,15 +2402,15 @@ fn late_redial_through_a_slow_path_keeps_one_shared_connection() {
             let higher_address = CString::new(format!("127.0.0.1:{higher_port}")).unwrap();
             assert_eq!(hew_node_connect(lower.as_ptr(), higher_address.as_ptr()), 0);
             await_one_shared_connection(lower, higher, "first dial");
-            let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let held = Arc::new(AtomicBool::new(false));
             let higher_hook: connection::admission_script::Hook = {
                 let held = Arc::clone(&held);
                 Arc::new(move |point, origin| {
                     if point == connection::admission_script::Point::Authenticated
                         && origin == ConnectionOrigin::Accepted
-                        && !held.swap(true, std::sync::atomic::Ordering::AcqRel)
+                        && !held.swap(true, Ordering::AcqRel)
                     {
-                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        crate::deterministic::hew_simtime_advance_ms(300);
                     }
                 })
             };
@@ -2313,9 +2418,14 @@ fn late_redial_through_a_slow_path_keeps_one_shared_connection() {
                 (*higher.as_ptr()).conn_mgr.cast_const(),
                 higher_hook,
             )]);
-            let proxy = delayed_proxy(higher_port, std::time::Duration::from_millis(1500));
-            let target = CString::new(format!("127.0.0.1:{proxy}")).unwrap();
-            let rc = hew_node_connect(lower.as_ptr(), target.as_ptr());
+            let (dial, client) = begin_proxied_dial(lower);
+            crate::deterministic::hew_simtime_advance_ms(1500);
+            forward_proxy(client, higher_port);
+            let (rc, _) = dial.join().expect("proxied redial");
+            assert!(
+                held.load(Ordering::Acquire),
+                "redial did not reach the responder"
+            );
             drop(script);
             await_one_shared_connection(lower, higher, &format!("round {round}: redial rc {rc}"));
             assert_eq!(hew_node_stop(b.as_ptr()), 0);
@@ -2371,6 +2481,6 @@ unsafe fn await_one_shared_connection(lower: &TestNode, higher: &TestNode, case:
             std::time::Instant::now() < deadline,
             "{case}: no shared connection: lower {lower_view:?}, higher {higher_view:?}"
         );
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::thread::yield_now();
     }
 }

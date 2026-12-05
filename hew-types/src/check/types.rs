@@ -4652,6 +4652,13 @@ impl Checker {
             .allocate_embedded_module_index(dotted_module)
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "test")),
+        expect(
+            clippy::unused_self,
+            reason = "only test builds can override this per checker"
+        )
+    )]
     pub(super) fn allows_prelude_redeclaration(&self) -> bool {
         #[cfg(any(test, feature = "test"))]
         {

@@ -2248,30 +2248,6 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_from_ty_then_to_ty_is_identity_for_resolved_inputs() {
-        // Round-trip: concrete Ty -> ResolvedTy -> Ty is identity.
-        let inputs = [
-            Ty::I32,
-            Ty::Bool,
-            Ty::String,
-            Ty::Tuple(vec![Ty::I64, Ty::Unit]),
-            Ty::Named {
-                head: crate::TypeHead::Builtin(crate::BuiltinType::Vec),
-                args: vec![Ty::I32],
-            },
-            Ty::Function {
-                capabilities: crate::CallableCapabilities::default(),
-                params: vec![crate::CallableParameter::borrowed(Ty::I32)],
-                ret: Box::new(Ty::String),
-            },
-        ];
-        for ty in inputs {
-            let resolved = ResolvedTy::from_ty(&ty).expect("concrete Ty should resolve");
-            assert_eq!(resolved.to_ty(), ty);
-        }
-    }
-
-    #[test]
     fn user_facing_display_matches_ty_user_facing() {
         let ty = Ty::named_for_test("Option", vec![Ty::I64]);
         let resolved = ResolvedTy::from_ty(&ty).expect("concrete Ty resolves");
@@ -2316,13 +2292,6 @@ mod tests {
             ResolvedTy::from_ty(&ty),
             Err(BoundaryError::UnresolvedInference { var })
         );
-    }
-
-    #[test]
-    fn task_variant_round_trips_to_ty() {
-        let ty = Ty::Task(Box::new(Ty::String));
-        let resolved = ResolvedTy::from_ty(&ty).expect("Task<String> is concrete");
-        assert_eq!(resolved.to_ty(), ty);
     }
 
     #[test]

@@ -527,17 +527,54 @@ mod tests {
     use crate::timer_wheel::{
         hew_timer_wheel_new, hew_timer_wheel_next_deadline_ms, hew_timer_wheel_schedule,
     };
-    use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64};
+    use std::sync::atomic::{AtomicI32, AtomicU64};
+    use std::sync::Condvar;
     use std::time::{Duration, Instant};
 
     // TICKER_TEST_MUTEX is declared at module level (pub(crate)) and brought
     // in by `use super::*` above; coupled tests in other modules import it.
 
-    static TEST_COUNTER: AtomicU32 = AtomicU32::new(0);
+    const WATCHDOG: Duration = Duration::from_secs(5);
+    static TIMER_FIRED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
-    // Mock timer callback that increments a counter
     unsafe extern "C" fn test_timer_cb(_data: *mut c_void) {
-        TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        *TIMER_FIRED
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        TIMER_FIRED.1.notify_one();
+    }
+
+    unsafe extern "C" fn far_timer_cb(_data: *mut c_void) {}
+
+    fn await_timer(
+        wheel: *mut HewTimerWheel,
+        delay_ms: u64,
+        callback: crate::timer_wheel::HewTimerCb,
+    ) {
+        let fired = TIMER_FIRED.0.lock().unwrap();
+        // SAFETY: callers hold the ticker guard and keep the wheel live through the callback.
+        let entry = unsafe { hew_timer_wheel_schedule(wheel, delay_ms, callback, wheel.cast()) };
+        assert!(!entry.is_null());
+        let (mut fired, _) = TIMER_FIRED
+            .1
+            .wait_timeout_while(fired, WATCHDOG, |fired| !*fired)
+            .unwrap();
+        assert!(*fired, "reactor did not deliver the timer callback");
+        *fired = false;
+    }
+
+    fn wake_and_await_reactor_turn() {
+        let before = crate::reactor::loop_turns_for_test();
+        crate::reactor::wake_for_test();
+        let deadline = Instant::now() + WATCHDOG;
+        while crate::reactor::loop_turns_for_test() == before {
+            assert!(
+                Instant::now() < deadline,
+                "reactor did not consume its wake"
+            );
+            std::thread::yield_now();
+        }
     }
 
     fn create_test_actor(id: u64) -> HewActor {
@@ -749,14 +786,6 @@ mod tests {
         }
     }
 
-    fn wait_for_counter(limit: Duration, context: &str) {
-        let deadline = Instant::now() + limit;
-        while TEST_COUNTER.load(Ordering::SeqCst) == 0 {
-            assert!(Instant::now() < deadline, "{context}");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-
     /// The reactor ticks the process wheel, joins promptly on shutdown and
     /// starts again for the next wheel user.
     #[test]
@@ -766,15 +795,9 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for round in 0..2 {
-            TEST_COUNTER.store(0, Ordering::SeqCst);
-            let tw = global_wheel();
-            assert!(!tw.is_null());
-            // SAFETY: tw is a valid timer wheel pointer from global_wheel().
-            unsafe { hew_timer_wheel_schedule(tw, 5, test_timer_cb, ptr::null_mut()) };
-            wait_for_counter(
-                Duration::from_millis(500),
-                "timer did not fire within 500 ms",
-            );
+            let wheel = global_wheel();
+            assert!(!wheel.is_null());
+            await_timer(wheel, 1, test_timer_cb);
             let started = Instant::now();
             // SAFETY: the test owns the process wheel under TICKER_TEST_MUTEX.
             unsafe { hew_periodic_shutdown() };
@@ -866,7 +889,7 @@ mod tests {
         // Let the wheel tick well past the original 60 ms deadline. The pending
         // one-shot must have been removed (its ctx reference reclaimed) so no
         // callback fires into freed memory.
-        std::thread::sleep(Duration::from_millis(200));
+        await_timer(global_wheel(), 61, test_timer_cb);
 
         crate::reactor::reactor_shutdown();
     }
@@ -920,6 +943,22 @@ mod tests {
 
     #[test]
     fn shutdown_cancels_due_but_unclaimed_periodic_entry() {
+        unsafe extern "C" fn make_pending_entry_due(data: *mut c_void) {
+            let wheel = data.cast::<HewTimerWheel>();
+            // SAFETY: this callback runs on the reactor tick. The test thread
+            // waits for its receipt before accessing the wheel again.
+            unsafe {
+                if let Some(next) = crate::timer_wheel::timer_wheel_next_deadline(wheel) {
+                    let cursor = timer_wheel_cursor_ms(wheel);
+                    crate::timer_wheel::timer_wheel_advance_cursor_for_test(
+                        wheel,
+                        next.millis.saturating_sub(cursor).saturating_add(1),
+                    );
+                }
+                test_timer_cb(data);
+            }
+        }
+
         let _runtime = crate::runtime_test_guard();
         let _guard = TICKER_TEST_MUTEX
             .lock()
@@ -955,16 +994,10 @@ mod tests {
         let cursor = unsafe { timer_wheel_cursor_ms(wheel) };
         assert!(first_fire > cursor);
 
-        // Let the ticker settle into its far-deadline park before making the
-        // entry due. No insertion notification occurs for this cursor change.
-        std::thread::sleep(Duration::from_millis(20));
-        // SAFETY: the ticker is parked and the test owns the wheel cursor.
-        unsafe {
-            crate::timer_wheel::timer_wheel_advance_cursor_for_test(
-                wheel,
-                first_fire.saturating_sub(cursor).saturating_add(1),
-            );
-        }
+        // Run the cursor change on the sole ticker, outside the wheel lock.
+        // The entry is then due at the cursor but still far in real time.
+        // Shutdown must take it back from a live reactor without delivery.
+        await_timer(wheel, 0, make_pending_entry_due);
         // SAFETY: `wheel` remains live until the serialized shutdown below.
         assert_eq!(unsafe { hew_timer_wheel_next_deadline_ms(wheel) }, 0);
         assert_eq!(
@@ -1020,14 +1053,17 @@ mod tests {
         // the timer for already-safe.
         ctx.in_flight.store(true, Ordering::SeqCst);
         let quiescer = std::thread::spawn(quiesce_periodic_timers);
-        while PERIODIC_ACCEPTING.load(Ordering::Acquire) {
-            std::hint::spin_loop();
+        let deadline = Instant::now() + WATCHDOG;
+        while PERIODIC_ACCEPTING.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::yield_now();
         }
+        let closed = !PERIODIC_ACCEPTING.load(Ordering::Acquire);
         let visible_while_draining = timer_count_for_actor(actor_ptr) == 1;
 
         ctx.in_flight.store(false, Ordering::SeqCst);
         quiescer.join().expect("periodic quiescer must finish");
 
+        assert!(closed, "quiescer did not close timer admission");
         assert!(
             visible_while_draining,
             "registry absence must never precede callback cancellation and drain"
@@ -1050,133 +1086,129 @@ mod tests {
         assert_eq!(timer_count_for_actor(actor_ptr), 0);
     }
 
-    /// When the wheel is empty the reactor waits with no timeout. Scheduling a
-    /// timer must wake it and the timer must fire within a tight window.
-    ///
-    /// Verifies: parked-empty → schedule fires on time.
-    #[test]
-    fn tickless_parked_empty_fires_on_schedule() {
-        let _runtime = crate::runtime_test_guard();
-        let _guard = TICKER_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Run the production park decision against this wheel. The wait callback
+    // observes the actual timeout and can insert while that limit is published.
+    fn inspect_park<F: FnOnce(Option<Duration>, &AtomicU64)>(wheel: *mut HewTimerWheel, parked: F) {
+        use crate::reactor_wait::{run, Driver, AWAKE};
+        use crate::timer_deadline::Deadline;
 
-        TEST_COUNTER.store(0, Ordering::SeqCst);
-
-        // Ensure the ticker is up and the wheel is empty (wheel may retain
-        // entries from prior tests; start fresh).
-        // SAFETY: test owns teardown of the process-wide timer state via TICKER_TEST_MUTEX.
-        unsafe { hew_periodic_shutdown() };
-        let tw = global_wheel();
-        assert!(!tw.is_null(), "global_wheel must succeed");
-
-        // Allow the reactor to settle into its unbounded wait on the empty wheel.
-        std::thread::sleep(Duration::from_millis(20));
-
-        // Schedule a ~50 ms timer while the ticker is parked indefinitely.
-        let t0 = Instant::now();
-        // SAFETY: tw is valid; callback is thread-safe.
-        unsafe { hew_timer_wheel_schedule(tw, 50, test_timer_cb, ptr::null_mut()) };
-
-        // Wait up to 250 ms; the timer should fire in ~50 ms after the
-        // insert-wakeup.  250 ms gives 5× headroom for a loaded CI runner.
-        let deadline = t0 + Duration::from_millis(250);
-        while TEST_COUNTER.load(Ordering::SeqCst) == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "timer scheduled while ticker was parked did not fire within 250 ms"
-            );
-            std::thread::sleep(Duration::from_millis(2));
+        struct Park<'a, F> {
+            wheel: *mut HewTimerWheel,
+            limit: &'a AtomicU64,
+            parked: Option<F>,
         }
-        let elapsed = t0.elapsed();
-        // Must not fire so late that it waited for a full separate park cycle
-        // (a park cycle defaults to no wakeup, so 250 ms is already the bound).
-        assert!(
-            elapsed < Duration::from_millis(250),
-            "timer fired too late ({elapsed:?}); insert-wakeup may not be working"
-        );
 
-        crate::reactor::reactor_shutdown();
-    }
-
-    /// While the reactor waits for a far deadline, inserting a
-    /// nearer timer must cause the nearer one to fire on time.
-    ///
-    /// Verifies: sooner-insert-while-parked wakes the ticker and the near timer
-    /// fires at its own deadline (not the far one).
-    #[test]
-    fn tickless_sooner_insert_fires_before_far_deadline() {
-        let _runtime = crate::runtime_test_guard();
-        let _guard = TICKER_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        TEST_COUNTER.store(0, Ordering::SeqCst);
-
-        // SAFETY: test owns teardown of the process-wide timer state via TICKER_TEST_MUTEX.
-        unsafe { hew_periodic_shutdown() };
-        let tw = global_wheel();
-        assert!(!tw.is_null(), "global_wheel must succeed");
-
-        // Schedule a far timer (10 s): the reactor waits for ~10 s.
-        // SAFETY: tw is valid.
-        unsafe { hew_timer_wheel_schedule(tw, 10_000, test_timer_cb, ptr::null_mut()) };
-
-        // Let the reactor pick up the far deadline and wait.
-        std::thread::sleep(Duration::from_millis(20));
-
-        // Now insert a near timer (50 ms). The insert hook must wake the
-        // reactor so it waits 50 ms, not 10 s.
-        let t0 = Instant::now();
-        // SAFETY: tw is valid.
-        unsafe { hew_timer_wheel_schedule(tw, 50, test_timer_cb, ptr::null_mut()) };
-
-        // The near timer must fire within 250 ms.
-        let deadline = t0 + Duration::from_millis(250);
-        while TEST_COUNTER.load(Ordering::SeqCst) == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "near timer did not fire within 250 ms after sooner insert while parked on far deadline"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let elapsed = t0.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(250),
-            "near timer fired too late ({elapsed:?}); sooner-insert wakeup may not be working"
-        );
-
-        crate::reactor::reactor_shutdown();
-    }
-
-    /// The reactor must not spin when the wheel is empty: with nothing to
-    /// wait for, a quiet period passes without a single loop turn.
-    #[test]
-    fn tickless_no_idle_wakeup_when_wheel_empty() {
-        let _runtime = crate::runtime_test_guard();
-        let _guard = TICKER_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: test owns teardown of the process-wide timer state via TICKER_TEST_MUTEX.
-        unsafe { hew_periodic_shutdown() };
-        let before = crate::reactor::loop_turns_for_test();
-        let tw = global_wheel();
-        assert!(!tw.is_null(), "global_wheel must succeed");
-        // One wake shows that the reactor runs.
-        crate::reactor::wake_for_test();
-        while crate::reactor::loop_turns_for_test() == before {
-            std::thread::yield_now();
-        }
-        // A spinning reactor never passes a quiet period; the test runner's
-        // timeout reports it.
-        loop {
-            let turns = crate::reactor::loop_turns_for_test();
-            std::thread::sleep(Duration::from_millis(100));
-            if crate::reactor::loop_turns_for_test() == turns {
-                break;
+        impl<F: FnOnce(Option<Duration>, &AtomicU64)> Driver for Park<'_, F> {
+            fn next_deadline(&mut self) -> Option<Deadline> {
+                // SAFETY: the test holds the live process wheel for the entire run.
+                unsafe { crate::timer_wheel::timer_wheel_next_deadline(self.wheel) }
+            }
+            fn now(&self) -> Deadline {
+                crate::timer_wheel::now_for_wheel()
+            }
+            fn wait(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {
+                self.parked.take().unwrap()(timeout, self.limit);
+                Ok(())
+            }
+            fn stopping(&self) -> bool {
+                self.parked.is_none()
+            }
+            fn dispatch(&mut self) {}
+            fn tick(&mut self) {
+                unreachable!("the native reactor owns wheel ticks")
             }
         }
-        crate::reactor::reactor_shutdown();
+
+        let limit = AtomicU64::new(AWAKE);
+        run(
+            &limit,
+            &mut Park {
+                wheel,
+                limit: &limit,
+                parked: Some(parked),
+            },
+        )
+        .unwrap();
+    }
+
+    fn process_wheel_insert_while_parked(far: bool) {
+        let _runtime = crate::runtime_test_guard();
+        let _guard = TICKER_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: test owns the process wheel under the ticker guard.
+        unsafe { hew_periodic_shutdown() };
+        let wheel = global_wheel();
+        assert!(!wheel.is_null());
+        if far {
+            // SAFETY: wheel stays live and the far callback needs no payload.
+            assert!(!unsafe {
+                hew_timer_wheel_schedule(wheel, 60_000, far_timer_cb, ptr::null_mut())
+            }
+            .is_null());
+        }
+        wake_and_await_reactor_turn();
+        inspect_park(wheel, |timeout, limit| {
+            if far {
+                assert!(
+                    timeout.is_some_and(|delay| delay > WATCHDOG),
+                    "expected the far deadline"
+                );
+            } else {
+                assert_eq!(timeout, None);
+            }
+            let near = crate::timer_wheel::now_for_wheel().saturated_nanos() + 1_000_000;
+            let mut woke = false;
+            crate::reactor_wait::inserted(limit, near, || woke = true);
+            assert!(woke, "earlier insertion must wake this park");
+
+            // Also traverse the native process wheel's insert hook and poller.
+            await_timer(wheel, 1, test_timer_cb);
+        });
+        // SAFETY: the callback completed and the guard serializes wheel cleanup.
+        unsafe { hew_periodic_shutdown() };
+    }
+
+    #[test]
+    fn tickless_parked_empty_fires_on_schedule() {
+        process_wheel_insert_while_parked(false);
+    }
+
+    #[test]
+    fn tickless_sooner_insert_fires_before_far_deadline() {
+        process_wheel_insert_while_parked(true);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tickless_no_idle_wakeup_when_wheel_empty() {
+        crate::run_in_isolated_test_process(
+            "timer_periodic::tests::tickless_no_idle_wakeup_when_wheel_empty",
+            "HEW_TEST_EMPTY_REACTOR",
+            || {
+                let _runtime = crate::runtime_test_guard();
+                let wheel = global_wheel();
+                assert!(!wheel.is_null());
+                inspect_park(wheel, |timeout, _| {
+                    assert_eq!(timeout, None, "an empty wheel must park indefinitely");
+                });
+                // This fresh poller has no I/O sources or timers. Account for
+                // the native turns between explicit wakes, including the join.
+                let mut expected = crate::reactor::loop_turns_for_test();
+                // A separate producer posts each wake. Its join establishes
+                // delivery before the next producer is started.
+                for _ in 0..4 {
+                    std::thread::spawn(wake_and_await_reactor_turn)
+                        .join()
+                        .expect("wake producer must see its turn");
+                    expected += 1;
+                    assert_eq!(crate::reactor::loop_turns_for_test(), expected);
+                }
+                crate::reactor::reactor_shutdown();
+                // Shutdown may be seen just before or just after the next park.
+                assert!(crate::reactor::loop_turns_for_test() <= expected + 1);
+            },
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -1563,35 +1563,6 @@ fn parse_pattern_contextual_keywords() {
 }
 
 #[test]
-fn parse_string_escape_sequences() {
-    let source = r#"fn main() -> i32 { let a = "hello\nworld"; let b = "tab\there"; let c = "quote\"end"; let d = "back\\slash"; 0 }"#;
-    let result = parse(source);
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let body = match &result.program.items[0].0 {
-        Item::Function(f) => &f.body,
-        _ => panic!("expected Function item"),
-    };
-    let stmts = &body.stmts;
-    let get_str = |idx: usize| -> &str {
-        if let (
-            Stmt::Let {
-                value: Some((Expr::Literal(Literal::String(s)), _)),
-                ..
-            },
-            _,
-        ) = &stmts[idx]
-        {
-            return s.as_str();
-        }
-        panic!("expected let with string literal at index {idx}");
-    };
-    assert_eq!(get_str(0), "hello\nworld");
-    assert_eq!(get_str(1), "tab\there");
-    assert_eq!(get_str(2), "quote\"end");
-    assert_eq!(get_str(3), "back\\slash");
-}
-
-#[test]
 fn parse_string_literals_preserve_embedded_nul() {
     for source in [
         r#"fn main() { let s = "a\0b"; }"#.to_string(),

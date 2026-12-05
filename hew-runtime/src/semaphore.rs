@@ -418,7 +418,6 @@ pub unsafe extern "C" fn hew_semaphore_free(sem: *mut HewSemaphore) {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use std::thread;
 
     struct WheelTestGuard {
         _ticker: std::sync::MutexGuard<'static, ()>,
@@ -484,34 +483,6 @@ mod tests {
             hew_semaphore_acquire_free(second);
             assert_eq!(hew_semaphore_count(sem), 0);
             hew_semaphore_free(sem);
-        }
-    }
-
-    #[test]
-    fn cancellation_racing_release_preserves_exactly_one_permit() {
-        let _guard = wheel_test_guard();
-        for _ in 0..64 {
-            let sem = hew_semaphore_new(0);
-            let (_, waker) = crate::wake::blocking::Readiness::new();
-            // SAFETY: the test keeps the semaphore live until both threads join;
-            // only this thread owns and frees the acquisition.
-            unsafe {
-                let operation = hew_semaphore_acquire_new(sem, -1, waker.descriptor());
-                let address = sem as usize;
-                let barrier = Arc::new(std::sync::Barrier::new(2));
-                let producer_barrier = barrier.clone();
-                let producer = thread::spawn(move || {
-                    producer_barrier.wait();
-                    hew_semaphore_release(address as *mut HewSemaphore);
-                });
-                barrier.wait();
-                hew_semaphore_acquire_free(operation);
-                producer.join().expect("release thread");
-                assert_eq!(hew_semaphore_count(sem), 1);
-                assert_eq!(hew_semaphore_try_acquire(sem), 1);
-                assert_eq!(hew_semaphore_try_acquire(sem), 0);
-                hew_semaphore_free(sem);
-            }
         }
     }
 
@@ -641,42 +612,6 @@ mod tests {
             hew_semaphore_release(sem);
             hew_semaphore_release(sem);
             assert_eq!(hew_semaphore_count(sem), 4);
-            hew_semaphore_free(sem);
-        }
-    }
-
-    #[test]
-    fn concurrent_access() {
-        let sem = hew_semaphore_new(0);
-        // Wrap in Arc via a newtype so we can share across threads.
-        let sem_addr = sem as usize;
-
-        let producer = thread::spawn(move || {
-            let sem = sem_addr as *mut HewSemaphore;
-            for _ in 0..5 {
-                // SAFETY: `sem` is valid for the lifetime of this test.
-                unsafe {
-                    hew_semaphore_release(sem);
-                }
-            }
-        });
-
-        let consumer = thread::spawn(move || {
-            let sem = sem_addr as *mut HewSemaphore;
-            for _ in 0..5 {
-                // SAFETY: `sem` is valid for the lifetime of this test.
-                unsafe {
-                    hew_semaphore_acquire(sem);
-                }
-            }
-        });
-
-        producer.join().expect("producer panicked");
-        consumer.join().expect("consumer panicked");
-
-        // SAFETY: Both threads finished; `sem` is exclusively ours.
-        unsafe {
-            assert_eq!(hew_semaphore_count(sem), 0);
             hew_semaphore_free(sem);
         }
     }

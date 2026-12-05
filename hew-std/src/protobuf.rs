@@ -680,78 +680,6 @@ mod tests {
     }
 
     #[test]
-    fn encode_decode_roundtrip() {
-        let msg = hew_proto_msg_new();
-        assert!(!msg.is_null());
-
-        // SAFETY: msg is a valid HewProtoMsg from hew_proto_msg_new.
-        unsafe {
-            hew_proto_msg_set_varint(msg, 1, 42);
-            hew_proto_msg_set_varint(msg, 2, 1); // bool true
-            hew_proto_msg_set_fixed64(msg, 3, 0xDEAD_BEEF_CAFE_BABE);
-            hew_proto_msg_set_fixed32(msg, 4, 0x1234_5678);
-
-            let hello = ManagedString::new("hello");
-            hew_proto_msg_set_string(msg, 5, hello.as_ptr());
-
-            let mut out_len: usize = 0;
-            let encoded = hew_proto_msg_encode(msg, &raw mut out_len);
-            assert!(!encoded.is_null());
-            assert!(out_len > 0);
-
-            let decoded = hew_proto_msg_decode(encoded, out_len);
-            assert!(!decoded.is_null());
-
-            assert_eq!(hew_proto_msg_get_varint(decoded, 1, 0), 42);
-            assert_eq!(hew_proto_msg_get_varint(decoded, 2, 0), 1);
-            assert_eq!(
-                hew_proto_msg_get_fixed64(decoded, 3, 0),
-                0xDEAD_BEEF_CAFE_BABE
-            );
-            assert_eq!(hew_proto_msg_get_fixed32(decoded, 4, 0), 0x1234_5678);
-
-            let rs = read_and_free_string(hew_proto_msg_get_string(decoded, 5));
-            assert_eq!(rs, "hello");
-
-            hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
-            hew_proto_msg_free(decoded);
-            hew_proto_msg_free(msg);
-        }
-    }
-
-    #[test]
-    fn varint_encoding_values() {
-        let msg = hew_proto_msg_new();
-
-        // SAFETY: msg is a valid HewProtoMsg from hew_proto_msg_new.
-        unsafe {
-            // Small value (single byte varint).
-            hew_proto_msg_set_varint(msg, 1, 0);
-            // Large value (multi-byte varint).
-            hew_proto_msg_set_varint(msg, 2, u64::MAX);
-            // Medium value.
-            hew_proto_msg_set_varint(msg, 3, 300);
-
-            let mut out_len: usize = 0;
-            let encoded = hew_proto_msg_encode(msg, &raw mut out_len);
-            assert!(!encoded.is_null());
-
-            let decoded = hew_proto_msg_decode(encoded, out_len);
-            assert!(!decoded.is_null());
-
-            assert_eq!(hew_proto_msg_get_varint(decoded, 1, 99), 0);
-            assert_eq!(hew_proto_msg_get_varint(decoded, 2, 0), u64::MAX);
-            assert_eq!(hew_proto_msg_get_varint(decoded, 3, 0), 300);
-            // Missing field returns default.
-            assert_eq!(hew_proto_msg_get_varint(decoded, 99, 777), 777);
-
-            hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
-            hew_proto_msg_free(decoded);
-            hew_proto_msg_free(msg);
-        }
-    }
-
-    #[test]
     fn string_field_roundtrip() {
         let msg = hew_proto_msg_new();
 
@@ -778,38 +706,6 @@ mod tests {
 
             // Missing string returns null.
             assert!(hew_proto_msg_get_string(decoded, 99).is_null());
-
-            hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
-            hew_proto_msg_free(decoded);
-            hew_proto_msg_free(msg);
-        }
-    }
-
-    #[test]
-    fn bytes_field_roundtrip() {
-        let msg = hew_proto_msg_new();
-
-        // SAFETY: msg is a valid HewProtoMsg from hew_proto_msg_new.
-        unsafe {
-            let payload: &[u8] = &[0x00, 0xFF, 0x42, 0x13, 0x37];
-            hew_proto_msg_set_bytes(msg, 10, payload.as_ptr(), payload.len());
-
-            let mut out_len: usize = 0;
-            let encoded = hew_proto_msg_encode(msg, &raw mut out_len);
-            let decoded = hew_proto_msg_decode(encoded, out_len);
-            assert!(!decoded.is_null());
-
-            let mut bytes_len: usize = 0;
-            let ptr = hew_proto_msg_get_bytes(decoded, 10, &raw mut bytes_len);
-            assert!(!ptr.is_null());
-            assert_eq!(bytes_len, 5);
-            let result = std::slice::from_raw_parts(ptr, bytes_len);
-            assert_eq!(result, payload);
-
-            // Missing bytes returns null.
-            let mut missing_len: usize = 0;
-            assert!(hew_proto_msg_get_bytes(decoded, 99, &raw mut missing_len).is_null());
-            assert_eq!(missing_len, 0);
 
             hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
             hew_proto_msg_free(decoded);
@@ -899,19 +795,6 @@ mod tests {
 
             // Empty data.
             assert!(hew_proto_msg_decode([0u8; 0].as_ptr(), 0).is_null());
-        }
-    }
-
-    #[test]
-    fn overwrite_field_uses_last_value() {
-        let msg = hew_proto_msg_new();
-
-        // SAFETY: msg is a valid HewProtoMsg from hew_proto_msg_new.
-        unsafe {
-            hew_proto_msg_set_varint(msg, 1, 10);
-            hew_proto_msg_set_varint(msg, 1, 20);
-            assert_eq!(hew_proto_msg_get_varint(msg, 1, 0), 20);
-            hew_proto_msg_free(msg);
         }
     }
 
@@ -1352,114 +1235,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fixed64_roundtrip() {
-        let msg = hew_proto_msg_new();
-        // SAFETY: msg is valid.
-        unsafe {
-            hew_proto_msg_set_fixed64(msg, 1, 0);
-            hew_proto_msg_set_fixed64(msg, 2, u64::MAX);
-
-            let mut out_len: usize = 0;
-            let encoded = hew_proto_msg_encode(msg, &raw mut out_len);
-            assert!(!encoded.is_null());
-
-            let decoded = hew_proto_msg_decode(encoded, out_len);
-            assert!(!decoded.is_null());
-            assert_eq!(hew_proto_msg_get_fixed64(decoded, 1, 99), 0);
-            assert_eq!(hew_proto_msg_get_fixed64(decoded, 2, 0), u64::MAX);
-
-            hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
-            hew_proto_msg_free(decoded);
-            hew_proto_msg_free(msg);
-        }
-    }
-
-    #[test]
-    fn fixed32_roundtrip() {
-        let msg = hew_proto_msg_new();
-        // SAFETY: msg is valid.
-        unsafe {
-            hew_proto_msg_set_fixed32(msg, 1, 0);
-            hew_proto_msg_set_fixed32(msg, 2, u32::MAX);
-
-            let mut out_len: usize = 0;
-            let encoded = hew_proto_msg_encode(msg, &raw mut out_len);
-            assert!(!encoded.is_null());
-
-            let decoded = hew_proto_msg_decode(encoded, out_len);
-            assert!(!decoded.is_null());
-            assert_eq!(hew_proto_msg_get_fixed32(decoded, 1, 99), 0);
-            assert_eq!(hew_proto_msg_get_fixed32(decoded, 2, 0), u32::MAX);
-
-            hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
-            hew_proto_msg_free(decoded);
-            hew_proto_msg_free(msg);
-        }
-    }
-
-    #[test]
-    fn multiple_fields_same_type_distinguishable() {
-        let msg = hew_proto_msg_new();
-        // SAFETY: msg is valid.
-        unsafe {
-            hew_proto_msg_set_varint(msg, 1, 100);
-            hew_proto_msg_set_varint(msg, 2, 200);
-            hew_proto_msg_set_varint(msg, 3, 300);
-
-            let mut out_len: usize = 0;
-            let encoded = hew_proto_msg_encode(msg, &raw mut out_len);
-            let decoded = hew_proto_msg_decode(encoded, out_len);
-            assert!(!decoded.is_null());
-
-            assert_eq!(hew_proto_msg_get_varint(decoded, 1, 0), 100);
-            assert_eq!(hew_proto_msg_get_varint(decoded, 2, 0), 200);
-            assert_eq!(hew_proto_msg_get_varint(decoded, 3, 0), 300);
-
-            hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
-            hew_proto_msg_free(decoded);
-            hew_proto_msg_free(msg);
-        }
-    }
-
-    #[test]
-    fn mixed_wire_types_roundtrip() {
-        let msg = hew_proto_msg_new();
-        // SAFETY: msg is valid.
-        unsafe {
-            hew_proto_msg_set_varint(msg, 1, 42);
-            hew_proto_msg_set_fixed32(msg, 2, 0xBEEF);
-            hew_proto_msg_set_fixed64(msg, 3, 0xCAFE_BABE);
-            let s = ManagedString::new("mixed");
-            hew_proto_msg_set_string(msg, 4, s.as_ptr());
-            let blob = [0xAA, 0xBB, 0xCC];
-            hew_proto_msg_set_bytes(msg, 5, blob.as_ptr(), blob.len());
-
-            let mut out_len: usize = 0;
-            let encoded = hew_proto_msg_encode(msg, &raw mut out_len);
-            let decoded = hew_proto_msg_decode(encoded, out_len);
-            assert!(!decoded.is_null());
-
-            assert_eq!(hew_proto_msg_get_varint(decoded, 1, 0), 42);
-            assert_eq!(hew_proto_msg_get_fixed32(decoded, 2, 0), 0xBEEF);
-            assert_eq!(hew_proto_msg_get_fixed64(decoded, 3, 0), 0xCAFE_BABE);
-
-            let got_s = read_and_free_string(hew_proto_msg_get_string(decoded, 4));
-            assert_eq!(got_s, "mixed");
-
-            let mut blob_len: usize = 0;
-            let blob_ptr = hew_proto_msg_get_bytes(decoded, 5, &raw mut blob_len);
-            assert_eq!(
-                std::slice::from_raw_parts(blob_ptr, blob_len),
-                &[0xAA, 0xBB, 0xCC]
-            );
-
-            hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
-            hew_proto_msg_free(decoded);
-            hew_proto_msg_free(msg);
-        }
-    }
-
     // ----- Internal varint helpers -----
 
     #[test]
@@ -1492,5 +1267,181 @@ mod tests {
             decode_varint(&[0x80, 0x80], 0),
             Err(DecodeError::TruncatedVarint { offset: 0 })
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::BTreeMap;
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Value {
+            Varint(u64),
+            Fixed64(u64),
+            Bytes(Vec<u8>),
+            Fixed32(u32),
+        }
+
+        fn field() -> impl Strategy<Value = (u32, Value)> {
+            let number = prop_oneof![1..=8u32, 1..(1u32 << 29), Just((1 << 29) - 1)];
+            let wide = prop_oneof![any::<u64>(), Just(0), Just(u64::MAX)];
+            let narrow = prop_oneof![any::<u32>(), Just(0), Just(u32::MAX)];
+            let bytes = prop_oneof![
+                prop::collection::vec(any::<u8>(), 0..32),
+                ".{0,16}".prop_map(String::into_bytes),
+            ];
+            let value = prop_oneof![
+                prop_oneof![wide.clone(), 0u64..512].prop_map(Value::Varint),
+                wide.prop_map(Value::Fixed64),
+                bytes.prop_map(Value::Bytes),
+                narrow.prop_map(Value::Fixed32),
+            ];
+            (number, value)
+        }
+
+        // Decode the supported protobuf wire types using an independent LEB128
+        // reader and checked slice operations. Keep repeated fields in wire order.
+        fn wire_fields(data: &[u8]) -> Option<Vec<(u32, Value)>> {
+            fn varint(bytes: &mut &[u8]) -> Option<u64> {
+                let mut used = 0;
+                let value = leb128fmt::decode_uint_slice::<u64, 64>(bytes, &mut used).ok()?;
+                *bytes = &bytes[used..];
+                Some(value)
+            }
+
+            let mut data = data;
+            let mut fields = Vec::new();
+            while !data.is_empty() {
+                let tag = u32::try_from(varint(&mut data)?).ok()?;
+                let number = tag >> 3;
+                if number == 0 {
+                    return None;
+                }
+                let value = match tag & 7 {
+                    0 => Value::Varint(varint(&mut data)?),
+                    1 => Value::Fixed64(u64::from_le_bytes(data.split_off(..8)?.try_into().ok()?)),
+                    2 => {
+                        let len = usize::try_from(varint(&mut data)?).ok()?;
+                        Value::Bytes(data.split_off(..len)?.to_vec())
+                    }
+                    5 => Value::Fixed32(u32::from_le_bytes(data.split_off(..4)?.try_into().ok()?)),
+                    _ => return None,
+                };
+                fields.push((number, value));
+            }
+            Some(fields)
+        }
+
+        fn set(msg: &mut HewProtoMsg, number: u32, value: &Value) {
+            // SAFETY: msg, borrowed bytes and managed text live throughout each call.
+            unsafe {
+                match value {
+                    Value::Varint(v) => hew_proto_msg_set_varint(msg, number, *v),
+                    Value::Fixed64(v) => hew_proto_msg_set_fixed64(msg, number, *v),
+                    Value::Fixed32(v) => hew_proto_msg_set_fixed32(msg, number, *v),
+                    Value::Bytes(v) => match std::str::from_utf8(v) {
+                        Ok(text) => {
+                            hew_proto_msg_set_string(
+                                msg,
+                                number,
+                                ManagedString::new(text).as_ptr(),
+                            );
+                        }
+                        Err(_) => hew_proto_msg_set_bytes(msg, number, v.as_ptr(), v.len()),
+                    },
+                }
+            }
+        }
+
+        fn check_field(msg: &HewProtoMsg, number: u32, value: &Value) {
+            // SAFETY: msg owns the borrowed byte result and len is writable.
+            unsafe {
+                assert_eq!(hew_proto_msg_has_field(msg, number), 1);
+                match value {
+                    Value::Varint(v) => assert_eq!(hew_proto_msg_get_varint(msg, number, !v), *v),
+                    Value::Fixed64(v) => assert_eq!(hew_proto_msg_get_fixed64(msg, number, !v), *v),
+                    Value::Fixed32(v) => assert_eq!(hew_proto_msg_get_fixed32(msg, number, !v), *v),
+                    Value::Bytes(v) => {
+                        let mut len = usize::MAX;
+                        let ptr = hew_proto_msg_get_bytes(msg, number, &raw mut len);
+                        assert!(!ptr.is_null());
+                        assert_eq!(len, v.len());
+                        assert_eq!(std::slice::from_raw_parts(ptr, len), v);
+                        if let Ok(text) = std::str::from_utf8(v) {
+                            let ptr = hew_proto_msg_get_string(msg, number);
+                            if text.is_empty() {
+                                assert!(ptr.is_null());
+                            } else {
+                                assert_eq!(read_and_free_string(ptr), text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(96))]
+
+            #[test]
+            fn field_lists_roundtrip(fields in prop::collection::vec(field(), 1..18)) {
+                // SAFETY: each constructor/decoder returns a distinct Box allocation.
+                // The encoded block stays live until the decoder and wire reader finish.
+                unsafe {
+                    let msg = hew_proto_msg_new();
+                    assert!(!msg.is_null());
+                    let mut msg = Box::from_raw(msg);
+                    let mut last = BTreeMap::new();
+                    for (i, (number, value)) in fields.iter().enumerate() {
+                        set(&mut msg, *number, value);
+                        check_field(&msg, *number, value);
+                        last.insert(*number, i);
+                    }
+                    let expected: Vec<_> = fields.into_iter().enumerate()
+                        .filter(|(i, (n, _))| last[n] == *i)
+                        .map(|(_, field)| field)
+                        .collect();
+                    let mut len = 0;
+                    let encoded = hew_proto_msg_encode(&raw const *msg, &raw mut len);
+                    assert!(!encoded.is_null());
+                    let wire = wire_fields(std::slice::from_raw_parts(encoded, len));
+                    let decoded = hew_proto_msg_decode(encoded, len);
+                    hew_cabi::mem::buf_free(encoded.cast()); // CSTRING-FREE: sized-block (encoded)
+                    assert!(!decoded.is_null());
+                    let decoded = Box::from_raw(decoded);
+                    prop_assert_eq!(wire.as_ref(), Some(&expected));
+                    for (number, value) in &expected {
+                        check_field(&decoded, *number, value);
+                    }
+                    let missing = (1..=u32::try_from(last.len() + 1).unwrap()).find(|n| !last.contains_key(n)).unwrap();
+                    prop_assert_eq!(hew_proto_msg_get_varint(&raw const *decoded, missing, 777), 777);
+                    let mut missing_len = usize::MAX;
+                    let bytes = hew_proto_msg_get_bytes(&raw const *decoded, missing, &raw mut missing_len);
+                    prop_assert!(bytes.is_null());
+                    prop_assert_eq!(missing_len, 0);
+                }
+            }
+
+            #[test]
+            fn arbitrary_bytes_match_wire_reader(
+                prefix in prop::collection::vec((1u8..16, 0u8..128), 0..8),
+                tail in prop_oneof![Just(Vec::new()), prop::collection::vec(any::<u8>(), 0..96)],
+            ) {
+                // A valid prefix also probes failures beyond the first field, and
+                // repeated field numbers exercise last-wins lookup in wire messages.
+                let mut data: Vec<_> = prefix.into_iter().flat_map(|(n, v)| [n << 3, v]).collect();
+                data.extend(tail);
+                let expected = wire_fields(&data);
+                let decoded = HewProtoMsg::decode(&data);
+                prop_assert_eq!(decoded.is_ok(), expected.is_some());
+                if let (Ok(msg), Some(fields)) = (decoded, expected) {
+                    prop_assert_eq!(wire_fields(&msg.encode()), Some(fields.clone()));
+                    for (number, value) in fields.into_iter().collect::<BTreeMap<_, _>>() {
+                        check_field(&msg, number, &value);
+                    }
+                }
+            }
+        }
     }
 }

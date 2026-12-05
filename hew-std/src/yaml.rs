@@ -1166,6 +1166,146 @@ mod tests {
         s
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    mod properties {
+        use super::*;
+        use crate::json::tests::value_tree;
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        fn build(value: &Value) -> *mut HewYamlValue {
+            // SAFETY: each parent is live, strings are borrowed for the call and each
+            // nested array or object transfers exactly once into its parent.
+            unsafe {
+                match value {
+                    Value::Null => hew_yaml_from_null(),
+                    Value::Bool(b) => hew_yaml_from_bool(i32::from(*b)),
+                    Value::Number(n) if n.is_i64() => hew_yaml_from_int(n.as_i64().unwrap()),
+                    Value::Number(n) if n.is_u64() => hew_yaml_from_u64(n.as_u64().unwrap()),
+                    Value::Number(n) => hew_yaml_from_float(n.as_f64().unwrap()),
+                    Value::String(s) => hew_yaml_from_string(ManagedString::new(s).as_ptr()),
+                    Value::Array(items) => {
+                        let array = hew_yaml_array_new();
+                        for item in items {
+                            match item {
+                                Value::Null => hew_yaml_array_push_null(array),
+                                Value::Bool(b) => hew_yaml_array_push_bool(array, i32::from(*b)),
+                                Value::Number(n) if n.is_i64() => {
+                                    hew_yaml_array_push_int(array, n.as_i64().unwrap());
+                                }
+                                Value::Number(n) if n.is_f64() => {
+                                    hew_yaml_array_push_float(array, n.as_f64().unwrap());
+                                }
+                                Value::String(s) => hew_yaml_array_push_string(
+                                    array,
+                                    ManagedString::new(s).as_ptr(),
+                                ),
+                                child => hew_yaml_array_push(array, build(child)),
+                            }
+                        }
+                        array
+                    }
+                    Value::Object(fields) => {
+                        let object = hew_yaml_object_new();
+                        for (key, item) in fields {
+                            let key = ManagedString::new(key);
+                            let key = key.as_ptr();
+                            match item {
+                                Value::Null => hew_yaml_object_set_null(object, key),
+                                Value::Bool(b) => {
+                                    hew_yaml_object_set_bool(object, key, i32::from(*b));
+                                }
+                                Value::Number(n) if n.is_i64() => {
+                                    hew_yaml_object_set_int(object, key, n.as_i64().unwrap());
+                                }
+                                Value::Number(n) if n.is_f64() => {
+                                    hew_yaml_object_set_float(object, key, n.as_f64().unwrap());
+                                }
+                                Value::String(s) => hew_yaml_object_set_string(
+                                    object,
+                                    key,
+                                    ManagedString::new(s).as_ptr(),
+                                ),
+                                child => hew_yaml_object_set(object, key, build(child)),
+                            }
+                        }
+                        object
+                    }
+                }
+            }
+        }
+
+        /// Read and release a value received from a parser or child getter.
+        unsafe fn read_owned(value: *mut HewYamlValue) -> Value {
+            // SAFETY: the caller transfers one owner; getters borrow it and hand back
+            // independent child owners which are consumed by recursive calls.
+            unsafe {
+                let decoded = match hew_yaml_type(value) {
+                    0 => Value::Null,
+                    1 => match hew_yaml_get_bool(value) {
+                        0 => Value::Bool(false),
+                        1 => Value::Bool(true),
+                        other => panic!("invalid boolean {other}"),
+                    },
+                    2 if hew_yaml_int_status(value) == 0 => Value::from(hew_yaml_get_u64(value)),
+                    2 => Value::from(hew_yaml_get_int(value)),
+                    3 => Value::from(hew_yaml_get_float(value)),
+                    4 => Value::String(read_and_free_string(hew_yaml_get_string(value))),
+                    5 => {
+                        let len = hew_yaml_array_len(value);
+                        assert!(len >= 0);
+                        assert!(hew_yaml_array_get(value, len).is_null());
+                        Value::Array(
+                            (0..len)
+                                .map(|i| read_owned(hew_yaml_array_get(value, i)))
+                                .collect(),
+                        )
+                    }
+                    6 => {
+                        let keys = read_owned(hew_yaml_object_keys(value));
+                        let mut fields = serde_json::Map::new();
+                        for entry in keys.as_array().unwrap() {
+                            let name = entry.as_str().unwrap();
+                            let key = ManagedString::new(name);
+                            let child = hew_yaml_get_field(value, key.as_ptr());
+                            assert!(fields.insert(name.to_owned(), read_owned(child)).is_none());
+                        }
+                        Value::Object(fields)
+                    }
+                    tag => panic!("unexpected YAML type tag {tag}"),
+                };
+                hew_yaml_free(value);
+                decoded
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            #[test]
+            fn value_roundtrips_through_builders_and_readers(expected in value_tree()) {
+                let root = build(&expected);
+                // SAFETY: stringify borrows root; parse borrows encoded and returns an
+                // independent owner. Each value and the encoded string is released once.
+                unsafe {
+                    let encoded = hew_yaml_stringify(root);
+                    let error = read_and_free_string(hew_yaml_last_error());
+                    assert!(error.is_empty(), "{error}");
+                    let built = read_owned(root);
+                    // The typed YAML parser is independent of Hew's libyaml-compatible reader.
+                    let wire: Value = ayaml::from_str(string_as_str(encoded)).unwrap();
+                    let parsed = hew_yaml_parse(encoded);
+                    hew_yaml_string_free(encoded);
+                    assert!(!parsed.is_null());
+                    let decoded = read_owned(parsed);
+                    prop_assert_eq!(&built, &expected);
+                    prop_assert_eq!(&wire, &expected);
+                    prop_assert_eq!(decoded, expected);
+                }
+            }
+        }
+    }
+
     #[test]
     fn mapping_keys_keep_arbitrary_kinds_and_survive_source_release() {
         let baseline = live_value_boxes();
@@ -1661,109 +1801,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_mapping_and_get_fields() {
-        let val = parse("name: hew\nversion: 42\nactive: true\n");
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewYamlValue from parse.
-        unsafe {
-            assert_eq!(hew_yaml_type(val), 6); // mapping
-
-            let name_key = ManagedString::new("name");
-            let name = hew_yaml_get_field(val, name_key.as_ptr());
-            assert!(!name.is_null());
-            assert_eq!(hew_yaml_type(name), 4); // string
-            let name_str = read_and_free_string(hew_yaml_get_string(name));
-            assert_eq!(name_str, "hew");
-            hew_yaml_free(name);
-
-            let ver_key = ManagedString::new("version");
-            let ver = hew_yaml_get_field(val, ver_key.as_ptr());
-            assert!(!ver.is_null());
-            assert_eq!(hew_yaml_type(ver), 2); // number_int
-            assert_eq!(hew_yaml_get_int(ver), 42);
-            hew_yaml_free(ver);
-
-            let active_key = ManagedString::new("active");
-            let active = hew_yaml_get_field(val, active_key.as_ptr());
-            assert!(!active.is_null());
-            assert_eq!(hew_yaml_type(active), 1); // bool
-            assert_eq!(hew_yaml_get_bool(active), 1);
-            hew_yaml_free(active);
-
-            hew_yaml_free(val);
-        }
-    }
-
-    #[test]
-    fn parse_sequence_and_iterate() {
-        let val = parse("- 10\n- 20\n- 30\n");
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewYamlValue from parse.
-        unsafe {
-            assert_eq!(hew_yaml_type(val), 5); // sequence
-            assert_eq!(hew_yaml_array_len(val), 3);
-
-            let elem = hew_yaml_array_get(val, 1);
-            assert!(!elem.is_null());
-            assert_eq!(hew_yaml_get_int(elem), 20);
-            hew_yaml_free(elem);
-
-            // Out of bounds returns null.
-            assert!(hew_yaml_array_get(val, 5).is_null());
-
-            hew_yaml_free(val);
-        }
-    }
-
-    #[test]
-    fn nested_mapping_access() {
-        let yaml = "outer:\n  inner:\n    value: 99\n";
-        let val = parse(yaml);
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewYamlValue from parse.
-        unsafe {
-            let outer_key = ManagedString::new("outer");
-            let outer = hew_yaml_get_field(val, outer_key.as_ptr());
-            assert!(!outer.is_null());
-
-            let inner_key = ManagedString::new("inner");
-            let inner = hew_yaml_get_field(outer, inner_key.as_ptr());
-            assert!(!inner.is_null());
-
-            let value_key = ManagedString::new("value");
-            let v = hew_yaml_get_field(inner, value_key.as_ptr());
-            assert!(!v.is_null());
-            assert_eq!(hew_yaml_get_int(v), 99);
-
-            hew_yaml_free(v);
-            hew_yaml_free(inner);
-            hew_yaml_free(outer);
-            hew_yaml_free(val);
-        }
-    }
-
-    #[test]
-    fn stringify_roundtrip() {
-        let original = "name: hew\ncount: 5\n";
-        let val = parse(original);
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewYamlValue from parse.
-        unsafe {
-            let yaml_str = hew_yaml_stringify(val);
-            let result = read_and_free_string(yaml_str);
-            // Re-parse both to compare structurally.
-            let v1: yaml::Value = yaml::parse(original).unwrap();
-            let v2: yaml::Value = yaml::parse(&result).unwrap();
-            assert_eq!(v1, v2);
-            hew_yaml_free(val);
-        }
-    }
-
-    #[test]
     fn type_checking_all_variants() {
         // SAFETY: All pointers come from parse() which returns valid HewYamlValue.
         unsafe {
@@ -1823,133 +1860,6 @@ mod tests {
     }
 
     #[test]
-    fn float_via_get_float() {
-        let val = parse("2.718");
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewYamlValue from parse.
-        unsafe {
-            let f = hew_yaml_get_float(val);
-            assert!((f - 2.718).abs() < 1e-10);
-            hew_yaml_free(val);
-        }
-    }
-
-    #[test]
-    fn array_construction() {
-        let arr = hew_yaml_array_new();
-        assert!(!arr.is_null());
-
-        // SAFETY: arr is a valid HewYamlValue from hew_yaml_array_new.
-        unsafe {
-            hew_yaml_array_push_bool(arr, 1);
-            hew_yaml_array_push_int(arr, 42);
-            hew_yaml_array_push_float(arr, 2.5);
-            let s = ManagedString::new("hello");
-            hew_yaml_array_push_string(arr, s.as_ptr());
-            hew_yaml_array_push_null(arr);
-
-            assert_eq!(hew_yaml_type(arr), 5); // sequence
-            assert_eq!(hew_yaml_array_len(arr), 5);
-
-            let e0 = hew_yaml_array_get(arr, 0);
-            assert_eq!(hew_yaml_type(e0), 1); // bool
-            assert_eq!(hew_yaml_get_bool(e0), 1);
-            hew_yaml_free(e0);
-
-            let e1 = hew_yaml_array_get(arr, 1);
-            assert_eq!(hew_yaml_type(e1), 2); // int
-            assert_eq!(hew_yaml_get_int(e1), 42);
-            hew_yaml_free(e1);
-
-            let e2 = hew_yaml_array_get(arr, 2);
-            assert_eq!(hew_yaml_type(e2), 3); // float
-            let f = hew_yaml_get_float(e2);
-            assert!((f - 2.5).abs() < f64::EPSILON);
-            hew_yaml_free(e2);
-
-            let e3 = hew_yaml_array_get(arr, 3);
-            assert_eq!(hew_yaml_type(e3), 4); // string
-            let s_out = read_and_free_string(hew_yaml_get_string(e3));
-            assert_eq!(s_out, "hello");
-            hew_yaml_free(e3);
-
-            let e4 = hew_yaml_array_get(arr, 4);
-            assert_eq!(hew_yaml_type(e4), 0); // null
-            hew_yaml_free(e4);
-
-            hew_yaml_free(arr);
-        }
-    }
-
-    #[test]
-    fn array_push_value_child() {
-        let arr = hew_yaml_array_new();
-        assert!(!arr.is_null());
-
-        // SAFETY: arr and inner are valid HewYamlValue pointers.
-        unsafe {
-            let inner = hew_yaml_object_new();
-            let k = ManagedString::new("nested");
-            hew_yaml_object_set_int(inner, k.as_ptr(), 7);
-            // Push takes ownership of inner — do not free it.
-            hew_yaml_array_push(arr, inner);
-
-            assert_eq!(hew_yaml_array_len(arr), 1);
-            let elem = hew_yaml_array_get(arr, 0);
-            assert_eq!(hew_yaml_type(elem), 6); // mapping
-
-            let field = hew_yaml_get_field(elem, k.as_ptr());
-            assert_eq!(hew_yaml_get_int(field), 7);
-            hew_yaml_free(field);
-            hew_yaml_free(elem);
-            hew_yaml_free(arr);
-        }
-    }
-
-    #[test]
-    fn object_set_value_child() {
-        let obj = hew_yaml_object_new();
-        assert!(!obj.is_null());
-
-        // SAFETY: obj and child are valid HewYamlValue pointers.
-        unsafe {
-            let child_arr = hew_yaml_array_new();
-            hew_yaml_array_push_int(child_arr, 1);
-            hew_yaml_array_push_int(child_arr, 2);
-
-            let k = ManagedString::new("items");
-            // Set takes ownership of child_arr — do not free it.
-            hew_yaml_object_set(obj, k.as_ptr(), child_arr);
-
-            let field = hew_yaml_get_field(obj, k.as_ptr());
-            assert!(!field.is_null());
-            assert_eq!(hew_yaml_type(field), 5); // sequence
-            assert_eq!(hew_yaml_array_len(field), 2);
-            hew_yaml_free(field);
-            hew_yaml_free(obj);
-        }
-    }
-
-    #[test]
-    fn object_set_null_field() {
-        let obj = hew_yaml_object_new();
-        assert!(!obj.is_null());
-
-        // SAFETY: obj is a valid HewYamlValue from hew_yaml_object_new.
-        unsafe {
-            let k = ManagedString::new("empty");
-            hew_yaml_object_set_null(obj, k.as_ptr());
-
-            let field = hew_yaml_get_field(obj, k.as_ptr());
-            assert!(!field.is_null());
-            assert_eq!(hew_yaml_type(field), 0); // null
-            hew_yaml_free(field);
-            hew_yaml_free(obj);
-        }
-    }
-
-    #[test]
     fn scalar_constructors() {
         // SAFETY: all pointers come from hew_yaml_from_* functions.
         unsafe {
@@ -1989,107 +1899,6 @@ mod tests {
             let null_val = hew_yaml_from_null();
             assert_eq!(hew_yaml_type(null_val), 0);
             hew_yaml_free(null_val);
-        }
-    }
-
-    #[test]
-    fn stringify_builder_roundtrip() {
-        let obj = hew_yaml_object_new();
-        assert!(!obj.is_null());
-
-        // SAFETY: all pointers are valid HewYamlValue from builder functions.
-        unsafe {
-            let k_name = ManagedString::new("name");
-            let v_name = ManagedString::new("hew");
-            hew_yaml_object_set_string(obj, k_name.as_ptr(), v_name.as_ptr());
-
-            let k_version = ManagedString::new("version");
-            hew_yaml_object_set_int(obj, k_version.as_ptr(), 1);
-
-            let k_tags = ManagedString::new("tags");
-            let tags = hew_yaml_array_new();
-            let t1 = ManagedString::new("lang");
-            let t2 = ManagedString::new("actor");
-            hew_yaml_array_push_string(tags, t1.as_ptr());
-            hew_yaml_array_push_string(tags, t2.as_ptr());
-            hew_yaml_object_set(obj, k_tags.as_ptr(), tags);
-
-            // Stringify and re-parse to verify structural equality.
-            let yaml_out = hew_yaml_stringify(obj);
-            assert!(!yaml_out.is_null());
-            let yaml_str = read_and_free_string(yaml_out);
-
-            let reparsed = hew_yaml_parse(ManagedString::new(yaml_str).as_ptr());
-            assert!(!reparsed.is_null());
-
-            // Verify fields survived the roundtrip.
-            let name_field = hew_yaml_get_field(reparsed, k_name.as_ptr());
-            assert!(!name_field.is_null());
-            let name_out = read_and_free_string(hew_yaml_get_string(name_field));
-            assert_eq!(name_out, "hew");
-            hew_yaml_free(name_field);
-
-            let ver_field = hew_yaml_get_field(reparsed, k_version.as_ptr());
-            assert_eq!(hew_yaml_get_int(ver_field), 1);
-            hew_yaml_free(ver_field);
-
-            let tags_field = hew_yaml_get_field(reparsed, k_tags.as_ptr());
-            assert_eq!(hew_yaml_array_len(tags_field), 2);
-            hew_yaml_free(tags_field);
-
-            hew_yaml_free(reparsed);
-            hew_yaml_free(obj);
-        }
-    }
-
-    #[test]
-    fn object_with_nested_values() {
-        // Build: {meta: {author: "slepp", stable: true}, scores: [10, 20]}
-        let root = hew_yaml_object_new();
-
-        // SAFETY: all pointers are valid HewYamlValue from builder functions.
-        unsafe {
-            let meta = hew_yaml_object_new();
-            let k_author = ManagedString::new("author");
-            let v_author = ManagedString::new("slepp");
-            hew_yaml_object_set_string(meta, k_author.as_ptr(), v_author.as_ptr());
-            let k_stable = ManagedString::new("stable");
-            hew_yaml_object_set_bool(meta, k_stable.as_ptr(), 1);
-
-            let scores = hew_yaml_array_new();
-            hew_yaml_array_push_int(scores, 10);
-            hew_yaml_array_push_int(scores, 20);
-
-            let k_meta = ManagedString::new("meta");
-            hew_yaml_object_set(root, k_meta.as_ptr(), meta);
-            let k_scores = ManagedString::new("scores");
-            hew_yaml_object_set(root, k_scores.as_ptr(), scores);
-
-            // Verify nested structure.
-            let meta_out = hew_yaml_get_field(root, k_meta.as_ptr());
-            assert_eq!(hew_yaml_type(meta_out), 6); // mapping
-
-            let author_out = hew_yaml_get_field(meta_out, k_author.as_ptr());
-            let author_str = read_and_free_string(hew_yaml_get_string(author_out));
-            assert_eq!(author_str, "slepp");
-            hew_yaml_free(author_out);
-
-            let stable_out = hew_yaml_get_field(meta_out, k_stable.as_ptr());
-            assert_eq!(hew_yaml_get_bool(stable_out), 1);
-            hew_yaml_free(stable_out);
-            hew_yaml_free(meta_out);
-
-            let scores_out = hew_yaml_get_field(root, k_scores.as_ptr());
-            assert_eq!(hew_yaml_array_len(scores_out), 2);
-            let s0 = hew_yaml_array_get(scores_out, 0);
-            assert_eq!(hew_yaml_get_int(s0), 10);
-            hew_yaml_free(s0);
-            let s1 = hew_yaml_array_get(scores_out, 1);
-            assert_eq!(hew_yaml_get_int(s1), 20);
-            hew_yaml_free(s1);
-            hew_yaml_free(scores_out);
-
-            hew_yaml_free(root);
         }
     }
 
@@ -2758,22 +2567,6 @@ description: a language runtime
     // -----------------------------------------------------------------------
 
     #[test]
-    fn yaml_boolean_true_false_literals() {
-        // SAFETY: all pointers from parse.
-        unsafe {
-            let t = parse("true");
-            assert_eq!(hew_yaml_type(t), 1);
-            assert_eq!(hew_yaml_get_bool(t), 1);
-            hew_yaml_free(t);
-
-            let f = parse("false");
-            assert_eq!(hew_yaml_type(f), 1);
-            assert_eq!(hew_yaml_get_bool(f), 0);
-            hew_yaml_free(f);
-        }
-    }
-
-    #[test]
     fn yaml_quoted_true_is_string_not_bool() {
         // Quoting "true" should preserve it as a string, not coerce to bool.
         let val = parse("\"true\"");
@@ -2813,37 +2606,6 @@ description: a language runtime
             assert!(!parsed.is_null());
             assert_eq!(hew_yaml_get_int(parsed), i64::MAX);
             hew_yaml_free(parsed);
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Unicode through managed string FFI boundary
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn unicode_emoji_roundtrip() {
-        let val = parse("\"Hello 🌍🎉 world\"");
-        assert!(!val.is_null());
-        // SAFETY: val is valid.
-        unsafe {
-            let s = read_and_free_string(hew_yaml_get_string(val));
-            assert_eq!(s, "Hello 🌍🎉 world");
-            hew_yaml_free(val);
-        }
-    }
-
-    #[test]
-    fn unicode_multibyte_in_mapping_key() {
-        let val = parse("clé: 42\n");
-        assert!(!val.is_null());
-        // SAFETY: val is valid.
-        unsafe {
-            let k = ManagedString::new("clé");
-            let field = hew_yaml_get_field(val, k.as_ptr());
-            assert!(!field.is_null());
-            assert_eq!(hew_yaml_get_int(field), 42);
-            hew_yaml_free(field);
-            hew_yaml_free(val);
         }
     }
 
@@ -2922,61 +2684,6 @@ description: a language runtime
             let f = hew_yaml_get_float(val);
             assert!(f.is_nan());
             hew_yaml_free(val);
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Roundtrip: build → stringify → parse → verify
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn roundtrip_complex_builder_structure() {
-        // Build: {items: [{id: 1, label: "α"}, {id: 2, label: "β"}], count: 2}
-        // SAFETY: all pointers from builder functions.
-        unsafe {
-            let root = hew_yaml_object_new();
-            let items = hew_yaml_array_new();
-
-            for (id, label) in [(1_i64, "α"), (2, "β")] {
-                let item = hew_yaml_object_new();
-                let k_id = ManagedString::new("id");
-                hew_yaml_object_set_int(item, k_id.as_ptr(), id);
-                let k_label = ManagedString::new("label");
-                let v_label = ManagedString::new(label);
-                hew_yaml_object_set_string(item, k_label.as_ptr(), v_label.as_ptr());
-                hew_yaml_array_push(items, item);
-            }
-
-            let k_items = ManagedString::new("items");
-            hew_yaml_object_set(root, k_items.as_ptr(), items);
-            let k_count = ManagedString::new("count");
-            hew_yaml_object_set_int(root, k_count.as_ptr(), 2);
-
-            // Stringify and re-parse.
-            let yaml_str = hew_yaml_stringify(root);
-            let yaml_text = read_and_free_string(yaml_str);
-            hew_yaml_free(root);
-
-            let reparsed = parse(&yaml_text);
-            assert!(!reparsed.is_null());
-
-            // Verify count survived.
-            let count_field = hew_yaml_get_field(reparsed, k_count.as_ptr());
-            assert_eq!(hew_yaml_get_int(count_field), 2);
-            hew_yaml_free(count_field);
-
-            // Verify items[1].label == "β".
-            let items_field = hew_yaml_get_field(reparsed, k_items.as_ptr());
-            assert_eq!(hew_yaml_array_len(items_field), 2);
-            let item1 = hew_yaml_array_get(items_field, 1);
-            let k_label = ManagedString::new("label");
-            let label_field = hew_yaml_get_field(item1, k_label.as_ptr());
-            let label_str = read_and_free_string(hew_yaml_get_string(label_field));
-            assert_eq!(label_str, "β");
-            hew_yaml_free(label_field);
-            hew_yaml_free(item1);
-            hew_yaml_free(items_field);
-            hew_yaml_free(reparsed);
         }
     }
 

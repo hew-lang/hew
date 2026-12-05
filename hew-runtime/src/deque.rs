@@ -201,8 +201,6 @@ impl GlobalQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::thread;
 
     #[test]
     fn work_deque_owner_pops_oldest_first() {
@@ -280,64 +278,5 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(all, expected);
-    }
-
-    #[test]
-    fn concurrent_steal_no_duplicates() {
-        const NUM_ITEMS: usize = 10_000;
-        const NUM_STEALERS: usize = 4;
-
-        // SAFETY: test pointers.
-        let (deque, stealer) = unsafe { WorkDeque::new() };
-
-        for i in 0..NUM_ITEMS {
-            deque.push(i as *mut ());
-        }
-
-        let stealer = Arc::new(stealer);
-        let stolen_counts: Vec<_> = (0..NUM_STEALERS)
-            .map(|_| {
-                let stealer = Arc::clone(&stealer);
-                thread::spawn(move || {
-                    let mut count = 0usize;
-                    loop {
-                        if stealer.steal().is_some() {
-                            count += 1;
-                        } else {
-                            // Retry a few times.
-                            let mut got_more = false;
-                            for _ in 0..100 {
-                                if stealer.steal().is_some() {
-                                    count += 1;
-                                    got_more = true;
-                                    break;
-                                }
-                            }
-                            if !got_more {
-                                break;
-                            }
-                        }
-                    }
-                    count
-                })
-            })
-            .collect();
-
-        // Owner also pops.
-        let mut owner_count = 0usize;
-        while deque.pop().is_some() {
-            owner_count += 1;
-        }
-
-        let total_stolen: usize = stolen_counts
-            .into_iter()
-            .map(|h| h.join().expect("stealer panicked"))
-            .sum();
-
-        assert_eq!(
-            owner_count + total_stolen,
-            NUM_ITEMS,
-            "items lost or duplicated"
-        );
     }
 }

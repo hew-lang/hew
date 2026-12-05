@@ -2045,6 +2045,7 @@ name = "hew-cabi"
 version = "0.11.4"
 dependencies = [
  "libc",
+ "proptest",
 ]
 
 [[package]]
@@ -2302,6 +2303,7 @@ version = "0.11.4"
 dependencies = [
  "finl_unicode",
  "hew-lexer",
+ "proptest",
  "regex-syntax",
  "serde",
  "serde_json",
@@ -2323,6 +2325,7 @@ dependencies = [
  "hew-testutil",
  "libc",
  "object 0.40.0",
+ "proptest",
  "rand 0.10.3",
  "reqwest",
  "semver",
@@ -2357,6 +2360,7 @@ dependencies = [
  "hew-codec",
  "hew-debug-abi",
  "hew-observe-protocol",
+ "hew-runtime-protocol-verification",
  "hew-runtime-testkit",
  "http-body-util",
  "hyper",
@@ -2389,6 +2393,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hew-runtime-protocol-verification"
+version = "0.1.0"
+dependencies = [
+ "hew-cabi",
+ "loom",
+ "smallvec",
+]
+
+[[package]]
 name = "hew-runtime-testkit"
 version = "0.11.4"
 dependencies = [
@@ -2412,6 +2425,7 @@ version = "0.11.4"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
+ "ayaml",
  "base64 0.22.1",
  "bytes",
  "ed25519-dalek",
@@ -2426,9 +2440,11 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
+ "leb128fmt",
  "lettre",
  "libc",
  "parking_lot",
+ "proptest",
  "pulldown-cmark",
  "quick-xml",
  "quinn",
@@ -2490,6 +2506,7 @@ dependencies = [
  "hew-runtime",
  "hew-types",
  "indexmap",
+ "proptest",
  "regex",
  "schemars",
  "serde",

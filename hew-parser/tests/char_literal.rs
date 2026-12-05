@@ -1,87 +1,121 @@
-use hew_parser::ast::{Expr, Literal, Stmt};
+#[cfg(not(target_arch = "wasm32"))]
+mod properties {
+    use hew_lexer::{lex, Token};
+    use hew_parser::ast::{Expr, IntRadix, Item, Literal, Stmt};
+    use proptest::prelude::*;
 
-fn parse_expr(src: &str) -> Expr {
-    let result = hew_parser::parse(src);
-    assert!(
-        result.errors.is_empty(),
-        "parse errors: {:?}",
-        result.errors
-    );
-    let item = &result.program.items[0].0;
-    match item {
-        hew_parser::ast::Item::Function(f) => {
-            let stmt = &f.body.stmts[0].0;
-            match stmt {
-                Stmt::Let {
-                    value: Some(val), ..
-                } => val.0.clone(),
-                _ => panic!("expected let statement"),
+    fn assert_literal(spelling: &str, token: Token<'_>, expected: Literal) {
+        let adjacent = format!("{spelling} {spelling}");
+        let tokens: Vec<_> = lex(&adjacent).into_iter().map(|(token, _)| token).collect();
+        assert_eq!(tokens, [token.clone(), token], "{spelling:?}");
+
+        let result = hew_parser::parse(&format!("fn main() {{ let x = {spelling}; }}"));
+        assert!(
+            result.errors.is_empty(),
+            "{spelling:?}: {:?}",
+            result.errors
+        );
+        let Item::Function(function) = &result.program.items[0].0 else {
+            panic!("expected function");
+        };
+        let Stmt::Let {
+            value: Some((expr, _)),
+            ..
+        } = &function.body.stmts[0].0
+        else {
+            panic!("expected initialised binding");
+        };
+        assert_eq!(*expr, Expr::Literal(expected), "{spelling:?}");
+    }
+
+    // Generate source alongside its scalar, independently of Hew's decoder.
+    fn spelled_char(quote: char) -> impl Strategy<Value = (String, char)> {
+        let named = prop::sample::select(vec![
+            (r"\n".to_owned(), '\n'),
+            (r"\t".to_owned(), '\t'),
+            (r"\r".to_owned(), '\r'),
+            (r"\0".to_owned(), '\0'),
+            (r"\\".to_owned(), '\\'),
+            (format!("\\{quote}"), quote),
+        ]);
+        let plain = any::<char>()
+            .prop_filter("unescaped character", move |&ch| ch != quote && ch != '\\')
+            .prop_map(|ch| (ch.to_string(), ch));
+        let byte = (any::<u8>(), any::<bool>()).prop_map(|(b, upper)| {
+            let spelling = if upper {
+                format!(r"\x{b:02X}")
+            } else {
+                format!(r"\x{b:02x}")
+            };
+            (spelling, char::from(b))
+        });
+        let scalar = prop_oneof![any::<char>(), any::<u8>().prop_map(char::from)];
+        let unicode = (scalar, 1..=6_usize, any::<bool>()).prop_map(|(ch, width, upper)| {
+            let value = u32::from(ch);
+            let spelling = if upper {
+                format!(r"\u{{{value:0width$X}}}")
+            } else {
+                format!(r"\u{{{value:0width$x}}}")
+            };
+            (spelling, ch)
+        });
+        prop_oneof![plain, named, byte, unicode]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn char_spellings_round_trip((body, ch) in spelled_char('\'')) {
+            let spelling = format!("'{body}'");
+            assert_literal(&spelling, Token::CharLit(&spelling), Literal::Char(ch));
+        }
+
+        #[test]
+        fn string_escapes_round_trip(chars in prop::collection::vec(spelled_char('"'), 0..24)) {
+            let body: String = chars.iter().map(|(spelling, _)| spelling.as_str()).collect();
+            let expected: String = chars.iter().map(|&(_, ch)| ch).collect();
+            let spelling = format!("\"{body}\"");
+            assert_literal(&spelling, Token::StringLit(&spelling), Literal::String(expected));
+        }
+
+        #[test]
+        fn integer_spellings_preserve_value_and_radix(
+            value in prop_oneof![8 => any::<u64>(), 1 => Just(0), 1 => Just(u64::MAX)],
+            gaps in any::<u64>(),
+            uppercase in any::<u64>(),
+            upper_prefix in any::<bool>(),
+        ) {
+            for (prefix, digits, radix) in [
+                ("", value.to_string(), IntRadix::Decimal),
+                ("0x", format!("{value:x}"), IntRadix::Hex),
+                ("0o", format!("{value:o}"), IntRadix::Octal),
+                ("0b", format!("{value:b}"), IntRadix::Binary),
+            ] {
+                let mut spelling = if upper_prefix {
+                    prefix.to_ascii_uppercase()
+                } else {
+                    prefix.to_owned()
+                };
+                for (index, digit) in digits.chars().enumerate() {
+                    if index > 0 && gaps & (1 << index) != 0 {
+                        spelling.push('_');
+                    }
+                    let digit = if uppercase & (1 << index) != 0 {
+                        digit.to_ascii_uppercase()
+                    } else {
+                        digit
+                    };
+                    spelling.push(digit);
+                }
+                assert_literal(
+                    &spelling,
+                    Token::Integer(&spelling),
+                    Literal::Integer { value: i128::from(value), radix },
+                );
             }
         }
-        _ => panic!("expected function item"),
     }
-}
-
-#[test]
-fn char_literal_basic() {
-    let expr = parse_expr("fn main() { let c = 'a'; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('a')));
-}
-
-#[test]
-fn char_literal_newline_escape() {
-    let expr = parse_expr(r"fn main() { let c = '\n'; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('\n')));
-}
-
-#[test]
-fn char_literal_tab_escape() {
-    let expr = parse_expr(r"fn main() { let c = '\t'; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('\t')));
-}
-
-#[test]
-fn char_literal_null_escape() {
-    let expr = parse_expr(r"fn main() { let c = '\0'; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('\0')));
-}
-
-#[test]
-fn char_literal_backslash_escape() {
-    let expr = parse_expr(r"fn main() { let c = '\\'; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('\\')));
-}
-
-#[test]
-fn char_literal_single_quote_escape() {
-    let expr = parse_expr(r"fn main() { let c = '\''; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('\'')));
-}
-
-#[test]
-fn char_literal_unicode_escape_bmp() {
-    // \u{...} now decodes to the scalar — required so the formatter can write
-    // an invisible char as an escape rather than a raw codepoint.
-    let expr = parse_expr(r"fn main() { let c = '\u{202E}'; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('\u{202E}')));
-}
-
-#[test]
-fn char_literal_unicode_escape_supplementary() {
-    let expr = parse_expr(r"fn main() { let c = '\u{1F600}'; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('\u{1F600}')));
-}
-
-#[test]
-fn char_literal_unicode_escape_min_digits() {
-    let expr = parse_expr(r"fn main() { let c = '\u{9}'; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('\u{9}')));
-}
-
-#[test]
-fn char_literal_hex_byte_escape() {
-    let expr = parse_expr(r"fn main() { let c = '\x41'; }");
-    assert_eq!(expr, Expr::Literal(Literal::Char('A')));
 }
 
 #[test]

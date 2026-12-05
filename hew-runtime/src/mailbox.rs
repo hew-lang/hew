@@ -4392,11 +4392,8 @@ mod tests {
         }
     }
 
-    /// Every bounded slow-path policy must decide admission from the protected
-    /// `VecDeque` length, not the independently published `count`.  Start all
-    /// producers together with no consumer: capacity one makes every eviction,
-    /// rejection, payload drop, and high-water result exact rather than a
-    /// timing-sensitive approximation.
+    /// Concurrent producers must respect the one available slot. With no
+    /// consumer, each policy has exact eviction, rejection and drop counts.
     #[test]
     fn bounded_slow_path_copy_admission_never_overshoots_capacity() {
         use std::sync::{Arc, Barrier};

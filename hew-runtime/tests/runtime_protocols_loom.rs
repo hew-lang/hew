@@ -29,3 +29,18 @@ fn executor_park_wake() {
 fn channel_send_close_recv() {
     hew_runtime_protocol_verification::channel_send_close_recv();
 }
+
+#[test]
+fn mpsc_concurrent_producers() {
+    hew_runtime_protocol_verification::mpsc_concurrent_producers();
+}
+
+#[test]
+fn runtime_handle_revive_release() {
+    hew_runtime_protocol_verification::runtime_handle_revive_release();
+}
+
+#[test]
+fn debugger_pointer_during_publication() {
+    hew_runtime_protocol_verification::debugger_pointer_during_publication();
+}

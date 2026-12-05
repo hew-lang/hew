@@ -61,26 +61,8 @@ impl Checker {
             ambiguous: Vec::new(),
         };
         super::lints::walk_expr(&body.0, &body.1, &mut uses);
-        // The ambiguity error is the one diagnostic for such an operation; a
-        // range bound inside it is not checked again against the binder.
         let ambiguous = uses.ambiguous;
-        let module = self.current_diagnostic_source_module();
-        self.deferred_range_bound_checks.retain(|check| {
-            check.source_module != module
-                || !check.bounds.iter().any(|(_, bound)| {
-                    ambiguous
-                        .iter()
-                        .any(|span| span.start <= bound.start && bound.end <= span.end)
-                })
-        });
-        for span in ambiguous {
-            self.report_error_with_suggestions(
-                TypeErrorKind::InferenceFailed,
-                &span,
-                "this operation does not determine a unique generic parameter type".to_string(),
-                vec!["annotate the closure parameter with the intended concrete type".to_string()],
-            );
-        }
+        self.report_ambiguous_generalization(ambiguous);
         let mut variables: Vec<_> = variables.into_iter().collect();
         variables.sort_unstable_by_key(|variable| variable.0);
         let written: Vec<_> = variables
@@ -128,6 +110,30 @@ impl Checker {
         };
         self.record_type(span, &scheme);
         scheme
+    }
+
+    /// Refuse each operation on a closure's unannotated parameters that no
+    /// single type satisfies. That error is the one diagnostic for it: a
+    /// range bound inside it is not checked again against the binder that
+    /// replaces the parameters.
+    fn report_ambiguous_generalization(&mut self, ambiguous: Vec<Span>) {
+        let module = self.current_diagnostic_source_module();
+        self.deferred_range_bound_checks.retain(|check| {
+            check.source_module != module
+                || !check.bounds.iter().any(|(_, bound)| {
+                    ambiguous
+                        .iter()
+                        .any(|span| span.start <= bound.start && bound.end <= span.end)
+                })
+        });
+        for span in ambiguous {
+            self.report_error_with_suggestions(
+                TypeErrorKind::InferenceFailed,
+                &span,
+                "this operation does not determine a unique generic parameter type".to_string(),
+                vec!["annotate the closure parameter with the intended concrete type".to_string()],
+            );
+        }
     }
 
     fn inferred_callable_bounds(&self, owner: crate::DefId) -> ParamBounds {

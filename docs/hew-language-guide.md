@@ -2461,6 +2461,63 @@ fn main() {
 `cache` restarts at once. A child without a clause uses the supervisor's
 policy, and every child still draws on the supervisor's one restart budget.
 
+### Stopping a supervised tree
+
+A supervisor stops its children in reverse start order, one at a time. The
+start order is declaration order adjusted by `wired_to`, so a child stops
+before the sibling it is wired to, and its stop hook can still call that
+sibling. The same order applies to `stop(sup)`, to a group restart and to the
+program's end:
+
+```hew,ignore
+actor Store {
+    receive fn get() -> i64 { 7 }
+
+    #[on(stop)]
+    fn finish() { println("stop store"); }
+}
+
+actor Front {
+    let store: Store;
+
+    init(upstream: Store) { self.store = upstream; }
+
+    #[on(stop)]
+    fn wind() {
+        match store.get() {
+            .Ok(n) => println(f"stop front: its store still answers {n}"),
+            .Err(_) => println("stop front: its store is already gone"),
+        }
+    }
+}
+
+supervisor Service {
+    child front: Front wired_to: { upstream: store };
+    child store: Store;
+}
+
+fn main() {
+    let service = spawn Service;
+    stop(service);
+    stopped(service);
+}
+// Output:
+// stop front: its store still answers 7
+// stop store
+```
+
+`front` is declared first but starts after `store`, so it stops first. A
+child with a `stop:` clause is terminated when its bound passes; a child
+without one may take as long as its hook needs.
+
+`stopped(role)` waits for the most recent incarnation of the role that began
+to end, whether it was stopped, crashed or quit by itself, and returns once
+that incarnation's hooks have finished. It never waits for the replacement, so
+`stop(worker); restarted(worker); stopped(worker);` returns at once. To wait
+for a live incarnation's future end, monitor it. The full table of what calls,
+waiters, monitors and links see while an actor ends is §5.10 of
+HEW-SPEC-2026.
+
 ### Free functions callable from receive fns
 
 ```hew

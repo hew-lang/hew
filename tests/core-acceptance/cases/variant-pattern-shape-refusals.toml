@@ -1,0 +1,85 @@
+[[case]]
+id = "variant-pattern-shape-refusals"
+intent = "A variant or record pattern that disagrees with the declaration it names (payload count, braces or parentheses on the wrong variant kind, an enum named as a record, record shorthand on an enum, a variant of another enum) is one error at the pattern in every binding form, with no coverage error after it."
+source = "cases/variant-pattern-shape-refusals.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "ArityMismatch"
+line = 28
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "ArityMismatch"
+line = 34
+column = 12
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "ArityMismatch"
+line = 43
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "ArityMismatch"
+line = 50
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 58
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 65
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 72
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "Mismatch"
+line = 79
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "Mismatch"
+line = 85
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "ArityMismatch"
+line = 90
+column = 21
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "ArityMismatch"
+line = 98
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "Mismatch"
+line = 105
+column = 23
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "Mismatch"
+line = 112
+column = 15

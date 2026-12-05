@@ -243,8 +243,8 @@ fn comma_less_desugared_arms_all_still_error() {
     parse_err_missing_comma("fn f() { while true { match 1 { 1 => break _ => 0 } } }");
     parse_err_missing_comma("fn f() { while true { match 1 { 1 => continue _ => 0 } } }");
     parse_err_missing_comma("fn f() { loop { match 1 { 1 => break 7 _ => 0 } } }");
-    parse_err_missing_comma("fn f() { 'a: while true { match 1 { 1 => break 'a _ => 0 } } }");
-    parse_err_missing_comma("fn f() { 'a: while true { match 1 { 1 => continue 'a _ => 0 } } }");
+    parse_err_missing_comma("fn f() { @a: while true { match 1 { 1 => break @a _ => 0 } } }");
+    parse_err_missing_comma("fn f() { @a: while true { match 1 { 1 => continue @a _ => 0 } } }");
 }
 
 // ── Accept: every block-opening arm body keeps its optional comma ───────────

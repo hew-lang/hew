@@ -27,7 +27,7 @@ mod compile_time;
 mod generics_eq;
 mod places_moves;
 mod stack_hints;
-mod synthesize;
+pub(in crate::check) mod synthesize;
 mod synthesize_control;
 mod synthesize_spawn_forms;
 mod variants_forms;

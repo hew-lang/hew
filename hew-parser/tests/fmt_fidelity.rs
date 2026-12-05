@@ -957,8 +957,8 @@ fn adjacent_block_comments_share_the_closing_line() {
 #[test]
 fn grouped_operands_and_types_keep_their_source_delimiters() {
     for source in [
-        "const N: i64 = 3 * (1 + 2,);",
-        "const N: i64 = ((1 + 2, /* grouped */),) * 3;",
+        "const N: i64 = 3 * (1 + 2);",
+        "const N: i64 = ((1 + 2 /* grouped */)) * 3;",
         "type Scalar = (i64);",
         "fn echo(x: (i64)) -> ((i64)) { x }",
         "type Holder { values: Vec<(i64)>; }",
@@ -983,4 +983,27 @@ fn declarations_keep_source_attributes_and_the_written_extern_abi() {
     ] {
         assert_faithful(source);
     }
+}
+
+#[test]
+fn supervisor_clauses_keep_their_place_and_doc_comments() {
+    let source = r"actor Ping {
+    receive fn ping() {}
+}
+
+/// The application tree.
+supervisor App {
+    /// The first worker.
+    child a: Ping;
+    /// Restart every child together.
+    strategy: one_for_all;
+    intensity: 3 within 5s; // a tight budget
+    child b: Ping;
+}
+
+fn main() {}
+";
+    assert_faithful(source);
+    let formatted = format_source(source, &parse(source).program);
+    assert_eq!(formatted, source, "a formatted supervisor changes");
 }

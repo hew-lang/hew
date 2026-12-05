@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::SirLoweringError;
 
 use super::{
-    is_concrete_variant_type, is_initial_value_type, is_unconstructable_variant,
-    lower_initial_value_transfer, Builder, ControlState, MatchExit, OwnedBindingUse,
+    is_concrete_aggregate_type, is_concrete_variant_type, is_initial_value_type,
+    is_unconstructable_variant, lower_initial_value_transfer, Builder, ControlState, MatchExit,
+    OwnedBindingUse,
 };
 use crate::ownership::{AggregateFieldRecipe, OwnKind};
 use crate::{
@@ -30,7 +31,7 @@ use crate::{
     SemTerminator, SemVariantShape, ValueDef, ValueId, VariantShapeId,
 };
 use hew_hir::{
-    BindingId, HirExpr, HirExprKind, HirLiteral, HirMatchArm, HirMatchArmBinding,
+    BindingId, HirExpr, HirExprKind, HirLiteral, HirLiteralTest, HirMatchArm, HirMatchArmBinding,
     HirMatchArmPredicate, HirPayloadPredicate, HirPayloadVariantPredicate, ResolvedRef,
 };
 use hew_types::ResolvedTy;
@@ -39,9 +40,10 @@ use hew_types::ResolvedTy;
 /// of the type, not of the arms: an arm that does not fit it is malformed HIR
 /// and is refused here, before anything is emitted.
 enum MatchShape {
-    /// An integer, boolean, character or string scrutinee. A candidate
-    /// compares the whole value or tests it against a compiled regex.
-    Scalar,
+    /// A scrutinee a candidate reads whole: an integer, boolean, character or
+    /// string compared with a literal or a compiled regex, or any other value
+    /// that every arm only binds or ignores.
+    Whole,
     /// A record or tuple scrutinee. A candidate projects its fields in place
     /// and the selected arm destructures it exactly once.
     Aggregate {
@@ -512,10 +514,22 @@ impl Builder<'_, '_> {
         failures: &mut Vec<ControlState>,
     ) -> Result<(), SirLoweringError> {
         match &plan.shape {
-            MatchShape::Scalar => match &arm.predicate {
+            MatchShape::Whole => match &arm.predicate {
                 HirMatchArmPredicate::Literal { lit, .. } => {
                     let condition = self.scalar_match_literal_test(plan, lit)?;
                     failures.push(self.branch_candidate_test(condition)?);
+                }
+                HirMatchArmPredicate::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                } => {
+                    let ty = plan.scrutinee_ty.clone();
+                    let value = plan.scrutinee()?;
+                    for condition in self.range_conditions(value, &ty, start, end, *inclusive)? {
+                        failures.push(self.branch_candidate_test(condition)?);
+                    }
                 }
                 HirMatchArmPredicate::Regex { literal_id, .. } => {
                     self.probe_regex_arm(plan, arm, *literal_id, fields, failures)?;
@@ -549,8 +563,9 @@ impl Builder<'_, '_> {
             self.bind_selected_value(*binding_id, name, value, arm.span.clone())?;
         }
         for predicate in &arm.payload_predicates {
-            let condition = self.lower_payload_literal_test(fields, predicate)?;
-            failures.push(self.branch_candidate_test(condition)?);
+            for condition in self.lower_payload_literal_test(fields, predicate)? {
+                failures.push(self.branch_candidate_test(condition)?);
+            }
         }
         for predicate in &arm.payload_variant_predicates {
             failures.extend(self.lower_nested_predicate(fields, predicate, &arm.span)?);
@@ -622,7 +637,7 @@ impl Builder<'_, '_> {
         fields: &[Option<BlockArg>],
     ) -> Result<(), SirLoweringError> {
         match &plan.shape {
-            MatchShape::Scalar => Ok(()),
+            MatchShape::Whole => Ok(()),
             MatchShape::Aggregate {
                 shape,
                 recipes,
@@ -774,11 +789,26 @@ impl Builder<'_, '_> {
                     | ResolvedTy::Unit
             )
         {
-            self.check_scalar_arms(scrutinee_ty, arms)?;
-            return Ok(MatchShape::Scalar);
+            self.check_whole_arms(scrutinee_ty, arms)?;
+            return Ok(MatchShape::Whole);
         }
         if is_concrete_variant_type(self.service.module, scrutinee_ty) {
             return self.resolve_variant_shape(scrutinee_ty, arms);
+        }
+        // A value with no record, tuple or variant shape, such as a `Vec`,
+        // has no part an arm can test: each arm binds it whole or ignores it.
+        if !is_concrete_aggregate_type(
+            self.service.module,
+            &self.service.checked_facts,
+            scrutinee_ty,
+        ) && arms.iter().all(|arm| {
+            matches!(
+                arm.predicate,
+                HirMatchArmPredicate::Wildcard | HirMatchArmPredicate::Binding { .. }
+            )
+        }) {
+            self.check_whole_arms(scrutinee_ty, arms)?;
+            return Ok(MatchShape::Whole);
         }
         let shape = self.service.require_aggregate_shape(scrutinee_ty)?;
         let recipes = crate::aggregate_field_recipes(
@@ -837,7 +867,7 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    fn check_scalar_arms(
+    fn check_whole_arms(
         &mut self,
         scrutinee_ty: &ResolvedTy,
         arms: &[HirMatchArm],
@@ -859,7 +889,7 @@ impl Builder<'_, '_> {
             }
             match &arm.predicate {
                 HirMatchArmPredicate::Wildcard => {}
-                HirMatchArmPredicate::Literal { ty, .. } => {
+                HirMatchArmPredicate::Literal { ty, .. } | HirMatchArmPredicate::Range { ty, .. } => {
                     if self.ty(ty) != *scrutinee_ty {
                         return Err("scalar match literal type differs from its scrutinee".into());
                     }
@@ -1495,11 +1525,14 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    /// The conditions a literal test of one projected field makes: one
+    /// equality, or a lower and an upper bound for a range. Each failing
+    /// condition rejects the candidate.
     fn lower_payload_literal_test(
         &mut self,
         fields: &[Option<BlockArg>],
         predicate: &HirPayloadPredicate,
-    ) -> Result<ValueId, SirLoweringError> {
+    ) -> Result<Vec<ValueId>, SirLoweringError> {
         let field = usize::try_from(predicate.field_idx)
             .ok()
             .and_then(|index| fields.get(index))
@@ -1519,20 +1552,98 @@ impl Builder<'_, '_> {
             )
             .into());
         }
-        let literal = match &predicate.literal {
+        let value = field.value;
+        match &predicate.test {
+            HirLiteralTest::Equal(literal) => {
+                let literal = self.payload_literal_constant(literal, &ty)?;
+                if ty == ResolvedTy::String {
+                    let equals = self.lower_string_equals_values(value, literal)?;
+                    self.emit_destroy(literal)?;
+                    Ok(vec![equals])
+                } else {
+                    Ok(vec![self.compare_values(
+                        hew_parser::ast::BinaryOp::Equal,
+                        value,
+                        literal,
+                    )?])
+                }
+            }
+            HirLiteralTest::Range {
+                start,
+                end,
+                inclusive,
+            } => self.range_conditions(value, &ty, start, end, *inclusive),
+        }
+    }
+
+    /// `value >= start` and `value <= end` (or `value < end`) for an integer
+    /// or `char` range pattern.
+    fn range_conditions(
+        &mut self,
+        value: ValueId,
+        ty: &ResolvedTy,
+        start: &HirLiteral,
+        end: &HirLiteral,
+        inclusive: bool,
+    ) -> Result<Vec<ValueId>, SirLoweringError> {
+        if !(ty.is_integer() || *ty == ResolvedTy::Char) {
+            return Err(format!(
+                "range pattern has no ordered comparison for `{}`",
+                ty.user_facing()
+            )
+            .into());
+        }
+        let low = self.payload_literal_constant(start, ty)?;
+        let high = self.payload_literal_constant(end, ty)?;
+        let upper = if inclusive {
+            hew_parser::ast::BinaryOp::LessEqual
+        } else {
+            hew_parser::ast::BinaryOp::Less
+        };
+        Ok(vec![
+            self.compare_values(hew_parser::ast::BinaryOp::GreaterEqual, value, low)?,
+            self.compare_values(upper, value, high)?,
+        ])
+    }
+
+    fn compare_values(
+        &mut self,
+        op: hew_parser::ast::BinaryOp,
+        lhs: ValueId,
+        rhs: ValueId,
+    ) -> Result<ValueId, SirLoweringError> {
+        self.emit_typed(
+            Provenance::Synthesized,
+            &ResolvedTy::Bool,
+            SemOpKind::Binary {
+                op,
+                lhs: Operand { value: lhs },
+                rhs: Operand { value: rhs },
+            },
+        )
+    }
+
+    /// The constant a payload literal test compares its field against.
+    fn payload_literal_constant(
+        &mut self,
+        literal: &HirLiteral,
+        ty: &ResolvedTy,
+    ) -> Result<ValueId, SirLoweringError> {
+        let ty = ty.clone();
+        match literal {
             HirLiteral::Integer(value) if ty.is_integer() => self.emit_typed(
                 Provenance::Synthesized,
                 &ty,
                 SemOpKind::ConstInteger(*value),
-            )?,
+            ),
             HirLiteral::Bool(value) if ty == ResolvedTy::Bool => {
-                self.emit_typed(Provenance::Synthesized, &ty, SemOpKind::ConstBool(*value))?
+                self.emit_typed(Provenance::Synthesized, &ty, SemOpKind::ConstBool(*value))
             }
             HirLiteral::Float(value) if ty.is_float() => {
-                self.emit_typed(Provenance::Synthesized, &ty, SemOpKind::ConstFloat(*value))?
+                self.emit_typed(Provenance::Synthesized, &ty, SemOpKind::ConstFloat(*value))
             }
             HirLiteral::Char(value) if ty == ResolvedTy::Char => {
-                self.emit_typed(Provenance::Synthesized, &ty, SemOpKind::ConstChar(*value))?
+                self.emit_typed(Provenance::Synthesized, &ty, SemOpKind::ConstChar(*value))
             }
             HirLiteral::String(value) if ty == ResolvedTy::String => {
                 let literal = self.service.intern_string(value);
@@ -1540,35 +1651,18 @@ impl Builder<'_, '_> {
                     Provenance::Synthesized,
                     &ResolvedTy::String,
                     SemOpKind::ConstStr(literal),
-                )?
+                )
             }
             HirLiteral::Duration(value) if ty == ResolvedTy::Duration => self.emit_typed(
                 Provenance::Synthesized,
                 &ty,
                 SemOpKind::ConstDuration(*value),
-            )?,
-            _ => {
-                return Err(format!(
-                    "payload literal has no verified equality operation for `{}`",
-                    ty.user_facing()
-                )
-                .into());
-            }
-        };
-        if ty == ResolvedTy::String {
-            let equals = self.lower_string_equals_values(field.value, literal)?;
-            self.emit_destroy(literal)?;
-            Ok(equals)
-        } else {
-            self.emit_typed(
-                Provenance::Synthesized,
-                &ResolvedTy::Bool,
-                SemOpKind::Binary {
-                    op: hew_parser::ast::BinaryOp::Equal,
-                    lhs: Operand { value: field.value },
-                    rhs: Operand { value: literal },
-                },
+            ),
+            _ => Err(format!(
+                "payload literal has no verified equality operation for `{}`",
+                ty.user_facing()
             )
+            .into()),
         }
     }
 
@@ -1616,8 +1710,9 @@ impl Builder<'_, '_> {
         let fields =
             self.borrow_variant_payload_fields(shape, predicate.variant_idx, &source, &desired)?;
         for literal in &predicate.literals {
-            let condition = self.lower_payload_literal_test(&fields, literal)?;
-            failures.push(self.branch_candidate_test(condition)?);
+            for condition in self.lower_payload_literal_test(&fields, literal)? {
+                failures.push(self.branch_candidate_test(condition)?);
+            }
         }
         self.bind_match_fields(&predicate.bindings, &fields, span)?;
         for nested in &predicate.nested {

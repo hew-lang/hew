@@ -4,8 +4,8 @@ use std::ops::Range;
 use crate::diagnostic::{HirDiagnostic, HirDiagnosticKind};
 use crate::ids::{BindingId, HirNodeId, ItemId, ResolvedRef, ScopeId, SiteId};
 use crate::node::{
-    HirBinaryStep, HirBlock, HirExpr, HirExprKind, HirItem, HirLiteral, HirMatchArmPredicate,
-    HirModule, HirStmtKind, HirSupervisorDecl, HirVarSelfMethodTarget,
+    HirBinaryStep, HirBlock, HirExpr, HirExprKind, HirItem, HirLiteral, HirLiteralTest,
+    HirMatchArmPredicate, HirModule, HirStmtKind, HirSupervisorDecl, HirVarSelfMethodTarget,
 };
 use hew_types::{BuiltinType, RcIntrinsicOp, ResolvedTy};
 
@@ -1112,6 +1112,9 @@ impl Verifier {
                         HirMatchArmPredicate::Literal { lit, ty } => {
                             self.match_literal_predicate(lit, ty, arm.span.clone());
                         }
+                        HirMatchArmPredicate::Range { start, end, ty, .. } => {
+                            self.match_range_predicate(start, end, ty, arm.span.clone());
+                        }
                         HirMatchArmPredicate::RecordProject { ty } => {
                             self.match_record_project_predicate(
                                 ty,
@@ -1133,11 +1136,7 @@ impl Verifier {
                         | HirMatchArmPredicate::Regex { .. } => {}
                     }
                     for predicate in &arm.payload_predicates {
-                        self.match_literal_predicate(
-                            &predicate.literal,
-                            &predicate.ty,
-                            arm.span.clone(),
-                        );
+                        self.match_literal_test(&predicate.test, &predicate.ty, arm.span.clone());
                     }
                     self.nested_payload_predicates(
                         &arm.payload_variant_predicates,
@@ -1226,9 +1225,46 @@ impl Verifier {
                 self.binding(binding.binding, binding.span.clone());
             }
             for literal in &predicate.literals {
-                self.match_literal_predicate(&literal.literal, &literal.ty, span.clone());
+                self.match_literal_test(&literal.test, &literal.ty, span.clone());
             }
             self.nested_payload_predicates(&predicate.nested, span.clone());
+        }
+    }
+
+    fn match_literal_test(&mut self, test: &HirLiteralTest, ty: &ResolvedTy, span: Range<usize>) {
+        match test {
+            HirLiteralTest::Equal(lit) => self.match_literal_predicate(lit, ty, span),
+            HirLiteralTest::Range { start, end, .. } => {
+                self.match_range_predicate(start, end, ty, span);
+            }
+        }
+    }
+
+    /// A range compares integers or `char`s, so both bounds must be one of
+    /// those at the checked slot type.
+    fn match_range_predicate(
+        &mut self,
+        start: &HirLiteral,
+        end: &HirLiteral,
+        ty: &ResolvedTy,
+        span: Range<usize>,
+    ) {
+        let ordered = |bound: &HirLiteral| match (bound, ty) {
+            (HirLiteral::Integer(_), ty) => ty.is_integer(),
+            (HirLiteral::Char(_), ResolvedTy::Char) => true,
+            _ => false,
+        };
+        if !(ordered(start) && ordered(end)) {
+            self.diagnostics.push(self.diagnostic(
+                HirDiagnosticKind::CheckerBoundaryViolation {
+                    name: "range match predicate".to_string(),
+                    reason: format!(
+                        "range {start:?} to {end:?} disagrees with checked scrutinee type {ty:?}"
+                    ),
+                },
+                span,
+                "range predicates compare integers or chars of the checked type",
+            ));
         }
     }
 

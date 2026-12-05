@@ -208,7 +208,9 @@ impl Parser<'_> {
             let leading = self.token_tree_trivia();
             let (_, span) = self.advance()?;
             let mut expressions = Vec::new();
-            for range in super::interpolation_spans(&raw, span.start) {
+            // The literal's own mistakes (`{{`, a bad escape) are reported
+            // here too; the expansion may never parse it as an expression.
+            for range in super::interpolation_spans(&raw, span.start, &mut self.errors) {
                 let text = &raw[range.start - span.start..range.end - span.start];
                 let mut parser =
                     Parser::with_contexts(text, range.start, Arc::clone(&self.contexts))

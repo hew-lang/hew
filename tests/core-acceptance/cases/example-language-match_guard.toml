@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "excellent\ngood\nvery low\nlow\nzero\n"
+stdout_file = "../../examples/playground/language/match_guard.expected"
 exit = 0

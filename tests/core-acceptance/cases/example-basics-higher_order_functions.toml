@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "double(5)          = 10\nsquare(5)          = 25\nnegate(7)          = -7\ndouble then square = 36\n"
+stdout_file = "../../examples/playground/basics/higher_order_functions.expected"
 exit = 0

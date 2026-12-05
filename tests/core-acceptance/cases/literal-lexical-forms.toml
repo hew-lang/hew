@@ -1,0 +1,10 @@
+[[case]]
+id = "literal-lexical-forms"
+intent = "Every numeric radix and separator and every escape in string, char, byte-string, raw and f-string literals decode as specified; block comments nest; nested tuple indexes read and write."
+source = "cases/literal-lexical-forms.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "255 255 15 15 10 3\n1000000 65535 10 7 -16\n1.5 1000 0.025 1000 6.02e+23\n10 13 9 0 92 34 39 \n65 127 233 128512 1114111 \nnul length 3\n10 0 92 39 34 65 233 \nbytes 5: 65 255 0 195 169 \nraw \\n \\t {kept} \\u{e9}\n{braces} 2 inner \"quoted\"\nfirst\nsecond\nread 2\nwritten 20 1 3\n"
+exit = 0

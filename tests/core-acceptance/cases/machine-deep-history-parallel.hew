@@ -130,7 +130,7 @@ fn nested_region_names() {
         .Inner { snapshot } => {
             let restored = snapshot.restore(8, .OuterOther);
             match restored {
-                .Outer { x, left: .Inner { x: .Remembered { text }, other: .InnerOther { count } } } => {
+                .Outer { x, left: .Inner { x: .Remembered { text }, other: .InnerOther { count } }, .. } => {
                     assert(x == 8 && text == "RETAINED" && count == 9);
                 }
                 _ => panic("ancestor payload name hid a saved region"),

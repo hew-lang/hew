@@ -661,11 +661,15 @@ impl Builder {
                 }
             })
             .collect();
+        // The generated pattern binds the fields its evaluator reads and
+        // ends with `..`, so a field it leaves out, such as saved history,
+        // is ignored by the ordinary pattern rule.
+        let rest = Some(self.span());
         (
             Pattern::ContextVariant(ContextVariantPattern {
                 name,
                 payload: (!fields.is_empty())
-                    .then_some(NominalPatternPayload::Record { fields, rest: None }),
+                    .then_some(NominalPatternPayload::Record { fields, rest }),
             }),
             self.span(),
         )
@@ -2353,6 +2357,7 @@ fn collect_pattern_bindings(pattern: &Pattern, names: &mut Vec<Ident>) {
         },
         Pattern::Wildcard
         | Pattern::Literal(_)
+        | Pattern::Range { .. }
         | Pattern::Regex { .. }
         | Pattern::ContextVariant(_)
         | Pattern::NominalPath { .. } => {}

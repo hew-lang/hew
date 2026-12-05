@@ -1,0 +1,10 @@
+[[case]]
+id = "map-equality-callback-fault"
+intent = "A key equality fault while one map looks up another's key ends the comparison with that fault and releases both maps, their entries and the traversal exactly once."
+source = "cases/map-equality-callback-fault.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "before\n"
+exit = 1

@@ -1,0 +1,12 @@
+[[case]]
+id = "required-binding-else-needs-option"
+intent = "A required binding with `else` on a value that is not an Option is refused once, with no cascade."
+source = "cases/required-binding-else-needs-option.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 6
+column = 9

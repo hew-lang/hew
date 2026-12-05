@@ -227,7 +227,7 @@ fn actor_delivery_sealing_does_not_capture_user_record_names() {
 fn actor_delivery_seals_message_destructuring_and_construction() {
     for body in [
         "let { payload, .. } = m;",
-        "let forged = Message { target: worker, message_id: 999, payload: (1,) };",
+        "let forged = Message { target: worker, message_id: 999, payload: 1 };",
     ] {
         let source = format!(
             "actor Worker {{ receive fn process(value: i64) {{}} }} \

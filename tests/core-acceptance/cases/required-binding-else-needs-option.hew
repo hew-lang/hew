@@ -1,0 +1,10 @@
+// A required binding with `else` takes an Option; any other value is one
+// refusal, and the binder raises no further error.
+
+fn main() {
+    let names: Vec<string> = ["ada"];
+    let first = names else {
+        return;
+    };
+    println(first.len());
+}

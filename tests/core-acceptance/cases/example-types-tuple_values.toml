@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "6\ntrue\n42\n"
+stdout_file = "../../examples/playground/types/tuple_values.expected"
 exit = 0

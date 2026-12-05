@@ -38,6 +38,27 @@ fn sorted_pattern_bound_names(names: &HashSet<String>) -> Vec<String> {
     names
 }
 
+/// The numeric value of a range-pattern bound: an integer, or a `char` as its
+/// scalar value.
+pub(super) fn range_bound_value(literal: &Literal) -> Option<i128> {
+    match literal {
+        Literal::Integer { value, .. } => Some(*value),
+        Literal::Char(ch) => Some(i128::from(u32::from(*ch))),
+        _ => None,
+    }
+}
+
+/// A range pattern as written, for diagnostics.
+pub(super) fn range_pattern_spelling(start: &Literal, end: &Literal, inclusive: bool) -> String {
+    let bound = |literal: &Literal| match literal {
+        Literal::Integer { value, .. } => value.to_string(),
+        Literal::Char(ch) => format!("{ch:?}"),
+        _ => String::new(),
+    };
+    let operator = if inclusive { "..=" } else { ".." };
+    format!("{}{operator}{}", bound(start), bound(end))
+}
+
 fn literal_pattern_label(literal: &Literal) -> &'static str {
     match literal {
         Literal::Integer { .. } => "integer literal",
@@ -97,13 +118,31 @@ pub(super) fn nominal_path_leaf(path: &hew_parser::ast::Path) -> Option<&str> {
     path.segments.last().map(|(ident, _)| ident.name.as_str())
 }
 
+/// The forms a tuple variant's payload holds, shown with every refusal of one.
+const PAYLOAD_SUBPATTERN_NOTE: &str = "a variant payload holds bindings (`x`), wildcards \
+     (`_`), literals, constructor patterns, and tuple or record destructures made of \
+     bindings, wildcards and further destructures; test any other part with an arm guard";
+
+/// The forms a struct variant's fields hold, shown with every refusal of one.
+const STRUCT_VARIANT_FIELD_NOTE: &str = "a struct variant's fields hold bindings (`x`), \
+     wildcards (`_`), literals, constructor patterns, and tuple or record destructures made \
+     of bindings, wildcards and further destructures; test any other part with an arm guard";
+
+/// The supported forms inside a nested constructor's payload.
+const NESTED_CONSTRUCTOR_PAYLOAD_NOTE: &str = "a nested constructor's payload supports bindings \
+     (`x`), wildcards (`_`), literal predicates and further nested constructors; test any \
+     other part with an arm guard";
+
 /// Classify the payload subpattern kind label for use in
 /// `UnsupportedPayloadSubpattern` diagnostics.
 ///
 /// Returns `None` when the subpattern is a supported binding, wildcard, or
 /// literal predicate.
 /// Returns `Some(label)` for unsupported forms that must be rejected.
-fn unsupported_payload_subpattern_label(pattern: &Pattern) -> Option<&'static str> {
+fn unsupported_payload_subpattern_label(
+    checker: &mut Checker,
+    pattern: &Pattern,
+) -> Option<&'static str> {
     match pattern {
         // Qualified identifier — always a constructor path in subpattern position.
         // Bare identifiers (any casing) are resolved against the slot type by the
@@ -113,24 +152,84 @@ fn unsupported_payload_subpattern_label(pattern: &Pattern) -> Option<&'static st
         Pattern::Identifier(name) if name.name.as_str().contains("::") => {
             Some("nested constructor")
         }
-        // Plain binding (bare identifier), wildcard, literal predicates, and
-        // named aggregate payload destructures are supported or deferred to the
-        // call site; HIR binds the aggregate slot to a temp and destructures it.
+        // Plain binding (bare identifier), wildcard and literal predicates are
+        // supported or deferred to the call site.
+        Pattern::Wildcard
+        | Pattern::Literal(_)
+        | Pattern::Range { .. }
+        | Pattern::Identifier(_) => None,
+        // Named aggregate payload destructures are supported when they cannot
+        // fail: HIR binds the aggregate slot to a temp and destructures it into
+        // plain bindings, so every leaf inside must be a binding or wildcard.
         // Shorthand `{ a, b }` has no such HIR route, so it stays refused.
-        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Tuple(_) | Pattern::Identifier(_) => {
-            None
-        }
+        Pattern::Tuple(elements) => elements
+            .iter()
+            .find_map(|(element, _)| refutable_destructure_leaf_label(checker, element)),
         Pattern::NominalPath {
             path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-        } if path.segments.len() == 1 => None,
-        Pattern::RecordShorthand { .. } => Some("record destructure"),
+            payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
+        } if checker.pattern_names_record(path) => fields
+            .iter()
+            .filter_map(|field| field.pattern.as_ref())
+            .find_map(|(field, _)| refutable_destructure_leaf_label(checker, field)),
+        Pattern::RecordShorthand { .. } => Some("record shorthand"),
         Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => Some("nested constructor"),
         Pattern::Or(_) => Some("or-pattern"),
         // Regex literals are only legal as top-level match-arm predicates
         // (scrutinee must be `string`). A regex in payload subpattern
         // position makes no semantic sense; reject as unsupported.
         Pattern::Regex { .. } => Some("regex pattern"),
+    }
+}
+
+/// Name the form a nested constructor's payload refuses: anything but a
+/// binding, a wildcard, a literal or a further constructor.
+fn nested_constructor_payload_label(checker: &mut Checker, pattern: &Pattern) -> &'static str {
+    match pattern {
+        Pattern::NominalPath {
+            path,
+            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+        } if checker.pattern_names_record(path) => "record destructure",
+        Pattern::RecordShorthand { .. } => "record shorthand",
+        Pattern::Tuple(_) => "tuple destructure",
+        Pattern::Or(_) => "or-pattern",
+        Pattern::Regex { .. } => "regex pattern",
+        Pattern::NominalPath { .. } | Pattern::ContextVariant(_) | Pattern::Identifier(_) => {
+            "nested constructor"
+        }
+        Pattern::Wildcard => "wildcard",
+        Pattern::Literal(_) => "literal",
+        Pattern::Range { .. } => "range",
+    }
+}
+
+/// Classify a pattern nested inside a payload aggregate destructure.
+///
+/// The destructure binds every element unconditionally, so only bindings,
+/// wildcards and further destructures of the same kind are admitted. A
+/// refutable leaf (literal, constructor, or-pattern or regex) would need a
+/// predicate on a projection path, which the match lowering does not carry.
+fn refutable_destructure_leaf_label(
+    checker: &mut Checker,
+    pattern: &Pattern,
+) -> Option<&'static str> {
+    match pattern {
+        Pattern::Wildcard | Pattern::Identifier(_) => None,
+        Pattern::Tuple(_) => unsupported_payload_subpattern_label(checker, pattern),
+        Pattern::NominalPath {
+            path,
+            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+        } if checker.pattern_names_record(path) => {
+            unsupported_payload_subpattern_label(checker, pattern)
+        }
+        Pattern::RecordShorthand { .. } => Some("record shorthand"),
+        Pattern::Literal(_) => Some("literal inside a destructure"),
+        Pattern::Range { .. } => Some("range inside a destructure"),
+        Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => {
+            Some("constructor inside a destructure")
+        }
+        Pattern::Or(_) => Some("or-pattern inside a destructure"),
+        Pattern::Regex { .. } => Some("regex inside a destructure"),
     }
 }
 
@@ -142,7 +241,10 @@ fn unsupported_payload_subpattern_label(pattern: &Pattern) -> Option<&'static st
 /// [`Checker::nested_constructor_parts`] before reaching this function. The
 /// constructor arms here catch a path that names no variant of the slot type.
 /// Nested aggregate subpatterns remain fail-closed.
-fn unsupported_project_subpattern_label(pattern: &Pattern) -> Option<&'static str> {
+fn unsupported_project_subpattern_label(
+    checker: &mut Checker,
+    pattern: &Pattern,
+) -> Option<&'static str> {
     match pattern {
         // Qualified identifier — always a constructor path in project position.
         // Bare identifiers are resolved against the slot type by the CALL SITE
@@ -152,14 +254,17 @@ fn unsupported_project_subpattern_label(pattern: &Pattern) -> Option<&'static st
             Some("nested constructor")
         }
         // Wildcard and bare identifiers: allowed or deferred to call site.
-        Pattern::Wildcard | Pattern::Identifier(_) | Pattern::Literal(_) => None,
+        Pattern::Wildcard
+        | Pattern::Identifier(_)
+        | Pattern::Literal(_)
+        | Pattern::Range { .. } => None,
         Pattern::Tuple(pats) if pats.is_empty() => None,
         Pattern::NominalPath {
             path,
             payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-        } if path.segments.len() == 1 => Some("record destructure"),
+        } if checker.pattern_names_record(path) => Some("record destructure"),
         Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => Some("nested constructor"),
-        Pattern::RecordShorthand { .. } => Some("record destructure"),
+        Pattern::RecordShorthand { .. } => Some("record shorthand"),
         Pattern::Tuple(_) => Some("tuple destructure"),
         Pattern::Or(_) => Some("or-pattern"),
         Pattern::Regex { .. } => Some("regex pattern"),
@@ -200,10 +305,11 @@ impl Checker {
             Pattern::Identifier(name) => {
                 return self
                     .let_identifier_is_unit_variant(name.name.as_str())
-                    .then_some("enum variant")
+                    .then_some("enum variant pattern")
             }
-            Pattern::Literal(_) => return Some("literal"),
-            Pattern::Regex { .. } => return Some("regex"),
+            Pattern::Literal(_) => return Some("literal pattern"),
+            Pattern::Range { .. } => return Some("range pattern"),
+            Pattern::Regex { .. } => return Some("regex pattern"),
             Pattern::Or(_) => return Some("or-pattern"),
             Pattern::Tuple(elements) => {
                 if let Ty::Tuple(types) = &ty {
@@ -220,12 +326,23 @@ impl Checker {
             }
             | Pattern::RecordShorthand { fields, .. } => fields,
             Pattern::ContextVariant(_) | Pattern::NominalPath { .. } => {
-                return Some("enum variant")
+                return Some("enum variant pattern")
             }
         };
         let definition = self.ty_type_def(&ty)?;
         if !matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct) {
-            return Some("enum variant");
+            // A braced path over an enum names one of its struct variants,
+            // which can fail to match. Any other braced pattern over an enum
+            // is refused for its shape when it is bound.
+            return match pattern {
+                Pattern::NominalPath { path, .. }
+                    if nominal_path_leaf(path)
+                        .is_some_and(|leaf| self.names_struct_variant_of(leaf, &ty)) =>
+                {
+                    Some("enum variant pattern")
+                }
+                _ => None,
+            };
         }
         let args = match &ty {
             Ty::Named { args, .. } => args.as_slice(),
@@ -247,7 +364,7 @@ impl Checker {
     ) {
         if let Some(kind) = self.binding_refutable_kind(&pattern.0, ty) {
             self.report_error_with_suggestions(TypeErrorKind::InvalidOperation, &pattern.1,
-                format!("`{context}` requires an irrefutable binding; this {kind} pattern can fail to match"),
+                format!("`{context}` requires an irrefutable binding; this {kind} can fail to match"),
                 vec![format!("bind the complete value, then use `if let` or `match` inside the `{context}` body to select variants or values")]);
         }
     }
@@ -279,6 +396,121 @@ impl Checker {
             }
         }
         written == head
+    }
+
+    /// Whether a `Name { ... }` pattern names a record type, by the
+    /// declaration its path resolves to. A struct variant is not a type, so
+    /// its path never resolves to one, bare or qualified.
+    fn pattern_names_record(&mut self, path: &hew_parser::ast::Path) -> bool {
+        let Some(head) = self.resolve_type_path_head(path) else {
+            return false;
+        };
+        self.type_def_view().of(head).is_some_and(|definition| {
+            matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
+        })
+    }
+
+    /// Refuse a braced pattern on an enum, `Option`, `Result` or machine
+    /// scrutinee that names none of its struct variants: a unit or tuple
+    /// variant, a variant the type does not declare, the type's own name
+    /// written as a record pattern, or record shorthand. Returns whether the
+    /// pattern was refused, after its one diagnostic. A bare `Name { .. }`
+    /// that names some other type is left to the record-pattern checks, which
+    /// name both types.
+    fn refuse_braced_variant_shape(
+        &mut self,
+        pattern: &Pattern,
+        variant: &str,
+        ty: &Ty,
+        span: &Span,
+    ) -> bool {
+        let Some(variants) = self.enum_variant_payloads(ty) else {
+            return false;
+        };
+        let scrutinee = ty.user_facing().to_string();
+        if matches!(pattern, Pattern::RecordShorthand { .. }) {
+            self.report_error_with_suggestions(
+                TypeErrorKind::Mismatch {
+                    expected: "record type".to_string(),
+                    actual: scrutinee.clone(),
+                },
+                span,
+                format!(
+                    "record shorthand pattern cannot match `{scrutinee}`, which is not a \
+                     record type"
+                ),
+                vec![format!(
+                    "match the variants of `{scrutinee}`, such as `.Variant {{ .. }}` for a \
+                     variant with named fields"
+                )],
+            );
+            return true;
+        }
+        let shape = variants
+            .into_iter()
+            .find_map(|(name, shape)| (name == variant).then_some(shape));
+        match shape {
+            Some(VariantPayloadShape::Struct(_)) => false,
+            Some(VariantPayloadShape::Unit) => {
+                self.report_error_with_suggestions(
+                    TypeErrorKind::InvalidOperation,
+                    span,
+                    format!("variant `{variant}` of `{scrutinee}` has no fields to match"),
+                    vec![format!("write `.{variant}` without braces")],
+                );
+                true
+            }
+            Some(VariantPayloadShape::Tuple(values)) => {
+                let blanks = vec!["_"; values.len()].join(", ");
+                self.report_error_with_suggestions(
+                    TypeErrorKind::InvalidOperation,
+                    span,
+                    format!(
+                        "variant `{variant}` of `{scrutinee}` carries positional values, \
+                         not named fields"
+                    ),
+                    vec![format!(
+                        "match its values by position, as in `.{variant}({blanks})`"
+                    )],
+                );
+                true
+            }
+            None => {
+                let names_scrutinee = match pattern {
+                    Pattern::NominalPath { path, .. } if path.segments.len() == 1 => {
+                        if self.resolve_type_path_head(path) != ty.head() {
+                            return false;
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if names_scrutinee {
+                    self.report_error_with_suggestions(
+                        TypeErrorKind::Mismatch {
+                            expected: "record type".to_string(),
+                            actual: scrutinee.clone(),
+                        },
+                        span,
+                        format!("record pattern names `{scrutinee}`, which is not a record type"),
+                        vec![format!(
+                            "match the variants of `{scrutinee}`, such as `.Variant {{ .. }}` \
+                             for a variant with named fields"
+                        )],
+                    );
+                } else {
+                    self.report_error(
+                        TypeErrorKind::PathMemberNotFound,
+                        span,
+                        format!(
+                            "E_PATH_MEMBER_NOT_FOUND: expected type `{scrutinee}` has no \
+                             variant `{variant}`"
+                        ),
+                    );
+                }
+                true
+            }
+        }
     }
 
     /// Enumerate `(variant_name, payload_shape)` for an enum-like scrutinee
@@ -463,11 +695,18 @@ impl Checker {
         left_names.iter().all(|name| {
             let left = left_env.lookup_ref(Ident::new(name));
             let right = right_env.lookup_ref(Ident::new(name));
+            // A branch refused for its own shape binds its names at the error
+            // type, which agrees with any type the other branch gives them.
             matches!(
                 (left, right),
                 (Some(left_binding), Some(right_binding))
                     if left_binding.is_mutable == right_binding.is_mutable
-                        && self.same_type_joining_literals(&left_binding.ty, &right_binding.ty)
+                        && (matches!(self.subst.resolve(&left_binding.ty), Ty::Error)
+                            || matches!(self.subst.resolve(&right_binding.ty), Ty::Error)
+                            || self.same_type_joining_literals(
+                                &left_binding.ty,
+                                &right_binding.ty,
+                            ))
             )
         })
     }
@@ -487,6 +726,92 @@ impl Checker {
                 self.env
                     .define_with_span(pf.name, ty.clone(), is_mutable, span.clone());
             }
+        }
+    }
+
+    /// Bind a written positional payload `(p, ...)` against the values its
+    /// variant declares. The pattern lists one subpattern per declared value;
+    /// any other count is one error, after which every written subpattern
+    /// binds at the error type so its names stay defined and no later stage
+    /// reads a pattern that disagrees with its declaration.
+    fn bind_variant_payload(
+        &mut self,
+        variant: &str,
+        declared: &[Ty],
+        patterns: &[Spanned<Pattern>],
+        is_mutable: bool,
+        span: &Span,
+    ) {
+        if declared.len() == patterns.len() {
+            for ((pattern, pattern_span), ty) in patterns.iter().zip(declared) {
+                self.bind_pattern(pattern, ty, is_mutable, pattern_span);
+            }
+            return;
+        }
+        let plural = |count: usize, noun: &str| {
+            if count == 1 {
+                format!("1 {noun}")
+            } else {
+                format!("{count} {noun}s")
+            }
+        };
+        let (message, suggestion) = if declared.is_empty() {
+            (
+                format!(
+                    "variant `{variant}` carries no payload, but the pattern lists {}",
+                    plural(patterns.len(), "subpattern")
+                ),
+                format!("write `.{variant}` without parentheses"),
+            )
+        } else {
+            (
+                format!(
+                    "variant `{variant}` carries {}, but the pattern lists {}",
+                    plural(declared.len(), "value"),
+                    plural(patterns.len(), "subpattern")
+                ),
+                format!(
+                    "list one subpattern for each value, `_` for any you do not need, or write \
+                     `.{variant}` alone to match it whatever it carries"
+                ),
+            )
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::ArityMismatch,
+            span,
+            message,
+            vec![suggestion],
+        );
+        self.bind_payload_at_error(patterns, is_mutable);
+    }
+
+    /// Report a struct variant written with a positional payload, as in
+    /// `.Slide(x, y)`, naming the braces it takes. Returns whether `variant`
+    /// is a struct variant of `ty`.
+    fn report_parenthesized_struct_variant(&mut self, variant: &str, ty: &Ty, span: &Span) -> bool {
+        if !self.names_struct_variant_of(variant, ty) {
+            return false;
+        }
+        let scrutinee = ty.user_facing().to_string();
+        self.report_error_with_suggestions(
+            TypeErrorKind::InvalidOperation,
+            span,
+            format!(
+                "variant `{variant}` of `{scrutinee}` has named fields, not positional \
+                 values"
+            ),
+            vec![format!(
+                "match its fields by name, as in `.{variant} {{ .. }}`"
+            )],
+        );
+        true
+    }
+
+    /// Bind the subpatterns of a payload that names no declared value, so
+    /// their names stay defined after the payload's own error.
+    fn bind_payload_at_error(&mut self, patterns: &[Spanned<Pattern>], is_mutable: bool) {
+        for (pattern, pattern_span) in patterns {
+            self.bind_pattern(pattern, &Ty::Error, is_mutable, pattern_span);
         }
     }
 
@@ -549,11 +874,12 @@ impl Checker {
         let Ty::Named { head, .. } = &resolved else {
             return;
         };
-        let Some(td) = self.ty_type_def(&resolved).cloned() else {
-            return;
-        };
+        let td = self.ty_type_def(&resolved).cloned();
+        let scrutinee_is_record = td.as_ref().is_some_and(|definition| {
+            matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
+        });
         if let Pattern::NominalPath { path, .. } = pattern {
-            let owner_matches = if matches!(td.kind, TypeDefKind::Record | TypeDefKind::Struct) {
+            let owner_matches = if scrutinee_is_record {
                 self.record_pattern_names_scrutinee(path, &resolved, span)
             } else if path.segments.len() > 1 {
                 self.variant_path_owner_matches(path, &resolved)
@@ -565,89 +891,57 @@ impl Checker {
                 return;
             }
         }
+        if !scrutinee_is_record
+            && self.refuse_braced_variant_shape(pattern, pattern_name, &resolved, span)
+        {
+            self.invalid_pattern_plan_spans.insert(key);
+            return;
+        }
+        let Some(td) = td else {
+            return;
+        };
         let type_args = if let Ty::Named { args, .. } = &resolved {
             args.clone()
         } else {
             vec![]
         };
         let short_name = pattern_name.rsplit("::").next().unwrap_or(pattern_name);
-        let (canonical_fields, requires_rest_for_omission): (Vec<(String, Ty)>, bool) =
-            match pattern {
-                Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => {
-                    if let Some(VariantDef::Struct(variant_fields)) = td.variants.get(short_name) {
-                        (
-                            variant_fields
-                                .iter()
-                                .map(|(name, field_ty)| {
-                                    (
-                                        name.clone(),
-                                        substitute_pattern_field_ty(
-                                            field_ty,
-                                            &td.type_params,
-                                            &type_args,
-                                        ),
-                                    )
-                                })
-                                .collect(),
-                            false,
-                        )
-                    } else {
-                        let order = if td.field_order.is_empty() {
-                            let mut names: Vec<String> = td.fields.keys().cloned().collect();
-                            names.sort();
-                            names
-                        } else {
-                            td.field_order.clone()
-                        };
-                        (
-                            order
-                                .into_iter()
-                                .filter_map(|name| {
-                                    td.fields.get(&name).map(|field_ty| {
-                                        (
-                                            name,
-                                            substitute_pattern_field_ty(
-                                                field_ty,
-                                                &td.type_params,
-                                                &type_args,
-                                            ),
-                                        )
-                                    })
-                                })
-                                .collect(),
-                            true,
-                        )
-                    }
+        // A struct variant lists its own fields; a record, written by name
+        // or as shorthand, lists the type's fields in declaration order.
+        let variant_fields = match pattern {
+            Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => {
+                match td.variants.get(short_name) {
+                    Some(VariantDef::Struct(variant_fields)) => Some(variant_fields.clone()),
+                    _ => None,
                 }
-                Pattern::RecordShorthand { .. } => {
-                    let order = if td.field_order.is_empty() {
-                        let mut names: Vec<String> = td.fields.keys().cloned().collect();
-                        names.sort();
-                        names
-                    } else {
-                        td.field_order.clone()
-                    };
-                    (
-                        order
-                            .into_iter()
-                            .filter_map(|name| {
-                                td.fields.get(&name).map(|field_ty| {
-                                    (
-                                        name,
-                                        substitute_pattern_field_ty(
-                                            field_ty,
-                                            &td.type_params,
-                                            &type_args,
-                                        ),
-                                    )
-                                })
-                            })
-                            .collect(),
-                        true,
-                    )
-                }
-                _ => unreachable!(),
+            }
+            Pattern::RecordShorthand { .. } => None,
+            _ => unreachable!("only record-shaped patterns reach the field plan"),
+        };
+        let declared: Vec<(String, Ty)> = variant_fields.unwrap_or_else(|| {
+            let order = if td.field_order.is_empty() {
+                let mut names: Vec<String> = td.fields.keys().cloned().collect();
+                names.sort();
+                names
+            } else {
+                td.field_order.clone()
             };
+            order
+                .into_iter()
+                .filter_map(|name| {
+                    td.fields
+                        .get(&name)
+                        .map(|field_ty| (name, field_ty.clone()))
+                })
+                .collect()
+        });
+        let canonical_fields: Vec<(String, Ty)> = declared
+            .into_iter()
+            .map(|(name, field_ty)| {
+                let field_ty = substitute_pattern_field_ty(&field_ty, &td.type_params, &type_args);
+                (name, field_ty)
+            })
+            .collect();
 
         if canonical_fields.is_empty() && !fields.is_empty() {
             return;
@@ -694,17 +988,34 @@ impl Checker {
             .iter()
             .map(|field| field.name.name.as_str())
             .collect();
+        // A field the compiler adds to a variant, such as a machine's saved
+        // history, is not written in source and so is never named.
+        let implicit: HashSet<usize> = td
+            .implicit_variant_fields
+            .get(short_name)
+            .into_iter()
+            .flatten()
+            .map(|field| field.field_index)
+            .collect();
         let missing: Vec<&str> = canonical_fields
             .iter()
-            .map(|(name, _)| name.as_str())
-            .filter(|name| !specified.contains(name))
+            .enumerate()
+            .filter(|(index, (name, _))| {
+                !implicit.contains(index) && !specified.contains(name.as_str())
+            })
+            .map(|(_, (name, _))| name.as_str())
             .collect();
-        if requires_rest_for_omission && rest.is_none() && !missing.is_empty() {
+        if rest.is_none() && !missing.is_empty() {
+            let shape = if scrutinee_is_record {
+                "record"
+            } else {
+                "variant"
+            };
             self.report_error(
                 TypeErrorKind::InvalidOperation,
                 span,
                 format!(
-                    "record pattern `{pattern_name}` omits field(s) {}; add `..` to ignore them",
+                    "{shape} pattern `{pattern_name}` omits field(s) {}; name them, or end the pattern with `..` to ignore them",
                     missing.join(", ")
                 ),
             );
@@ -730,8 +1041,13 @@ impl Checker {
                         Some((Pattern::Wildcard, sub_span)) => {
                             (PlanSub::Wildcard, sub_span.clone())
                         }
-                        Some((Pattern::Literal(literal), sub_span)) => {
-                            (PlanSub::Literal(literal.clone()), sub_span.clone())
+                        Some((
+                            pattern @ (Pattern::Literal(_) | Pattern::Range { .. }),
+                            sub_span,
+                        )) => {
+                            let test = LiteralTest::of_pattern(pattern)
+                                .expect("a literal or range pattern makes a literal test");
+                            (PlanSub::Literal(test), sub_span.clone())
                         }
                         Some((Pattern::Identifier(binding), sub_span)) => {
                             let resolved_field =
@@ -835,9 +1151,9 @@ impl Checker {
                 // A wildcard field names nothing, so it takes nothing: the
                 // field stays owned by the place the pattern destructures.
                 PlanSub::Wildcard => {}
-                PlanSub::Literal(literal) => {
+                PlanSub::Literal(test) => {
                     self.bind_pattern(
-                        &Pattern::Literal(literal.clone()),
+                        &test.to_pattern(&field.span),
                         &field.ty,
                         is_mutable,
                         &field.span,
@@ -882,6 +1198,58 @@ impl Checker {
     /// Nested sub-pattern binds re-enter through `bind_pattern` but the
     /// `bind_pattern_recording` guard keeps them part of the one top-level
     /// delta.
+    /// Check a range pattern: each bound as a literal pattern of the
+    /// scrutinee type, which must be an integer or `char`, and a range that
+    /// holds at least one value.
+    fn check_range_pattern(
+        &mut self,
+        start: &Spanned<Literal>,
+        end: &Spanned<Literal>,
+        inclusive: bool,
+        ty: &Ty,
+        span: &Span,
+    ) {
+        let resolved = self.subst.resolve(ty);
+        let ranged = matches!(resolved, Ty::Char | Ty::Var(_) | Ty::Error) || resolved.is_integer();
+        if !ranged {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                span,
+                format!(
+                    "a range pattern matches an integer or `char`, not `{}`",
+                    resolved.user_facing()
+                ),
+            );
+            return;
+        }
+        let errors = self.errors.len();
+        for (literal, bound_span) in [start, end] {
+            self.bind_pattern_inner(&Pattern::Literal(literal.clone()), ty, false, bound_span);
+        }
+        if self.errors.len() > errors {
+            return;
+        }
+        let (Some(low), Some(high)) = (range_bound_value(&start.0), range_bound_value(&end.0))
+        else {
+            return;
+        };
+        if low > high || (!inclusive && low == high) {
+            let rule = if inclusive {
+                "an inclusive range's start must not be above its end"
+            } else {
+                "an exclusive range's start must be below its end"
+            };
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                span,
+                format!(
+                    "range pattern `{}` matches no value; {rule}",
+                    range_pattern_spelling(&start.0, &end.0, inclusive)
+                ),
+            );
+        }
+    }
+
     pub(super) fn bind_pattern(
         &mut self,
         pattern: &Pattern,
@@ -981,20 +1349,33 @@ impl Checker {
                     if let Some(payload_tys) =
                         self.lookup_variant_path_types(path, ty, patterns.len())
                     {
-                        for (pattern, payload_ty) in patterns.iter().zip(payload_tys.iter()) {
-                            self.bind_pattern(&pattern.0, payload_ty, is_mutable, &pattern.1);
-                        }
-                    } else if !matches!(ty, Ty::Var(_) | Ty::Error) {
-                        let expected = ty.user_facing().to_string();
-                        let actual = path.to_string();
-                        self.report_error(
-                            TypeErrorKind::Mismatch {
-                                expected: expected.clone(),
-                                actual: actual.clone(),
-                            },
+                        self.bind_variant_payload(
+                            nominal_path_leaf(path).unwrap_or_default(),
+                            &payload_tys,
+                            patterns,
+                            is_mutable,
                             span,
-                            format!("constructor pattern `{actual}` cannot match `{expected}`"),
                         );
+                    } else {
+                        let struct_variant = self.variant_path_owner_matches(path, ty)
+                            && self.report_parenthesized_struct_variant(
+                                nominal_path_leaf(path).unwrap_or_default(),
+                                ty,
+                                span,
+                            );
+                        if !struct_variant && !matches!(ty, Ty::Var(_) | Ty::Error) {
+                            let expected = ty.user_facing().to_string();
+                            let actual = path.to_string();
+                            self.report_error(
+                                TypeErrorKind::Mismatch {
+                                    expected: expected.clone(),
+                                    actual: actual.clone(),
+                                },
+                                span,
+                                format!("constructor pattern `{actual}` cannot match `{expected}`"),
+                            );
+                        }
+                        self.bind_payload_at_error(patterns, is_mutable);
                     }
                 }
                 Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
@@ -1034,12 +1415,14 @@ impl Checker {
 
         if let Pattern::ContextVariant(context) = pattern {
             if self.context_variant_expected_owner(ty, span).is_none() {
-                if let Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) =
-                    context.payload.as_ref()
-                {
-                    for pattern in patterns {
-                        self.bind_pattern(&pattern.0, &Ty::Error, is_mutable, &pattern.1);
+                match context.payload.as_ref() {
+                    Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) => {
+                        self.bind_payload_at_error(patterns, is_mutable);
                     }
+                    Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
+                        self.bind_struct_field_placeholders(fields, &Ty::Error, is_mutable, span);
+                    }
+                    None => {}
                 }
                 return;
             }
@@ -1065,18 +1448,31 @@ impl Checker {
                     if let Some(payload_tys) =
                         self.lookup_variant_types(context.name.name.as_str(), ty, patterns.len())
                     {
-                        for (pattern, payload_ty) in patterns.iter().zip(payload_tys.iter()) {
-                            self.bind_pattern(&pattern.0, payload_ty, is_mutable, &pattern.1);
-                        }
-                    } else if !matches!(ty, Ty::Var(_) | Ty::Error) {
-                        self.report_error(
-                            TypeErrorKind::PathMemberNotFound,
+                        self.bind_variant_payload(
+                            context.name.name.as_str(),
+                            &payload_tys,
+                            patterns,
+                            is_mutable,
                             span,
-                            format!(
-                                "E_PATH_MEMBER_NOT_FOUND: expected type `{}` has no tuple variant `{}`",
-                                ty.user_facing(), context.name
-                            ),
                         );
+                    } else {
+                        if !matches!(ty, Ty::Var(_) | Ty::Error)
+                            && !self.report_parenthesized_struct_variant(
+                                context.name.name.as_str(),
+                                ty,
+                                span,
+                            )
+                        {
+                            self.report_error(
+                                TypeErrorKind::PathMemberNotFound,
+                                span,
+                                format!(
+                                    "E_PATH_MEMBER_NOT_FOUND: expected type `{}` has no tuple variant `{}`",
+                                    ty.user_facing(), context.name
+                                ),
+                            );
+                        }
+                        self.bind_payload_at_error(patterns, is_mutable);
                     }
                 }
                 Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
@@ -1158,6 +1554,11 @@ impl Checker {
                     }
                 }
             }
+            Pattern::Range {
+                start,
+                end,
+                inclusive,
+            } => self.check_range_pattern(start, end, *inclusive, ty, span),
             Pattern::Identifier(name) => {
                 if self
                     .canonicalize_source_lifecycle_value_path(name.name.as_str(), span)
@@ -1229,11 +1630,10 @@ impl Checker {
                     if !name.contains("::") {
                         self.report_bare_variant_pattern(name, span);
                     }
-                    for (p, pty) in patterns.iter().zip(payload_tys.iter()) {
-                        self.bind_pattern(&p.0, pty, is_mutable, &p.1);
-                    }
+                    self.bind_variant_payload(name, &payload_tys, patterns, is_mutable, span);
                 } else {
                     match ty {
+                        _ if self.report_parenthesized_struct_variant(name, ty, span) => {}
                         Ty::Named { head, .. } => {
                             let type_name = head.registry_key();
                             let container_kind = self.head_type_def(*head).map_or("enum", |td| {
@@ -1269,6 +1669,7 @@ impl Checker {
                             );
                         }
                     }
+                    self.bind_payload_at_error(patterns, is_mutable);
                 }
             }
             Pattern::NominalPath {
@@ -1631,6 +2032,32 @@ impl Checker {
         }
     }
 
+    /// A struct variant at an arm's root, contextual (`.Moved { .. }`) or
+    /// qualified (`Move.Moved { .. }`). The same checked record plan owns its
+    /// bindings and nested predicates as when the variant sits in a payload.
+    fn struct_variant_arm_resolution(
+        &mut self,
+        variant_match: Option<VariantMatch>,
+        fields: &[hew_parser::ast::PatternField],
+        pattern_span: &Span,
+        scrutinee_ty: &Ty,
+    ) -> Option<ArmResolution> {
+        let payload = self.build_record_payload_variant_pattern(
+            None,
+            scrutinee_ty.clone(),
+            variant_match?,
+            fields,
+            pattern_span,
+            pattern_span,
+        )?;
+        Some(ArmResolution {
+            pattern_kind: PatternKind::VariantCtor,
+            variant_match: Some(payload.variant_match),
+            payload_bindings: payload.bindings,
+            payload_variant_patterns: payload.nested,
+        })
+    }
+
     fn tuple_variant_arm_resolution(
         &mut self,
         name: &str,
@@ -1661,7 +2088,7 @@ impl Checker {
                 )?;
                 payload_variant_patterns.push(nested);
             } else if !matches!(sub_pattern, Pattern::Identifier(_)) {
-                if let Some(label) = unsupported_payload_subpattern_label(sub_pattern) {
+                if let Some(label) = unsupported_payload_subpattern_label(self, sub_pattern) {
                     self.report_error_with_note(
                         crate::error::TypeErrorKind::UnsupportedPayloadSubpattern {
                             variant_name: short_name.to_string(),
@@ -1672,11 +2099,7 @@ impl Checker {
                             "payload subpattern `{label}` in `{short_name}(...)` is unsupported"
                         ),
                         pattern_span,
-                        "v0.5 payload subpatterns support plain bindings (`x`), wildcards (`_`), \
-                         literal predicates, and nested constructor patterns; aggregate \
-                         destructures and or-patterns are reserved for a future \
-                         match-destructure stage"
-                            .to_string(),
+                        PAYLOAD_SUBPATTERN_NOTE.to_string(),
                     );
                     return None;
                 }
@@ -1764,6 +2187,11 @@ impl Checker {
         // Resolve inference variables before pattern classification so that
         // Option<T>, Result<T,E>, and user-enum scrutinees are identifiable
         // even when the type was supplied as an in-flight inference var.
+        // A pattern refused while binding has had its diagnostic; it
+        // publishes no resolution and is not classified a second time.
+        if self.pattern_has_error(pattern_span) {
+            return;
+        }
         let scrutinee_ty = &self.project_assoc_types(&self.subst.resolve(scrutinee_ty));
         let key = super::types::SpanKey::in_module(pattern_span, self.current_module_idx);
 
@@ -1774,7 +2202,7 @@ impl Checker {
                 payload_bindings: vec![],
                 payload_variant_patterns: vec![],
             },
-            Pattern::Literal(_) => ArmResolution {
+            Pattern::Literal(_) | Pattern::Range { .. } => ArmResolution {
                 pattern_kind: PatternKind::Literal,
                 variant_match: None,
                 payload_bindings: vec![],
@@ -1835,114 +2263,51 @@ impl Checker {
             Pattern::NominalPath {
                 path: one_path,
                 payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-            } if one_path.segments.len() == 1
-                || self.ty_type_def(scrutinee_ty).is_some_and(|definition| {
-                    matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
-                }) =>
+            } if self.ty_type_def(scrutinee_ty).is_some_and(|definition| {
+                matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
+            }) =>
             {
+                // A record destructure. A struct variant, however it is
+                // spelled, takes the variant arm below.
                 let name = &one_path.to_string();
-                // Determine whether this is an enum struct-variant or a plain
-                // struct/record pattern.
-                let short_name = name.rsplit("::").next().unwrap_or(name);
-                let type_name_opt = scrutinee_ty.type_name();
-                // variant_match: Some(..) for enum struct-variants, None for plain records.
-                // field_tys: name → resolved Ty.
-                // field_order: Some(Vec<name>) in source declaration order.  Enum
-                //   struct-variants use their variant field Vec; plain records use
-                //   TypeDef::field_order so PayloadBinding.field_idx matches MIR's
-                //   RecordFieldLoad declaration-order offset.
-                let owner_matches = if self.ty_type_def(scrutinee_ty).is_some_and(|definition| {
-                    matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
-                }) {
-                    self.record_pattern_names_scrutinee(one_path, scrutinee_ty, pattern_span)
-                } else {
-                    self.variant_surface_owner_matches(name, scrutinee_ty)
-                };
-                let (variant_match, field_tys, field_order) = if owner_matches {
-                    if let Some(type_name) = type_name_opt {
+                let (field_tys, field_order) =
+                    if self.record_pattern_names_scrutinee(one_path, scrutinee_ty, pattern_span) {
                         if let Some(td) = self.ty_type_def(scrutinee_ty).cloned() {
-                            if td.variants.contains_key(short_name) {
-                                // Enum struct-variant
-                                let vm = VariantMatch {
-                                    type_name: type_name.to_string(),
-                                    variant_name: short_name.to_string(),
-                                };
-                                let (field_ty_map, order) = if let Some(VariantDef::Struct(vf)) =
-                                    td.variants.get(short_name)
-                                {
-                                    let type_params = td.type_params.clone();
-                                    let type_args = if let Ty::Named { args, .. } = scrutinee_ty {
-                                        args.clone()
-                                    } else {
-                                        vec![]
-                                    };
-                                    let resolved: Vec<(String, Ty)> = vf
-                                        .iter()
-                                        .map(|(fname, fty)| {
-                                            (
-                                                fname.clone(),
-                                                substitute_pattern_field_ty(
-                                                    fty,
-                                                    &type_params,
-                                                    &type_args,
-                                                ),
-                                            )
-                                        })
-                                        .collect();
-                                    let order: Vec<String> =
-                                        resolved.iter().map(|(n, _)| n.clone()).collect();
-                                    let map: std::collections::HashMap<String, Ty> =
-                                        resolved.into_iter().collect();
-                                    (map, Some(order))
-                                } else {
-                                    (std::collections::HashMap::new(), None)
-                                };
-                                (Some(vm), field_ty_map, order)
+                            // Plain record struct — TypeDef::field_order is the
+                            // canonical ABI order used by MIR/codegen. Synthetic
+                            // test TypeDefs may leave it empty, in which case we
+                            // fall back to sorted field names only for recovery.
+                            let type_params = td.type_params.clone();
+                            let type_args = if let Ty::Named { args, .. } = scrutinee_ty {
+                                args.clone()
                             } else {
-                                // Plain record struct — TypeDef::field_order is the
-                                // canonical ABI order used by MIR/codegen. Synthetic
-                                // test TypeDefs may leave it empty, in which case we
-                                // fall back to sorted field names only for recovery.
-                                let type_params = td.type_params.clone();
-                                let type_args = if let Ty::Named { args, .. } = scrutinee_ty {
-                                    args.clone()
-                                } else {
-                                    vec![]
-                                };
-                                let ftm: std::collections::HashMap<String, Ty> = td
-                                    .fields
-                                    .iter()
-                                    .map(|(fname, fty)| {
-                                        (
-                                            fname.clone(),
-                                            substitute_pattern_field_ty(
-                                                fty,
-                                                &type_params,
-                                                &type_args,
-                                            ),
-                                        )
-                                    })
-                                    .collect();
-                                let order = if td.field_order.is_empty() {
-                                    let mut names: Vec<String> = ftm.keys().cloned().collect();
-                                    names.sort();
-                                    names
-                                } else {
-                                    td.field_order.clone()
-                                };
-                                (None, ftm, Some(order))
-                            }
+                                vec![]
+                            };
+                            let ftm: std::collections::HashMap<String, Ty> = td
+                                .fields
+                                .iter()
+                                .map(|(fname, fty)| {
+                                    (
+                                        fname.clone(),
+                                        substitute_pattern_field_ty(fty, &type_params, &type_args),
+                                    )
+                                })
+                                .collect();
+                            let order = if td.field_order.is_empty() {
+                                let mut names: Vec<String> = ftm.keys().cloned().collect();
+                                names.sort();
+                                names
+                            } else {
+                                td.field_order.clone()
+                            };
+                            (ftm, Some(order))
                         } else {
-                            (None, std::collections::HashMap::new(), None)
+                            (std::collections::HashMap::new(), None)
                         }
                     } else {
-                        (None, std::collections::HashMap::new(), None)
-                    }
-                } else {
-                    (None, std::collections::HashMap::new(), None)
-                };
+                        (std::collections::HashMap::new(), None)
+                    };
 
-                let is_enum_variant = variant_match.is_some();
                 // Compute field_idx using declaration order. Missing-field
                 // validation and rest erasure are owned by PatternPlan.
                 let ordered_field_names: Vec<String> = field_order.unwrap_or_else(|| {
@@ -1952,128 +2317,55 @@ impl Checker {
                 });
                 let mut ctor_field_idxs: HashSet<usize> = HashSet::new();
                 let mut payload_variant_patterns: Vec<PayloadVariantPattern> = Vec::new();
-                // Reject unsupported payload subpatterns in enum struct-variant
-                // arms. A field with no explicit subpattern (e.g.
-                // `Shape::Move { x, y }`) is a shorthand binding and is always
-                // supported.
-                if is_enum_variant {
-                    for pf in fields {
-                        if let Some((sub_pat, sub_span)) = &pf.pattern {
-                            // Resolve bare identifier subpatterns against the field type
-                            // (#2116): a bare name is a nested constructor only if it
-                            // resolves as a variant of the field type; otherwise it is a
-                            // binder and must be accepted.  Qualified names (containing
-                            // `::`) are always constructor paths and are rejected.
-                            if let Pattern::Identifier(n) = sub_pat {
-                                let is_nested_ctor = if n.name.as_str().contains("::") {
-                                    true
-                                } else {
-                                    let field_ty = field_tys
-                                        .get(pf.name.name.as_str())
-                                        .cloned()
-                                        .unwrap_or(Ty::Error);
-                                    let resolved_field =
-                                        self.project_assoc_types(&self.subst.resolve(&field_ty));
-                                    self.resolve_variant_match(n.name.as_str(), &resolved_field)
-                                        .is_some()
-                                };
-                                if is_nested_ctor {
-                                    self.report_error_with_note(
-                                        crate::error::TypeErrorKind::UnsupportedPayloadSubpattern {
-                                            variant_name: short_name.to_string(),
-                                            kind_label: "nested constructor".to_string(),
-                                        },
-                                        sub_span,
-                                        format!(
-                                            "payload subpattern `nested constructor` in `{short_name} {{ {} }}` is unsupported",
-                                            pf.name
-                                        ),
-                                        pattern_span,
-                                        "v0.5 payload subpatterns must be a plain binding (`x`) or wildcard (`_`); \
-                                         and literal predicates; nested patterns are reserved for a future \
-                                         match-destructure stage"
-                                            .to_string(),
-                                    );
-                                    return;
-                                }
-                                // Bare name that does not resolve as a variant of the
-                                // field type — it is a binder.  Allowed; skip the
-                                // unsupported-label check below.
-                                continue;
-                            }
-                            if let Some(label) = unsupported_payload_subpattern_label(sub_pat) {
-                                self.report_error_with_note(
-                                    crate::error::TypeErrorKind::UnsupportedPayloadSubpattern {
-                                        variant_name: short_name.to_string(),
-                                        kind_label: label.to_string(),
-                                    },
-                                    sub_span,
-                                    format!(
-                                        "payload subpattern `{label}` in `{short_name} {{ {} }}` is unsupported",
-                                        pf.name
-                                    ),
-                                    pattern_span,
-                                    "v0.5 payload subpatterns must be a plain binding (`x`) or wildcard (`_`); \
-                                     and literal predicates; nested patterns are reserved for a future \
-                                     match-destructure stage"
-                                        .to_string(),
-                                );
-                                return;
-                            }
-                        }
-                    }
-                } else {
-                    for pf in fields {
-                        let Some((sub_pat, sub_span)) = &pf.pattern else {
+                for pf in fields {
+                    let Some((sub_pat, sub_span)) = &pf.pattern else {
+                        continue;
+                    };
+                    let field_ty = field_tys
+                        .get(pf.name.name.as_str())
+                        .cloned()
+                        .unwrap_or(Ty::Error);
+                    let resolved_field = self.project_assoc_types(&self.subst.resolve(&field_ty));
+                    if let Some((ctor_name, inner_patterns)) =
+                        self.nested_constructor_parts(sub_pat, &resolved_field)
+                    {
+                        let Some(field_idx) = ordered_field_names
+                            .iter()
+                            .position(|n| n == pf.name.name.as_str())
+                        else {
                             continue;
                         };
-                        let field_ty = field_tys
-                            .get(pf.name.name.as_str())
-                            .cloned()
-                            .unwrap_or(Ty::Error);
-                        let resolved_field =
-                            self.project_assoc_types(&self.subst.resolve(&field_ty));
-                        if let Some((ctor_name, inner_patterns)) =
-                            self.nested_constructor_parts(sub_pat, &resolved_field)
-                        {
-                            let Some(field_idx) = ordered_field_names
-                                .iter()
-                                .position(|n| n == pf.name.name.as_str())
-                            else {
-                                continue;
-                            };
-                            ctor_field_idxs.insert(field_idx);
-                            let Some(pvp) = self.build_payload_variant_pattern(
-                                field_idx,
-                                &field_ty,
-                                ctor_name,
-                                inner_patterns,
-                                sub_span,
-                                pattern_span,
-                            ) else {
-                                return;
-                            };
-                            payload_variant_patterns.push(pvp);
-                            continue;
-                        }
-                        if let Some(label) = unsupported_project_subpattern_label(sub_pat) {
-                            self.report_error_with_note(
-                                crate::error::TypeErrorKind::InvalidOperation,
-                                sub_span,
-                                format!(
-                                    "field subpattern `{label}` in `{name} {{ {} }}` is unsupported",
-                                    pf.name
-                                ),
-                                pattern_span,
-                                "record match destructure supports field bindings (`x`), \
-                                 explicit binding aliases (`x: y`), wildcards (`x: _`), \
-                                 literal field predicates and nested variant patterns \
-                                 (`x: .Some(v)`); nested aggregate field patterns remain \
-                                 unsupported"
-                                    .to_string(),
-                            );
+                        ctor_field_idxs.insert(field_idx);
+                        let Some(pvp) = self.build_payload_variant_pattern(
+                            field_idx,
+                            &field_ty,
+                            ctor_name,
+                            inner_patterns,
+                            sub_span,
+                            pattern_span,
+                        ) else {
                             return;
-                        }
+                        };
+                        payload_variant_patterns.push(pvp);
+                        continue;
+                    }
+                    if let Some(label) = unsupported_project_subpattern_label(self, sub_pat) {
+                        self.report_error_with_note(
+                            crate::error::TypeErrorKind::InvalidOperation,
+                            sub_span,
+                            format!(
+                                "field subpattern `{label}` in `{name} {{ {} }}` is unsupported",
+                                pf.name
+                            ),
+                            pattern_span,
+                            "record match destructure supports field bindings (`x`), \
+                             explicit binding aliases (`x: y`), wildcards (`x: _`), \
+                             literal field predicates and nested variant patterns \
+                             (`x: .Some(v)`); nested aggregate field patterns remain \
+                             unsupported"
+                                .to_string(),
+                        );
+                        return;
                     }
                 }
                 let payload_bindings: Vec<PayloadBinding> = fields
@@ -2107,25 +2399,21 @@ impl Checker {
                     .collect();
 
                 ArmResolution {
-                    pattern_kind: if is_enum_variant {
-                        PatternKind::VariantCtor
-                    } else {
-                        PatternKind::StructPattern
-                    },
-                    variant_match,
+                    pattern_kind: PatternKind::StructPattern,
+                    variant_match: None,
                     payload_bindings,
                     payload_variant_patterns,
                 }
             }
-            // Shorthand `{ a, b }` is only valid in `let` position; the
-            // checker's `check_stmt` validates this before `record_arm_resolution`
-            // is reached. If it somehow appears in a match arm, fail closed.
+            // Shorthand `{ a, b }` stands only where a binding cannot fail, in
+            // a `let` or `for` binding: a match arm, `if let`, `while let` and
+            // `let … else` refuse it here.
             Pattern::RecordShorthand { .. } => {
                 self.report_error(
                     crate::error::TypeErrorKind::InvalidOperation,
                     pattern_span,
-                    "record shorthand pattern `{ .. }` is not valid in match arms; \
-                     use a typed record pattern `TypeName { .. }` instead"
+                    "record shorthand pattern `{ .. }` stands only in a `let` or `for` \
+                     binding; name the type here, as in `TypeName { .. }`"
                         .to_string(),
                 );
                 return;
@@ -2160,7 +2448,7 @@ impl Checker {
                         payload_variant_patterns.push(pvp);
                         continue;
                     }
-                    if let Some(label) = unsupported_project_subpattern_label(sub_pat) {
+                    if let Some(label) = unsupported_project_subpattern_label(self, sub_pat) {
                         self.report_error_with_note(
                             crate::error::TypeErrorKind::InvalidOperation,
                             sub_span,
@@ -2230,30 +2518,15 @@ impl Checker {
                     resolution
                 }
                 Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
-                    let Some(variant_match) =
-                        self.resolve_variant_match(context.name.name.as_str(), scrutinee_ty)
-                    else {
-                        return;
-                    };
-                    // The same checked record plan owns bindings and nested
-                    // predicates whether this constructor is an arm root or a
-                    // payload field. Retain both when publishing the root.
-                    let Some(payload) = self.build_record_payload_variant_pattern(
-                        None,
-                        scrutinee_ty.clone(),
-                        variant_match,
+                    let Some(resolution) = self.struct_variant_arm_resolution(
+                        self.resolve_variant_match(context.name.name.as_str(), scrutinee_ty),
                         fields,
                         pattern_span,
-                        pattern_span,
+                        scrutinee_ty,
                     ) else {
                         return;
                     };
-                    ArmResolution {
-                        pattern_kind: PatternKind::VariantCtor,
-                        variant_match: Some(payload.variant_match),
-                        payload_bindings: payload.bindings,
-                        payload_variant_patterns: payload.nested,
-                    }
+                    resolution
                 }
             },
             Pattern::NominalPath { path, payload } => {
@@ -2280,88 +2553,15 @@ impl Checker {
                             resolution
                         }
                         Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
-                            let plan = self.pending_pattern_plans.get(&key).cloned();
-                            if let Some(plan) = &plan {
-                                for source_field in fields {
-                                    let Some((subpattern, sub_span)) = &source_field.pattern else {
-                                        continue;
-                                    };
-                                    let field_ty = plan
-                                        .fields
-                                        .iter()
-                                        .find(|field| field.name == source_field.name.name.as_str())
-                                        .map_or(Ty::Error, |field| field.ty.clone());
-                                    let nested_constructor = match subpattern {
-                                        Pattern::Identifier(name) => {
-                                            let resolved_field = self.project_assoc_types(
-                                                &self.subst.resolve(&field_ty),
-                                            );
-                                            self.resolve_variant_match(
-                                                name.name.as_str(),
-                                                &resolved_field,
-                                            )
-                                            .is_some()
-                                        }
-                                        Pattern::NominalPath { path, .. } => {
-                                            path.segments.len() > 1
-                                        }
-                                        Pattern::ContextVariant(_) => true,
-                                        _ => false,
-                                    };
-                                    let label = if nested_constructor {
-                                        Some("nested constructor")
-                                    } else {
-                                        unsupported_payload_subpattern_label(subpattern)
-                                    };
-                                    if let Some(label) = label {
-                                        self.report_error_with_note(
-                                            crate::error::TypeErrorKind::UnsupportedPayloadSubpattern {
-                                                variant_name: name.to_string(),
-                                                kind_label: label.to_string(),
-                                            },
-                                            sub_span,
-                                            format!(
-                                                "payload subpattern `{label}` in `{name} {{ {} }}` is unsupported",
-                                                source_field.name
-                                            ),
-                                            pattern_span,
-                                            "v0.5 payload subpatterns must be a plain binding (`x`) or wildcard (`_`); \
-                                             and literal predicates; nested patterns are reserved for a future \
-                                             match-destructure stage"
-                                                .to_string(),
-                                        );
-                                        return;
-                                    }
-                                }
-                            }
-                            let payload_bindings = plan
-                                .as_ref()
-                                .map(|plan| {
-                                    plan.fields
-                                        .iter()
-                                        .filter_map(|field| {
-                                            let PlanSub::Binding(binding_name) = &field.sub else {
-                                                return None;
-                                            };
-                                            Some(PayloadBinding {
-                                                field_idx: field.decl_idx as usize,
-                                                binding_name: binding_name.to_string(),
-                                                def_span: self
-                                                    .env
-                                                    .lookup_ref(*binding_name)
-                                                    .and_then(|binding| binding.def_span.clone()),
-                                                ty: self.project_assoc_types(&field.ty),
-                                            })
-                                        })
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            ArmResolution {
-                                pattern_kind: PatternKind::VariantCtor,
-                                variant_match: self.resolve_variant_path_match(path, scrutinee_ty),
-                                payload_bindings,
-                                payload_variant_patterns: Vec::new(),
-                            }
+                            let Some(resolution) = self.struct_variant_arm_resolution(
+                                self.resolve_variant_path_match(path, scrutinee_ty),
+                                fields,
+                                pattern_span,
+                                scrutinee_ty,
+                            ) else {
+                                return;
+                            };
+                            resolution
                         }
                     }
                 } else {
@@ -2496,11 +2696,14 @@ impl Checker {
             match sub_pat {
                 Pattern::Wildcard => {}
                 Pattern::Tuple(pats) if pats.is_empty() => {}
-                Pattern::Literal(literal) => literals.push(PayloadLiteralPattern {
-                    field_idx: inner_idx,
-                    literal: literal.clone(),
-                    ty: resolved_inner,
-                }),
+                Pattern::Literal(_) | Pattern::Range { .. } => {
+                    literals.push(PayloadLiteralPattern {
+                        field_idx: inner_idx,
+                        literal: LiteralTest::of_pattern(sub_pat)
+                            .expect("a literal or range pattern makes a literal test"),
+                        ty: resolved_inner,
+                    });
+                }
                 Pattern::Identifier(binding_name) => {
                     // All plain identifiers (including uppercase ones that did
                     // not resolve as constructors above) are plain bindings.
@@ -2517,26 +2720,7 @@ impl Checker {
                 other => {
                     // Aggregate destructures, or-patterns and regex subpatterns
                     // require their own checked projection contracts.
-                    let label = match other {
-                        Pattern::NominalPath {
-                            path,
-                            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                        } if path.segments.len() == 1 => "record destructure",
-                        Pattern::NominalPath {
-                            path,
-                            payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(_)),
-                        } if path.segments.len() == 1 => unreachable!("handled above"),
-                        Pattern::RecordShorthand { .. } => "record destructure",
-                        Pattern::Tuple(_) => "tuple destructure",
-                        Pattern::Or(_) => "or-pattern",
-                        Pattern::Regex { .. } => "regex pattern",
-                        Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => {
-                            "nested constructor"
-                        }
-                        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Identifier(_) => {
-                            unreachable!("handled above")
-                        }
-                    };
+                    let label = nested_constructor_payload_label(self, other);
                     self.report_error_with_note(
                         crate::error::TypeErrorKind::UnsupportedPayloadSubpattern {
                             variant_name: short_name.to_string(),
@@ -2547,10 +2731,7 @@ impl Checker {
                             "payload subpattern `{label}` in `{short_name}(...)` is unsupported"
                         ),
                         pattern_span,
-                        "nested constructor payloads support literal predicates, plain bindings (`x`), wildcards \
-                         (`_`), and further nested constructors; other subpattern shapes are \
-                         reserved for a future match-destructure stage"
-                            .to_string(),
+                        NESTED_CONSTRUCTOR_PAYLOAD_NOTE.to_string(),
                     );
                     return None;
                 }
@@ -2616,18 +2797,37 @@ impl Checker {
                             span,
                             pattern_span,
                         )?);
-                    } else if payload_slot.is_some()
-                        || unsupported_payload_subpattern_label(pattern).is_some()
-                    {
-                        self.report_error(
-                            TypeErrorKind::UnsupportedPayloadSubpattern {
-                                variant_name: variant_match.variant_name.clone(),
-                                kind_label: "aggregate destructure".to_string(),
-                            },
-                            span,
-                            "nested variant fields require bindings, wildcards, literals or constructor patterns".to_string(),
-                        );
-                        return None;
+                    } else {
+                        // At an arm's root a field also holds a destructure of
+                        // bindings; inside a payload it holds no destructure.
+                        let (label, note) = if payload_slot.is_some() {
+                            (
+                                Some(nested_constructor_payload_label(self, pattern)),
+                                NESTED_CONSTRUCTOR_PAYLOAD_NOTE,
+                            )
+                        } else {
+                            (
+                                unsupported_payload_subpattern_label(self, pattern),
+                                STRUCT_VARIANT_FIELD_NOTE,
+                            )
+                        };
+                        if let Some(label) = label {
+                            let variant = &variant_match.variant_name;
+                            self.report_error_with_note(
+                                TypeErrorKind::UnsupportedPayloadSubpattern {
+                                    variant_name: variant.clone(),
+                                    kind_label: label.to_string(),
+                                },
+                                span,
+                                format!(
+                                    "payload subpattern `{label}` in `{variant} {{ {} }}` is unsupported",
+                                    field.name
+                                ),
+                                pattern_span,
+                                note.to_string(),
+                            );
+                            return None;
+                        }
                     }
                 }
             }
@@ -2795,7 +2995,11 @@ impl Checker {
         }
         // If the scrutinee is still unknown, keep constructor payloads flexible.
         if let Ty::Var(_) = enum_ty {
-            return Some(vec![Ty::Var(TypeVar::fresh())]);
+            return Some(
+                (0..fallback_arity)
+                    .map(|_| Ty::Var(TypeVar::fresh()))
+                    .collect(),
+            );
         }
         // Preserve payload bindings for recovery, but fail closed: an already
         // errored scrutinee must not seed fresh inference variables.

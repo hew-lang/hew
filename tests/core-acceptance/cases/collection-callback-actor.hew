@@ -53,6 +53,21 @@ actor Store {
         assert(!keys.contains(key));
         assert(values.len() == 23);
         assert(keys.len() == 23);
+        var mirror: HashMap<Key, string> = HashMap.new();
+        var mirrored: HashSet<Key> = HashSet.new();
+        for step in 0 .. 24 {
+            let id = 23 - step;
+            if id != 13 {
+                mirror.insert(Key { oracle: oracle, id: id }, f"item {id}");
+                mirrored.insert(Key { oracle: oracle, id: id });
+            }
+        }
+        assert(values == mirror);
+        assert(keys == mirrored);
+        mirror.insert(Key { oracle: oracle, id: 0 }, "changed");
+        mirrored.remove(Key { oracle: oracle, id: 0 });
+        assert(values != mirror);
+        assert(keys != mirrored);
         let samples = [Key { oracle: oracle, id: 1 }, Key { oracle: oracle, id: 2 }];
         assert(samples.contains(Key { oracle: oracle, id: 2 }));
         assert(!samples.contains(key));

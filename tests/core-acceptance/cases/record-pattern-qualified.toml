@@ -1,0 +1,10 @@
+[[case]]
+id = "record-pattern-qualified"
+intent = "A record pattern written through a module path covers its type for exhaustiveness and destructures at the root, in a variant payload, in a struct-variant field, inside a payload destructure, in if let and in let, beside a root type with the same name."
+source = "cases/record-pattern-qualified.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "12\non the y axis at 5\non the x axis at 6\nat 1,2\nat 1,2\nhome 3,4\nnowhere\n6\n0\nfound 7,8\nlet 9,10\n42\n"
+exit = 0

@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "[nan].contains(nan)   true\n[nan].contains(inf)   false\n[inf].contains(-inf)  false\n[2.5].contains(2.5)   true\n[2.5].contains(nan)   false\n"
+stdout_file = "../../examples/playground/types/vec_f64_nonfinite_contains.expected"
 exit = 0

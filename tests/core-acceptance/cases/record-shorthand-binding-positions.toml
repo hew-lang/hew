@@ -1,0 +1,10 @@
+[[case]]
+id = "record-shorthand-binding-positions"
+intent = "Record shorthand binds in a for binding and nested inside tuple and record destructures of a plain let."
+source = "cases/record-shorthand-binding-positions.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "3\n7\n8\ncorner 6\n"
+exit = 0

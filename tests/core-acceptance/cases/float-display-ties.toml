@@ -1,0 +1,10 @@
+[[case]]
+id = "float-display-ties"
+intent = "A float rounds to six significant digits of its exact value with an exact tie going to the even digit, so native and sandbox show the same text and take the same branch."
+source = "cases/float-display-ties.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "100000 100002 123456 262144\n1.23456e+06 1.23458e+06 0.00195312 -262144\n100000\n[100000, 0.5, 2.5]\nv=131072\neven\n"
+exit = 0

@@ -1,5 +1,5 @@
 //! @name F64 Non-Finite Render
-//! @description f64 non-finite values (inf, -inf, nan) render identically to native printf %g
+//! @description f64 non-finite values render as inf, -inf and nan
 
 fn main() {
     // Overflow via compound-assign produces +inf.

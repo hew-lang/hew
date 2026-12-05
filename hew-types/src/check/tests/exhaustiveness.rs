@@ -17,7 +17,7 @@ fn typecheck_match_statement_exhaustive_enum_ok() {
 fn typecheck_match_statement_missing_variant_errors() {
     let (errors, warnings) = parse_and_check(concat!(
         "enum Light {\n    Red;\n    Green;\n}\n",
-        "fn main() { let v: Light = .Red; match v { Red => 1, } let _done = 0; }\n",
+        "fn main() { let v: Light = .Red; match v { .Red => 1, } let _done = 0; }\n",
     ));
     assert!(
         warnings
@@ -169,7 +169,7 @@ enum Packet {
 
 fn f(p: Packet) -> i64 {
     match p {
-        Packet.Data { value: .Red } => 1,
+        Packet.Data { value: .Red | .Blue } => 1,
     }
 }
 ",
@@ -523,7 +523,6 @@ fn typecheck_or_pattern_uppercase_binders_consistent_ok() {
         "    let x = 5;\n",
         "    match x {\n",
         "        FOO | FOO => FOO,\n",
-        "        _ => 0,\n",
         "    }\n",
         "}\n",
     ));
@@ -1138,16 +1137,12 @@ fn typecheck_int_scrutinee_struct_pattern_errors_without_binding_cascade() {
         "    };\n",
         "}\n",
     ));
+    // The mismatched arm carries the one error; coverage over a refused
+    // arm would only add a follow-on.
     assert_eq!(
         errors.len(),
-        2,
-        "expected the type-pattern mismatch and the uncovered scrutinee, got: {errors:?}"
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "a mismatched arm covers nothing, so the match stays non-exhaustive: {errors:?}"
+        1,
+        "expected only the type-pattern mismatch, got: {errors:?}"
     );
     assert!(
         errors.iter().any(|e| matches!(
@@ -1595,12 +1590,12 @@ fn main() {
     );
 }
 
-/// Negative control mirroring the struct-variant sibling: a literal inside
-/// the tuple-typed field makes the field sub-pattern refutable, so the match
-/// must still be non-exhaustive.
+/// A literal inside a tuple-typed struct-variant field would need a predicate
+/// on the field's projection, which match lowering does not carry, so the
+/// checker refuses the arm instead of crediting or lowering it.
 #[test]
-fn typecheck_struct_variant_tuple_field_with_literal_still_non_exhaustive() {
-    let (errors, warnings) = parse_and_check(
+fn typecheck_struct_variant_tuple_field_with_literal_is_refused() {
+    let (errors, _warnings) = parse_and_check(
         r"enum Packet {
     Data { value: (i64, i64);  }
     Empty;
@@ -1619,26 +1614,16 @@ fn main() {
     assert!(
         errors
             .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "literal element inside a tuple-typed struct-variant field must keep the match \
-         non-exhaustive: {errors:?}"
-    );
-    assert!(
-        warnings
-            .iter()
-            .all(|w| !matches!(w.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "non-exhaustive struct-variant tuple-field match must not be downgraded to a warning: \
-         {warnings:?}"
+            .any(|e| matches!(e.kind, TypeErrorKind::UnsupportedPayloadSubpattern { .. })),
+        "a literal inside a tuple-typed struct-variant field must be refused: {errors:?}"
     );
 }
 
-/// Negative control: a literal inside one tuple element makes the whole
-/// element-wise AND-recursion refutable, so the match must still be
-/// non-exhaustive. Catches an over-eager fix that credits any non-empty
-/// tuple instead of recursing element-wise.
+/// A literal inside a tuple payload is refused for the same reason: the
+/// payload destructure binds every element unconditionally.
 #[test]
-fn typecheck_tuple_payload_with_literal_element_still_non_exhaustive() {
-    let (errors, warnings) = parse_and_check(
+fn typecheck_tuple_payload_with_literal_element_is_refused() {
+    let (errors, _warnings) = parse_and_check(
         r"
 fn main() {
     let x: Option<(i64, i64)> = .Some((1, 2));
@@ -1652,14 +1637,8 @@ fn main() {
     assert!(
         errors
             .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "literal element inside tuple payload must keep the match non-exhaustive: {errors:?}"
-    );
-    assert!(
-        warnings
-            .iter()
-            .all(|w| !matches!(w.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "non-exhaustive tuple-payload match must not be downgraded to a warning: {warnings:?}"
+            .any(|e| matches!(e.kind, TypeErrorKind::UnsupportedPayloadSubpattern { .. })),
+        "a literal inside a tuple payload must be refused: {errors:?}"
     );
 }
 
@@ -1672,7 +1651,7 @@ fn main() {
 /// does not compensate by wrongly crediting the arm, which would otherwise
 /// suppress the `NonExhaustiveMatch` alongside it.
 #[test]
-fn typecheck_tuple_payload_arity_mismatch_still_non_exhaustive() {
+fn typecheck_tuple_payload_arity_mismatch_is_one_error() {
     let (errors, _) = parse_and_check(
         r"
 fn main() {
@@ -1693,8 +1672,8 @@ fn main() {
     assert!(
         errors
             .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "arity-mismatched tuple payload must not be credited as covering Some: {errors:?}"
+            .all(|e| !matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
+        "a refused payload arm carries the only error, with no coverage follow-on: {errors:?}"
     );
 }
 

@@ -1,0 +1,30 @@
+// A collection has no part a pattern can test, so a `match` or `let … else`
+// on one binds it whole or ignores it, and each value is released once.
+
+fn names() -> Vec<string> {
+    ["ada", "grace", "barbara"]
+}
+
+fn index() -> HashMap<string, i64> {
+    var m: HashMap<string, i64> = HashMap.new();
+    m.insert("ada", 1);
+    m
+}
+
+fn main() {
+    match names() {
+        _ => println("ignored"),
+    }
+    let count = match names() {
+        all => all.len(),
+    };
+    println(count);
+    let _ = index() else {
+        return;
+    };
+    let kept = names();
+    let _ = kept else {
+        return;
+    };
+    println("done");
+}

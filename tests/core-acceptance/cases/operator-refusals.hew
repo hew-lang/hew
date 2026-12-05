@@ -1,0 +1,32 @@
+// Operators that do not apply to their operands are refused at the operator,
+// with no internal error and no wrong answer from either engine.
+type Holder {
+    cells: [i64; 2];
+}
+
+fn main() {
+    let a = [1, 2];
+    let b = [1, 3];
+    let x: [i64; 2] = [1, 2];
+    let y: [i64; 2] = [1, 3];
+    println(a < b);
+    println(x <= y);
+    println(b"ab" < b"ac");
+    println((x, 1) == (y, 1));
+    println(Holder { cells: x } == Holder { cells: y });
+    let m: HashMap<string, [i64; 2]> = HashMap.new();
+    println(m == m);
+    var d = 10s;
+    d *= 2s;
+    d /= 2s;
+    let count: u8 = 3;
+    println(d * count);
+    // A value whose type is open at an index takes `i64` there, so a later
+    // narrower push is refused rather than widened.
+    var pending = Vec.new();
+    let at = a[pending[0]];
+    let small: i16 = 1;
+    pending.push(small);
+    let pair = |lo, hi| lo..hi;
+    println(at);
+}

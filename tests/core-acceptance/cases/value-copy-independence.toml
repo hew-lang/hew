@@ -1,0 +1,10 @@
+[[case]]
+id = "value-copy-independence"
+intent = "Copying a record or tuple into a binding, an element, a field, a capture or a repeated array gives each copy its own value, so a write through one never changes another."
+source = "cases/value-copy-independence.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "binding 1 10\nnested tuple 3 30\ntuple element 1 11\nrecord field 1 12\nfield store 2 13\nassignment 1 14\ncapture 1 15\nrepeat 1 1 16\n"
+exit = 0

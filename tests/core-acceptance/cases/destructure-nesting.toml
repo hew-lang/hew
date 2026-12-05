@@ -1,0 +1,10 @@
+[[case]]
+id = "destructure-nesting"
+intent = "Tuple and record patterns nest in let and for bindings and in a variant payload destructure, and a match arm can bind an inner value for a let to destructure."
+source = "cases/destructure-nesting.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "let record 3\nfor tuple 6\nfor tuple 15\npayload sum 7\nlet else 7\npayload difference 3\nlet else 3\narm then let 6\n"
+exit = 0

@@ -5,5 +5,5 @@ source = "../../examples/concurrent_pipeline.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 [case.expected]
-stdout = "alpha: 5 bytes\nbeta: 4 bytes\ngamma: 5 bytes\n"
+stdout_file = "../../examples/concurrent_pipeline.expected"
 exit = 0

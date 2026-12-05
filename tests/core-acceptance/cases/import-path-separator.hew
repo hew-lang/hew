@@ -1,0 +1,6 @@
+import "record_pattern_module_support\\geo.hew";
+
+fn main() {
+    let p = geo.Point { x: 1, y: 2 };
+    println(p.x + p.y);
+}

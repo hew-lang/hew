@@ -1,0 +1,33 @@
+// A variant payload may hold a record destructure beside a struct-variant
+// constructor, each named bare or through its module; the record is
+// destructured and the constructor is tested as a nested variant.
+import "record_pattern_module_support/geo.hew" as geo;
+import "record_pattern_module_support/shapes.hew" as shapes;
+
+type Point { x: i64; y: i64; }
+
+enum Mark {
+    Pin { tag: i64; }
+    Blank;
+}
+
+enum Item {
+    Pair(Point, Mark);
+    Far(geo.Point, shapes.Mark);
+}
+
+fn show(item: Item) -> string {
+    match item {
+        .Pair(Point { x, y }, Mark.Pin { tag }) => f"pair {x} {y} pin {tag}",
+        .Pair(Point { x, y }, .Blank) => f"pair {x} {y} blank",
+        .Far(geo.Point { x, y }, shapes.Mark.Pin { tag }) => f"far {x} {y} pin {tag}",
+        .Far(geo.Point { x, y }, shapes.Mark.Blank) => f"far {x} {y} blank",
+    }
+}
+
+fn main() {
+    println(show(.Pair(Point { x: 1, y: 2 }, Mark.Pin { tag: 3 })));
+    println(show(.Pair(Point { x: 4, y: 5 }, Mark.Blank)));
+    println(show(.Far(geo.Point { x: 6, y: 7 }, shapes.Mark.Pin { tag: 8 })));
+    println(show(.Far(geo.Point { x: 9, y: 10 }, shapes.Mark.Blank)));
+}

@@ -320,6 +320,51 @@ fn immutable_value_param_assignment_suggests_var() {
 }
 
 #[test]
+fn immutable_consume_param_assignment_keeps_its_mode() {
+    let suggestions = mutability_suggestions(
+        "fn take(consume x: i64) -> i64 { x += 1; x }\nfn main() { println(take(1)); }\n",
+        "x",
+    );
+    assert_eq!(
+        suggestions,
+        vec!["consider changing this to `consume var x`".to_string()]
+    );
+}
+
+/// `consume self` has no `var` form, so assigning through it suggests moving
+/// the receiver into a `var` local, which compiles.
+#[test]
+fn immutable_consume_receiver_assignment_suggests_a_local() {
+    let suggestions = mutability_suggestions(
+        concat!(
+            "type Counter { n: i64; }\n",
+            "impl Counter {\n",
+            "    fn finish(consume self) -> i64 { self.n = 5; self.n }\n",
+            "}\n",
+        ),
+        "self",
+    );
+    assert_eq!(
+        suggestions,
+        vec![
+            "move the consumed receiver into a local and assign through it: \
+             `var owned = self;`"
+                .to_string()
+        ]
+    );
+    let (errors, _) = parse_and_check(concat!(
+        "type Counter { n: i64; }\n",
+        "impl Counter {\n",
+        "    fn finish(consume self) -> i64 { var owned = self; owned.n = 5; owned.n }\n",
+        "}\n",
+    ));
+    assert!(
+        errors.is_empty(),
+        "the suggested form must check: {errors:?}"
+    );
+}
+
+#[test]
 fn local_assignment_still_suggests_var() {
     let suggestions = mutability_suggestions("fn main() { let x = 1; x = 2; println(x); }\n", "x");
     assert_eq!(

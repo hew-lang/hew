@@ -1,0 +1,10 @@
+[[case]]
+id = "range-patterns"
+intent = "Inclusive and exclusive integer and char range patterns select arms in match, if let and while let, at the top level, in or-patterns, inside tuples, record fields and variant payloads, and ranges that cover a type's whole domain, up to u64's largest value and the last Unicode scalar, make a match exhaustive."
+source = "cases/range-patterns.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "0 zero\n1 small\n5 small\n6 medium\n9 medium\n10 other\n-1 negative\n-100 negative\n-101 other\na lower\nq lower\nz lower\nA upper\nZ upper\n5 digit\n! other\nascii\nhigh\n0 small\n1023 small\n1024 large\n18446744073709551614 large\n18446744073709551615 max\n~ ascii\né bmp\n😀 astral\nhex-ish\nother\nteens\nfew\nlots\nsome\nnone\nedge\nmiddle\nedge\nlow lower\nmid\nother\ndigit\nkey\nquit\nin range\n3\n"
+exit = 0

@@ -1,0 +1,22 @@
+[[case]]
+id = "match-coverage-refusals"
+intent = "Integer and string matches need a wildcard or binding arm, and a guarded arm covers nothing."
+source = "cases/match-coverage-refusals.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "NonExhaustiveMatch"
+line = 5
+column = 5
+
+[[case.expected.diagnostics]]
+code = "NonExhaustiveMatch"
+line = 12
+column = 5
+
+[[case.expected.diagnostics]]
+code = "NonExhaustiveMatch"
+line = 18
+column = 5

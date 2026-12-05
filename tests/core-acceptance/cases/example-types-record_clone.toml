@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "a.value: 10\nb.value: 10\nequal:   true\noriginal.inner.value: 99\ncopied.inner.value: 3\ncopied.label: before\n"
+stdout_file = "../../examples/playground/types/record_clone.expected"
 exit = 0

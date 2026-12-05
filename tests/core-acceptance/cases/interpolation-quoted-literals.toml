@@ -1,0 +1,10 @@
+[[case]]
+id = "interpolation-quoted-literals"
+intent = "A character, string or raw string literal inside an f-string interpolation keeps its own quoting, so a brace or quote in it never ends the interpolation."
+source = "cases/interpolation-quoted-literals.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "} { \" '\n} { \"} } \\\n[{body}]\n}} depth 2\n{literal} }{\n"
+exit = 0

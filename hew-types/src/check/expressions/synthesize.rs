@@ -955,15 +955,73 @@ impl Checker {
                         );
                         Ty::Error
                     }
+                } else if self.refuse_non_integer_range_bounds(
+                    (&start_ty, &s.1, Some(&s.0)),
+                    (&end_ty, &e.1, Some(&e.0)),
+                ) {
+                    Ty::Error
                 } else {
                     self.expect_type(&start_ty, &end_ty, &e.1);
                     Ty::range(start_ty)
                 }
             }
-            (Some(s), None) => Ty::range(self.synthesize(&s.0, &s.1)),
-            (None, Some(e)) => Ty::range(self.synthesize(&e.0, &e.1)),
+            (Some(bound), None) | (None, Some(bound)) => {
+                let bound_ty = self.synthesize(&bound.0, &bound.1);
+                if self.refuse_non_integer_range_bound(&bound_ty, &bound.1) {
+                    Ty::Error
+                } else {
+                    Ty::range(bound_ty)
+                }
+            }
             (None, None) => Ty::range(Ty::I64),
         }
+    }
+
+    /// Refuse a range whose bounds are not integers. An integer literal takes
+    /// its type from the other bound, so the other bound is the one blamed.
+    pub(in crate::check) fn refuse_non_integer_range_bounds(
+        &mut self,
+        start: (&Ty, &Span, Option<&Expr>),
+        end: (&Ty, &Span, Option<&Expr>),
+    ) -> bool {
+        let (first, second) = if start.2.is_some_and(is_integer_literal) {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        self.refuse_non_integer_range_bound_list(&[(first.0, first.1), (second.0, second.1)])
+    }
+
+    /// A range's elements are integers. Refuse any other concrete bound type
+    /// here; bounds still unresolved are re-checked once inference settles.
+    pub(in crate::check) fn refuse_non_integer_range_bound(
+        &mut self,
+        ty: &Ty,
+        span: &Span,
+    ) -> bool {
+        self.refuse_non_integer_range_bound_list(&[(ty, span)])
+    }
+
+    fn refuse_non_integer_range_bound_list(&mut self, bounds: &[(&Ty, &Span)]) -> bool {
+        let mut pending = Vec::new();
+        for &(ty, span) in bounds {
+            let resolved = self.normalize_for_use(ty);
+            if resolved.is_integer() || matches!(resolved, Ty::Error) {
+                continue;
+            }
+            if resolved.has_inference_var() {
+                pending.push((ty.clone(), span.clone()));
+                continue;
+            }
+            let mut err = super::super::resolution::range_bound_type_error(&resolved, span);
+            err.source_module.clone_from(&self.current_module);
+            self.errors.push(err);
+            return true;
+        }
+        if !pending.is_empty() {
+            self.record_deferred_range_bound_check(pending);
+        }
+        false
     }
 
     pub(in crate::check) fn synthesize_cast(
@@ -1743,10 +1801,10 @@ impl Checker {
         } = &index.0
         {
             if let Some(s) = start.as_deref() {
-                self.check_against(&s.0, &s.1, &Ty::I64);
+                self.check_widening_operand(&s.0, &s.1, &Ty::I64);
             }
             if let Some(e) = end.as_deref() {
-                self.check_against(&e.0, &e.1, &Ty::I64);
+                self.check_widening_operand(&e.0, &e.1, &Ty::I64);
             }
             return match &obj_ty {
                 Ty::Named {
@@ -1788,16 +1846,7 @@ impl Checker {
 
         let resolved_obj = self.subst.resolve(&obj_ty);
         if let Some((_, child_ty)) = resolved_obj.as_supervisor_pool() {
-            let idx_actual = self.synthesize(&index.0, &index.1);
-            let idx_resolved = self.subst.resolve(&idx_actual);
-            if Self::is_narrower_signed_int(&idx_resolved) {
-                self.numeric_operand_coercions.insert(
-                    SpanKey::in_module(&index.1, self.current_module_idx),
-                    Ty::I64,
-                );
-            } else {
-                self.check_against(&index.0, &index.1, &Ty::I64);
-            }
+            self.check_widening_operand(&index.0, &index.1, &Ty::I64);
             if ctx == IndexContext::AssignTarget {
                 self.report_error(
                     TypeErrorKind::InvalidOperation,
@@ -1873,16 +1922,7 @@ impl Checker {
                 args,
                 ..
             } if !args.is_empty() => {
-                let idx_actual = self.synthesize(&index.0, &index.1);
-                let idx_resolved = self.subst.resolve(&idx_actual);
-                if Self::is_narrower_signed_int(&idx_resolved) {
-                    self.numeric_operand_coercions.insert(
-                        SpanKey::in_module(&index.1, self.current_module_idx),
-                        Ty::I64,
-                    );
-                } else {
-                    self.check_against(&index.0, &index.1, &Ty::I64);
-                }
+                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
                 if matches!(ctx, IndexContext::Read) {
                     // D432: an element with no clone is read as a loan of the
                     // slot the vector still owns, never copied out.
@@ -1975,16 +2015,7 @@ impl Checker {
             // at a scalar offset in O(1), fault on OOB. Index is i64. The
             // checker is authoritative; MIR will route to `hew_string_index`.
             Ty::String => {
-                let actual = self.synthesize(&index.0, &index.1);
-                let resolved = self.subst.resolve(&actual);
-                if Self::is_narrower_signed_int(&resolved) {
-                    self.numeric_operand_coercions.insert(
-                        SpanKey::in_module(&index.1, self.current_module_idx),
-                        Ty::I64,
-                    );
-                } else {
-                    self.check_against(&index.0, &index.1, &Ty::I64);
-                }
+                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
                 Ty::Char
             }
             // W3 collections-sugar S2: `b[i]` over `bytes` returns a `u8`
@@ -1998,7 +2029,7 @@ impl Checker {
                         crate::RuntimeCallFamily::BytesSet,
                     ),
                 );
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
                 Ty::U8
             }
             Ty::Named { head, args } => {
@@ -2017,7 +2048,7 @@ impl Checker {
                     }
                 }
 
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
                 // Bracket indexing via a named type's `.get()` method is no longer
                 // supported. Use the explicit method call instead.
                 if self.lookup_named_method_sig(*head, args, "get").is_some() {
@@ -2039,7 +2070,27 @@ impl Checker {
                 }
                 Ty::Error
             }
-            Ty::Array(elem, _) => {
+            Ty::Array(elem, length) => {
+                // A literal index is known now, so a fixed array's length
+                // refuses it here rather than at run time.
+                if let Some(value) = Self::literal_integer_value(&index.0) {
+                    let length = i128::from(*length);
+                    if value < 0 || value >= length {
+                        let valid = if length == 0 {
+                            "it has no elements".to_string()
+                        } else {
+                            format!("its indexes are 0 to {}", length - 1)
+                        };
+                        self.report_error(
+                            TypeErrorKind::InvalidOperation,
+                            &index.1,
+                            format!(
+                                "index {value} is out of range for `{}`; {valid}",
+                                resolved_obj.user_facing(),
+                            ),
+                        );
+                    }
+                }
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
                     (
@@ -2047,7 +2098,7 @@ impl Checker {
                         crate::RuntimeCallFamily::Array(crate::runtime_call::ArrayValueOp::Set),
                     ),
                 );
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
                 if matches!(ctx, IndexContext::Read) {
                     match self.vec_iteration_element_mode(elem, span) {
                         Some(super::types::VecIterationMode::Borrow) => {
@@ -2061,11 +2112,11 @@ impl Checker {
                 (**elem).clone()
             }
             Ty::Slice(elem) => {
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
                 (**elem).clone()
             }
             other => {
-                self.check_against(&index.0, &index.1, &Ty::I64);
+                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
                 if *other != Ty::Error {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,
@@ -2103,49 +2154,19 @@ impl Checker {
         right: &Ty,
         span: &Span,
     ) -> Ty {
-        match (left, right, op) {
-            // duration +/- duration → duration, duration % duration → duration
-            (Ty::Duration, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Modulo) => {
-                Ty::Duration
-            }
-            // duration * int → duration, int * duration → duration
-            (Ty::Duration, r, BinaryOp::Multiply) if r.is_integer() => Ty::Duration,
-            (l, Ty::Duration, BinaryOp::Multiply) if l.is_integer() => Ty::Duration,
-            // duration / int → duration
-            (Ty::Duration, r, BinaryOp::Divide) if r.is_integer() => Ty::Duration,
-            // duration / duration → i64 (ratio)
-            (Ty::Duration, Ty::Duration, BinaryOp::Divide) => Ty::I64,
-            // A wall-clock moment is advanced only by a duration. Its
-            // difference is checked against the existing duration range.
-            (l, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract) if l.is_timestamp() => {
-                left.clone()
-            }
-            (Ty::Duration, r, BinaryOp::Add) if r.is_timestamp() => right.clone(),
-            (l, r, BinaryOp::Subtract) if l.is_timestamp() && r.is_timestamp() => Ty::Duration,
-            // instant + duration → instant (advance a point in time by a duration)
-            (l, Ty::Duration, BinaryOp::Add) if l.is_instant() => left.clone(),
-            // duration + instant → instant (commutative: duration + instant)
-            (Ty::Duration, r, BinaryOp::Add) if r.is_instant() => right.clone(),
-            // instant - duration → instant (rewind a point in time by a duration)
-            (l, Ty::Duration, BinaryOp::Subtract) if l.is_instant() => left.clone(),
-            // instant - instant → duration (the elapsed gap between two points;
-            // both instants canonicalise to i64 nanos, the difference is a
-            // signed nanosecond duration). Not commutative — `duration - instant`
-            // is meaningless and stays on the error arm below.
-            (l, r, BinaryOp::Subtract) if l.is_instant() && r.is_instant() => Ty::Duration,
-            _ => {
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
-                    span,
-                    format!(
-                        "cannot apply `{op}` to `{}` and `{}`",
-                        left.user_facing(),
-                        right.user_facing()
-                    ),
-                );
-                Ty::Error
-            }
+        if let Some(ty) = duration_arithmetic_result(op, left, right) {
+            return ty;
         }
+        self.report_error(
+            TypeErrorKind::InvalidOperation,
+            span,
+            format!(
+                "cannot apply `{op}` to `{}` and `{}`",
+                left.user_facing(),
+                right.user_facing()
+            ),
+        );
+        Ty::Error
     }
 
     /// Check if an expression is typically used for side effects (not for its return value).
@@ -2235,4 +2256,38 @@ impl Checker {
 
         Ty::Bool
     }
+}
+
+/// The result of `left op right` when either side is a `duration`, an
+/// `instant` or a `timestamp`, or `None` when the operation does not apply.
+pub(in crate::check) fn duration_arithmetic_result(
+    op: BinaryOp,
+    left: &Ty,
+    right: &Ty,
+) -> Option<Ty> {
+    Some(match (left, right, op) {
+        // duration +/- duration → duration, duration % duration → duration
+        (Ty::Duration, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Modulo) => {
+            Ty::Duration
+        }
+        // duration * int → duration, int * duration → duration
+        (Ty::Duration, r, BinaryOp::Multiply) if r.is_integer() => Ty::Duration,
+        (l, Ty::Duration, BinaryOp::Multiply) if l.is_integer() => Ty::Duration,
+        // duration / int → duration
+        (Ty::Duration, r, BinaryOp::Divide) if r.is_integer() => Ty::Duration,
+        // duration / duration → i64 (ratio)
+        (Ty::Duration, Ty::Duration, BinaryOp::Divide) => Ty::I64,
+        // A wall-clock moment is advanced only by a duration. Its
+        // difference is checked against the existing duration range.
+        (l, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract) if l.is_timestamp() => left.clone(),
+        (Ty::Duration, r, BinaryOp::Add) if r.is_timestamp() => right.clone(),
+        (l, r, BinaryOp::Subtract) if l.is_timestamp() && r.is_timestamp() => Ty::Duration,
+        // instant +/- duration → instant, duration + instant → instant
+        (l, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract) if l.is_instant() => left.clone(),
+        (Ty::Duration, r, BinaryOp::Add) if r.is_instant() => right.clone(),
+        // instant - instant → duration (the elapsed gap between two points).
+        // Not commutative: `duration - instant` has no meaning.
+        (l, r, BinaryOp::Subtract) if l.is_instant() && r.is_instant() => Ty::Duration,
+        _ => return None,
+    })
 }

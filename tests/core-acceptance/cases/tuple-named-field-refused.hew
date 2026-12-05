@@ -1,0 +1,9 @@
+// A tuple's elements are read by position; a named field is an error at the
+// access, and an index past the end is out of range.
+fn main() {
+    let t = ((1, 2), 3);
+    let a = t.r;
+    let b = t.0.x;
+    let c = t.99999999999999999999;
+    println(f"{a} {b} {c}");
+}

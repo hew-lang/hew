@@ -1,0 +1,10 @@
+[[case]]
+id = "record-variant-payload-mix"
+intent = "A tuple variant payload holding a record destructure and a struct-variant constructor, bare or module-qualified, destructures the record and tests the constructor."
+source = "cases/record-variant-payload-mix.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "pair 1 2 pin 3\npair 4 5 blank\nfar 6 7 pin 8\nfar 9 10 blank\n"
+exit = 0

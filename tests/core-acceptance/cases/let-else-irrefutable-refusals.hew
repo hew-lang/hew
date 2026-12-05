@@ -1,0 +1,15 @@
+// An irrefutable let-else still needs a diverging else block, and record
+// shorthand stays a plain-`let` form.
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn main() {
+    let p = (1, 2);
+    let (a, b) = p else { println("unreachable"); };
+    let q = Point { x: 3, y: 4 };
+    let { x, y } = q else { return; };
+    println(a + b + x + y);
+}

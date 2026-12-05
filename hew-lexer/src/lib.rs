@@ -19,26 +19,45 @@ pub struct Span {
     pub end: usize,
 }
 
-/// Lex `source` into a vector of (token, span) pairs, skipping whitespace and
-/// comments. Invalid bytes produce [`Token::Error`].
+/// A logos lexer over `source` that skips a leading UTF-8 byte-order mark.
+/// Spans stay offsets into `source` itself.
+fn source_lexer(source: &str) -> logos::Lexer<'_, Token<'_>> {
+    let mut lexer = Token::lexer(source);
+    if source.starts_with('\u{FEFF}') {
+        lexer.bump('\u{FEFF}'.len_utf8());
+    }
+    lexer
+}
+
+/// Lex a whole source file into a vector of (token, span) pairs, skipping
+/// whitespace, comments and a leading byte-order mark. A span the lexer
+/// refuses produces [`Token::Error`] with the reason.
 #[must_use]
 pub fn lex(source: &str) -> Vec<(Token<'_>, Span)> {
-    let lexer = Token::lexer(source);
-    let mut out = Vec::new();
-    for (result, span) in lexer.spanned() {
-        let tok = match result {
-            Ok(t) => t,
-            Err(()) => Token::Error,
-        };
-        out.push((
-            tok,
-            Span {
-                start: span.start,
-                end: span.end,
-            },
-        ));
-    }
-    out
+    collect_tokens(source_lexer(source))
+}
+
+/// Lex text taken from inside a file, such as an f-string interpolation. A
+/// byte-order mark marks only the start of a file, so here it is refused like
+/// any other stray character.
+#[must_use]
+pub fn lex_fragment(source: &str) -> Vec<(Token<'_>, Span)> {
+    collect_tokens(Token::lexer(source))
+}
+
+fn collect_tokens<'src>(lexer: logos::Lexer<'src, Token<'src>>) -> Vec<(Token<'src>, Span)> {
+    lexer
+        .spanned()
+        .map(|(result, span)| {
+            (
+                result.unwrap_or_else(Token::Error),
+                Span {
+                    start: span.start,
+                    end: span.end,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Wrapper around the logos lexer iterator with span tracking.
@@ -57,7 +76,7 @@ impl<'src> Lexer<'src> {
     #[must_use]
     pub fn new(source: &'src str) -> Self {
         Self {
-            inner: Token::lexer(source).spanned(),
+            inner: source_lexer(source).spanned(),
         }
     }
 }
@@ -67,10 +86,7 @@ impl<'src> Iterator for Lexer<'src> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.inner.next().map(|(result, span)| {
-            let tok = match result {
-                Ok(t) => t,
-                Err(()) => Token::Error,
-            };
+            let tok = result.unwrap_or_else(Token::Error);
             (
                 tok,
                 Span {
@@ -83,36 +99,123 @@ impl<'src> Iterator for Lexer<'src> {
 }
 
 // ---------------------------------------------------------------------------
-// Block-comment callback (supports nesting)
+// Refusals
+// ---------------------------------------------------------------------------
+
+/// Why the lexer refused a span of source.
+///
+/// The lexer owns the spelling rules, so it also names what a refused
+/// spelling got wrong; [`LexError::describe`] renders that for diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LexError {
+    /// No token starts with this character.
+    #[default]
+    UnexpectedCharacter,
+    /// A `/* ... */` comment reaches the end of the file without its `*/`.
+    UnterminatedBlockComment,
+    /// A string, byte string, raw string, regex or f-string reaches the end
+    /// of the file without its closing `"`.
+    UnterminatedString,
+    /// A character literal reaches the end of its line without its closing `'`.
+    UnterminatedChar,
+    /// Letters or digits directly follow a numeric literal (`1u8`, `2.0f32`,
+    /// `5sec`). Numeric literals take no suffix.
+    NumericSuffix,
+    /// An exponent follows a whole number (`1e10`). An exponent needs a
+    /// fractional part (`1.0e10`).
+    ExponentWithoutFraction,
+    /// `0x`, `0o` or `0b` is followed by no digit, or by a digit outside its
+    /// radix (`0b102`).
+    InvalidRadixDigit,
+}
+
+impl LexError {
+    /// The diagnostic message and an optional hint for a refused `slice`.
+    #[must_use]
+    pub fn describe(self, slice: &str) -> (String, Option<&'static str>) {
+        match self {
+            Self::UnexpectedCharacter => ("unexpected character".to_string(), None),
+            Self::UnterminatedBlockComment => (
+                "unterminated block comment".to_string(),
+                Some("close every `/*` with `*/`; block comments nest"),
+            ),
+            Self::UnterminatedString => (
+                "unterminated string literal".to_string(),
+                Some("close the literal with `\"`; write `\\\"` for a quote inside it"),
+            ),
+            Self::UnterminatedChar => (
+                "unterminated character literal".to_string(),
+                Some("close the literal with `'` on the same line"),
+            ),
+            Self::NumericSuffix => (
+                format!("numeric literal `{slice}` has a suffix"),
+                Some(
+                    "numeric literals take no type suffix: annotate the binding \
+                     (`let x: u8 = 1;`) or cast (`1 as u8`); a duration takes one \
+                     unit of `ns`, `us`, `ms`, `s`, `m` or `h`",
+                ),
+            ),
+            Self::ExponentWithoutFraction => (
+                format!("`{slice}` has an exponent but no fractional part"),
+                Some("write the float with a fractional part, such as `1.0e10`"),
+            ),
+            Self::InvalidRadixDigit => (
+                format!("invalid digit in integer literal `{slice}`"),
+                Some(
+                    "`0x` takes hexadecimal digits, `0o` octal digits and `0b` binary \
+                     digits, starting with a digit; `_` may separate later digits",
+                ),
+            ),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Comment callbacks (block comments nest)
 // ---------------------------------------------------------------------------
 
 fn line_comment<'s>(_lex: &mut logos::Lexer<'s, Token<'s>>) -> logos::Skip {
     logos::Skip
 }
 
-fn block_comment<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> logos::FilterResult<(), ()> {
+fn block_comment<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> logos::FilterResult<(), LexError> {
     let bytes = lex.remainder().as_bytes();
+    if let Some(end) = block_comment_end(bytes, 0) {
+        lex.bump(end);
+        logos::FilterResult::Skip
+    } else {
+        // Unterminated — bump rest so we don't loop forever.
+        lex.bump(bytes.len());
+        logos::FilterResult::Error(LexError::UnterminatedBlockComment)
+    }
+}
+
+/// The index just past the `*/` that closes a block comment whose body starts
+/// at `start`, counting nested `/* ... */` pairs, or `None` when the input
+/// ends first.
+fn block_comment_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut depth: u32 = 1;
-    let mut i = 0;
+    let mut i = start;
     while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        if bytes[i..].starts_with(b"/*") {
             depth += 1;
             i += 2;
-        } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+        } else if bytes[i..].starts_with(b"*/") {
             depth -= 1;
             if depth == 0 {
-                lex.bump(i + 2);
-                return logos::FilterResult::Skip;
+                return Some(i + 2);
             }
             i += 2;
         } else {
             i += 1;
         }
     }
-    // Unterminated — bump rest so we don't loop forever.
-    lex.bump(bytes.len());
-    logos::FilterResult::Error(())
+    None
 }
+
+// ---------------------------------------------------------------------------
+// Quoted literal callbacks
+// ---------------------------------------------------------------------------
 
 fn skip_quoted(bytes: &[u8], mut i: usize, quote: u8, escapes: bool) -> usize {
     i += 1;
@@ -128,36 +231,255 @@ fn skip_quoted(bytes: &[u8], mut i: usize, quote: u8, escapes: bool) -> usize {
     i
 }
 
-fn interpolated_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, ()> {
+/// Scan a `"`-delimited body after its opening prefix. With `escapes`, a
+/// backslash takes the next character with it, so `\"` never closes the
+/// literal; the parser decodes and checks each escape. The body may span lines.
+fn quoted_body<'s>(
+    lex: &mut logos::Lexer<'s, Token<'s>>,
+    escapes: bool,
+) -> Result<&'s str, LexError> {
     let bytes = lex.remainder().as_bytes();
     let mut i = 0;
-    let mut brace_depth: usize = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'\\' => i = (i + 2).min(bytes.len()),
-            b'{' => {
-                brace_depth += 1;
-                i += 1;
-            }
-            b'}' if brace_depth > 0 => {
-                brace_depth -= 1;
-                i += 1;
-            }
-            b'"' if brace_depth == 0 => {
+            b'\\' if escapes => i += 2,
+            b'"' => {
                 lex.bump(i + 1);
                 return Ok(lex.slice());
-            }
-            b'r' if brace_depth > 0 && matches!(bytes.get(i + 1), Some(b'"')) => {
-                i = skip_quoted(bytes, i + 1, b'"', false);
-            }
-            b'"' | b'\'' if brace_depth > 0 => {
-                i = skip_quoted(bytes, i, bytes[i], true);
             }
             _ => i += 1,
         }
     }
     lex.bump(bytes.len());
-    Err(())
+    Err(LexError::UnterminatedString)
+}
+
+fn escaped_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
+    quoted_body(lex, true)
+}
+
+fn raw_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
+    quoted_body(lex, false)
+}
+
+/// Scan a character literal after its opening `'`. The literal ends at the
+/// next unescaped `'` on the same line; the parser checks that it holds
+/// exactly one character or escape.
+fn char_literal<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
+    match char_body_end(lex.remainder().as_bytes(), 0) {
+        Ok(end) => {
+            lex.bump(end);
+            Ok(lex.slice())
+        }
+        Err(stop) => {
+            lex.bump(stop);
+            Err(LexError::UnterminatedChar)
+        }
+    }
+}
+
+/// The index just past the `'` that closes a character literal whose body
+/// starts at `start`, or `Err` with where the scan stopped: at the end of the
+/// line, or of the input.
+fn char_body_end(bytes: &[u8], start: usize) -> Result<usize, usize> {
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => break,
+            b'\\' if matches!(bytes.get(i + 1), Some(b'\n') | None) => break,
+            b'\\' => i += 2,
+            b'\'' => return Ok(i + 1),
+            _ => i += 1,
+        }
+    }
+    Err(i.min(bytes.len()))
+}
+
+fn interpolated_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
+    let bytes = lex.remainder().as_bytes();
+    if let Some(end) = interpolated_body_end(bytes, 0) {
+        lex.bump(end);
+        Ok(lex.slice())
+    } else {
+        lex.bump(bytes.len());
+        Err(LexError::UnterminatedString)
+    }
+}
+
+/// The index just past the `"` that closes an `f"..."` body starting at
+/// `start`, or `None` when the input ends first. The parser refuses `{{`
+/// and names it; when no `}` closes it, the `{{` is read as text so the
+/// literal still ends at its own `"`.
+fn interpolated_body_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'{' => {
+                let end = interpolation_end(bytes, i + 1);
+                i = if end == bytes.len() && bytes.get(i + 1) == Some(&b'{') {
+                    i + 2
+                } else {
+                    end + 1
+                };
+            }
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Where the expression of an `f"..."` interpolation ends: the index of the
+/// `}` that closes the `{` just before `start`, or `bytes.len()` when none
+/// does. The expression is read by the lexer's own rules: braces nest, a
+/// quoted literal (`"..."`, `r"..."`, `b"..."`, `re"..."`, `'...'` or a nested
+/// `f"..."`) is skipped whole, and so is a `//` or `/* ... */` comment, so a
+/// brace or quote inside any of them belongs to it. The lexer and the parser
+/// both find interpolations with this scan.
+#[must_use]
+pub fn interpolation_end(bytes: &[u8], start: usize) -> usize {
+    let mut depth: usize = 1;
+    let mut i = start;
+    while i < bytes.len() {
+        // A literal prefix is a prefix only where a token starts.
+        let token_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+                i += 1;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i = bytes[i..]
+                    .iter()
+                    .position(|&byte| byte == b'\n')
+                    .map_or(bytes.len(), |line_end| i + line_end);
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = block_comment_end(bytes, i + 2).unwrap_or(bytes.len());
+            }
+            b'r' if token_start && bytes.get(i + 1) == Some(&b'"') => {
+                i = skip_quoted(bytes, i + 1, b'"', false);
+            }
+            b'f' if token_start && bytes.get(i + 1) == Some(&b'"') => {
+                i = interpolated_body_end(bytes, i + 2).unwrap_or(bytes.len());
+            }
+            b'\'' => i = char_body_end(bytes, i + 1).unwrap_or_else(|stop| stop),
+            b'"' => i = skip_quoted(bytes, i, b'"', true),
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+// ---------------------------------------------------------------------------
+// Numeric literal callbacks
+// ---------------------------------------------------------------------------
+
+/// Check an integer spelling that the number pattern took greedily together
+/// with any letters, digits and `_` that follow it.
+fn integer_literal<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
+    let text = lex.slice();
+    let radix = match text.as_bytes().get(..2) {
+        Some(b"0x" | b"0X") => Some(16),
+        Some(b"0o" | b"0O") => Some(8),
+        Some(b"0b" | b"0B") => Some(2),
+        _ => None,
+    };
+    if let Some(radix) = radix {
+        let digits = &text[2..];
+        let starts_with_digit = digits.chars().next().is_some_and(|c| c.is_digit(radix));
+        if starts_with_digit && digits.chars().all(|c| c == '_' || c.is_digit(radix)) {
+            return Ok(text);
+        }
+        return Err(LexError::InvalidRadixDigit);
+    }
+    let digits_end = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '_'))
+        .unwrap_or(text.len());
+    let suffix = &text[digits_end..];
+    if suffix.is_empty() {
+        return Ok(text);
+    }
+    let exponent = suffix.strip_prefix(['e', 'E']);
+    if let Some(exponent) = exponent {
+        if !exponent.is_empty() && exponent.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(LexError::ExponentWithoutFraction);
+        }
+        if exponent.is_empty() {
+            // `1e-5` and `1e+5`: the sign and digits lexed apart from `1e`.
+            let rest = lex.remainder().as_bytes();
+            if let [b'+' | b'-', next, ..] = rest {
+                if next.is_ascii_digit() {
+                    let digits = rest[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+                    lex.bump(1 + digits);
+                    return Err(LexError::ExponentWithoutFraction);
+                }
+            }
+        }
+    }
+    Err(LexError::NumericSuffix)
+}
+
+/// Check a float spelling taken together with any letters, digits and `_`
+/// that follow its optional exponent.
+fn float_literal<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
+    let text = lex.slice();
+    let bytes = text.as_bytes();
+    let point = text.find('.').expect("float pattern contains a point");
+    let mut end = point + 1;
+    while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'_') {
+        end += 1;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let mut exponent = end + 1;
+        if matches!(bytes.get(exponent), Some(b'+' | b'-')) {
+            exponent += 1;
+        }
+        let digits = bytes[exponent..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits > 0 {
+            end = exponent + digits;
+        }
+    }
+    if end == bytes.len() {
+        Ok(text)
+    } else {
+        Err(LexError::NumericSuffix)
+    }
+}
+
+/// Whether a number after a tuple field `.` is a tuple index as written:
+/// `0`, or decimal digits with no leading zero, `_` or radix prefix.
+#[must_use]
+pub fn is_tuple_index(text: &str) -> bool {
+    match text.as_bytes() {
+        [b'0'] => true,
+        [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
+/// Split a float token that follows a tuple field `.` into its two tuple
+/// positions: `t.0.1` lexes `0.1` as one float, which is the indexes `0` and
+/// `1`. Returns `None` for a float with an exponent or suffix; the caller
+/// checks each part with [`is_tuple_index`].
+#[must_use]
+pub fn tuple_index_pair(float: &str) -> Option<(&str, &str)> {
+    let (first, second) = float.split_once('.')?;
+    let digits =
+        |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit() || b == b'_');
+    (digits(first) && digits(second)).then_some((first, second))
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +488,7 @@ fn interpolated_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s 
 
 /// A single token produced by the Hew lexer.
 #[derive(Logos, Debug, Clone, PartialEq, Eq, Hash)]
+#[logos(error = LexError)]
 #[logos(skip r"[ \t\r\n]+")] // skip whitespace
                              // Line comments (non-doc) are handled by the _LineComment variant below.
 pub enum Token<'src> {
@@ -438,44 +761,48 @@ pub enum Token<'src> {
     #[regex(r"[0-9][0-9_]*(\.[0-9][0-9_]*)?(ns|us|ms|[smh])", priority = 5)]
     Duration(&'src str),
 
-    /// Floating-point literal with optional scientific notation.
-    #[regex(r"[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9]+)?", priority = 4)]
+    /// Floating-point literal: digits, a point, digits and an optional
+    /// exponent. The pattern also takes any letters, digits and `_` that
+    /// follow, so a suffix is refused as part of the literal.
+    #[regex(
+        r"[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9]+)?[a-zA-Z0-9_]*",
+        float_literal,
+        priority = 4
+    )]
     Float(&'src str),
 
-    /// Integer literal (decimal, hex, octal, or binary with optional `_` separators).
-    #[regex(r"0[xX][0-9a-fA-F][0-9a-fA-F_]*", priority = 4)]
-    #[regex(r"0[oO][0-7][0-7_]*", priority = 4)]
-    #[regex(r"0[bB][01][01_]*", priority = 4)]
-    #[regex(r"[0-9][0-9_]*", priority = 3)]
+    /// Integer literal: decimal, or `0x` hex, `0o` octal and `0b` binary, with
+    /// optional `_` separators after the first digit. The pattern also takes
+    /// any letters, digits and `_` that follow, so a suffix or a digit outside
+    /// the radix is refused as part of the literal.
+    #[regex(r"[0-9][0-9a-zA-Z_]*", integer_literal, priority = 3)]
     Integer(&'src str),
 
     /// Interpolated string literal `f"..."`.
     #[regex(r#"f""#, interpolated_string)]
     InterpolatedString(&'src str),
 
-    /// Raw string literal `r"..."` (no escape processing).
-    #[regex(r#"r"[^"]*""#)]
+    /// Raw string literal `r"..."`: no escape processing, so it cannot
+    /// contain `"`.
+    #[token("r\"", raw_string)]
     RawString(&'src str),
 
     /// Regex literal `re"..."`.
-    #[regex(r#"re"([^"\\]|\\.)*""#)]
+    #[token("re\"", escaped_string)]
     RegexLiteral(&'src str),
 
     /// Byte string literal `b"..."`.
-    #[regex(r#"b"([^"\\]|\\.)*""#)]
+    #[token("b\"", escaped_string)]
     ByteStringLit(&'src str),
 
     /// Regular string literal `"..."` with escape sequences.
-    #[regex(r#""([^"\\]|\\.)*""#)]
+    #[token("\"", escaped_string)]
     StringLit(&'src str),
 
-    /// Character literal `'a'`, `'\n'`, `'\u{1F600}'`, `'\x41'`, etc.
-    ///
-    /// The escape body accepts the named escapes (`\.`), a `\u{H...}` Unicode
-    /// escape (1–6 hex digits), and a `\xHH` byte escape, mirroring the string
-    /// literal escape set so an invisible/confusable scalar can be written as a
-    /// `\u{...}` escape rather than a raw codepoint.
-    #[regex(r"'([^'\\]|\\u\{[0-9a-fA-F]{1,6}\}|\\x[0-9a-fA-F][0-9a-fA-F]|\\.)'")]
+    /// Character literal `'a'`, `'\n'`, `'\u{1F600}'`, `'\x41'`, etc. The
+    /// lexer takes everything up to the closing `'` on the same line; the
+    /// parser decodes the single character or escape it must hold.
+    #[token("'", char_literal)]
     CharLit(&'src str),
 
     /// Identifier. Keywords have higher priority via `#[token]`.
@@ -491,16 +818,17 @@ pub enum Token<'src> {
     #[regex(r"//[^\n]*", line_comment, priority = 1, allow_greedy = true)]
     _LineComment,
 
-    /// Outer doc comment (`/// ...`).
-    #[regex(r"///[^\n]*", priority = 5, allow_greedy = true)]
+    /// Outer doc comment (`/// ...`). Four or more slashes make a plain
+    /// line comment: the longer `//` match wins over the three slashes here.
+    #[regex(r"///([^/\n][^\n]*)?", priority = 5, allow_greedy = true)]
     DocComment(&'src str),
 
     /// Inner doc comment (`//! ...`).
     #[regex(r"//![^\n]*", priority = 5, allow_greedy = true)]
     InnerDocComment(&'src str),
 
-    /// Invalid / unrecognised byte sequence.
-    Error,
+    /// A span the lexer refuses, with the reason.
+    Error(LexError),
 }
 
 impl std::fmt::Display for Token<'_> {
@@ -584,7 +912,7 @@ impl std::fmt::Display for Token<'_> {
             Token::DocComment(_) => f.write_str("doc comment"),
             Token::InnerDocComment(_) => f.write_str("inner doc comment"),
             Token::_BlockComment | Token::_LineComment => f.write_str("comment"),
-            Token::Error => f.write_str("unrecognized token"),
+            Token::Error(_) => f.write_str("unrecognized token"),
             // Keywords are handled by the `keyword_str()` early return above.
             _ => unreachable!(),
         }
@@ -936,6 +1264,67 @@ mod tests {
     }
 
     #[test]
+    fn interpolation_reads_comments_and_nested_fstrings_by_lexer_rules() {
+        for source in [
+            "f\"{x // }\n}\"",
+            "f\"{x /* } /* } */ } */}\"",
+            r#"f"{f"{"}"}"}""#,
+            r#"f"{f"{x}" + "}"}""#,
+            r#"f"{b"}" == r"}"}""#,
+        ] {
+            assert_eq!(
+                tokens(source),
+                vec![Token::InterpolatedString(source)],
+                "{source:?}"
+            );
+        }
+        // A brace in a comment does not close the interpolation.
+        assert_eq!(interpolation_end(b"{x // }\n} tail", 1), 8);
+        // `f` and `r` are literal prefixes only where a token starts.
+        assert_eq!(interpolation_end(br#"{elf"{"} tail"#, 1), 7);
+    }
+
+    #[test]
+    fn interpolation_comment_left_open_ends_the_literal_unterminated() {
+        assert_eq!(
+            tokens("f\"{x /* }\""),
+            vec![Token::Error(LexError::UnterminatedString)]
+        );
+    }
+
+    #[test]
+    fn only_a_newline_ends_a_line_comment_or_character_literal() {
+        // A carriage return is whitespace: CR LF endings read as LF, and a
+        // lone CR ends neither form.
+        assert_eq!(
+            tokens("a // note\r\nb"),
+            vec![Token::Identifier("a"), Token::Identifier("b")]
+        );
+        assert_eq!(tokens("a // note\rb"), vec![Token::Identifier("a")]);
+        assert_eq!(tokens("'\r'"), vec![Token::CharLit("'\r'")]);
+        assert_eq!(
+            tokens("'a\n'"),
+            vec![
+                Token::Error(LexError::UnterminatedChar),
+                Token::Error(LexError::UnterminatedChar)
+            ]
+        );
+    }
+
+    #[test]
+    fn doubled_brace_ends_the_literal_at_its_own_quote() {
+        // `{{` is refused by the parser, which names it; the literal still
+        // ends at its closing quote rather than running on as unterminated.
+        assert_eq!(
+            tokens(r#"f"a {{ b" x"#),
+            vec![
+                Token::InterpolatedString(r#"f"a {{ b""#),
+                Token::Identifier("x"),
+            ]
+        );
+    }
+
+    #[test]
     fn interpolated_string_still_stops_at_outer_quote() {
         assert_eq!(
             tokens(r#"f"x={func("a")}" "tail""#),
@@ -1054,6 +1443,38 @@ mod tests {
     }
 
     #[test]
+    fn four_or_more_slashes_are_a_plain_comment() {
+        assert_eq!(tokens("//// banner\na"), vec![Token::Identifier("a")]);
+        assert_eq!(tokens("///////\na"), vec![Token::Identifier("a")]);
+        assert_eq!(
+            tokens("///\na"),
+            vec![Token::DocComment("///"), Token::Identifier("a")]
+        );
+    }
+
+    #[test]
+    fn a_fragment_does_not_skip_a_byte_order_mark() {
+        assert!(matches!(lex_fragment("\u{FEFF}n")[0].0, Token::Error(_)));
+        assert!(matches!(lex("\u{FEFF}n")[0].0, Token::Identifier("n")));
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_skipped() {
+        let source = "\u{FEFF}let x";
+        let lexed = lex(source);
+        assert_eq!(lexed[0], (Token::Let, Span { start: 3, end: 6 }));
+        assert_eq!(
+            Lexer::new(source).next(),
+            Some((Token::Let, Span { start: 3, end: 6 }))
+        );
+        // Only the first character of a file may be a byte-order mark.
+        assert!(matches!(
+            lex("let \u{FEFF}x")[1].0,
+            Token::Error(LexError::UnexpectedCharacter)
+        ));
+    }
+
+    #[test]
     fn inner_doc_comments_emitted() {
         let toks = tokens("//! inner doc\na");
         assert_eq!(
@@ -1081,7 +1502,117 @@ mod tests {
 
     #[test]
     fn unterminated_block_comment_emits_error_token() {
-        assert!(tokens("/* unterminated").contains(&Token::Error));
+        assert!(
+            tokens("/* unterminated").contains(&Token::Error(LexError::UnterminatedBlockComment))
+        );
+    }
+
+    #[test]
+    fn unterminated_quoted_literals_name_their_reason() {
+        for source in ["\"open", "b\"open", "r\"open", "re\"open", "f\"open {x}"] {
+            assert_eq!(
+                tokens(source),
+                vec![Token::Error(LexError::UnterminatedString)],
+                "{source}"
+            );
+        }
+        assert_eq!(
+            tokens("'a\nb"),
+            vec![
+                Token::Error(LexError::UnterminatedChar),
+                Token::Identifier("b")
+            ]
+        );
+    }
+
+    #[test]
+    fn string_bodies_span_lines_and_keep_every_escape_for_the_parser() {
+        assert_eq!(
+            tokens("\"one\ntwo\" \"a\\\nb\" \"\\\"\""),
+            vec![
+                Token::StringLit("\"one\ntwo\""),
+                Token::StringLit("\"a\\\nb\""),
+                Token::StringLit("\"\\\"\""),
+            ]
+        );
+    }
+
+    #[test]
+    fn char_literal_takes_its_whole_line_body() {
+        assert_eq!(
+            tokens(r"'ab' '\'' '\u{1F600}' ''"),
+            vec![
+                Token::CharLit("'ab'"),
+                Token::CharLit(r"'\''"),
+                Token::CharLit(r"'\u{1F600}'"),
+                Token::CharLit("''"),
+            ]
+        );
+    }
+
+    #[test]
+    fn numeric_suffixes_are_refused_with_the_literal() {
+        for source in ["1u8", "2.0f32", "5sec", "7f", "1.0e1_0", "00x5"] {
+            assert_eq!(
+                tokens(source),
+                vec![Token::Error(LexError::NumericSuffix)],
+                "{source}"
+            );
+        }
+        for source in ["1e10", "1E3", "2e-3", "4e+2"] {
+            assert_eq!(
+                tokens(source),
+                vec![Token::Error(LexError::ExponentWithoutFraction)],
+                "{source}"
+            );
+        }
+        for source in ["0x", "0b102", "0o8", "0x_FF", "0xG", "0b"] {
+            assert_eq!(
+                tokens(source),
+                vec![Token::Error(LexError::InvalidRadixDigit)],
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_neighbours_keep_their_tokens() {
+        assert_eq!(
+            tokens("5s 100ms 1.5s 1..5 0x1e10 1_000 0b1_ 1.0.max"),
+            vec![
+                Token::Duration("5s"),
+                Token::Duration("100ms"),
+                Token::Duration("1.5s"),
+                Token::Integer("1"),
+                Token::DotDot,
+                Token::Integer("5"),
+                Token::Integer("0x1e10"),
+                Token::Integer("1_000"),
+                Token::Integer("0b1_"),
+                Token::Float("1.0"),
+                Token::Dot,
+                Token::Identifier("max"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tuple_index_pair_splits_digit_parts() {
+        assert_eq!(tuple_index_pair("0.1"), Some(("0", "1")));
+        assert_eq!(tuple_index_pair("12.3"), Some(("12", "3")));
+        assert_eq!(tuple_index_pair("0.01"), Some(("0", "01")));
+        assert_eq!(tuple_index_pair("1_0.2"), Some(("1_0", "2")));
+        assert_eq!(tuple_index_pair("1.0e5"), None);
+    }
+
+    #[test]
+    fn tuple_index_is_plain_decimal() {
+        for index in ["0", "1", "12", "99999999999999999999"] {
+            assert!(is_tuple_index(index), "{index}");
+        }
+        for spelling in ["00", "01", "1_0", "0x1", "0b1", "1_", ""] {
+            assert!(!is_tuple_index(spelling), "{spelling}");
+        }
     }
 
     #[test]

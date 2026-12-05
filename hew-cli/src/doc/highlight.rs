@@ -179,7 +179,7 @@ fn token_color(tok: &Token<'_>) -> &'static str {
         | Token::Semicolon
         | Token::Comma
         | Token::Colon
-        | Token::Error
+        | Token::Error(_)
         | Token::_BlockComment
         | Token::_LineComment => PLAIN,
 

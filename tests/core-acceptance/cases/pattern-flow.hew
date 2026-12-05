@@ -1,0 +1,73 @@
+// What `if let` without `else` yields, how a failed guard falls through to
+// the next arm, how `while let` re-evaluates its scrutinee, and where pattern
+// bindings are visible.
+
+fn next(queue: Vec<i64>, at: i64) -> Option<i64> {
+    println(f"check {at}");
+    queue.get(at)
+}
+
+fn classify(value: Option<i64>) -> string {
+    match value {
+        .Some(n) if n < 0 => "negative",
+        .Some(n) if n % 2 == 0 => "even",
+        .Some(_) => "odd",
+        .None => "none",
+    }
+}
+
+type Marker {}
+
+fn main() {
+    let found: Option<i64> = .Some(5);
+    let missing: Option<i64> = .None;
+
+    // Without `else` the statement has unit value and runs only on a match.
+    if let .Some(n) = found {
+        println(f"found {n}");
+    }
+    if let .Some(n) = missing {
+        println(f"unexpected {n}");
+    }
+    // With `else` both arms produce the value.
+    let doubled = if let .Some(n) = found { n * 2 } else { 0 };
+    let fallback = if let .Some(n) = missing { n * 2 } else { 0 };
+    println(f"{doubled} {fallback}");
+
+    let samples: Vec<Option<i64>> = [.Some(-3), .Some(4), .Some(7), .None];
+    for value in samples {
+        println(classify(value));
+    }
+
+    let queue: Vec<i64> = [10, 20];
+    var at = 0;
+    while let .Some(item) = next(queue, at) {
+        println(f"item {item}");
+        at += 1;
+    }
+
+    if let .Some(inner) = found && inner > 1 {
+        println(f"inner {inner}");
+    } else {
+        println("no inner");
+    }
+
+    // An empty body after a bare name is the body, not a record literal.
+    for _item in queue {}
+    for _item in queue {
+        // nothing to do
+    }
+    if let .Some(_inner) = found {}
+    while let .Some(_item) = next(queue, 9) {}
+    println("empty bodies");
+
+    // A record with no fields has one value, which either form covers.
+    let marker = Marker {};
+    let named = match marker {
+        Marker {} => "marker",
+    };
+    let rest = match marker {
+        Marker { .. } => "rest",
+    };
+    println(f"{named} {rest}");
+}

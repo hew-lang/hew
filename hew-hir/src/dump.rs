@@ -338,8 +338,8 @@ fn dump_payload_variant_predicate(
     for literal in &pvp.literals {
         writeln!(
             out,
-            "{pad}  payload[{}] == {:?}: {:?}",
-            literal.field_idx, literal.literal, literal.ty
+            "{pad}  payload[{}] {:?}: {:?}",
+            literal.field_idx, literal.test, literal.ty
         )
         .expect("write to string");
     }
@@ -1089,6 +1089,15 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
                     crate::node::HirMatchArmPredicate::Literal { lit, ty } => {
                         format!("literal {lit:?}: {ty:?}")
                     }
+                    crate::node::HirMatchArmPredicate::Range {
+                        start,
+                        end,
+                        inclusive,
+                        ty,
+                    } => {
+                        let operator = if *inclusive { "..=" } else { ".." };
+                        format!("range {start:?}{operator}{end:?}: {ty:?}")
+                    }
                     crate::node::HirMatchArmPredicate::RecordProject { ty } => {
                         format!("record-project {ty:?}")
                     }
@@ -1108,8 +1117,8 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
                 for pred in &arm.payload_predicates {
                     writeln!(
                         out,
-                        "{pad}      payload[{}] == {:?}",
-                        pred.field_idx, pred.literal
+                        "{pad}      payload[{}] {:?}",
+                        pred.field_idx, pred.test
                     )
                     .expect("write to string");
                 }

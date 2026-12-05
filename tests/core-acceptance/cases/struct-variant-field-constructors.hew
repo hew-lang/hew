@@ -1,0 +1,52 @@
+// A struct variant's field holds a constructor whether the variant is written
+// contextually or qualified, at an arm's root, in `if let` and inside a
+// payload, and the constructors count toward coverage.
+type Point { x: i64; y: i64; }
+enum Colour { Red; Green; }
+enum Move {
+    Moved { to: Point; tint: Colour; n: i64; }
+    Stay;
+}
+
+fn contextual(m: Move) -> i64 {
+    match m {
+        .Moved { tint: .Red, n, .. } => n,
+        .Moved { tint: Colour.Green, n, .. } => -n,
+        .Stay => 0,
+    }
+}
+
+fn qualified(m: Move) -> i64 {
+    match m {
+        Move.Moved { tint: .Red, n, .. } => n,
+        Move.Moved { tint: Colour.Green, to: Point { x, y }, .. } => x * 10 + y,
+        Move.Stay => 0,
+    }
+}
+
+fn nested(o: Option<Move>) -> i64 {
+    match o {
+        .Some(Move.Moved { tint: .Red, .. }) => 1,
+        .Some(.Moved { .. }) => 2,
+        .Some(.Stay) => 3,
+        .None => 4,
+    }
+}
+
+fn make(tint: Colour) -> Move {
+    Move.Moved { to: Point { x: 1, y: 2 }, tint, n: 7 }
+}
+
+fn main() {
+    println(f"{contextual(make(Colour.Red))} {contextual(make(Colour.Green))} {contextual(Move.Stay)}");
+    println(f"{qualified(make(Colour.Red))} {qualified(make(Colour.Green))} {qualified(Move.Stay)}");
+    println(f"{nested(.Some(make(Colour.Red)))} {nested(.Some(make(Colour.Green)))} {nested(.Some(Move.Stay))} {nested(.None)}");
+    if let Move.Moved { tint: .Green, n, .. } = make(Colour.Green) {
+        println(f"green {n}");
+    }
+    if let Move.Moved { tint: .Red, .. } = make(Colour.Green) {
+        println("red");
+    } else {
+        println("not red");
+    }
+}

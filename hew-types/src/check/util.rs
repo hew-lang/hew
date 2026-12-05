@@ -273,15 +273,22 @@ pub(super) fn integer_fits_type(value: i128, ty: &Ty, ptr_width: u8) -> bool {
     integer_type_range(ty, ptr_width).is_some_and(|(lo, hi)| (lo..=hi).contains(&value))
 }
 
-/// Check if a float value fits in a specific float type (f32 range check).
+/// Whether a float value fits `ty`. The value is rounded to the type; it
+/// fits unless it rounds to infinity, or is non-zero and rounds below the
+/// type's smallest normal value. The `f64` bound is checked on the literal
+/// itself, so every `f64` value here already fits `f64`.
 pub(super) fn float_fits_type(value: f64, ty: &Ty) -> bool {
     match ty {
         Ty::F32 => {
-            if value.is_infinite() || value.is_nan() {
-                return true; // special values are representable
+            if value.is_infinite() || value.is_nan() || value == 0.0 {
+                return true;
             }
-            let abs = value.abs();
-            abs == 0.0 || (abs >= f64::from(f32::MIN_POSITIVE) && abs <= f64::from(f32::MAX))
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the literal is rounded to `f32` to test what it becomes"
+            )]
+            let rounded = value as f32;
+            rounded.is_finite() && rounded.abs() >= f32::MIN_POSITIVE
         }
         Ty::F64 => true,
         _ => false,

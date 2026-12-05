@@ -1,0 +1,13 @@
+[[case]]
+id = "example-machine-run_default_stay"
+intent = "The published example compiles, runs and prints exactly what it advertises."
+source = "../../examples/machine/run_default_stay.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "4"
+
+[case.expected]
+stdout_file = "../../examples/machine/run_default_stay.expected"
+exit = 0

@@ -1,0 +1,10 @@
+[[case]]
+id = "negated-literal-least-i64"
+intent = "A literal under unary minus is range-checked as the negated value, so the least i64 is a literal."
+source = "cases/negated-literal-least-i64.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "-9223372036854775808 -9223372036854775808\ntrue\n"
+exit = 0

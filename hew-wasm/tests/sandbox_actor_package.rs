@@ -1222,6 +1222,17 @@ fn zero_restart_budget_settles_nested_roles_without_restarting() {
     assert_eq!(trace["final_state"]["exit_code"], 1);
 }
 
+/// The native give-up reports go to stderr, which the sandbox does not write,
+/// so the case compares its output and status here.
+#[test]
+fn a_nested_give_up_after_a_graceful_stop_succeeds() {
+    let trace = execute(include_str!(
+        "../../tests/core-acceptance/cases/supervisor-nested-graceful-give-up-succeeds.hew"
+    ));
+    assert_eq!(stdout(&trace), "root gave up\n");
+    assert_eq!(trace["final_state"]["exit_code"], 0);
+}
+
 #[test]
 fn simultaneous_sibling_faults_settle_after_effective_group_recovery() {
     let source = r#"actor Worker {

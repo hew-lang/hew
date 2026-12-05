@@ -1,0 +1,10 @@
+[[case]]
+id = "supervisor-nested-graceful-give-up-succeeds"
+intent = "A nested supervisor that gives up because a child's graceful stop spent its budget leaves no fault, so the run exits 0."
+source = "cases/supervisor-nested-graceful-give-up-succeeds.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "root gave up\n"
+exit = 0

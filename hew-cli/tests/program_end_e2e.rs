@@ -705,6 +705,18 @@ fn a_supervisor_stop_goes_on_beside_other_work() {
 }
 
 #[test]
+fn a_nested_give_up_after_a_graceful_stop_succeeds() {
+    check(&Case {
+        intent: "a budget a graceful stop spent gives up without a fault, nested or not",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/supervisor-nested-graceful-give-up-succeeds.hew"
+        ),
+        stdout: "root gave up\n",
+        ..QUIET
+    });
+}
+
+#[test]
 fn stop_none_is_a_bound_where_it_names_a_parameter() {
     check(&Case {
         intent: "`stop: none` naming a parameter bounds the hook; with no such value it does not",

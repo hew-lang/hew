@@ -93,6 +93,9 @@
 - A closure in a supervisor's child argument, pool count, backoff policy or
   `stop:` bound may capture the supervisor's parameters; such a closure
   previously stopped the build with an internal error.
+- A supervisor that gives up because a child's graceful stop spent its restart
+  budget leaves no fault, nested or not: a nested give-up of that kind no
+  longer makes the program exit 1.
 
 ## [0.11.3] - 2026-12-02
 

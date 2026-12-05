@@ -7013,10 +7013,12 @@ fail fast instead of silently parking the caller:
 - A `mailbox(role, ...)` one-way submission reports
   `ActorError.Rejected(SendFailure { reason: SendError.Restarting, message })`.
 
-A completion call already queued on the incarnation that crashes is discarded
-unrun. It reports `ActorError.Restarting` on either view when the role will come
-back: its handler did not run, but its request was admitted and is not returned,
-so a `.Reject` caller repeats the call rather than retrying a sealed request.
+A completion call already queued on an incarnation that crashes or is
+terminated is discarded unrun. It reports `ActorError.Restarting` on either view
+when the role will come back, as it does after a `permanent` or `transient`
+child's crash or termination while the budget allows: its handler did not run,
+but its request was admitted and is not returned, so a `.Reject` caller repeats
+the call rather than retrying a sealed request.
 
 Once the role is permanently unavailable, such as when its restart budget is spent
 or its supervisor has stopped, a completion call reports `ActorError.Dead`.

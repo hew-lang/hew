@@ -7812,35 +7812,49 @@ class ExecutorV1 {
     const childValue = owner.children[role.child];
     if (!owner.recovering.has(role.child) && childValue !== null) return false;
     if (owner.restartTimers.has(role.child) || owner.restarting) return true;
-    const spec = owner.specs[role.child];
-    if (!spec || spec.restart === "temporary") return false;
-    const backoff = owner.backoffs[role.child];
-    const hasBackoff = !!backoff && backoff.initial > 0n;
-    if (!hasBackoff && !owner.supervisor) {
-      const now = this.trace.virtualTimeMs;
-      const recent = owner.restartTimes.filter(
-        (at) => now - at < owner.layout.window_secs * 1000,
-      ).length;
-      if (
-        owner.layout.max_restarts <= 0 ||
-        recent >= owner.layout.max_restarts
-      ) {
-        return false;
-      }
-    }
-    return true;
+    return this.roleReturns(owner, role.child, "Crashed");
+  }
+
+  /// Whether `owner` brings `child` back after its incarnation ends for
+  /// `reason`: the child's restart policy restarts that end, and a root
+  /// supervisor without a restart delay still has budget for it (matching
+  /// native).
+  private roleReturns(
+    owner: SupervisorInstance,
+    child: number,
+    reason: "Stopped" | "Terminated" | "Crashed",
+  ): boolean {
+    if (!owner.alive || owner.spent.has(child)) return false;
+    if (!restartPolicyRestarts(owner.specs[child]!.restart, reason))
+      return false;
+    const backoff = owner.backoffs[child];
+    if ((!!backoff && backoff.initial > 0n) || owner.supervisor) return true;
+    const now = this.trace.virtualTimeMs;
+    const recent = owner.restartTimes.filter(
+      (at) => now - at < owner.layout.window_secs * 1000,
+    ).length;
+    return owner.layout.max_restarts > 0 && recent < owner.layout.max_restarts;
   }
 
   /// A request its receiver's mailbox dropped unrun as that incarnation ended
   /// answers `Restarting` when the role it was called through comes back: the
-  /// role is restarting, or a later incarnation already holds it. Through an
-  /// actor's own handle, or a role that does not come back, it answers `Dead`.
+  /// role is restarting, a later incarnation already holds it, or the
+  /// terminated incarnation still holding it is one its supervisor restarts.
+  /// Through an actor's own handle, or a role that does not come back, it
+  /// answers `Dead`.
   private unrunAnswer(target: VmValue, queuedOn: ActorInstance | null): string {
     const role = "id" in target ? this.roles.get(target.id) : undefined;
     if (!role) return "Dead";
     if (this.roleRestarting(role)) return "Restarting";
     const current = this.roleValue(role);
-    return current?.kind === "actor" && this.actorFor(current) !== queuedOn
+    if (current?.kind !== "actor") return "Dead";
+    if (this.actorFor(current) !== queuedOn) return "Restarting";
+    // The mailbox drops it before the termination ends, so the ruling on
+    // that end answers it.
+    const owner = this.roleOwner(role);
+    return queuedOn.terminating &&
+      owner &&
+      this.roleReturns(owner, role.child, "Terminated")
       ? "Restarting"
       : "Dead";
   }
@@ -8467,11 +8481,7 @@ class ExecutorV1 {
     )
       return;
     const { owner, child } = parent;
-    const policy = owner.specs[child]!.restart;
-    if (
-      policy === "permanent" ||
-      (policy === "transient" && reason !== "Stopped")
-    ) {
+    if (restartPolicyRestarts(owner.specs[child]!.restart, reason)) {
       this.restartChild(owner, child, debts);
     } else {
       owner.spent.add(child);
@@ -8907,6 +8917,17 @@ function boundedFailureMessage(message: string): string {
   while ((bytes[end]! & 0xc0) === 0x80) end--;
   return (
     new TextDecoder().decode(bytes.subarray(0, end)) + FAILURE_TRUNCATED_SUFFIX
+  );
+}
+
+/// Whether a child's restart policy restarts an incarnation that ends for
+/// `reason`: `permanent` always, `transient` unless it stopped.
+function restartPolicyRestarts(
+  policy: SupervisorShape["children"][number]["restart"],
+  reason: "Stopped" | "Terminated" | "Crashed",
+): boolean {
+  return (
+    policy === "permanent" || (policy === "transient" && reason !== "Stopped")
   );
 }
 

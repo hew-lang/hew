@@ -5,7 +5,9 @@
 // handle, it answers `Dead`. The crashing handler's own caller sees `Trapped`.
 // A rejecting view answers the same way: its request was accepted, so there is
 // no unaccepted request to hand back. The temporary child's crash and the spent
-// budget are never recovered, so the program exits 1.
+// budget are never recovered, so the program exits 1. The crash comes a fifth
+// of a second into the crashing turn, long after the main task's call has
+// joined the queue behind it.
 import std.stream;
 
 actor Worker {
@@ -13,8 +15,9 @@ actor Worker {
         1
     }
 
-    receive fn fail_after(gate: stream.Stream<i64>) {
-        let _ = gate.recv();
+    receive fn fail_later(started: stream.Sink<i64>) {
+        started.send(1).expect("the started signal is read");
+        sleep(200ms);
         panic("worker failed");
     }
 }
@@ -54,23 +57,21 @@ fn fault(result: Result<(), ActorError>) -> string {
 }
 
 fn queued(label: string, role: Worker) {
-    let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
-    let failing = fork role.fail_after(gate);
-    let behind = fork role.ping();
-    release.send(1).expect("release");
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let failing = fork role.fail_later(started);
+    let _ = signal.recv();
+    let queued = answer(role.ping());
     let crashed = fault(await failing);
-    let queued = answer(await behind);
     restarted(role);
     println(f"{label}: the crashing call {crashed}, the call behind it {queued}, then {answer(role.ping())}");
 }
 
 fn rejecting(role: Worker) {
-    let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
-    let failing = fork role.fail_after(gate);
-    let behind = fork policy(role, on_full: .Reject).ping();
-    release.send(1).expect("release");
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let failing = fork role.fail_later(started);
+    let _ = signal.recv();
+    let queued = answer(policy(role, on_full: .Reject).ping());
     let _ = await failing;
-    let queued = answer(await behind);
     restarted(role);
     println(f"through a rejecting view: the call behind it {queued}, then {answer(role.ping())}");
 }

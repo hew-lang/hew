@@ -3,7 +3,9 @@
 // both finish before it stops. Under `stop: 0s` it is terminated at once: the
 // running turn is cancelled and the queued call never runs, so it answers
 // `Restarting`. A turn that outlasts its `stop:` bound is terminated when the
-// bound passes, and the group restart goes on.
+// bound passes, and the group restart goes on. The trigger fails a fifth of a
+// second into its own turn, long after the main task's call has joined the
+// queue behind the sibling's running turn.
 import std.stream;
 
 actor Worker {
@@ -17,7 +19,8 @@ actor Worker {
         2
     }
 
-    receive fn fail() {
+    receive fn fail_later() {
+        sleep(200ms);
         panic("a sibling failed");
     }
 }
@@ -46,18 +49,18 @@ fn sibling(label: string, group: Group, role: Worker, span: duration) {
     let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
     let held = fork role.hold(started, span);
     let _ = signal.recv();
-    let behind = fork role.ping();
-    let _ = group.trigger.fail();
+    let failing = fork group.trigger.fail_later();
+    let queued = answer(role.ping());
     let running = answer(await held);
-    let queued = answer(await behind);
+    let _ = await failing;
     restarted(role);
     println(f"{label}: the running turn {running}, the call behind it {queued}, then {answer(role.ping())}");
 }
 
 fn main() {
     let group = spawn Group;
-    sibling("without a bound", group, group.patient, 20ms);
-    sibling("stop: 0s", group, group.prompt, 20ms);
+    sibling("without a bound", group, group.patient, 1s);
+    sibling("stop: 0s", group, group.prompt, 1s);
     sibling("past its bound", group, group.bounded, 10s);
     stop(group);
     stopped(group);

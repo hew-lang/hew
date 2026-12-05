@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-ask-queued-behind-crash-refused"
+intent = "An ask queued behind the message that crashes the actor is refused rather than left unanswered; the unrecovered crash exits 1."
+source = "cases/actor-ask-queued-behind-crash-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "x-first\nshow refused\ndone\n"
+exit = 1

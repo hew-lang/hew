@@ -99,6 +99,9 @@
 - A supervisor that gives up because a child's graceful stop spent its restart
   budget leaves no fault, nested or not: a nested give-up of that kind no
   longer makes the program exit 1.
+- On WASI, a call queued behind a message that crashes its actor is answered
+  as the call to a stopped actor, as on native targets, instead of waiting
+  forever.
 
 ### Diagnostics
 

@@ -111,6 +111,12 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-stopped-after-crash.hew",
     },
     ParityCase {
+        // An ask queued behind the message that crashes its actor is refused
+        // rather than left without a reply.
+        test_name: "actor_ask_queued_behind_crash_refused",
+        source_rel: "tests/core-acceptance/cases/actor-ask-queued-behind-crash-refused.hew",
+    },
+    ParityCase {
         // `stopped` on a role waits for the incarnation its latest stop
         // selected, even once a replacement fills the slot.
         test_name: "supervisor_role_stop_then_stopped",

@@ -834,8 +834,8 @@ pub(crate) unsafe fn retire_orphaned_ask_sender_ref(reply_channel: *mut c_void) 
         return;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    // SAFETY: native mailboxes own one sender-side reply reference per ask they still own.
+    // SAFETY: a mailbox owns one sender-side reply reference per ask it still
+    // owns.
     unsafe {
         crate::reply_channel::hew_reply_channel_retire_orphaned_ask_sender_ref(
             reply_channel.cast(),

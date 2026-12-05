@@ -238,10 +238,10 @@ fn changed() {
 // Idle edges
 // ---------------------------------------------------------------------------
 
-/// Moves of the threaded program toward idle, counted while something waits
-/// for one. A wait on the program's end samples the count before it looks and
-/// sleeps until the count moves, so a move between the look and the sleep is
-/// never lost.
+/// Moves of the program toward idle, counted while something waits for one. A
+/// wait on the program's end samples the count before it looks and sleeps
+/// until the count moves, so a move between the look and the sleep is never
+/// lost; the driver's parked teardowns are polled again once it moves.
 ///
 /// Raised where a term of the end's predicates can turn: the last busy worker
 /// parks, `main` parks, a timer fires or is removed, an I/O wait, library

@@ -692,6 +692,19 @@ fn stop_runs_clients_before_the_services_they_call() {
 }
 
 #[test]
+fn a_supervisor_stop_goes_on_beside_other_work() {
+    check(&Case {
+        intent: "each child stops as soon as the one before it has, while a chain keeps work ready",
+        engines: SERIAL,
+        source: include_str!(
+            "../../tests/core-acceptance/cases/supervisor-stop-goes-on-beside-other-work.hew"
+        ),
+        stdout: "main done\nsecond stop\nfirst stop\nchain done\n",
+        ..QUIET
+    });
+}
+
+#[test]
 fn stop_none_is_a_bound_where_it_names_a_parameter() {
     check(&Case {
         intent: "`stop: none` naming a parameter bounds the hook; with no such value it does not",

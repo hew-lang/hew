@@ -842,7 +842,7 @@ unsafe impl Send for QueuedSupervisorStop {}
 
 impl QueuedSupervisorStop {
     /// Begin the teardown; one that waits parks with the driver, which takes
-    /// it further whenever what it waits for ends.
+    /// it further once an edge says what it waits for may have ended.
     pub(crate) fn run(self) {
         if !self.root_unregistered {
             // SAFETY: the claimed allocation is live and was registered when
@@ -852,8 +852,9 @@ impl QueuedSupervisorStop {
         run_supervisor_teardown_hook_for_test();
         // SAFETY: this entry exclusively owns the already-claimed teardown.
         let mut stop = unsafe { SupervisorTeardown::new(self.supervisor, self.teardown) };
+        let edge = crate::program_end::EdgeSample::take();
         if let TeardownPoll::Waiting { .. } = stop.poll() {
-            crate::driver::park_supervisor_stop(stop);
+            crate::driver::park_supervisor_stop(stop, edge);
         }
     }
 }

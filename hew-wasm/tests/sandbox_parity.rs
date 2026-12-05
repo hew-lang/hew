@@ -1395,6 +1395,11 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         ProgramEndReport::Quiet,
     ),
     (
+        "supervisor-stop-goes-on-beside-other-work",
+        "tests/core-acceptance/cases/supervisor-stop-goes-on-beside-other-work.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
         "program-end-background-sleeper",
         "tests/core-acceptance/cases/program-end-background-sleeper.hew",
         ProgramEndReport::Quiet,

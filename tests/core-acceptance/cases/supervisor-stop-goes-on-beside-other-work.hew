@@ -1,0 +1,37 @@
+// A supervisor's stop goes on beside the program's other work: each child's
+// stop hook runs as soon as the one before it has finished, while a chain of
+// turns keeps other work ready to run throughout.
+//
+// Negative control: a stop that went on only once nothing else was ready
+// prints "chain done" before "first stop".
+actor Hook {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} stop");
+    }
+}
+
+supervisor Pair {
+    child first: Hook { name: "first" };
+    child second: Hook { name: "second" };
+}
+
+actor Chain {
+    receive fn step(left: i64) {
+        if left == 0 {
+            println("chain done");
+        } else {
+            let _ = mailbox(self).step(left - 1);
+        }
+    }
+}
+
+fn main() {
+    let chain = spawn Chain;
+    let _ = mailbox(chain).step(1000);
+    let pair = spawn Pair;
+    stop(pair);
+    println("main done");
+}

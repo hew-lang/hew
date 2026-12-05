@@ -386,33 +386,69 @@ pub(crate) fn has_queued_work() -> bool {
     !READY.lock_or_recover().entries.is_empty()
 }
 
-/// Supervisor teardowns parked at a wait, oldest first. Each is polled before
-/// every pick, so it goes on as soon as what it waits for ends and never holds
-/// the process thread while it waits.
-static PARKED_STOPS: Mutex<Vec<crate::supervisor::SupervisorTeardown>> = Mutex::new(Vec::new());
+/// Supervisor teardowns parked at a wait, oldest first, and the idle edges as
+/// they stood before the teardowns' last poll. Each wait ends on an edge its
+/// owner raises, so the teardowns go on at the first pick after one, and when
+/// nothing else is ready; they never hold the process thread while they wait.
+struct ParkedStops {
+    stops: Vec<crate::supervisor::SupervisorTeardown>,
+    /// None when they are to be polled at the next pick.
+    edge: Option<crate::program_end::EdgeSample>,
+}
 
-/// Park a teardown at its wait.
-pub(crate) fn park_supervisor_stop(stop: crate::supervisor::SupervisorTeardown) {
-    PARKED_STOPS.lock_or_recover().push(stop);
+static PARKED_STOPS: Mutex<ParkedStops> = Mutex::new(ParkedStops {
+    stops: Vec::new(),
+    edge: None,
+});
+
+/// Park a teardown at its wait. `edge` was sampled before its last poll.
+pub(crate) fn park_supervisor_stop(
+    stop: crate::supervisor::SupervisorTeardown,
+    edge: crate::program_end::EdgeSample,
+) {
+    let mut parked = PARKED_STOPS.lock_or_recover();
+    parked.stops.push(stop);
+    // An older sample, or a pending poll, already covers this teardown.
+    if parked.stops.len() == 1 {
+        parked.edge = Some(edge);
+    }
 }
 
 /// Take the parked teardowns out to poll them; a poll may park another.
 fn take_parked_stops() -> Vec<crate::supervisor::SupervisorTeardown> {
-    std::mem::take(&mut *PARKED_STOPS.lock_or_recover())
-}
-
-fn restore_parked_stops(stops: Vec<crate::supervisor::SupervisorTeardown>) {
     let mut parked = PARKED_STOPS.lock_or_recover();
-    let newer = std::mem::replace(&mut *parked, stops);
-    parked.extend(newer);
+    parked.edge = None;
+    std::mem::take(&mut parked.stops)
 }
 
-/// Take each parked teardown as far as it can go. Returns whether any moved.
-fn poll_parked_stops() -> bool {
-    let mut stops = take_parked_stops();
-    if stops.is_empty() {
-        return false;
+/// Put the polled teardowns back ahead of any parked meanwhile. `edge`
+/// predates the poll; none has them polled again at the next pick.
+fn restore_parked_stops(
+    stops: Vec<crate::supervisor::SupervisorTeardown>,
+    edge: Option<crate::program_end::EdgeSample>,
+) {
+    let mut parked = PARKED_STOPS.lock_or_recover();
+    let newer = std::mem::replace(&mut parked.stops, stops);
+    parked.stops.extend(newer);
+    parked.edge = if parked.stops.is_empty() { None } else { edge };
+}
+
+/// Take each parked teardown as far as it can go, once an edge was raised
+/// since their last poll or, when `idle`, regardless. Returns whether any
+/// moved.
+fn poll_parked_stops(idle: bool) -> bool {
+    {
+        let parked = PARKED_STOPS.lock_or_recover();
+        let quiet = parked
+            .edge
+            .as_ref()
+            .is_some_and(crate::program_end::EdgeSample::is_current);
+        if parked.stops.is_empty() || (quiet && !idle) {
+            return false;
+        }
     }
+    let mut stops = take_parked_stops();
+    let edge = crate::program_end::EdgeSample::take();
     let mut moved = false;
     stops.retain_mut(|stop| match stop.poll() {
         crate::supervisor::TeardownPoll::Done(_) => {
@@ -424,7 +460,8 @@ fn poll_parked_stops() -> bool {
             true
         }
     });
-    restore_parked_stops(stops);
+    // A teardown that moved may go further without an edge of its own.
+    restore_parked_stops(stops, (!moved).then_some(edge));
     moved
 }
 
@@ -437,7 +474,7 @@ fn offer_parked_stall() -> bool {
         return false;
     }
     stops.retain_mut(|stop| stop.stalled() || stop.give_up());
-    restore_parked_stops(stops);
+    restore_parked_stops(stops, None);
     true
 }
 
@@ -487,8 +524,8 @@ fn pick() -> Option<Participant> {
 }
 
 /// Run the next participant. A shutdown deadline that is due goes ahead of them
-/// all, after the timers due with it, and a parked teardown whose wait ended
-/// goes next. Returns whether anything ran.
+/// all, after the timers due with it, and the parked teardowns go next once an
+/// edge was raised. Returns whether anything ran.
 fn run_next() -> bool {
     if crate::program_end::deadline_due() {
         fire_due_timers();
@@ -496,11 +533,11 @@ fn run_next() -> bool {
             return true;
         }
     }
-    if poll_parked_stops() {
+    if poll_parked_stops(false) {
         return true;
     }
     let Some(participant) = pick() else {
-        return false;
+        return poll_parked_stops(true);
     };
     run_participant(participant);
     true

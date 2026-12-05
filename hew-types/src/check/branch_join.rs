@@ -101,8 +101,6 @@ impl Checker {
             self.record_join_cleanup_effects(&join.cleanup);
             self.report_deferred_init_conflicts(&join.conflicts);
             self.report_local_init_conflicts(&join.conflicts, span);
-            self.report_uneven_actor_state_moves(&join.uneven_moves, span);
-            self.env.note_partial_stores(&join.partial_stores, span);
         }
     }
 

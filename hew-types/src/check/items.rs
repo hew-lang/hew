@@ -1861,68 +1861,6 @@ impl Checker {
         }
     }
 
-    /// A branch or loop join where an actor state field without a copy is
-    /// empty on some paths and holds a value on others. The handler owes the
-    /// field a value on every exit, and after the join its storage cannot
-    /// tell which paths took the value, so every path must agree first.
-    pub(super) fn report_uneven_actor_state_moves(
-        &mut self,
-        moves: &[(crate::env::TypeBindingId, Span)],
-        join: &Span,
-    ) {
-        for (binding, moved_at) in moves {
-            let Some(&(owner, field)) = self.actor_field_binding_ids.get(binding) else {
-                continue;
-            };
-            if self
-                .current_actor_type
-                .as_ref()
-                .and_then(|ty| ty.head()?.nominal())
-                != Some(owner)
-            {
-                continue;
-            }
-            let Some(info) = self.current_actor_fields.get(field as usize) else {
-                continue;
-            };
-            let Some(ty) = self
-                .env
-                .binding_by_id(*binding)
-                .map(|binding| binding.ty.clone())
-            else {
-                continue;
-            };
-            if matches!(self.element_value_facts(&ty), Ok((_, clone)) if clone != crate::CloneKind::None)
-            {
-                continue;
-            }
-            // Past the refused join the field counts as full, so a later read,
-            // consume or exit does not report the same move again.
-            self.env.recover_moved_binding(*binding);
-            // An enclosing join sees the same move again.
-            if self.errors.iter().any(|error| {
-                error.kind == TypeErrorKind::UseAfterConsume
-                    && error.notes.iter().any(|(span, ..)| span == moved_at)
-            }) {
-                continue;
-            }
-            let name = info.name.clone();
-            let mut error = TypeError::new(
-                TypeErrorKind::UseAfterConsume,
-                join.clone(),
-                format!(
-                    "actor state `{name}` is empty on some paths that meet after this and holds a value on others"
-                ),
-            )
-            .with_note(moved_at.clone(), format!("`{name}` is consumed here"))
-            .with_suggestion(format!(
-                "re-initialize `{name}` on every path before they meet, or on none"
-            ));
-            error.source_module = self.current_diagnostic_source_module();
-            self.errors.push(error);
-        }
-    }
-
     /// A branch or loop join left a deferred field initialized on some paths
     /// only (D447). Every arm must initialize it, or none may.
     pub(super) fn report_deferred_init_conflicts(
@@ -2059,13 +1997,11 @@ impl Checker {
     /// initialization differs between its entry and its exits, and values an
     /// iteration consumes that the next iteration uses again. `body_ty` is
     /// the checked body's type: a `!` body never reaches its back edge.
-    pub(super) fn exit_loop_checked(&mut self, body_ty: &Ty, span: &Span) {
+    pub(super) fn exit_loop_checked(&mut self, body_ty: &Ty) {
         let exit = self.env.exit_loop(!Self::arm_skips_join(body_ty));
         self.record_join_cleanup_effects(&exit.cleanup);
         self.loop_value_candidates.extend(exit.value_candidates);
         self.report_deferred_init_conflicts(&exit.deferred_init_conflicts);
-        self.report_uneven_actor_state_moves(&exit.uneven_moves, span);
-        self.env.note_partial_stores(&exit.partial_stores, span);
         self.report_loop_carried_moves(&exit.carried_moves);
     }
 

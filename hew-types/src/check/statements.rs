@@ -85,13 +85,6 @@ impl Checker {
                 self.report_actor_input_hole(method, binding, &moved_path, moved_at, &span);
                 return;
             }
-            // A local's storage tracks whether it holds a value; an actor
-            // state field's does not.
-            DeferredConflictKind::UnevenStore { moved_at } => {
-                let moved_at = moved_at.unwrap_or_else(|| span.clone());
-                self.report_uneven_actor_state_moves(&[(binding, moved_at)], &span);
-                return;
-            }
         };
         if !self
             .errors
@@ -2169,7 +2162,7 @@ impl Checker {
                     &SpanKey::in_module(span, self.current_module_idx),
                 );
                 let body_ty = self.check_block(body, None);
-                self.exit_loop_checked(&body_ty, span);
+                self.exit_loop_checked(&body_ty);
                 self.loop_depth -= 1;
                 if label.is_some() {
                     self.loop_labels.pop();
@@ -2404,7 +2397,7 @@ impl Checker {
                 }
                 self.loop_depth += 1;
                 let body_ty = self.check_block(body, None);
-                self.exit_loop_checked(&body_ty, span);
+                self.exit_loop_checked(&body_ty);
                 self.loop_depth -= 1;
                 if label.is_some() {
                     self.loop_labels.pop();
@@ -2455,7 +2448,7 @@ impl Checker {
                 }
                 self.loop_depth += 1;
                 let body_ty = self.check_block(body, None);
-                self.exit_loop_checked(&body_ty, span);
+                self.exit_loop_checked(&body_ty);
                 self.loop_depth -= 1;
                 if label.is_some() {
                     self.loop_labels.pop();
@@ -2478,7 +2471,7 @@ impl Checker {
                 }
                 self.loop_depth += 1;
                 let body_ty = self.check_block(body, None);
-                self.exit_loop_checked(&body_ty, span);
+                self.exit_loop_checked(&body_ty);
                 self.loop_depth -= 1;
                 if label.is_some() {
                     self.loop_labels.pop();

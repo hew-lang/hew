@@ -2506,6 +2506,7 @@ dependencies = [
  "hew-runtime",
  "hew-types",
  "indexmap",
+ "proptest",
  "regex",
  "schemars",
  "serde",

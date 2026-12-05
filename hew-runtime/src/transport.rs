@@ -386,6 +386,14 @@ impl TcpTransport {
     }
 }
 
+impl Drop for TcpTransport {
+    fn drop(&mut self) {
+        if let Some(listener) = &self.listen_sock {
+            crate::reactor::stop_listening(listener);
+        }
+    }
+}
+
 /// Parse a "host:port" address string.
 fn parse_host_port(addr: &str) -> Option<SocketAddr> {
     addr.parse::<SocketAddr>().ok()
@@ -1668,6 +1676,101 @@ mod tests {
     use std::ffi::CString;
     use std::io;
     use std::sync::{Mutex, PoisonError};
+
+    /// A forked child that waits, as one between fork and exec does, holding
+    /// a copy of every descriptor this process had open, until dropped.
+    #[cfg(target_os = "linux")]
+    struct ForkedChild(libc::pid_t);
+
+    #[cfg(target_os = "linux")]
+    impl ForkedChild {
+        fn hold_descriptors() -> Self {
+            // SAFETY: the child calls only async-signal-safe functions.
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0, "fork: {}", io::Error::last_os_error());
+            if pid == 0 {
+                loop {
+                    // SAFETY: pause is async-signal-safe; the parent kills the child.
+                    unsafe { libc::pause() };
+                }
+            }
+            Self(pid)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ForkedChild {
+        fn drop(&mut self) {
+            // SAFETY: the child is this process's own and is reaped once.
+            unsafe {
+                libc::kill(self.0, libc::SIGKILL);
+                libc::waitpid(self.0, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+
+    /// A child process between fork and exec holds a copy of the listener,
+    /// so closing the program's own descriptor alone leaves the address bound.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_closed_listener_gives_its_address_back_while_a_child_holds_it() {
+        let _guard = crate::runtime_test_guard();
+        let bind = CString::new("127.0.0.1:0").unwrap();
+        // SAFETY: `bind` is a live NUL-terminated string for this call.
+        let listener = unsafe { hew_tcp_listen(bind.as_ptr()) };
+        assert!(listener > 0);
+        let address = CString::new(format!(
+            "127.0.0.1:{}",
+            hew_tcp_listener_local_port(listener)
+        ))
+        .unwrap();
+        let child = ForkedChild::hold_descriptors();
+        let closed = hew_tcp_listener_close(listener);
+        // SAFETY: `address` is a live NUL-terminated string for this call.
+        let again = unsafe { hew_tcp_listen(address.as_ptr()) };
+        drop(child);
+        assert_eq!(closed, 0);
+        assert!(again > 0, "the closed listener's address should be free");
+        assert_eq!(hew_tcp_listener_close(again), 0);
+    }
+
+    /// The node transport gives its address back the same way when destroyed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_destroyed_transport_gives_its_address_back_while_a_child_holds_it() {
+        fn listen(address: &CString) -> Option<*mut HewTransport> {
+            // SAFETY: the constructor returns an owned transport.
+            let transport = unsafe { hew_transport_tcp_new() };
+            // SAFETY: transport and address are valid for this call.
+            let listened = unsafe {
+                ((*(*transport).ops).listen.unwrap())((*transport).r#impl, address.as_ptr())
+            };
+            if listened == 0 {
+                Some(transport)
+            } else {
+                destroy(transport);
+                None
+            }
+        }
+        fn destroy(transport: *mut HewTransport) {
+            // SAFETY: the transport came from hew_transport_tcp_new and is
+            // destroyed and reclaimed once.
+            unsafe {
+                ((*(*transport).ops).destroy.unwrap())((*transport).r#impl);
+                drop(Box::from_raw(transport));
+            }
+        }
+
+        let server = listen(&CString::new("127.0.0.1:0").unwrap()).expect("listen");
+        // SAFETY: server is a bound TCP transport.
+        let port = unsafe { hew_transport_tcp_bound_port(server) }.expect("bound port");
+        let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
+        let child = ForkedChild::hold_descriptors();
+        destroy(server);
+        let again = listen(&address);
+        drop(child);
+        destroy(again.expect("the destroyed transport's address should be free"));
+    }
 
     #[test]
     fn remote_ip_class_classifies_loopback_and_routable() {

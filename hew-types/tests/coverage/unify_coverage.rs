@@ -48,16 +48,6 @@ fn bind_occurs_check_through_named_type() {
 // ===========================================================================
 
 #[test]
-fn unify_slice_with_type_var_element() {
-    let mut subst = fresh_subst();
-    let v = TypeVar::fresh();
-    let a = Ty::Slice(Box::new(Ty::Var(v)));
-    let b = Ty::Slice(Box::new(Ty::String));
-    assert!(unify(&mut subst, &a, &b).is_ok());
-    assert_eq!(subst.resolve(&Ty::Var(v)), Ty::String);
-}
-
-#[test]
 fn unify_slice_element_mismatch() {
     let mut subst = fresh_subst();
     let a = Ty::Slice(Box::new(Ty::I32));
@@ -79,36 +69,6 @@ fn unify_slice_with_non_slice_fails() {
 // ===========================================================================
 // Pointer unification
 // ===========================================================================
-
-#[test]
-fn unify_const_pointers_same_pointee() {
-    let mut subst = fresh_subst();
-    let a = Ty::Pointer {
-        is_mutable: false,
-        pointee: Box::new(Ty::I32),
-    };
-    let b = Ty::Pointer {
-        is_mutable: false,
-        pointee: Box::new(Ty::I32),
-    };
-    assert!(unify(&mut subst, &a, &b).is_ok());
-}
-
-#[test]
-fn unify_mut_pointers_with_var_pointee() {
-    let mut subst = fresh_subst();
-    let v = TypeVar::fresh();
-    let a = Ty::Pointer {
-        is_mutable: true,
-        pointee: Box::new(Ty::Var(v)),
-    };
-    let b = Ty::Pointer {
-        is_mutable: true,
-        pointee: Box::new(Ty::F64),
-    };
-    assert!(unify(&mut subst, &a, &b).is_ok());
-    assert_eq!(subst.resolve(&Ty::Var(v)), Ty::F64);
-}
 
 #[test]
 fn unify_pointers_mutability_mismatch() {
@@ -270,17 +230,6 @@ fn unify_machine_types_different_names() {
 }
 
 #[test]
-fn unify_machine_with_named_same_name_no_args() {
-    // Machine interops with bare Named of the same name (no type args).
-    let mut subst = fresh_subst();
-    let machine = Ty::named_for_test("Sensor", vec![]);
-    let named = Ty::named_for_test("Sensor", vec![]);
-    assert!(unify(&mut subst, &machine, &named).is_ok());
-    // Reverse direction too.
-    assert!(unify(&mut subst, &named, &machine).is_ok());
-}
-
-#[test]
 fn unify_machine_with_named_different_name() {
     let mut subst = fresh_subst();
     let machine = Ty::named_for_test("Sensor", vec![]);
@@ -423,31 +372,6 @@ fn closure_erasure_coercion_resolves_signature_variable() {
 }
 
 // ===========================================================================
-// Error / Never — additional coverage
-// ===========================================================================
-
-#[test]
-fn error_on_left_unifies_with_anything() {
-    let mut subst = fresh_subst();
-    assert!(unify(&mut subst, &Ty::Error, &Ty::F64).is_ok());
-    assert!(unify(&mut subst, &Ty::Error, &Ty::String).is_ok());
-    assert!(unify(&mut subst, &Ty::Error, &Ty::Tuple(vec![Ty::I32, Ty::Bool])).is_ok());
-}
-
-#[test]
-fn never_on_right_unifies_with_anything() {
-    let mut subst = fresh_subst();
-    assert!(unify(&mut subst, &Ty::I32, &Ty::Never).is_ok());
-    assert!(unify(&mut subst, &Ty::String, &Ty::Never).is_ok());
-}
-
-#[test]
-fn error_on_right_unifies_with_anything() {
-    let mut subst = fresh_subst();
-    assert!(unify(&mut subst, &Ty::I32, &Ty::Error).is_ok());
-}
-
-// ===========================================================================
 // UnifyError Display formatting
 // ===========================================================================
 
@@ -517,20 +441,6 @@ fn resolve_var_in_nested_structure() {
 }
 
 // ===========================================================================
-// Unifying Option<T> with T as a type variable
-// ===========================================================================
-
-#[test]
-fn unify_option_with_type_var_inner() {
-    let mut subst = fresh_subst();
-    let v = TypeVar::fresh();
-    let a = Ty::option(Ty::Var(v));
-    let b = Ty::option(Ty::I32);
-    assert!(unify(&mut subst, &a, &b).is_ok());
-    assert_eq!(subst.resolve(&Ty::Var(v)), Ty::I32);
-}
-
-// ===========================================================================
 // Cross-variant mismatches (coverage of the catch-all arm)
 // ===========================================================================
 
@@ -580,38 +490,4 @@ fn unify_array_element_mismatch() {
         unify(&mut subst, &a, &b),
         Err(UnifyError::Mismatch { .. })
     ));
-}
-
-// ===========================================================================
-// Multiple unifications building up the substitution
-// ===========================================================================
-
-#[test]
-fn multiple_vars_resolved_by_successive_unifications() {
-    let mut subst = fresh_subst();
-    let v1 = TypeVar::fresh();
-    let v2 = TypeVar::fresh();
-    let v3 = TypeVar::fresh();
-
-    // Unify a function with vars in params and return type.
-    let a = Ty::Function {
-        capabilities: hew_parser::ast::CallableCapabilities::default(),
-        params: vec![
-            hew_types::CallableParameter::borrowed(Ty::Var(v1)),
-            hew_types::CallableParameter::borrowed(Ty::Var(v2)),
-        ],
-        ret: Box::new(Ty::Var(v3)),
-    };
-    let b = Ty::Function {
-        capabilities: hew_parser::ast::CallableCapabilities::default(),
-        params: vec![
-            hew_types::CallableParameter::borrowed(Ty::I32),
-            hew_types::CallableParameter::borrowed(Ty::String),
-        ],
-        ret: Box::new(Ty::Bool),
-    };
-    assert!(unify(&mut subst, &a, &b).is_ok());
-    assert_eq!(subst.resolve(&Ty::Var(v1)), Ty::I32);
-    assert_eq!(subst.resolve(&Ty::Var(v2)), Ty::String);
-    assert_eq!(subst.resolve(&Ty::Var(v3)), Ty::Bool);
 }

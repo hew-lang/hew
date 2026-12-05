@@ -58,6 +58,9 @@ hew-types = { path = ".", features = ["test"] }
 hew-runtime = { path = "../hew-runtime" }
 hew-cabi = { path = "../hew-cabi" }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest = "1"
+
 [build-dependencies]
 hew-parser = { path = "../hew-parser" }
 

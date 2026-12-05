@@ -1,0 +1,10 @@
+[[case]]
+id = "supervisor-role-after-tree-gives-up"
+intent = "Once restarted returns for a role whose tree gave up, a call to it answers Dead on a multi-worker runtime, including two nested supervisors below the one that gave up, before they stop the child."
+source = "cases/supervisor-role-after-tree-gives-up.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "a child of the supervisor that gave up: Dead\na child two supervisors below it: Dead\n"
+exit = 1

@@ -110,6 +110,9 @@
   role the same restart takes is terminated at once rather than holding the
   restart until its bound passes. The sandbox applies a `stop:` bound the same
   way.
+- A call to a role below a nested supervisor answers `Dead` once a supervisor
+  above it gives up, as a call to its own child does; before, it could still
+  reach the child while the nested supervisor had yet to stop it.
 - The sandbox joins a crash that arrives while a group restart still stops its
   siblings into that restart, as native does; before, it restarted the group a
   second time. A crash under a restart delay joins once its delay passes, as

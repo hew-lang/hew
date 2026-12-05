@@ -1126,12 +1126,16 @@ fn supervisor_group_restart_matches_native() {
             source_rel: "tests/core-acceptance/cases/actor-call-queued-behind-crash.hew",
         },
         ParityCase {
-            test_name: "supervisor-group-restart-stop-kind",
-            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-kind.hew",
-        },
-        ParityCase {
             test_name: "actor-call-queued-behind-terminate",
             source_rel: "tests/core-acceptance/cases/actor-call-queued-behind-terminate.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-role-after-tree-gives-up",
+            source_rel: "tests/core-acceptance/cases/supervisor-role-after-tree-gives-up.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-stop-kind",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-kind.hew",
         },
         ParityCase {
             test_name: "supervisor-group-restart-joins-second-crash",

@@ -84,6 +84,21 @@ fn role_refuse(reason: u8, key: u32, record_ask_error: bool) -> i32 {
     crate::internal::types::HewError::ErrActorStopped as i32
 }
 
+/// Whether `sup` is shutting down: cancelled, or no longer running once its
+/// construction has finished.
+///
+/// # Safety
+///
+/// The caller must hold a supervisor pin keeping `sup` live.
+unsafe fn supervisor_shutting_down(sup: *mut HewSupervisor) -> bool {
+    // SAFETY: the caller's pin keeps `sup` live for these atomic reads.
+    unsafe {
+        (*sup).cancelled.load(Ordering::Acquire)
+            || ((*sup).running.load(Ordering::Acquire) == 0
+                && !(*sup).constructing.load(Ordering::Acquire))
+    }
+}
+
 /// Whether `slot` on `sup` is currently restarting (or its occupant has just
 /// ended and is eligible for restart before the supervisor dispatches its
 /// exit event).
@@ -92,24 +107,16 @@ fn role_refuse(reason: u8, key: u32, record_ask_error: bool) -> i32 {
 ///
 /// The caller must hold a supervisor pin keeping `sup` live.
 unsafe fn supervisor_child_slot_is_restarting(sup: *mut HewSupervisor, slot: u32) -> bool {
-    // SAFETY: caller holds a pin retaining `sup`.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
+    // SAFETY: the caller's pin keeps `sup` live.
+    if unsafe { supervisor_shutting_down(sup) } {
         return false;
     }
     // SAFETY: caller holds a pin retaining `sup` and its roster.
     let guard = unsafe { &(*sup).roster }.lock_or_recover();
     let s = &*guard;
     // Re-check shutdown under `roster`.
-    // SAFETY: caller holds a pin retaining `sup`.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
+    // SAFETY: the caller's pin keeps `sup` live.
+    if unsafe { supervisor_shutting_down(sup) } {
         return false;
     }
     let i = slot as usize;
@@ -285,8 +292,9 @@ fn role_resolve_current_child(
 /// Read one stable-role slot in one `roster` critical section: its occupant,
 /// or the classified reason it has none with the child that last held it. A
 /// supervisor that is shutting down names the child it holds, or once its
-/// role ends are recorded, the child they name. An owner the role path no
-/// longer reaches answers with the child [`last_role_occupant`] finds.
+/// role ends are recorded, the child they name; so does one under an ancestor
+/// that is shutting down, which takes the role with it. An owner the role path
+/// no longer reaches answers with the child [`last_role_occupant`] finds.
 fn role_slot(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
@@ -298,6 +306,7 @@ fn role_slot(
         ));
     };
     let sup = pin.supervisor();
+    let ancestor_ending = role_ancestor_ending(token);
 
     // SAFETY: the stable-identity pin keeps `sup` live through this lookup.
     let guard = unsafe { &(*sup).roster }.lock_or_recover();
@@ -307,13 +316,9 @@ fn role_slot(
 
     // Check shutdown under the lock: the supervisor can be cancelled at any
     // point before it is acquired.
-    // SAFETY: the stable-identity pin keeps the allocation live through this
-    // atomic check.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
+    // SAFETY: the stable-identity pin keeps `sup` live.
+    let shutting_down = unsafe { supervisor_shutting_down(sup) };
+    if ancestor_ending || shutting_down {
         // Teardown records the role ends under this lock before it takes any
         // child, so once they are set they name the child this role held.
         // SAFETY: the stable-identity pin keeps the allocation live.
@@ -345,6 +350,29 @@ fn role_slot(
     // reclaimed while `roster` is held; only its incarnation is copied out — no
     // pointer crosses the lock boundary.
     Ok(unsafe { ActorIncarnation::of(child) })
+}
+
+/// Whether a supervisor above the nested supervisor `owner` on its role path
+/// gave up, is stopping or has ended.
+fn role_ancestor_ending(owner: crate::lifetime::local_handles::HewLocalPidId) -> bool {
+    use crate::lifetime::local_handles::{
+        current_actor_role_owner_slot, pin_current_supervisor, SupervisorRoleKind,
+    };
+    let mut role = owner;
+    while let Some((parent, _, kind)) = current_actor_role_owner_slot(role) {
+        if kind != SupervisorRoleKind::Supervisor {
+            return false;
+        }
+        let Some(pin) = pin_current_supervisor(parent) else {
+            return true;
+        };
+        // SAFETY: the pin keeps the ancestor live.
+        if unsafe { supervisor_shutting_down(pin.supervisor()) } {
+            return true;
+        }
+        role = parent;
+    }
+    false
 }
 
 /// The child actor role `key` under `owner` last held, once the role path
@@ -486,12 +514,8 @@ pub(crate) fn actor_role_authority_live(
         return false;
     };
     let sup = pin.supervisor();
-    // SAFETY: the stable control pin retains these lifecycle atomics.
-    unsafe {
-        !(*sup).cancelled.load(Ordering::Acquire)
-            && ((*sup).running.load(Ordering::Acquire) != 0
-                || (*sup).constructing.load(Ordering::Acquire))
-    }
+    // SAFETY: the stable control pin keeps `sup` live.
+    !unsafe { supervisor_shutting_down(sup) }
 }
 
 /// Obtain the declared interface even while the actor role has no occupant.
@@ -512,12 +536,8 @@ pub(crate) fn actor_role_export_metadata(
     let sup = pin.supervisor();
     // SAFETY: the control pin retains the supervisor and its roster.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the same pin retains these atomics throughout the roster lookup.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
+    // SAFETY: the caller's pin keeps `sup` live.
+    if unsafe { supervisor_shutting_down(sup) } {
         return None;
     }
     let dispatch = roster.child_specs.get(slot as usize)?.dispatch?;
@@ -714,12 +734,8 @@ pub unsafe extern "C" fn hew_supervisor_nested_get(
     if sup.is_null() {
         return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
     }
-    // SAFETY: caller keeps `sup` live for these atomic reads.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
+    // SAFETY: the caller keeps `sup` live.
+    if unsafe { supervisor_shutting_down(sup) } {
         return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
     }
 

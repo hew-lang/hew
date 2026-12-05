@@ -1026,6 +1026,11 @@ pub unsafe extern "C" fn hew_actor_restart_wait_new(
 /// Return 0 while the selected role is transient, or 1 when it has a live
 /// incarnation without a pending fault or is permanently dead.
 ///
+/// A turn of an actor that a group restart is stopping cannot wait for a
+/// role the same group restart takes: that role returns only after the stop
+/// finishes. The actor terminates at once instead, as it would when its
+/// `stop:` bound passed.
+///
 /// # Safety
 /// `wait` remains live and uniquely owned by the caller.
 #[no_mangle]
@@ -1035,8 +1040,21 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     cabi_guard!(wait.is_null(), 1);
     // SAFETY: the caller owns the wait until it is freed.
     let wait = unsafe { &*wait };
-    let Some(root_pin) = crate::lifetime::local_handles::pin_current_supervisor(wait.root) else {
+    if restart_wait_ready(wait) {
         return 1;
+    }
+    if let Some(owner) = restart_wait_on_own_stop(wait) {
+        // SAFETY: the pin keeps the owning actor live.
+        unsafe { actor::hew_actor_terminate(owner.as_ptr()) };
+    }
+    0
+}
+
+/// Whether the role `wait` observes has a live incarnation without a pending
+/// fault, or is permanently dead.
+fn restart_wait_ready(wait: &HewNativeRestartWait) -> bool {
+    let Some(root_pin) = crate::lifetime::local_handles::pin_current_supervisor(wait.root) else {
+        return true;
     };
     let mut sup = root_pin.supervisor();
     let mut owner_pins = Vec::with_capacity(wait.owner_path.len());
@@ -1050,22 +1068,20 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
         // SAFETY: root_pin or owner_pin retains this supervisor.
         let current = unsafe { hew_supervisor_nested_get(sup, *slot) };
         if !restart_wait_owner_is_current(current_role, sup) {
-            return 0;
+            return false;
         }
         if current.tag != 0 {
             // A closing nested owner is an old incarnation. Its parent still
             // owns the role ruling; only a live owner's spent slot is final.
-            return c_int::from(
-                current.tag == 2 && (current_role.is_none() || !restart_wait_owner_ending(sup)),
-            );
+            return current.tag == 2 && (current_role.is_none() || !restart_wait_owner_ending(sup));
         }
         // A sibling's crash under a group strategy replaces this nested
         // owner, and with it the role below.
         if sibling_fault_restarts_role(sup, &pending_fault_roles(sup), *slot, true) {
-            return 0;
+            return false;
         }
         let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(*role) else {
-            return 0;
+            return false;
         };
         sup = pin.supervisor();
         owner_pins.push(pin);
@@ -1084,13 +1100,13 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
         }
     };
     if !restart_wait_owner_is_current(current_role, sup) {
-        return 0;
+        return false;
     }
     if current.tag == 2 {
-        return c_int::from(wait.owner_path.is_empty() || !restart_wait_owner_ending(sup));
+        return wait.owner_path.is_empty() || !restart_wait_owner_ending(sup);
     }
     if current.tag != 0 {
-        return 0;
+        return false;
     }
     // SAFETY: root_pin or owner_pin retains this supervisor and its identity.
     let owner = unsafe { (*sup).local_pid_id };
@@ -1100,13 +1116,33 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
         nested: wait.nested,
     };
     if !role_holds_running_incarnation(sup, wait.slot, wait.nested) {
-        return 0;
+        return false;
     }
     let pending = pending_fault_roles(sup);
-    c_int::from(
-        !pending.contains(&role)
-            && !sibling_fault_restarts_role(sup, &pending, wait.slot, wait.nested),
-    )
+    !pending.contains(&role) && !sibling_fault_restarts_role(sup, &pending, wait.slot, wait.nested)
+}
+
+/// The actor owning the running work, when a group restart stopping it takes
+/// the role `wait` observes, at any supervisor on the role's path.
+fn restart_wait_on_own_stop(
+    wait: &HewNativeRestartWait,
+) -> Option<crate::lifetime::live_actors::ActorPin> {
+    let (owner, groups) = super::current_stop_groups()?;
+    let root_pin = crate::lifetime::local_handles::pin_current_supervisor(wait.root)?;
+    let mut sup = root_pin.supervisor();
+    let mut owner_pins = Vec::with_capacity(wait.owner_path.len());
+    for (role, slot) in &wait.owner_path {
+        if groups.iter().any(|group| group.takes(sup, *slot, true)) {
+            return Some(owner);
+        }
+        let pin = crate::lifetime::local_handles::pin_current_supervisor(*role)?;
+        sup = pin.supervisor();
+        owner_pins.push(pin);
+    }
+    groups
+        .iter()
+        .any(|group| group.takes(sup, wait.slot, wait.nested))
+        .then_some(owner)
 }
 
 /// The roles of `sup` a crash is still pending under. An armed delayed restart

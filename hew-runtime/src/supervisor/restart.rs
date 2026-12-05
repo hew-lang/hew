@@ -156,6 +156,16 @@ unsafe fn advance_group_restart(
         return Some((false, failures));
     }
     roles.sort_unstable_by_key(|role| role.identity());
+    let joined = {
+        let mut taken = group.shared.roles.lock_or_recover();
+        let joined = *taken != roles;
+        taken.clone_from(&roles);
+        joined
+    };
+    if joined {
+        // A wait parked before a joined end added its role re-checks it.
+        group.shared.wake_waits();
+    }
     let mut deferred = Vec::new();
     for &role in roles.iter().rev() {
         group.release_finished();
@@ -246,8 +256,18 @@ unsafe fn stop_group_role(
                 retain_child_completion(sup, Arc::clone(completion));
                 completion.wake_on_finish(&group.waker);
             }
+            // SAFETY: the caller keeps `sup` live; its identity is immutable.
+            let token = unsafe { (*sup).local_pid_id };
+            let control =
+                crate::lifetime::local_handles::current_supervisor_control_for_raw(token, sup);
+            // SAFETY: the extracted slot transferred this live incarnation.
+            let groups =
+                unsafe { record_stop_origin(child, Some(Arc::clone(&group.shared)), control) };
             // SAFETY: the extracted slot transferred this live incarnation.
             let stop = unsafe { begin_sibling_stop(child, stop_ns) };
+            for group in &groups {
+                group.wake_waits();
+            }
             match completion {
                 Some(completion) => {
                     let deadline = (stop == SiblingStop::Graceful && stop_ns > 0).then(|| {
@@ -301,6 +321,11 @@ unsafe fn stop_group_role(
             let Some((child, token, stop_ns)) = entry else {
                 return;
             };
+            let control =
+                crate::lifetime::local_handles::current_supervisor_control_for_raw(token, child);
+            if let Some(control) = &control {
+                control.record_group_stop(Arc::clone(&group.shared));
+            }
             if let Some(completion) =
                 crate::lifetime::local_handles::current_supervisor_completion(token)
             {
@@ -311,12 +336,13 @@ unsafe fn stop_group_role(
                     completion,
                     stop: SiblingStop::Graceful,
                     deadline: None,
-                    nested: crate::lifetime::local_handles::current_supervisor_control_for_raw(
-                        token, child,
-                    ),
+                    nested: control,
                 });
             }
             stop_detached_nested_supervisor(sup, child, token, stop_ns);
+            // An actor this supervisor's own group restart already stopped
+            // now stops for this group too.
+            group.shared.wake_waits();
         }
     }
 }

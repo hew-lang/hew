@@ -379,6 +379,8 @@ pub(crate) struct SupervisorControl {
     /// terminate can escalate an in-progress graceful supervisor stop.
     terminate_requested: AtomicBool,
     stop_constraint: Mutex<Option<SupervisorStopConstraint>>,
+    /// The parent's group restart this supervisor's stop belongs to.
+    group_stop: std::sync::OnceLock<Arc<crate::supervisor::GroupStop>>,
     completion: Arc<crate::actor_native::NativeActorCompletion>,
     /// Cancellation of the declared-child invocation the supervisor is
     /// running, which teardown requests without touching the suspended frame.
@@ -411,6 +413,7 @@ impl SupervisorControl {
             handed_back: AtomicBool::new(false),
             terminate_requested: AtomicBool::new(false),
             stop_constraint: Mutex::new(None),
+            group_stop: std::sync::OnceLock::new(),
             completion: Arc::default(),
             construction: Mutex::new(None),
             final_roster: Mutex::new(None),
@@ -441,6 +444,25 @@ impl SupervisorControl {
             parent,
             deadline_ms,
         });
+    }
+
+    /// Record that the parent's group restart stops this supervisor.
+    pub(crate) fn record_group_stop(&self, group: Arc<crate::supervisor::GroupStop>) {
+        let _ = self.group_stop.set(group);
+    }
+
+    /// Add the group restarts this supervisor's stop belongs to: its own, and
+    /// those of the stop it inherits.
+    pub(crate) fn group_stops(&self, groups: &mut Vec<Arc<crate::supervisor::GroupStop>>) {
+        groups.extend(self.group_stop.get().cloned());
+        let parent = self
+            .stop_constraint
+            .lock_or_recover()
+            .as_ref()
+            .map(|constraint| Arc::clone(&constraint.parent));
+        if let Some(parent) = parent {
+            parent.group_stops(groups);
+        }
     }
 
     pub(crate) fn remaining_stop_ms(&self) -> Option<u64> {

@@ -292,6 +292,19 @@ interface ActorInstance {
   terminalHook: FrameContext | null;
   closed: Array<() => void>;
   supervisor?: { owner: SupervisorInstance; child: number };
+  /// Why a supervisor stops this incarnation, recorded as it asks: the group
+  /// restart that stops it, or the supervisor whose stop takes it.
+  stopOrigin?: { group: GroupStop | null; supervisor: SupervisorInstance };
+}
+
+/// The roles one group restart takes. Each incarnation it stops shares it, as
+/// does each nested supervisor it stops, for the actors that one stops in
+/// turn. None of those roles returns before every one of those stops
+/// finishes, so a stopping turn that waits for one of them waits on its own
+/// stop (matching native).
+interface GroupStop {
+  owner: SupervisorInstance;
+  roles: number[];
 }
 
 interface SupervisorInstance {
@@ -337,6 +350,8 @@ interface SupervisorInstance {
   completed: boolean;
   supervisor?: { owner: SupervisorInstance; child: number };
   closed: Array<() => void>;
+  /// The parent's group restart this supervisor's stop belongs to.
+  groupStop?: GroupStop;
 }
 
 interface RoleSlot {
@@ -558,6 +573,8 @@ class ExecutorV1 {
   );
   private readonly supervisors = new Map<string, SupervisorInstance>();
   private readonly roles = new Map<string, RoleSlot>();
+  /// Each parked `restarted` wait's check for a wait on its own stop.
+  private readonly restartWaits: Array<() => void> = [];
   private readonly pipes = new Pipes();
   private readonly generators = new Map<string, GeneratorEntry>();
   private readonly generatorStreams = new Map<string, GeneratorStream>();
@@ -6694,13 +6711,27 @@ class ExecutorV1 {
         if (this.roleRestartPending(role)) {
           const settled = () => {
             if (this.roleRestartPending(role)) role.waiting.push(settled);
-            else wake(() => this.completeShim(act, term, UNIT));
+            else {
+              withdrawCheck();
+              wake(() => this.completeShim(act, term, UNIT));
+            }
+          };
+          // A turn of an actor a group restart is stopping cannot wait for
+          // a role the same restart takes: the actor terminates at once, as
+          // it would when its `stop:` bound passed.
+          const actor = act.context.actor;
+          const check = () => {
+            if (actor && this.waitsOnOwnStop(actor, role))
+              this.requestActorTerminate(actor);
           };
           const remove = this.onCallReady(role.waiting, settled);
+          const withdrawCheck = this.onCallReady(this.restartWaits, check);
           const wake = this.parkCall(act, term, (done) => {
             remove();
+            withdrawCheck();
             done(null);
           });
+          check();
         } else this.completeShim(act, term, UNIT);
         return;
       }
@@ -7859,6 +7890,40 @@ class ExecutorV1 {
     return false;
   }
 
+  /// Whether a group restart stopping `actor` takes `role`, at any
+  /// supervisor on the role's path.
+  private waitsOnOwnStop(actor: ActorInstance, role: RoleSlot): boolean {
+    const origin = actor.stopOrigin;
+    if (!origin) return false;
+    const groups = origin.group ? [origin.group] : [];
+    for (
+      let stopping: SupervisorInstance | undefined = origin.supervisor;
+      stopping;
+      stopping = stopping.alive ? undefined : stopping.supervisor?.owner
+    )
+      if (stopping.groupStop) groups.push(stopping.groupStop);
+    for (
+      let level: RoleSlot | undefined = role;
+      level;
+      level = this.roles.get(level.ownerId)
+    ) {
+      const owner = this.roleOwner(level);
+      const child = level.child;
+      if (
+        groups.some(
+          (group) => group.owner === owner && group.roles.includes(child),
+        )
+      )
+        return true;
+    }
+    return false;
+  }
+
+  /// Let each parked `restarted` wait read why its actor stops.
+  private checkRestartWaits(): void {
+    for (const check of [...this.restartWaits]) check();
+  }
+
   private wakeRoles(): void {
     for (const role of this.roles.values()) {
       this.roleValue(role);
@@ -7888,10 +7953,11 @@ class ExecutorV1 {
     const backoff = owner.backoffs[child];
     const delayed =
       !!backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed;
-    if (owner.restarting) {
+    if (owner.restarting && !delayed) {
       // A crash while a group restart still stops its siblings joins it; a
-      // later one waits for it.
-      if (owner.joinRestart && !delayed && this.chargeRestart(owner)) {
+      // later one waits for it. A crash under a restart delay waits out its
+      // delay first and is ruled on when it fires (matching native).
+      if (owner.joinRestart && this.chargeRestart(owner)) {
         owner.joinRestart(child, debts);
         return;
       }
@@ -7940,6 +8006,7 @@ class ExecutorV1 {
     owner.restarting = [...debts];
     const failures = [{ child, debts }];
     const affected: number[] = [];
+    const group: GroupStop = { owner, roles: affected };
     const include = (failed: number) => {
       for (const index of this.restartGroup(owner, failed)) {
         if (affected.includes(index)) continue;
@@ -7953,6 +8020,8 @@ class ExecutorV1 {
       include(joined);
       failures.push({ child: joined, debts: joinedDebts });
       owner.restarting?.push(...joinedDebts);
+      // A wait parked before this end added its role re-checks it.
+      this.checkRestartWaits();
     };
     this.trace.snapshot("supervisor.restart", {
       supervisor_id: owner.id,
@@ -7978,6 +8047,10 @@ class ExecutorV1 {
       }
       stopped.add(index);
       const child = owner.children[index] ?? null;
+      if (child?.kind === "actor")
+        this.actorFor(child).stopOrigin ??= { group, supervisor: owner };
+      else if (child?.kind === "supervisor")
+        this.supervisorFor(child).groupStop ??= group;
       const stopNs = this.childStopBudget(owner, index);
       const cancel =
         stopNs !== null && stopNs > 0
@@ -7994,6 +8067,7 @@ class ExecutorV1 {
         },
         stopNs === 0,
       );
+      this.checkRestartWaits();
     };
     let starting: number[] = [];
     const start = () => {
@@ -8197,7 +8271,13 @@ class ExecutorV1 {
             this.terminateChild(child),
           );
         }
+        if (child?.kind === "actor")
+          this.actorFor(child).stopOrigin ??= {
+            group: null,
+            supervisor: owner,
+          };
         this.stopChild(child, next, owner.terminating || stopNs === 0);
+        this.checkRestartWaits();
         return;
       }
       this.closeValueAsync(

@@ -354,13 +354,13 @@ thread_local! {
         const { std::cell::Cell::new(ActorIncarnation::NONE) };
 }
 
-/// The actor that owns the work being spawned from this thread: the actor
-/// whose turn this is, or the actor that owns the task running here.
+/// The actor that owns the work running on this thread: the actor whose turn
+/// this is, or the actor that owns the task running here.
 ///
-/// Called at the spawn site, on the spawning thread, and carried into the new
-/// task's thread with [`with_owning_actor`].
+/// A spawn site carries it into the new task's thread with
+/// [`with_owning_actor`].
 #[must_use]
-pub(crate) fn owning_actor_at_spawn() -> ActorIncarnation {
+pub(crate) fn owning_actor() -> ActorIncarnation {
     let actor = crate::actor::hew_actor_self();
     if actor.is_null() {
         return OWNING_ACTOR.with(std::cell::Cell::get);

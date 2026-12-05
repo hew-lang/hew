@@ -28,6 +28,8 @@ pub(crate) struct NativeActor {
     terminal_notice: Mutex<Option<crate::actor::TerminalNotification>>,
     /// The fault that ended the incarnation's turns.
     fault: Mutex<Option<crate::fault::HewFault>>,
+    /// Why a supervisor stops this incarnation, recorded before it asks.
+    stop_origin: std::sync::OnceLock<crate::supervisor::StopOrigin>,
 }
 
 impl NativeActor {
@@ -36,6 +38,16 @@ impl NativeActor {
             crash,
             ..Self::default()
         }
+    }
+
+    /// Record why a supervisor stops this incarnation. Only the first stop
+    /// takes it: a later one finds the incarnation already stopping.
+    pub(crate) fn record_stop_origin(&self, origin: crate::supervisor::StopOrigin) {
+        let _ = self.stop_origin.set(origin);
+    }
+
+    pub(crate) fn stop_origin(&self) -> Option<&crate::supervisor::StopOrigin> {
+        self.stop_origin.get()
     }
 
     pub(crate) fn cancel_construction(&self, reason: i32) -> bool {

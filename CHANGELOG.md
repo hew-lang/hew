@@ -104,11 +104,15 @@
   running turn and the calls queued behind it finish first, within the child's
   `stop:` bound, and `stop: 0s` terminates at once; before, the running turn
   was cancelled and the queued calls dropped. A stop of the supervisor, or the
-  program's end, lets a sibling still stopping finish within its bound. The
-  sandbox applies the bound the same way.
+  program's end, lets a sibling still stopping finish within its bound. A
+  sibling whose turn, or a task the turn started, waits with `restarted` for a
+  role the same restart takes is terminated at once rather than holding the
+  restart until its bound passes. The sandbox applies a `stop:` bound the same
+  way.
 - The sandbox joins a crash that arrives while a group restart still stops its
   siblings into that restart, as native does; before, it restarted the group a
-  second time.
+  second time. A crash under a restart delay joins once its delay passes, as
+  native does; before, the sandbox held it until the group restart finished.
 
 ## [0.11.3] - 2026-12-02
 

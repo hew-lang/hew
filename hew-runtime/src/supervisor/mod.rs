@@ -722,6 +722,8 @@ struct PendingGroupRestart {
     /// Registered with every completion in `stopping`; the registrations are
     /// weak, so this is what keeps them live.
     waker: Arc<crate::wake::OwnedWaker>,
+    /// The roles this restart takes, shared with what it stops.
+    shared: Arc<GroupStop>,
 }
 
 impl PendingGroupRestart {
@@ -735,6 +737,10 @@ impl PendingGroupRestart {
             construction: None,
             waker: group_restart_waker(supervisor, Arc::clone(&readiness)),
             readiness,
+            shared: Arc::new(GroupStop {
+                supervisor,
+                roles: Mutex::new(Vec::new()),
+            }),
         }
     }
 
@@ -814,6 +820,93 @@ impl PendingGroupRestart {
         }
         self.release_finished();
     }
+}
+
+/// The roles one group restart takes. Each incarnation it stops shares it, as
+/// does each nested supervisor it stops, for the actors that one stops in
+/// turn. None of those roles returns before every one of those stops
+/// finishes, so a stopping turn that waits for one of them waits on its own
+/// stop.
+#[derive(Debug)]
+pub(crate) struct GroupStop {
+    supervisor: crate::lifetime::local_handles::HewLocalPidId,
+    roles: Mutex<Vec<RestartChildRole>>,
+}
+
+impl GroupStop {
+    /// Whether this group restart takes the role at `slot` of `sup`.
+    fn takes(&self, sup: *mut HewSupervisor, slot: u32, nested: bool) -> bool {
+        // SAFETY: the caller's pin retains `sup`; its identity is immutable.
+        if unsafe { (*sup).local_pid_id } != self.supervisor {
+            return false;
+        }
+        // SAFETY: the caller's pin retains `sup` and its roster.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        restart::strategy_role_at(&roster, slot, nested)
+            .is_some_and(|role| self.roles.lock_or_recover().contains(&role))
+    }
+
+    /// Wake the restart waits on this group's supervisor, so a stopping turn
+    /// parked on one reads why it stops.
+    pub(crate) fn wake_waits(&self) {
+        if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(self.supervisor) {
+            wake_restart_waiters(pin.supervisor());
+        }
+    }
+}
+
+/// Why an actor is stopping, as a restart wait in its turn reads it: the
+/// group restart that stops it, or the supervisor whose stop takes it, with
+/// the group restarts that supervisor's stop belongs to.
+#[derive(Debug)]
+pub(crate) struct StopOrigin {
+    group: Option<Arc<GroupStop>>,
+    supervisor: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
+}
+
+impl StopOrigin {
+    /// Every group restart this stop belongs to.
+    fn groups(&self) -> Vec<Arc<GroupStop>> {
+        let mut groups: Vec<_> = self.group.iter().cloned().collect();
+        if let Some(control) = &self.supervisor {
+            control.group_stops(&mut groups);
+        }
+        groups
+    }
+}
+
+/// Record why `child` stops, before its stop request, and return the group
+/// restarts the stop belongs to, whose waits the caller wakes once the stop
+/// is requested.
+///
+/// # Safety
+/// The caller owns the live child it is about to stop.
+pub(crate) unsafe fn record_stop_origin(
+    child: *mut HewActor,
+    group: Option<Arc<GroupStop>>,
+    supervisor: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
+) -> Vec<Arc<GroupStop>> {
+    let origin = StopOrigin { group, supervisor };
+    let groups = origin.groups();
+    // SAFETY: the caller owns the live child.
+    if let Some(native) = unsafe { &*child }.native.as_ref() {
+        native.record_stop_origin(origin);
+    }
+    groups
+}
+
+/// The actor that owns the running work, a turn or a task one started, with
+/// the group restarts its stop belongs to, when it is stopping.
+pub(crate) fn current_stop_groups(
+) -> Option<(crate::lifetime::live_actors::ActorPin, Vec<Arc<GroupStop>>)> {
+    let owner = crate::lifetime::live_actors::pin_incarnation(crate::fault::owning_actor())?;
+    let groups = owner
+        .actor()
+        .native
+        .as_ref()
+        .and_then(crate::actor_native::NativeActor::stop_origin)
+        .map(StopOrigin::groups)?;
+    Some((owner, groups))
 }
 
 /// Readiness survives mailbox closure so the unique teardown owner can drain

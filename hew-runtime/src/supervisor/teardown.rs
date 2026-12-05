@@ -720,7 +720,13 @@ pub(crate) unsafe fn stop_supervisor_owned(
                     unsafe { actor::hew_actor_terminate(child) };
                 } else {
                     // SAFETY: the child remains live until its completion below.
+                    let groups =
+                        unsafe { record_stop_origin(child, None, Some(Arc::clone(&control))) };
+                    // SAFETY: the child remains live until its completion below.
                     unsafe { actor::hew_actor_request_stop(child) };
+                    for group in &groups {
+                        group.wake_waits();
+                    }
                     if !wait_for_child_stop_deadline(child, stop_ns, &control) {
                         // SAFETY: a child that exceeded its own stop deadline
                         // remains live and must be forcefully released.

@@ -6852,7 +6852,11 @@ replacement starts. Each stop is graceful, as there: the sibling's running turn
 and the requests queued behind it finish first, within its `stop:` bound. Under
 `stop: 0s` the sibling is terminated at once, and one still running when its
 bound passes is terminated then; a request that termination leaves unrun
-reports `Restarting` (§5.6). A crash that arrives while a group restart is
+reports `Restarting` (§5.6). A stopping sibling whose turn, or a task the
+turn started, waits with `restarted` for a role the same group restart takes
+would wait on its own stop, since that role returns only once the stop
+finishes: the sibling is terminated at once instead, as when its bound passes,
+and so is an actor that a stopped nested supervisor stops in turn. A crash that arrives while a group restart is
 still stopping its siblings joins it: the roles that crash restarts are
 stopped with the rest, and each role restarts once. A stop that reaches the
 supervisor in the meantime, including the program's end, lets a sibling already

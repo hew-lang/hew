@@ -1372,6 +1372,7 @@ fn wait_cycles_end_as_the_native_manifests_state_on_every_schedule() {
         "wait-cycle-nested-waits",
         "wait-cycle-scope-deadline",
         "wait-cycle-select-producer",
+        "supervisor-group-restart-wait-cycle-driver",
     ] {
         for options in [
             serde_json::json!({}),

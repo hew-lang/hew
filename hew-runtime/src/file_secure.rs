@@ -537,10 +537,18 @@ fn try_lock(target: &Path) -> io::Result<Option<File>> {
 }
 
 /// A held file lock: the open lock file whose descriptor carries the lock.
-/// Dropping it closes the descriptor, which releases the lock.
 #[derive(Debug)]
 pub struct HewFileLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for HewFileLock {
+    /// Release the lock before closing. Closing alone is not enough: a child
+    /// process between fork and exec shares the open file description, and
+    /// the lock stays held until every copy is closed.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Take the exclusive lock on the file `path`, creating it if
@@ -561,7 +569,7 @@ pub unsafe extern "C" fn hew_fs_try_lock(path: *const HewString) -> *mut HewFile
     match try_lock(Path::new(&target)) {
         Ok(Some(file)) => {
             clear_file_io_error();
-            Box::into_raw(Box::new(HewFileLock { _file: file }))
+            Box::into_raw(Box::new(HewFileLock { file }))
         }
         Ok(None) => {
             clear_file_io_error();
@@ -898,6 +906,44 @@ mod tests {
             let again = hew_fs_try_lock(path);
             assert!(hew_fs_lock_is_valid(again));
             hew_fs_unlock(again);
+        }
+        release(path);
+    }
+
+    /// A child between fork and exec shares the lock's open file
+    /// description; unlocking must still free the lock for the next taker.
+    #[cfg(unix)]
+    #[test]
+    fn unlock_frees_the_lock_while_a_forked_child_holds_the_descriptor() {
+        let scratch = Scratch::new("lock-fork");
+        let path = managed(&scratch.0.join("state.lock"));
+        let mut pipe = [0; 2];
+        // SAFETY: pipe writes two descriptors into the array.
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        // SAFETY: the path outlives every call; each lock is released once.
+        // The child only blocks on a read and exits, both async-signal-safe.
+        unsafe {
+            let held = hew_fs_try_lock(path);
+            assert!(hew_fs_lock_is_valid(held));
+            let child = libc::fork();
+            assert!(child >= 0);
+            if child == 0 {
+                // Drop the child's copy of the write end, so the read ends
+                // when the parent closes its copy.
+                libc::close(pipe[1]);
+                let mut byte = 0u8;
+                libc::read(pipe[0], (&raw mut byte).cast(), 1);
+                libc::_exit(0);
+            }
+            hew_fs_unlock(held);
+            let again = hew_fs_try_lock(path);
+            let freed = hew_fs_lock_is_valid(again);
+            hew_fs_unlock(again);
+            libc::close(pipe[1]);
+            libc::close(pipe[0]);
+            let mut status = 0;
+            libc::waitpid(child, &raw mut status, 0);
+            assert!(freed, "the lock stayed held by the child's descriptor");
         }
         release(path);
     }

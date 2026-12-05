@@ -682,12 +682,7 @@ impl Checker {
                 );
                 match Self::component_without_eq(service, concrete) {
                     Some(component) => {
-                        let how = if matches!(component, Ty::Array(..)) {
-                            "a fixed array has no `==`; compare its elements one by one"
-                        } else {
-                            "a `HashMap` or `HashSet` has no `==`; compare the lengths and \
-                             look each key up in the other"
-                        };
+                        let how = "a fixed array has no `==`; compare its elements one by one";
                         if component == *concrete {
                             error.with_suggestion(how.to_string())
                         } else {
@@ -724,8 +719,8 @@ impl Checker {
         Some(error)
     }
 
-    /// The fixed array, `HashMap` or `HashSet` that leaves `ty` without
-    /// `==`, found through the components structural equality compares.
+    /// The fixed array that leaves `ty` without `==`, found through the
+    /// components structural equality compares.
     fn component_without_eq(service: &mut TypeFactService, ty: &Ty) -> Option<Ty> {
         let root = ResolvedTy::from_ty(ty).ok()?;
         // A polymorphically recursive type (`Nest(Vec<Grow<Vec<T>>>)`) has
@@ -736,12 +731,7 @@ impl Checker {
         let mut pending = vec![root];
         let mut seen = Vec::new();
         while let Some(current) = pending.pop() {
-            let keyed = matches!(
-                &current,
-                ResolvedTy::Named { head, .. }
-                    if matches!(head.builtin(), Some(BuiltinType::HashMap | BuiltinType::HashSet))
-            );
-            if keyed || matches!(current, ResolvedTy::Array(..)) {
+            if matches!(current, ResolvedTy::Array(..)) {
                 return Some(current.to_ty());
             }
             if seen.contains(&current) {

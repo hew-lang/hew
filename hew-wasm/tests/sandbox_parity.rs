@@ -801,6 +801,14 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "time_compound_assignment",
         source_rel: "tests/core-acceptance/cases/time-compound-assignment.hew",
     },
+    ParityCase {
+        test_name: "map_set_equality",
+        source_rel: "tests/core-acceptance/cases/map-set-equality.hew",
+    },
+    ParityCase {
+        test_name: "map_equality_callback_fault",
+        source_rel: "tests/core-acceptance/cases/map-equality-callback-fault.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[

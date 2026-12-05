@@ -1,6 +1,6 @@
 [[case]]
 id = "operator-refusals"
-intent = "Ordering on a Vec, fixed array or bytes, `==` on a value holding a fixed array or a HashMap, a duration compound assignment whose result is not a duration, an unsigned duration count, a later narrower push into a Vec whose element an index fixed at i64, and a range over a closure's unannotated parameters are each refused once at the operator, with no internal error."
+intent = "Ordering on a Vec, fixed array or bytes, `==` on a value holding a fixed array, including as a HashMap value, a duration compound assignment whose result is not a duration, an unsigned duration count, a later narrower push into a Vec whose element an index fixed at i64, and a range over a closure's unannotated parameters are each refused once at the operator, with no internal error."
 source = "cases/operator-refusals.hew"
 suites = ["acceptance"]
 kind = "reject"

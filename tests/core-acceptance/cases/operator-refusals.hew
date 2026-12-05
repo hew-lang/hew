@@ -14,7 +14,7 @@ fn main() {
     println(b"ab" < b"ac");
     println((x, 1) == (y, 1));
     println(Holder { cells: x } == Holder { cells: y });
-    let m: HashMap<string, i64> = HashMap.new();
+    let m: HashMap<string, [i64; 2]> = HashMap.new();
     println(m == m);
     var d = 10s;
     d *= 2s;

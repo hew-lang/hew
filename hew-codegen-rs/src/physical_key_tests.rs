@@ -821,7 +821,7 @@ fn absent_components_and_unadmitted_collection_recipes_fail_closed() {
             .emit_selected_value_callbacks()
             .unwrap_err()
             .to_string()
-            .contains("outside checker admission"));
+            .contains("uses another type's recipe"));
     }
 }
 

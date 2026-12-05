@@ -1,0 +1,10 @@
+[[case]]
+id = "map-set-equality"
+intent = "Two maps are equal when they hold the same keys with equal values and two sets when they hold the same elements, whatever order they were built in; a different value, key set or length makes them unequal, user key equality decides membership, and a record, tuple, Option, Vec, enum, nested map or generic `T: Eq` holding a map or set compares through it, as does `Vec.contains` over maps."
+source = "cases/map-set-equality.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "true\nfalse\ntrue\nfalse\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n"
+exit = 0

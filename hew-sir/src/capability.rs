@@ -43,19 +43,53 @@ pub fn value_capability_callees(
                 })?);
             }
             ValueMethodPlan::Derived => {
-                for component in derived_capability_components(
+                pending.extend(derived_capability_demands(
                     &key.0,
+                    key.1,
                     &module.aggregate_shapes,
                     &module.variant_shapes,
-                )? {
-                    for capability in key.1.component_capabilities() {
-                        pending.push((component.clone(), *capability));
-                    }
-                }
+                )?);
             }
         }
     }
     Ok(callees)
+}
+
+/// Every selected operation a checker-authorized structural `capability` on
+/// `ty` invokes: each component's own capability, plus the key `Hash` that
+/// map and set equality needs to look each key of one operand up in the other.
+///
+/// # Errors
+/// Refuses a type without a structural operation in the executable value domain.
+pub fn derived_capability_demands(
+    ty: &ResolvedTy,
+    capability: ValueCapability,
+    aggregates: &[crate::SemAggregateShape],
+    variants: &[crate::SemVariantShape],
+) -> Result<Vec<(ResolvedTy, ValueCapability)>, String> {
+    let mut demands = Vec::new();
+    for component in derived_capability_components(ty, aggregates, variants)? {
+        for component_capability in capability.component_capabilities() {
+            demands.push((component.clone(), *component_capability));
+        }
+    }
+    if let Some(key) = equality_lookup_key(ty, capability) {
+        demands.push((key.clone(), ValueCapability::Hash));
+    }
+    Ok(demands)
+}
+
+/// The key that structural equality on a map or set hashes to probe the
+/// other operand; `None` for every other operation.
+#[must_use]
+pub fn equality_lookup_key(ty: &ResolvedTy, capability: ValueCapability) -> Option<&ResolvedTy> {
+    if capability != ValueCapability::Eq {
+        return None;
+    }
+    match hew_types::runtime_call::collection_type_arguments(ty)? {
+        (hew_types::BuiltinType::HashMap | hew_types::BuiltinType::HashSet, [key, ..]) => Some(key),
+        _ => None,
+    }
 }
 
 /// Components traversed by a checker-authorized structural operation.
@@ -163,18 +197,14 @@ pub(crate) fn verify_value_capability(
         if plan.callable.is_some() {
             return Err("derived operation carries an unselected callable".to_string());
         }
-        for component in
-            derived_capability_components(ty, &module.aggregate_shapes, &module.variant_shapes)?
-        {
-            for component_capability in capability.component_capabilities() {
-                if !module
-                    .value_capabilities
-                    .contains_key(&(component.clone(), *component_capability))
-                {
-                    return Err(
-                        "derived operation lacks a selected component capability".to_string()
-                    );
-                }
+        for demand in derived_capability_demands(
+            ty,
+            capability,
+            &module.aggregate_shapes,
+            &module.variant_shapes,
+        )? {
+            if !module.value_capabilities.contains_key(&demand) {
+                return Err("derived operation lacks a selected component capability".to_string());
             }
         }
         return Ok(());

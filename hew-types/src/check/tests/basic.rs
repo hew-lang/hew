@@ -2409,7 +2409,7 @@ fn selected_eq_admits_types_recursive_through_a_vector() {
 #[test]
 fn selected_eq_rejects_recursive_types_with_a_member_without_eq() {
     let source = r"
-        enum Shape { Mark(HashMap<string, i64>); Group(Vec<Shape>); }
+        enum Shape { Mark([i64; 2]); Group(Vec<Shape>); }
         enum Grow<T> { Leaf(T); Nest(Vec<Grow<Vec<T>>>); }
         fn compare(a: Shape, b: Shape, c: Grow<i64>, d: Grow<i64>) -> bool {
             a == b || c == d
@@ -2557,7 +2557,7 @@ fn variants(left: Option<Result<Key, bytes>>, right: Option<Result<Key, bytes>>)
 fn selected_eq_rejects_nested_members_without_an_eq_implementation() {
     let source = r"type Key {
     id: i64;
-    values: HashMap<string, i64>;
+    values: [i64; 2];
 }
 
 type Wrapper {
@@ -2586,8 +2586,8 @@ fn selected_eq_waits_for_inference_before_rejecting_a_vector() {
             var left = Vec.new();
             var right = Vec.new();
             let same = left == right;
-            let a: HashMap<string, i64> = HashMap.new();
-            let b: HashMap<string, i64> = HashMap.new();
+            let a: [i64; 2] = [1, 2];
+            let b: [i64; 2] = [1, 2];
             left.push(a);
             right.push(b);
             same
@@ -2596,9 +2596,7 @@ fn selected_eq_waits_for_inference_before_rejecting_a_vector() {
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
-    assert!(output.errors[0]
-        .message
-        .contains("Vec<HashMap<string, i64>>"));
+    assert!(output.errors[0].message.contains("Vec<[i64; 2]>"));
     assert_eq!(
         source[output.errors[0].span.clone()].trim(),
         "left == right"
@@ -2673,14 +2671,12 @@ fn compare(left: Option<Key<bytes>>, right: Option<Key<bytes>>) -> bool {
 #[test]
 fn selected_eq_checks_both_result_payload_capabilities() {
     let source = r"
-        fn compare(left: Result<bytes, HashMap<string, i64>>, right: Result<bytes, HashMap<string, i64>>) -> bool { left == right }
+        fn compare(left: Result<bytes, [i64; 2]>, right: Result<bytes, [i64; 2]>) -> bool { left == right }
     ";
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
-    assert!(output.errors[0]
-        .message
-        .contains("Result<bytes, HashMap<string, i64>>"));
+    assert!(output.errors[0].message.contains("Result<bytes, [i64; 2]>"));
     assert_eq!(
         source[output.errors[0].span.clone()].trim(),
         "left == right"

@@ -215,8 +215,8 @@ fn equality_refusal_names_the_component_without_eq() {
             "[i64; 2]",
         ),
         (
-            "fn main() { let m: HashMap<string, i64> = HashMap.new(); let o: Option<HashMap<string, i64>> = .Some(m); println(o == o); }",
-            "HashMap<string, i64>",
+            "fn main() { let m: HashMap<string, [i64; 2]> = HashMap.new(); let o: Option<HashMap<string, [i64; 2]>> = .Some(m); println(o == o); }",
+            "[i64; 2]",
         ),
     ] {
         let (error, _) = single_error(source);
@@ -228,6 +228,22 @@ fn equality_refusal_names_the_component_without_eq() {
             "{source}: {error:?}"
         );
     }
+}
+
+#[test]
+fn maps_and_sets_compare_by_contents() {
+    assert_accepted(
+        "fn main() { let m: HashMap<string, Vec<i64>> = HashMap.new(); let s: HashSet<string> = HashSet.new(); let o: Option<HashMap<string, Vec<i64>>> = .Some(m); println(m == m); println(s != s); println(o == o); println((s, 1) == (s, 1)); }",
+    );
+    // Equality alone does not make a set a key: it has no hash.
+    let refused =
+        errors("fn main() { let s: HashSet<HashSet<i64>> = HashSet.new(); println(s.len()); }");
+    assert!(
+        refused
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::BoundsNotSatisfied),
+        "{refused:?}"
+    );
 }
 
 #[test]

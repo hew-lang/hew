@@ -1,9 +1,9 @@
-type HoldsMap {
-    values: HashMap<string, i64>;
+type HoldsCells {
+    cells: [i64; 2];
 }
 
 fn main() {
-    let a = HoldsMap { values: HashMap.new() };
-    let b = HoldsMap { values: HashMap.new() };
+    let a = HoldsCells { cells: [1, 2] };
+    let b = HoldsCells { cells: [1, 2] };
     let _ = a == b;
 }

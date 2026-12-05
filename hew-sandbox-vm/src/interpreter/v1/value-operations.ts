@@ -176,6 +176,7 @@ export function* selectedValue(
     if (equality) return boolean(actorIdentical(left, right));
     throw new Error("actor capability is outside the checked equality domain");
   }
+  if (left.kind === "map") return yield* keyedEquality(pkg, plan, left, right);
   const components = plan.components ?? [];
   let fields: VmValue[];
   let others: VmValue[] = [];
@@ -279,6 +280,44 @@ type MapValue = Extract<VmValue, { kind: "map" }>;
 type Entry = { key: VmValue; value: VmValue };
 function ordered(entries: Map<string, Entry>): Map<string, Entry> {
   return new Map([...entries].sort(([a], [b]) => Number(a) - Number(b)));
+}
+
+/** Map and set equality, as native runs it: equal lengths, then each entry of
+ * the left operand in slot order is probed for in the right one, comparing a
+ * map's values. The plan lists key `Eq`, a map's value `Eq`, then key `Hash`. */
+function* keyedEquality(
+  pkg: PackageV1,
+  plan: PackageV1["value_capabilities"][number],
+  left: MapValue,
+  right: VmValue | undefined,
+): ValueProgram {
+  if (plan.capability !== "Eq")
+    throw new Error("a map or set has structural equality only");
+  if (right?.kind !== "map") return boolean(false);
+  const components = plan.components ?? [];
+  const keyEq = components[0];
+  const valueEq = components.length === 3 ? components[1] : undefined;
+  const keyHash = components[components.length - 1];
+  if (!keyEq || !keyHash || components.length < 2)
+    throw new Error("map equality lacks its checked key selections");
+  if (left.entries.size !== right.entries.size) return boolean(false);
+  for (const entry of ordered(left.entries).values()) {
+    const found = yield* probe(pkg, right, entry.key, [
+      keyHash.selected,
+      keyEq.selected,
+    ]);
+    if (!found.found) return boolean(false);
+    if (!valueEq) continue;
+    const other = right.entries.get(found.slot)!;
+    const equal = yield* selectedValue(pkg, valueEq.selected, [
+      entry.value,
+      other.value,
+    ]);
+    if (equal.kind !== "bool")
+      throw new Error("Eq returned a non-boolean value");
+    if (!equal.value) return boolean(false);
+  }
+  return boolean(true);
 }
 
 function* probe(

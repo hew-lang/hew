@@ -1,0 +1,126 @@
+// Two maps are equal when they hold the same keys with equal values, and two
+// sets when they hold the same elements, whatever order they were built in.
+type Inventory {
+    owner: string;
+    stock: HashMap<string, i64>;
+}
+
+enum Shelf {
+    Empty;
+    Stocked(HashSet<string>);
+}
+
+// A key whose equality ignores case and whose hash agrees with it.
+type Tag {
+    label: string;
+}
+
+impl Hash for Tag {
+    fn hash(self) -> i64 {
+        self.label.to_lower().len()
+    }
+}
+
+impl Eq for Tag {
+    fn eq(self, other: Tag) -> bool {
+        self.label.to_lower() == other.label.to_lower()
+    }
+}
+
+fn same<T: Eq>(a: T, b: T) -> bool {
+    a == b
+}
+
+fn counts(words: Vec<string>) -> HashMap<string, i64> {
+    var result: HashMap<string, i64> = HashMap.new();
+    for word in words {
+        let seen = match result.get(word) {
+            .Some(n) => n,
+            .None => 0,
+        };
+        result.insert(word, seen + 1);
+    }
+    result
+}
+
+fn main() {
+    let forward = counts(["red", "green", "red", "blue"]);
+    let backward = counts(["blue", "red", "green", "red"]);
+    println(forward == backward);
+    println(forward != backward);
+    println(forward == forward);
+
+    var changed = counts(["blue", "red", "green", "red"]);
+    changed.insert("red", 3);
+    println(forward == changed);
+
+    var renamed = counts(["blue", "red", "green", "red"]);
+    renamed.remove("blue");
+    renamed.insert("teal", 1);
+    println(forward == renamed);
+
+    var longer = counts(["blue", "red", "green", "red"]);
+    longer.insert("violet", 1);
+    println(forward == longer);
+
+    let none: HashMap<string, i64> = HashMap.new();
+    let empty: HashMap<string, i64> = HashMap.new();
+    println(none == empty);
+    println(none == forward);
+
+    var primes: HashSet<i64> = HashSet.new();
+    var reversed: HashSet<i64> = HashSet.new();
+    for p in [2, 3, 5, 7] {
+        primes.insert(p);
+    }
+    for p in [7, 5, 3, 2] {
+        reversed.insert(p);
+    }
+    println(primes == reversed);
+    reversed.remove(7);
+    reversed.insert(11);
+    println(primes == reversed);
+
+    let a = Inventory { owner: "ada", stock: counts(["bolt", "nut", "bolt"]) };
+    let b = Inventory { owner: "ada", stock: counts(["nut", "bolt", "bolt"]) };
+    let c = Inventory { owner: "ada", stock: counts(["nut", "bolt"]) };
+    println(a == b);
+    println(a == c);
+    println((1, a.stock) == (1, b.stock));
+    let some_b: Option<HashMap<string, i64>> = .Some(b.stock);
+    let some_c: Option<HashMap<string, i64>> = .Some(c.stock);
+    println(some_b == some_c);
+    println([a.stock, b.stock] == [b.stock, a.stock]);
+
+    var reds: HashSet<string> = HashSet.new();
+    reds.insert("cherry");
+    reds.insert("brick");
+    var others: HashSet<string> = HashSet.new();
+    others.insert("brick");
+    others.insert("cherry");
+    println(Shelf.Stocked(reds) == Shelf.Stocked(others));
+    println(Shelf.Stocked(reds) == Shelf.Empty);
+
+    var nested: HashMap<string, HashMap<string, i64>> = HashMap.new();
+    nested.insert("x", forward);
+    var mirror: HashMap<string, HashMap<string, i64>> = HashMap.new();
+    mirror.insert("x", backward);
+    println(nested == mirror);
+    mirror.insert("x", changed);
+    println(nested == mirror);
+
+    var upper: HashMap<Tag, Vec<i64>> = HashMap.new();
+    upper.insert(Tag { label: "ALPHA" }, [1, 2]);
+    var lower: HashMap<Tag, Vec<i64>> = HashMap.new();
+    lower.insert(Tag { label: "alpha" }, [1, 2]);
+    println(upper == lower);
+    lower.insert(Tag { label: "Alpha" }, [2, 1]);
+    println(upper == lower);
+
+    println(same(forward, backward));
+    println(same(primes, reversed));
+
+    let tallies = [forward, changed];
+    println(tallies.contains(backward));
+    println(tallies.contains(renamed));
+}

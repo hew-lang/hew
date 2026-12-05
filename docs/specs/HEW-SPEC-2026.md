@@ -7222,8 +7222,11 @@ whose turns, waits and timers are not work. It runs normally while other work
 holds the program open. When the program is done it is cancelled with
 `terminate` semantics before the stop sequence: its `#[resource]` fields are
 closed, its `#[on(stop)]` hooks do not run, nothing is reported and the exit
-status is unaffected. Its restart backoffs are not work either. Use it for
-helpers that wait by design, such as watchers and cache refreshers. An
+status is unaffected. Its restart backoffs are not work either, and its turns
+do not hold the clock: where time moves only while nothing is ready, as under
+the deterministic driver and in the sandbox, it moves on to the next timer once
+only background turns are ready. Use it for helpers that wait by design, such
+as watchers and cache refreshers. An
 unmarked actor parked inside a handler holds the program open unless the
 turn only observes Close (§5.9.3). The report in §5.9.5 names each holder.
 
@@ -7351,10 +7354,11 @@ the boundary between requests when an idle session should finish at Close.
 Stop runs once, when the program is done or Finish ends. A supervisor stop
 that a stop hook requests finishes, hooks included, before the order goes on.
 
-1. Unsupervised actors: stop is requested of all of them in reverse spawn
-   order, then awaited together. They are the ad-hoc clients (sessions,
-   readers), so their `#[on(stop)]` hooks can still call the supervised
-   services.
+1. Unsupervised actors: all of them close to new messages first, then stop is
+   requested of each in reverse spawn order, and they are awaited together.
+   They are the ad-hoc clients (sessions, readers), so their `#[on(stop)]`
+   hooks can still call the supervised services; a call from one hook to
+   another unsupervised actor is refused, whichever hook runs first.
 2. Top-level supervisors, in reverse spawn order. Each stops its children in
    reverse start order (declaration order adjusted by `wired_to`, §5.1),
    nested supervisors bottom-up, each child bounded by its own `stop:` clause.
@@ -7378,9 +7382,21 @@ failure: a server waiting on a socket is running, not stuck.
 
 | Condition | Detection | Outcome |
 | --- | --- | --- |
-| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, runs Stop and exits 1 |
+| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
 | **Cut**: a `within` deadline arrived with work remaining | the deadline is an ordinary runtime-clock timer | the cut report (§5.9.3), exit 1 |
 | **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work | the program reports it and exits 1 without freeing that actor |
+
+**Recovering a stall.** A stall cancels `main`, when it waits, and every
+handler turn that nothing can wake. Each such turn unwinds as at a suspension
+and its caller is answered as by a stopped actor; the messages queued behind it
+are discarded. The actor is not stopped: it serves later messages and stops in
+order with its hooks, which may still call it. What the cancellations release
+finishes, then Stop runs. A stall during Stop is recovered the same way first.
+Only when nothing more can be cancelled is a stop hook that waits terminated,
+so that hook does not finish; an actor whose cleanup, such as a `#[resource]`
+close, still waits after that is left behind. The stop order goes on with the
+rest of the program, the actor's siblings included, and the program exits 1
+without freeing that actor. A program reports one stall.
 
 A stall is only visible when no timer of any kind is armed, so a program with a
 live `#[every]` handler, or with work that keeps re-sending to itself, is not

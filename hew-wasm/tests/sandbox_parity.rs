@@ -1553,6 +1553,91 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
             unlisted: &[],
         },
     ),
+    (
+        "program-end-unsupervised-close-together",
+        "tests/core-acceptance/cases/program-end-unsupervised-close-together.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
+        "program-end-stall-cancels-turns-before-stopping",
+        "tests/core-acceptance/cases/program-end-stall-cancels-turns-before-stopping.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[(
+                "hew:   Consumer#",
+                "handler drain: waiting on a stream, 1 queued",
+            )],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-close-never-returns-unsupervised",
+        "tests/core-acceptance/cases/program-end-close-never-returns-unsupervised.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Holder#", ": waiting on a stream")],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-close-never-returns-supervised",
+        "tests/core-acceptance/cases/program-end-close-never-returns-supervised.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Holder#", ": waiting on a stream")],
+            unlisted: &["hew:   Cache#"],
+        },
+    ),
+    (
+        "program-end-close-never-returns-nested",
+        "tests/core-acceptance/cases/program-end-close-never-returns-nested.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[("hew:   Holder#", ": waiting on a stream")],
+            unlisted: &["hew:   Member#"],
+        },
+    ),
+    (
+        "program-end-close-never-returns-role-stop",
+        "tests/core-acceptance/cases/program-end-close-never-returns-role-stop.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Holder#", ": waiting on a stream"),
+            ],
+            unlisted: &["hew:   Member#"],
+        },
+    ),
+    (
+        "program-end-stall-in-a-stop-another-stop-waits-on",
+        "tests/core-acceptance/cases/program-end-stall-in-a-stop-another-stop-waits-on.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Holder#", ": waiting on a stream"),
+            ],
+            unlisted: &["hew:   Member#"],
+        },
+    ),
+    (
+        "program-end-close-never-returns-while-main-waits",
+        "tests/core-acceptance/cases/program-end-close-never-returns-while-main-waits.hew",
+        ProgramEndReport::Report {
+            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
+            listed: &[
+                ("hew:   main", "suspended"),
+                ("hew:   Holder#", ": waiting on a stream"),
+            ],
+            unlisted: &[],
+        },
+    ),
+    (
+        "program-end-background-spinner-yields-the-clock",
+        "tests/core-acceptance/cases/program-end-background-spinner-yields-the-clock.hew",
+        ProgramEndReport::Quiet,
+    ),
 ];
 
 // Program end under the deterministic driver: the same stdout, stderr and

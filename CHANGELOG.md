@@ -54,18 +54,26 @@
 - Add `#[background]` for actors that should never hold a program open: such
   an actor's turns, waits, timers and restart backoffs are not work, and once
   everything else is done it is cancelled without its stop hooks, without a
-  report and without changing the exit status.
+  report and without changing the exit status. A busy background actor does
+  not hold the clock either: sleeps and timers beside it still come due under
+  the deterministic driver, on WASI and in the sandbox.
 - A child's graceful stop no longer has a five-second default: it has no limit
   unless its `stop:` clause sets one, and `stop: none` says so explicitly.
   Unsupervised actors have no stop limit either.
 - Stop now runs in the documented order on every engine: unsupervised actors
-  in reverse spawn order, stopped together, then top-level supervisors, latest
-  first. A supervisor stop already under way, such as one `main` requested,
-  is work: it finishes, hooks included, before `#[background]` actors end and
-  before the stop order begins, so its hooks can still call any actor. A turn
-  that was parked when the program stalled is cancelled, so its stop hook still
-  runs, and a stop that nothing can wake is reported once as a stall, including
-  while `main` waits for it.
+  in reverse spawn order, closed to new messages together and then stopped
+  together, then top-level supervisors, latest first. A supervisor stop
+  already under way, such as one `main` requested, is work: it finishes, hooks
+  included, before `#[background]` actors end and before the stop order
+  begins, so its hooks can still call any actor.
+- A stall is reported once and recovered the same way on every engine. It
+  cancels `main`, when `main` waits, and every handler turn that nothing can
+  wake: each caller is answered as by a stopped actor, the messages queued
+  behind the turn are discarded, and the actor keeps serving and stops in
+  order with its hooks, so a stop hook can still call it. Only when nothing
+  more can be cancelled is a stuck stop hook terminated, and an actor whose
+  cleanup still waits after that is left behind while the rest of the
+  program, its siblings included, stops.
 - Close refuses a root call parked on a full mailbox, as it already refused one
   that had not yet parked.
 - The held-open, stall and cut reports name actor types without the profiler,

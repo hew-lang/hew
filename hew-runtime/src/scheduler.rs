@@ -2368,6 +2368,17 @@ fn park_worker(
         drop(guard);
         crate::program_end::all_idle();
         guard = parker.mutex.lock_or_recover();
+        // A stall found there cancels parked turns, and this worker's own
+        // wakes go to its slot unannounced: it runs them rather than sleep.
+        if !sched.workers[id].lifo.load(Ordering::SeqCst).is_null() || work_visible(sched, local) {
+            parker.parked.store(false, Ordering::SeqCst);
+            if mask_bit != 0 {
+                sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
+            }
+            drop(guard);
+            wake_handshake::leave_parked(&sched.parked_workers);
+            return WorkerParkOutcome::WorkAvailable;
+        }
     }
     while parker.parked.load(Ordering::Acquire) {
         guard = parker.cond.wait_or_recover(guard);

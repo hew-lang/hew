@@ -2906,7 +2906,7 @@ fn main() {
 }
 
 #[test]
-fn a_stop_hook_that_can_never_finish_is_a_stall_of_its_own() {
+fn a_stop_hook_that_can_never_finish_is_terminated_without_a_second_report() {
     let trace = execute(
         r#"
 import std.stream;
@@ -2933,14 +2933,12 @@ fn main() {
 }
 "#,
     );
-    // The second report finds the stop hook, which names no handler.
+    // A program reports one stall: the stop hook stuck after it is terminated.
     ends(
         &trace,
         "turn\nhook start\n",
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-         hew:   Holder#1 handler wait: waiting on a stream\n\
-         hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-         hew:   Holder#1: waiting on a stream\n",
+         hew:   Holder#1 handler wait: waiting on a stream\n",
         1,
     );
 }

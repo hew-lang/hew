@@ -1,0 +1,69 @@
+// A #[background] actor that sends itself a message every turn always has
+// work, but it never holds the program's clock: `main`'s sleep, a reply from
+// a handler that sleeps, a one-shot timer and a stop hook's call to a sleeping
+// handler all arrive on every engine, and the program ends quietly.
+//
+// Negative control: a virtual clock that moves only when no actor is ready
+// never wakes `main`, and the run ends on its step budget.
+import std.stream;
+
+#[background]
+actor Spinner {
+    var turns: i64;
+
+    receive fn spin() {
+        turns = turns + 1;
+        let _ = mailbox(self).spin();
+    }
+}
+
+actor Ledger {
+    var tick: Sink<i64>;
+
+    receive fn total() -> i64 {
+        sleep(20ms);
+        41
+    }
+
+    receive fn later() {
+        tick.send(1).expect("tick");
+    }
+
+    receive fn arm() {
+        let _ = mailbox(self, after: 30ms).later();
+    }
+}
+
+actor Flusher {
+    let ledger: Ledger;
+
+    #[on(stop)]
+    fn finish() {
+        match ledger.total() {
+            .Ok(value) => println(f"flusher stop saw {value}"),
+            .Err(_) => println("flusher stop refused"),
+        }
+    }
+}
+
+supervisor Store(ledger: Ledger) {
+    child flusher: Flusher { ledger: ledger };
+}
+
+fn main() {
+    let spinner = spawn Spinner { turns: 0 };
+    let _ = mailbox(spinner).spin();
+    sleep(10ms);
+    println("main woke");
+    let (tick, ticks): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let ledger = spawn Ledger { tick: tick };
+    println(f"ledger answered {ledger.total().expect("total")}");
+    let _ = mailbox(ledger).arm();
+    if let .Some(_) = ticks.recv() {
+        println("timer fired");
+    }
+    let store = spawn Store { ledger: ledger };
+    stop(store);
+    stopped(store);
+    println("main done");
+}

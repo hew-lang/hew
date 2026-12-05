@@ -2718,13 +2718,15 @@ fn current_thread_owns_supervisor_tree(sup: *mut HewSupervisor) -> bool {
     false
 }
 
+/// Retain a nested supervisor's completion among `sup`'s retiring children,
+/// and return it.
 fn retain_nested_completion(
     sup: *mut HewSupervisor,
     token: crate::lifetime::local_handles::HewLocalPidId,
-) {
-    if let Some(completion) = crate::lifetime::local_handles::current_supervisor_completion(token) {
-        retain_child_completion(sup, completion);
-    }
+) -> Option<Arc<crate::actor_native::NativeActorCompletion>> {
+    let completion = crate::lifetime::local_handles::current_supervisor_completion(token)?;
+    retain_child_completion(sup, Arc::clone(&completion));
+    Some(completion)
 }
 
 fn retain_child_completion(

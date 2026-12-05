@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-close-never-returns-nested"
+intent = "Stuck resource closes in a nested supervisor and a pool are reported once and left behind; the nested trees and the outer supervisor still stop, and the run exits 1."
+source = "cases/program-end-close-never-returns-nested.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\nouter last stop\ninner last stop\nholder stop\nlease close begins\ninner first stop\nlease close begins\nlease close begins\nouter first stop\n"
+exit = 1

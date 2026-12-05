@@ -77,7 +77,6 @@ impl PinState {
             .compare_exchange(CLOSING, 0, Ordering::AcqRel, Ordering::Acquire);
         assert_eq!(closed, Ok(CLOSING), "only a drained close reopens");
     }
-    #[cfg(test)]
     pub(crate) fn teardown_is_claimed(&self) -> bool {
         self.teardown.load(Ordering::Acquire)
     }

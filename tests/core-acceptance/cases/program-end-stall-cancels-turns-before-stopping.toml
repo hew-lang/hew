@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-stall-cancels-turns-before-stopping"
+intent = "A stall cancels a stuck turn and the message queued behind it but keeps its actor, so an unsupervised stop hook's call to that supervised child is answered before the child stops in its own phase; the run exits 1."
+source = "cases/program-end-stall-cancels-turns-before-stopping.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\nreporter stop begins\nreporter saw 3\nconsumer stop\n"
+exit = 1

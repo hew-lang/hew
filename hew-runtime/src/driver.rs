@@ -324,6 +324,9 @@ static READY: Mutex<ReadyList> = Mutex::new(ReadyList {
 /// Picks taken so far.
 static STEPS: AtomicU64 = AtomicU64::new(0);
 
+/// The pick count when the virtual clock last moved.
+static CLOCK_MOVED_AT: AtomicU64 = AtomicU64::new(0);
+
 fn publish(participant: Participant) {
     READY.lock_or_recover().push(participant);
     crate::platform::clock::notify_driver_host_published();
@@ -373,9 +376,20 @@ pub(crate) fn discard_program_events() {
 }
 
 /// Whether the program's own work waits to run: a participant other than a
-/// `#[background]` actor's turn.
+/// `#[background]` actor's turn, or a parked teardown an edge has woken.
 fn has_queued_foreground_work() -> bool {
-    READY.lock_or_recover().foreground != 0
+    READY.lock_or_recover().foreground != 0 || parked_stops_due()
+}
+
+/// `#[background]` turns never hold the virtual clock (HEW-SPEC-2026 §5.9.1):
+/// once only they are ready and a turn has run since the clock last moved, it
+/// moves on to the next timer as though nothing were ready. A host clock moves
+/// on its own, and a timer that comes due goes ahead of the next turn.
+fn background_holds_clock() -> bool {
+    active_config().virtual_clock
+        && STEPS.load(Ordering::Relaxed) != CLOCK_MOVED_AT.load(Ordering::Relaxed)
+        && has_queued_work()
+        && !has_queued_foreground_work()
 }
 
 /// Whether any participant is waiting to run.
@@ -412,6 +426,16 @@ pub(crate) fn park_supervisor_stop(
     if parked.stops.len() == 1 {
         parked.edge = Some(edge);
     }
+}
+
+/// Whether a parked teardown is due a poll: an edge was raised since its last.
+fn parked_stops_due() -> bool {
+    let parked = PARKED_STOPS.lock_or_recover();
+    !parked.stops.is_empty()
+        && !parked
+            .edge
+            .as_ref()
+            .is_some_and(crate::program_end::EdgeSample::is_current)
 }
 
 /// Take the parked teardowns out to poll them; a poll may park another.
@@ -527,6 +551,12 @@ fn pick() -> Option<Participant> {
 /// all, after the timers due with it, and the parked teardowns go next once an
 /// edge was raised. Returns whether anything ran.
 fn run_next() -> bool {
+    if !active_config().virtual_clock {
+        // The host clock moved while the last turn ran: a timer that came
+        // due goes ahead of the next one, so a busy participant cannot starve
+        // it.
+        fire_due_timers();
+    }
     if crate::program_end::deadline_due() {
         fire_due_timers();
         if crate::program_end::cut_if_due() {
@@ -602,6 +632,7 @@ fn move_clock_to(deadline: crate::timer_deadline::Deadline) {
     if active_config().virtual_clock {
         // The simulation/guest clock protocol deliberately uses milliseconds.
         // Round only at that host boundary, never inside the timer wheel.
+        CLOCK_MOVED_AT.store(STEPS.load(Ordering::Relaxed), Ordering::Relaxed);
         let deadline_ms = deadline.ceil_millis().unwrap_or(u64::MAX);
         if deadline_ms > now_ms() {
             let _ = crate::deterministic::hew_simtime_set_ms(
@@ -639,7 +670,12 @@ pub(crate) enum Advance {
 /// Runs ready work and due timers without moving the clock, so the end loop
 /// sees the program done before any later timer fires. Otherwise moves the
 /// clock to the next timer, periodic ones and a shutdown deadline included.
+/// The caller found its wait unfinished, so `#[background]` turns that alone
+/// are ready do not hold the clock.
 pub(crate) fn advance_program(still_waiting: impl FnOnce() -> bool) -> Advance {
+    if background_holds_clock() && advance_to_next_timer() {
+        return Advance::Recheck;
+    }
     let ran = run_to_quiescence();
     if ran || advance_to_next_timer() {
         return Advance::Recheck;
@@ -689,12 +725,16 @@ fn fail(reason: &str) -> ! {
 /// Advance the process one step while a participant waits.
 ///
 /// Runs one ready participant; with none ready, fires the timers due now; with
-/// none due, moves the clock to the next timer. A host operation in flight is
+/// none due, moves the clock to the next timer. `#[background]` turns that
+/// alone are ready do not hold the clock. A host operation in flight is
 /// waited for. With nothing left that could make progress the waiter can never
 /// resume. When that waiter is `main` the program has stalled: it is reported
 /// and `main` is cancelled. Any other waiter is a deadlock of the runtime's
 /// own, and the run fails closed at once.
 pub(crate) fn step() {
+    if background_holds_clock() && advance_to_next_timer() {
+        return;
+    }
     if run_next() {
         return;
     }

@@ -220,8 +220,8 @@ pub(crate) unsafe fn fault_trap_bridge(code: std::ffi::c_int, reported: bool) {
 /// stop every actor and verify that all routes and teardown leases drained.
 /// The driver waits for timers, so a sleeping handler finishes.
 pub(crate) fn drain_to_quiescence() -> i32 {
-    let end = crate::program_end::finish_root();
-    crate::program_end::settle(end);
+    crate::program_end::finish_root();
+    crate::program_end::settle();
     if !stop_actors() {
         return 1;
     }
@@ -244,8 +244,17 @@ pub(crate) fn drain_to_quiescence() -> i32 {
 /// finish, `#[background]` actors end quietly, then unsupervised actors in
 /// reverse spawn order, awaited together, then top-level supervisors latest
 /// first. A stop hook may start any of these, so the order repeats until none
-/// is left; then every stopped actor is freed.
+/// is left; then every stopped actor is freed. An actor that not even
+/// termination could end is left behind while the rest stop, and the stop
+/// fails.
 fn stop_actors() -> bool {
+    use crate::lifetime::live_actors::{ActorIncarnation, StopSelection};
+    let mut left: Vec<ActorIncarnation> = Vec::new();
+    let unfinished = |selection, left: &[ActorIncarnation]| {
+        let mut actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(selection);
+        actors.retain(|live| !left.contains(live));
+        actors
+    };
     loop {
         // Root teardown can enqueue detached incarnation frees. Drain them
         // before selecting what stops next. Only `#[background]` turns may
@@ -264,22 +273,14 @@ fn stop_actors() -> bool {
         }
         // `#[background]` actors go next, quietly, and so do any that a stop
         // hook starts (HEW-SPEC-2026 §5.9.1).
-        let background = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
-            crate::lifetime::live_actors::StopSelection::Background,
-        );
+        let background = unfinished(StopSelection::Background, &left);
         if !background.is_empty() {
-            if !await_ends(&background, Request::Terminate) {
-                return false;
-            }
+            left.extend(await_ends(&background, Request::Terminate));
             continue;
         }
-        let actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
-            crate::lifetime::live_actors::StopSelection::Unsupervised,
-        );
+        let actors = unfinished(StopSelection::Unsupervised, &left);
         if !actors.is_empty() {
-            if !await_ends(&actors, Request::Stop) {
-                return false;
-            }
+            left.extend(await_ends(&actors, Request::Stop));
             continue;
         }
         if !crate::supervisor::roots::with_supervisor_roots(|roots| roots.is_empty()) {
@@ -288,12 +289,15 @@ fn stop_actors() -> bool {
             }
             continue;
         }
-        let actors = crate::lifetime::live_actors::snapshot_live_incarnations();
+        let mut actors = crate::lifetime::live_actors::snapshot_live_incarnations();
+        actors.retain(|live| !left.contains(live));
         if actors.is_empty() {
-            return true;
+            return left.is_empty();
         }
-        if !await_ends(&actors, Request::Stop) {
-            return false;
+        let stuck = await_ends(&actors, Request::Stop);
+        if !stuck.is_empty() {
+            left.extend(stuck);
+            continue;
         }
         for target in actors {
             let actor = crate::lifetime::live_actors::with_live_incarnation(
@@ -317,20 +321,22 @@ fn stop_actors() -> bool {
 enum Request {
     /// Its `#[on(stop)]` hooks run. One that nothing can wake is a stall.
     Stop,
-    /// `terminate` semantics for a `#[background]` actor: no hook runs and
-    /// nothing is reported.
+    /// `terminate` semantics for a `#[background]` actor: no hook runs.
     Terminate,
 }
 
-/// End `actors` and run their hooks to the end. A hook that nothing can wake
-/// is a stall: it is reported and cancelled, so the others still stop. False
-/// when that cancellation cannot end it either.
-fn await_ends(actors: &[crate::lifetime::live_actors::ActorIncarnation], request: Request) -> bool {
+/// End `actors` and run their hooks to the end. At a stall every parked
+/// handler turn is cancelled, so a hook waiting on one goes on; when nothing
+/// more can be cancelled the stuck ones are terminated. Returns those still
+/// stuck after that: what their cleanup waits for cannot arrive.
+fn await_ends(
+    actors: &[crate::lifetime::live_actors::ActorIncarnation],
+    request: Request,
+) -> Vec<crate::lifetime::live_actors::ActorIncarnation> {
     let mut stopping: Vec<_> = actors
         .iter()
         .filter_map(|&target| {
             crate::lifetime::live_actors::with_live_incarnation(target, |actor| {
-                // A turn that still runs can never finish: it is cancelled.
                 // SAFETY: the exact incarnation pin protects this request.
                 unsafe {
                     match request {
@@ -348,7 +354,7 @@ fn await_ends(actors: &[crate::lifetime::live_actors::ActorIncarnation], request
     loop {
         stopping.retain(|(_, completion)| !completion.is_finished());
         if stopping.is_empty() {
-            return true;
+            return Vec::new();
         }
         if crate::driver::advance_program(|| {
             stopping
@@ -358,11 +364,13 @@ fn await_ends(actors: &[crate::lifetime::live_actors::ActorIncarnation], request
         {
             continue;
         }
+        let Some(_escalation) = crate::program_end::report_stop_stall() else {
+            continue;
+        };
         if terminated {
-            return false;
+            return stopping.into_iter().map(|(target, _)| target).collect();
         }
         terminated = true;
-        crate::program_end::report_stall();
         for (target, _) in &stopping {
             crate::lifetime::live_actors::with_live_incarnation(*target, |actor| {
                 // SAFETY: the exact incarnation pin protects this request.

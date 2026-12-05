@@ -878,7 +878,9 @@ pub(crate) unsafe fn normalize_stopped_turn(
     if fault.code() != crate::fault::HEW_FAULT_CANCELLED
         || !(crate::fault::cancelled_by_shutdown(fault.code())
             // SAFETY: this activation owns the live actor and its mailbox.
-            || unsafe { crate::mailbox::mailbox_stop_requested((*actor).mailbox.cast()) })
+            || unsafe { crate::mailbox::mailbox_stop_requested((*actor).mailbox.cast()) }
+            // SAFETY: as above.
+            || unsafe { crate::mailbox::mailbox_turn_cancelled((*actor).mailbox.cast()) })
     {
         return Some(fault);
     }

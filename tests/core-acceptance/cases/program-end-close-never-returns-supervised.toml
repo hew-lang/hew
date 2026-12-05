@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-close-never-returns-supervised"
+intent = "A supervised child whose resource close never returns is reported and left behind; its earlier sibling and the earlier supervisor still stop, and the run exits 1."
+source = "cases/program-end-close-never-returns-supervised.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "main done\nloose stop\nc stop\nholder stop\nlease close begins\na stop\nfirst stop\n"
+exit = 1

@@ -1,12 +1,12 @@
 [[case]]
 id = "program-end-stuck-stop-while-main-waits"
-intent = "A supervisor stop whose child waits on nothing while main waits for the stop stalls the program: it is reported, main is cancelled, the child's hook runs and the run exits 1."
+intent = "A supervisor stop whose child waits on nothing while main waits for the stop stalls the program: on one worker thread the last worker to park reports it, cancels main and the stuck turn and runs that turn before it sleeps, so the child's hook runs and the run exits 1."
 source = "cases/program-end-stuck-stop-while-main-waits.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
 
 [case.env]
-HEW_DETERMINISTIC = ""
+HEW_WORKERS = "1"
 
 [case.expected]
 stdout = "consumer stop\n"

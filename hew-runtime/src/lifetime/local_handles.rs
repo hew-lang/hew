@@ -344,6 +344,10 @@ pub(crate) struct SupervisorControl {
     /// cleanup as a root and kept its claim. A losing stop reads this through
     /// its control reference, never through the allocation.
     handed_back: AtomicBool,
+    /// The claimed teardown owner stopped driving the tree without reclaiming
+    /// it: a child in it could not end. Nothing finishes it while the program
+    /// runs, so a parent stop waiting on it goes on without it.
+    left_behind: AtomicBool,
     /// Forceful request remains reachable after the direct route closes so a
     /// terminate can escalate an in-progress graceful supervisor stop.
     terminate_requested: AtomicBool,
@@ -378,6 +382,7 @@ impl SupervisorControl {
             runtime_id,
             pins: PinState::new(),
             handed_back: AtomicBool::new(false),
+            left_behind: AtomicBool::new(false),
             terminate_requested: AtomicBool::new(false),
             stop_constraint: Mutex::new(None),
             completion: Arc::default(),
@@ -536,9 +541,18 @@ impl SupervisorControl {
         self.pins.release_teardown();
     }
 
-    #[cfg(test)]
     pub(crate) fn teardown_is_claimed(&self) -> bool {
         self.pins.teardown_is_claimed()
+    }
+
+    /// Record that the claimed owner stopped driving the teardown unfinished.
+    pub(crate) fn leave_behind(&self) {
+        self.left_behind.store(true, Ordering::Release);
+    }
+
+    /// Whether a teardown owner still drives the tree to its end.
+    pub(crate) fn teardown_under_way(&self) -> bool {
+        self.teardown_is_claimed() && !self.left_behind.load(Ordering::Acquire)
     }
 
     /// Whether stable access is closed and every admitted operation drained.

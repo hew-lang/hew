@@ -4,7 +4,8 @@
 // turn is cancelled too, so the child's stop hook still runs. The run exits 1.
 //
 // Negative control: a stop that waits for the turn without a stall rule never
-// returns, and the run never ends.
+// returns, and the run never ends; so does a single worker that finds the stall
+// as it parks and then sleeps on the turn it cancelled.
 import std.stream;
 
 actor Consumer {

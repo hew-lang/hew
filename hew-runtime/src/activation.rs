@@ -290,14 +290,19 @@ pub(crate) unsafe fn park_suspended_activation(actor: *mut HewActor, cont: *mut 
     );
     true
 }
-/// Whether a stop is latched that the parking turn has not yet observed. A
-/// checked turn already cancelled by the latch parks only on its own cleanup,
-/// which its completions wake.
+/// Whether a stop is latched that the parking turn has not yet observed, or a
+/// stall's turn cancellation is asked for. A checked turn already cancelled by
+/// the latch parks only on its own cleanup, which its completions wake.
 ///
 /// # Safety
 /// The caller owns the actor's activation, which keeps its mailbox and checked
 /// invocation live.
 unsafe fn unobserved_stop(a: &HewActor) -> bool {
+    // A stall's turn cancellation is taken by the resume this requeue makes.
+    // SAFETY: the activation keeps the mailbox live.
+    if unsafe { mailbox::mailbox_turn_cancel_pending(a.mailbox.cast::<HewMailbox>()) } {
+        return true;
+    }
     // SAFETY: the activation keeps the mailbox live.
     if !unsafe { mailbox::mailbox_stop_requested(a.mailbox.cast::<HewMailbox>()) } {
         return false;
@@ -696,6 +701,17 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             unsafe { cancel_parked_activation_for_stop(actor) };
             return;
         }
+        // A stall cancelled the parked turn: it unwinds on this resume, and
+        // the messages queued behind it are discarded. The actor goes on.
+        // SAFETY: this worker owns the activation, its invocation borrow and
+        // the mailbox's consumer side.
+        if unsafe { mailbox::mailbox_take_turn_cancel(a.mailbox.cast::<HewMailbox>()) } {
+            // SAFETY: as above.
+            unsafe {
+                crate::actor_native::cancel_checked_turn(a);
+                mailbox::mailbox_discard_queued(a.mailbox.cast::<HewMailbox>());
+            }
+        }
         // SAFETY: `actor` is owned by this frame (we hold the Running CAS); the
         // parked handle is the executor-owned frame the suspend edge stored.
         unsafe { resume_suspended_activation(actor) };
@@ -767,6 +783,8 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             if msg.is_null() {
                 break;
             }
+            // SAFETY: this activation owns the mailbox's consumer side.
+            unsafe { mailbox::mailbox_begin_turn(mailbox) };
 
             // Route by the node's TYPED provenance. An exhaustive `match`: the
             // two channels are different types, not different values of one

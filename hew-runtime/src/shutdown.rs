@@ -484,8 +484,8 @@ pub(crate) fn finish_program() -> bool {
         crate::program_end::leave();
         return true;
     }
-    let end = crate::program_end::finish_root();
-    crate::program_end::settle(end);
+    crate::program_end::finish_root();
+    crate::program_end::settle();
     stop_program()
 }
 
@@ -520,17 +520,18 @@ pub extern "C" fn hew_shutdown_wait() -> c_int {
 
 /// The stop order (HEW-SPEC-2026 §5.9.4). A supervisor stop already under way
 /// finishes first, then `#[background]` actors end quietly. Unsupervised
-/// actors stop next: stop is requested of all of them in reverse spawn order,
-/// then they are awaited together, so their stop hooks can still call
-/// supervised services. Then each top-level supervisor stops, latest first,
-/// and stops its children in reverse start order. A stop hook may start any of
-/// these, so the order repeats until none is left.
+/// actors stop next: admission closes for all of them, stop is requested in
+/// reverse spawn order, then they are awaited together, so their stop hooks
+/// can still call supervised services. Then each top-level supervisor stops,
+/// latest first, and stops its children in reverse start order. A stop hook
+/// may start any of these, so the order repeats until none is left.
 ///
-/// A stop has no limit of its own: hooks run as long as they need. One that
-/// nothing can wake is a stall, which is reported, and the stuck work is
-/// cancelled by the phase that ends it, so the rest of the program still
-/// stops. False when that cancellation cannot end it either; the runtime then
-/// stays installed.
+/// A stop has no limit of its own: hooks run as long as they need. Work that
+/// nothing can wake is a stall (§5.9.5), which is reported: every parked
+/// handler turn is cancelled, so a hook waiting on one goes on; a stuck hook is
+/// then terminated, and an actor whose cleanup still waits after that is left
+/// behind while the rest of the program stops. False when one was left
+/// behind; the runtime then stays installed.
 pub(crate) fn stop_actors() -> bool {
     stop_in_order(StopSelection::Unsupervised)
 }
@@ -549,6 +550,13 @@ fn stop_in_order(selection: StopSelection) -> bool {
     runtime.shutdown_ingress.close();
     crate::timer_periodic::quiesce_periodic_timers();
     reactor::close_listener_admission();
+    // Actors that not even termination could end.
+    let mut left: Vec<ActorIncarnation> = Vec::new();
+    let unfinished = |selection, left: &[ActorIncarnation]| {
+        let mut actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(selection);
+        actors.retain(|live| !left.contains(live));
+        actors
+    };
     let mut confirmed = false;
     loop {
         // A supervisor stop under way, such as one `main` or a stop hook
@@ -562,20 +570,18 @@ fn stop_in_order(selection: StopSelection) -> bool {
         }
         // `#[background]` actors go next, quietly, and so do any that a stop
         // hook starts (HEW-SPEC-2026 §5.9.1).
-        let background = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(
-            StopSelection::Background,
-        );
+        let background = unfinished(StopSelection::Background, &left);
         if !background.is_empty() {
-            if end_together(&background, Request::Terminate) == Ended::Stuck {
-                return false;
+            if let Ended::Stuck(stuck) = end_together(&background, Request::Terminate) {
+                left.extend(stuck);
             }
             confirmed = false;
             continue;
         }
-        let actors = crate::lifetime::live_actors::unfinished_in_reverse_spawn_order(selection);
+        let actors = unfinished(selection, &left);
         if !actors.is_empty() {
-            if end_together(&actors, Request::Stop) == Ended::Stuck {
-                return false;
+            if let Ended::Stuck(stuck) = end_together(&actors, Request::Stop) {
+                left.extend(stuck);
             }
             confirmed = false;
             continue;
@@ -596,7 +602,7 @@ fn stop_in_order(selection: StopSelection) -> bool {
             continue;
         }
         if confirmed {
-            return true;
+            return left.is_empty();
         }
         // Confirm the selection once the runtime is quiet: a spawn may still
         // be publishing. Work that is stuck now has no later phase to end it.
@@ -632,10 +638,12 @@ fn await_supervisor_stops() -> bool {
     }
 }
 
+use crate::lifetime::live_actors::ActorIncarnation;
+
 /// An actor whose end was requested: its completion, and whether it has been
 /// terminated since.
 type Stopping = (
-    crate::lifetime::live_actors::ActorIncarnation,
+    ActorIncarnation,
     std::sync::Arc<crate::actor_native::NativeActorCompletion>,
     bool,
 );
@@ -645,49 +653,30 @@ type Stopping = (
 enum Request {
     /// Its `#[on(stop)]` hooks run. One that nothing can wake is a stall.
     Stop,
-    /// `terminate` semantics for a `#[background]` actor: no hook runs and
-    /// nothing is reported.
+    /// `terminate` semantics for a `#[background]` actor: no hook runs.
     Terminate,
 }
 
 /// Where a group the stop sequence ended came to rest.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum Ended {
     /// Every one finished and the runtime is quiet.
     Quiet,
-    /// Every one finished, but work outside the group is stuck: a turn of an
-    /// actor the order ends later, which that phase cancels so its hook runs.
+    /// Every one finished, but work outside the group is stuck: work of an
+    /// actor the order ends later, which that phase recovers.
     Elsewhere,
-    /// One could not be ended, even by cancellation.
-    Stuck,
+    /// These could not be ended, even by termination: what their cleanup
+    /// waits for cannot arrive.
+    Stuck(Vec<ActorIncarnation>),
 }
 
-/// Request each actor's end in the given order, then wait until every one has
-/// finished and the runtime is quiet. Once nothing can wake anything, the
-/// group settles on its own actors: a stall in work the order reaches later
-/// is that phase's to cancel.
-fn end_together(
-    actors: &[crate::lifetime::live_actors::ActorIncarnation],
-    request: Request,
-) -> Ended {
-    let mut stopping: Vec<Stopping> = actors
-        .iter()
-        .filter_map(|&live| {
-            let pin = crate::lifetime::live_actors::pin_incarnation(live)?;
-            let completion = pin.actor().native_completion().cloned()?;
-            if !completion.is_finished() {
-                // SAFETY: the identity pin retains this exact allocation for
-                // the request. Workers own its cleanup continuation.
-                unsafe {
-                    match request {
-                        Request::Stop => crate::actor::hew_actor_stop(pin.as_ptr()),
-                        Request::Terminate => crate::actor::hew_actor_terminate(pin.as_ptr()),
-                    }
-                }
-            }
-            Some((live, completion, false))
-        })
-        .collect();
+/// Close admission for the whole group, request each actor's end in the given
+/// order, then wait until every one has finished and the runtime is quiet.
+/// Once nothing can wake anything, the stall cancels every parked handler
+/// turn; when nothing more can be cancelled the group's stuck members are
+/// terminated, and those still stuck after that are returned.
+fn end_together(actors: &[ActorIncarnation], request: Request) -> Ended {
+    let mut stopping = request_together(actors, request);
     let settled = |stopping: &[Stopping]| {
         stopping
             .iter()
@@ -745,10 +734,20 @@ fn end_together(
         {
             return Ended::Elsewhere;
         }
-        if request == Request::Terminate || !ours {
-            return Ended::Stuck;
+        // A hook that waits on a parked handler turn is answered once that
+        // turn is cancelled.
+        let Some(_escalation) = crate::program_end::report_stop_stall() else {
+            continue;
+        };
+        if !ours {
+            return Ended::Stuck(
+                stopping
+                    .iter()
+                    .filter(|(_, completion, _)| !completion.is_finished())
+                    .map(|(live, _, _)| *live)
+                    .collect(),
+            );
         }
-        crate::program_end::report_stop_stall();
         for (live, completion, terminated) in &mut stopping {
             if completion.is_finished() || *terminated {
                 continue;
@@ -761,6 +760,43 @@ fn end_together(
             }
         }
     }
+}
+
+/// Close admission for the whole group, then request each actor's end in the
+/// given order.
+fn request_together(actors: &[ActorIncarnation], request: Request) -> Vec<Stopping> {
+    let pinned: Vec<_> = actors
+        .iter()
+        .filter_map(|&live| {
+            let pin = crate::lifetime::live_actors::pin_incarnation(live)?;
+            let completion = pin.actor().native_completion().cloned()?;
+            Some((live, pin, completion))
+        })
+        .collect();
+    if request == Request::Stop {
+        for (_, pin, completion) in &pinned {
+            if !completion.is_finished() {
+                // SAFETY: the identity pin retains this exact allocation.
+                unsafe { crate::actor::close_admission(pin.as_ptr()) };
+            }
+        }
+    }
+    pinned
+        .into_iter()
+        .map(|(live, pin, completion)| {
+            if !completion.is_finished() {
+                // SAFETY: the identity pin retains this exact allocation for
+                // the request. Workers own its cleanup continuation.
+                unsafe {
+                    match request {
+                        Request::Stop => crate::actor::hew_actor_stop(pin.as_ptr()),
+                        Request::Terminate => crate::actor::hew_actor_terminate(pin.as_ptr()),
+                    }
+                }
+            }
+            (live, completion, request == Request::Terminate)
+        })
+        .collect()
 }
 
 /// Whether the scheduler and reactor are quiet. A `#[background]` actor that a
@@ -1099,11 +1135,10 @@ mod tests {
     fn a_finished_root_requests_nothing() {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
-        let end = crate::program_end::finish_root();
-        assert_eq!(end, crate::program_end::End::Done);
+        crate::program_end::finish_root();
         assert_eq!(hew_shutdown_phase(), PHASE_RUNNING);
         assert!(admit_external_work().is_ok(), "admission stays open");
-        crate::program_end::settle(end);
+        crate::program_end::settle();
         assert_eq!(hew_shutdown_phase(), PHASE_STOPPING);
         reset_shutdown_state();
     }

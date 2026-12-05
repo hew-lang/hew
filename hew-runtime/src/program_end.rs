@@ -20,7 +20,9 @@
 //! and wakes shutdown observers. Admitted work and restart backoffs continue.
 //! A `within` deadline that arrives while work remains cuts
 //! it: `main` is cancelled, busy actors are terminated, both are reported, and
-//! the run fails. Work that nothing can ever wake is a stall, reported at once.
+//! the run fails. Work that nothing can ever wake is a stall, reported at once:
+//! `main`, when it waits, and every parked handler turn are cancelled, so what
+//! remains still finishes and stops in order.
 //! Stopping runs the same sequence whichever way the program got there.
 //!
 //! This module owns the request record, the decision of when the program has
@@ -62,15 +64,6 @@ use crate::wake::blocking::Readiness;
 /// cancellation, not doing work, and runs on the wall clock: only foreign code
 /// can overrun it.
 const CANCELLATION_GRACE: Duration = Duration::from_secs(1);
-
-/// How a program with a finished root came to its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum End {
-    /// No work remains, or what remained was cut or reported already.
-    Done,
-    /// Work remains that nothing can ever wake.
-    Stalled,
-}
 
 /// The externally visible step a program has reached, published to the
 /// platform for its readers (`hew_shutdown_phase`, blocked sends).
@@ -160,10 +153,6 @@ struct State {
     stage: Stage,
     /// The wheel entry whose firing applies the deadline.
     deadline_timer: Option<HewTimerHandle>,
-    /// Actors whose turn was suspended when the program stalled. Nothing can
-    /// wake those turns, so the stop sequence cancels them and their hooks
-    /// still run.
-    stalled_turns: Vec<u64>,
     /// A stall was reported. A program reports one: it then ends.
     stall_reported: bool,
     /// Sticky observers that reached a suspension after expiry on a native
@@ -187,7 +176,6 @@ impl State {
             root_finished_ns: None,
             stage: Stage::Running,
             deadline_timer: None,
-            stalled_turns: Vec::new(),
             stall_reported: false,
             #[cfg(not(target_arch = "wasm32"))]
             cut_observers: Vec::new(),
@@ -818,12 +806,15 @@ pub(crate) fn exit_without_cut(reason: &str) -> ! {
 // The end loop
 // ---------------------------------------------------------------------------
 
-/// The process root finished: run until the program's work is done, cut by a
-/// shutdown deadline, or stalled.
+/// The process root finished: run until the program's work is done, or cut by
+/// a shutdown deadline, or until a stall leaves nothing more to cancel.
 ///
 /// Periodic handlers keep ticking, listeners keep accepting and supervisors
-/// keep restarting while work remains, exactly as before the root finished.
-pub(crate) fn finish_root() -> End {
+/// keep restarting while work remains, exactly as before the root finished. A
+/// stall cancels what nothing can wake; the turns it cancelled then unwind and
+/// the work behind them goes on, so the stop order starts from a program that
+/// settled.
+pub(crate) fn finish_root() {
     lock().root_finished_ns = Some(now_ns());
     loop {
         let edge = EdgeSample::take();
@@ -834,11 +825,6 @@ pub(crate) fn finish_root() -> End {
             let mut state = lock();
             while state.stage == Stage::Cutting || state.admission == Admission::Notifying {
                 state = PROGRAM.changed.wait_or_recover(state);
-            }
-            if state.stage != Stage::Running {
-                // The cut, or the stall report, already applied to what
-                // remained; what it left is in cleanup, which Stop waits for.
-                return End::Done;
             }
             state.admission
         };
@@ -852,16 +838,19 @@ pub(crate) fn finish_root() -> End {
                 request(Origin::Program, None);
                 continue;
             }
-            return End::Done;
+            return;
         }
         if crate::driver::active() {
             if crate::driver::advance_program(crate::platform::executor::program_work_remains)
                 == crate::driver::Advance::Stuck
+                && !report_stall()
             {
-                return End::Stalled;
+                return;
             }
         } else if has_stalled() {
-            return End::Stalled;
+            if !report_stall() {
+                return;
+            }
         } else {
             edge.wait(unarmed_deadline());
         }
@@ -902,6 +891,7 @@ fn stall_main_if_stuck() {
 /// `still` finds it, before and after the scan: a `main` that woke, or parked
 /// again, between the looks may have made work the scan missed.
 fn stuck_while(still: impl Fn() -> Option<u64>) -> bool {
+    look_for_stall();
     still().is_some_and(|before| {
         !crate::platform::executor::program_can_progress() && still() == Some(before)
     })
@@ -911,6 +901,7 @@ fn stuck_while(still: impl Fn() -> Option<u64>) -> bool {
 /// suspended and nothing can wake it. An armed deadline is a timer: what
 /// nothing else wakes, it cuts.
 pub(crate) fn has_stalled() -> bool {
+    look_for_stall();
     !crate::platform::executor::program_can_progress()
         && census().actors.iter().any(ActorWork::is_suspended)
 }
@@ -935,12 +926,8 @@ fn main_is_still() -> Option<u64> {
     }
 }
 
-/// Report how the program's work ended. Returns once the remaining actors may
-/// stop in order.
-pub(crate) fn settle(end: End) {
-    if end == End::Stalled {
-        report_stall();
-    }
+/// The program's work ended: actors may stop in order.
+pub(crate) fn settle() {
     let timer = {
         let mut state = lock();
         while state.stage == Stage::Cutting {
@@ -956,41 +943,132 @@ pub(crate) fn settle(end: End) {
     crate::platform::executor::publish_shutdown_phase(Phase::Stopping);
 }
 
-/// Report a stall: work remains that nothing can wake.
-pub(crate) fn report_stall() {
-    {
-        let mut state = lock();
-        if state.stage == Stage::Running {
-            state.stage = Stage::Ended;
-        }
+/// Serializes a stall's recovery: its report, the cancellations it makes and,
+/// when nothing more can be cancelled, the [`Escalation`] that ends what is
+/// stuck. On worker threads a stop, the program's end and a parking worker
+/// can each find the same stall; the first recovers it, and each later one
+/// finds that recovery and looks again rather than acting on what it saw
+/// before. The driver runs one participant at a time.
+static STALL: Mutex<()> = Mutex::new(());
+
+/// Grows with each stall recovery, under [`STALL`].
+static RECOVERIES: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// The recoveries this thread had seen when it last looked for a stall.
+    static LOOKED_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A threaded look for a stall begins: a recovery after this point is one it
+/// may not have seen.
+fn look_for_stall() {
+    LOOKED_AT.set(RECOVERIES.load(Ordering::SeqCst));
+}
+
+/// Whether this thread found its stall before a recovery that may have woken
+/// what it found stuck. The caller holds [`STALL`].
+fn recovered_since_look() -> bool {
+    !crate::driver::active() && LOOKED_AT.get() != RECOVERIES.load(Ordering::SeqCst)
+}
+
+/// A recovery is complete: threads that looked before it look again.
+fn recovered() {
+    RECOVERIES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// A stall that nothing more can cancel. Its holder ends what is stuck, a stop
+/// hook or a close that only its stop can end, before another reporter
+/// decides anything: dropping it completes the recovery.
+pub(crate) struct Escalation {
+    _stall: MutexGuard<'static, ()>,
+}
+
+impl Drop for Escalation {
+    fn drop(&mut self) {
+        recovered();
     }
+}
+
+/// Nothing can wake the work that remains after `main` returned: report it
+/// once and cancel every parked handler turn. Returns whether the program can
+/// go on: a turn was newly cancelled, or an earlier recovery may have woken
+/// it. False when nothing more can be cancelled.
+pub(crate) fn report_stall() -> bool {
+    let _stall = STALL.lock_or_recover();
+    if recovered_since_look() {
+        return true;
+    }
+    end_running_stage();
     write_stall_report();
+    let cancelled = cancel_stalled_turns();
+    recovered();
+    cancelled
 }
 
-/// Report a stop that nothing can wake. While `main` waits for something the
-/// program has stalled: `main` is cancelled as well.
-pub(crate) fn report_stop_stall() {
-    if !stall_main() {
-        write_stall_report();
+/// A stop that nothing can wake: report it once and cancel every parked
+/// handler turn, and `main` when it waits for something, since the program
+/// has then stalled. `None` when the stop can go on: something was newly
+/// cancelled, or an earlier recovery may have woken it. Otherwise what is
+/// stuck is a stop hook or a close, which the caller ends under the returned
+/// [`Escalation`].
+pub(crate) fn report_stop_stall() -> Option<Escalation> {
+    let stall = STALL.lock_or_recover();
+    if recovered_since_look() {
+        return None;
+    }
+    let main = main_waits_while_running() && {
+        end_running_stage();
+        true
+    };
+    write_stall_report();
+    if main {
+        cancel_main();
+    }
+    if cancel_stalled_turns() | main {
+        recovered();
+        return None;
+    }
+    Some(Escalation { _stall: stall })
+}
+
+/// Nothing can run while `main` waits: the program stalled. Report it and
+/// cancel `main`, whose cleanup then runs, and every parked handler turn.
+/// Returns false when `main` is not what waits, its cancellation already
+/// failed to wake it, or an earlier recovery may have woken the program.
+pub(crate) fn stall_main() -> bool {
+    let _stall = STALL.lock_or_recover();
+    if recovered_since_look() || !main_waits_while_running() {
+        return false;
+    }
+    end_running_stage();
+    write_stall_report();
+    cancel_main();
+    cancel_stalled_turns();
+    recovered();
+    true
+}
+
+/// Whether `main` waits for something while the program still runs.
+fn main_waits_while_running() -> bool {
+    let state = lock();
+    state.stage == Stage::Running && matches!(state.main, MainTask::Live(main) if main.is_waiting())
+}
+
+/// A stall ends what was running: a later deadline has nothing to cut.
+fn end_running_stage() {
+    let mut state = lock();
+    if state.stage == Stage::Running {
+        state.stage = Stage::Ended;
     }
 }
 
+/// Write the stall report, once for the program. The caller holds [`STALL`].
 fn write_stall_report() {
-    // A second reporter waits until the report is out: what it cancels next
-    // would otherwise change what the report describes.
-    static WRITING: Mutex<()> = Mutex::new(());
-    let _writing = WRITING.lock_or_recover();
     if std::mem::replace(&mut lock().stall_reported, true) {
         return;
     }
     let main = main_activity(&lock());
     let work = census();
-    lock().stalled_turns.extend(
-        work.actors
-            .iter()
-            .filter(|line| line.is_suspended())
-            .map(|line| line.id),
-    );
     // When only `main` is stuck, the heading names it rather than no actors.
     let waiting = if work.is_empty() && main.is_some() {
         "main waits".to_owned()
@@ -1005,25 +1083,24 @@ fn write_stall_report() {
     crate::exit_status::record_unfinished_work();
 }
 
-/// Whether the actor's turn was suspended when the program stalled.
-pub(crate) fn turn_stalled(actor: u64) -> bool {
-    lock().stalled_turns.contains(&actor)
-}
-
-/// The driver has nothing to run while `main` waits: the program stalled.
-/// Report it and cancel `main`, whose cleanup then runs. Returns false when
-/// `main` is not what waits, or its cancellation already failed to wake it.
-pub(crate) fn stall_main() -> bool {
-    {
-        let state = lock();
-        let waits = matches!(state.main, MainTask::Live(main) if main.is_waiting());
-        if state.stage != Stage::Running || !waits {
-            return false;
+/// Cancel every handler turn parked where nothing can wake it, keeping its
+/// actor: the turn unwinds, the messages queued behind it are discarded and
+/// the actor serves later ones and stops in order with its hooks. Returns
+/// whether one was newly cancelled. The caller holds [`STALL`].
+fn cancel_stalled_turns() -> bool {
+    let mut cancelled = false;
+    for live in crate::lifetime::live_actors::snapshot_live_incarnations() {
+        let Some(pin) = crate::lifetime::live_actors::pin_incarnation(live) else {
+            continue;
+        };
+        if pin.actor().is_background() || !suspended_turn_holds_work(pin.actor()) {
+            continue;
         }
+        // SAFETY: the identity pin retains this exact allocation for the
+        // request.
+        cancelled |= unsafe { crate::actor::request_turn_cancel(pin.as_ptr()) };
     }
-    report_stall();
-    cancel_main();
-    true
+    cancelled
 }
 
 /// The turns, and the `main`, a cut waits for to reach a safepoint.
@@ -1776,7 +1853,7 @@ mod tests {
 
         main.finish(true);
         assert_eq!(lock().main, MainTask::Cancelled);
-        assert_eq!(finish_root(), End::Done);
+        finish_root();
         crate::exit_status::reset_process_exit_status();
         reset();
         // SAFETY: the creator reference is consumed once.
@@ -1810,7 +1887,7 @@ mod tests {
         });
         assert!(!crate::exit_status::unfinished_work());
         assert_eq!(lock().stage, Stage::Running, "nothing was cut");
-        assert_eq!(finish_root(), End::Done);
+        finish_root();
         reset();
         // SAFETY: the creator reference is consumed once.
         unsafe { hew_cancel_token_release(token) };

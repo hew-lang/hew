@@ -296,6 +296,13 @@ interface ActorInstance {
   /// of its own turn or hook overwrites it, as the native suspension does.
   wait: TurnWait | null;
   terminalHook: FrameContext | null;
+  /// Its hooks are done and its state is being released.
+  releasing?: boolean;
+  /// The resource close that release last parked in.
+  terminalClose?: FrameContext;
+  /// Not even termination could end it: what its cleanup waits for cannot
+  /// arrive, and the stop order goes on without it.
+  leftBehind?: boolean;
   closed: Array<() => void>;
   supervisor?: { owner: SupervisorInstance; child: number };
 }
@@ -311,6 +318,12 @@ interface SupervisorInstance {
   terminating: boolean;
   teardownChild: VmValue | null;
   teardownCancelTimer: (() => void) | null;
+  /// Leave the child its teardown waits on behind and stop the next one.
+  teardownLeave?: () => void;
+  /// A child was left behind: the tree never finishes its stop.
+  leftChild?: boolean;
+  /// Its stop went past every child and left one behind.
+  leftBehind?: boolean;
   restartTimes: number[];
   /// Effective restart delay per slot; `null` or a zero initial restarts at once.
   backoffs: Array<{ initial: bigint; maximum: bigint } | null>;
@@ -599,7 +612,7 @@ class ExecutorV1 {
   private mainCode = 0n;
   /// A stall or a deadline cut ended work that was never finished.
   private workLost = false;
-  /// A stall is reported once while work finishes and once while it stops.
+  /// A program reports one stall.
   private stallReported = false;
 
   private readonly pkg: PackageV1;
@@ -620,7 +633,11 @@ class ExecutorV1 {
       this.managedRetained(value, type),
     );
     this.directories = new BrowserDirectories(options.directoryRoots);
-    this.scheduler = new FrameScheduler(trace, policy);
+    this.scheduler = new FrameScheduler(
+      trace,
+      policy,
+      (id) => this.actors.get(id)?.layout.background === true,
+    );
     this.semaphores = new Semaphores((nanos, ready) =>
       this.scheduler.after(nanos, ready),
     );
@@ -4694,14 +4711,17 @@ class ExecutorV1 {
     }
   }
 
-  /// Only an actor's own turn or hook records; its tasks and generators park
-  /// on their own contexts, and the turn records what it awaits of them.
+  /// Only an actor's own turn or hook records, and a resource close its
+  /// state release runs; its tasks and generators park on their own
+  /// contexts, and the turn records what it awaits of them.
   private recordWait(act: Activation, wait: TurnWait | null | undefined): void {
     const actor = act.context.actor;
+    if (wait === undefined || !actor) return;
+    if (actor.releasing) actor.terminalClose = act.context;
     if (
-      wait !== undefined &&
-      actor &&
-      (act.context === actor.active || act.context === actor.terminalHook)
+      act.context === actor.active ||
+      act.context === actor.terminalHook ||
+      act.context === actor.terminalClose
     )
       actor.wait = wait;
   }
@@ -8156,17 +8176,35 @@ class ExecutorV1 {
       owner.teardownCancelTimer?.();
       owner.teardownCancelTimer = null;
       owner.teardownChild = null;
+      owner.teardownLeave = undefined;
       if (childIndex >= 0) {
         const index = childIndex--;
         const child = owner.children[index]!;
+        // The child's end, or the stall that leaves it behind, moves on once.
+        let moved = false;
+        const done = () => {
+          if (moved) return;
+          moved = true;
+          next();
+        };
         owner.teardownChild = child;
+        owner.teardownLeave = () => {
+          owner.leftChild = true;
+          done();
+        };
         const stopNs = this.childStopBudget(owner, index);
         if (!owner.terminating && stopNs !== null && stopNs > 0) {
           owner.teardownCancelTimer = this.scheduler.after(BigInt(stopNs), () =>
             this.terminateChild(child),
           );
         }
-        this.stopChild(child, next, owner.terminating || stopNs === 0);
+        this.stopChild(child, done, owner.terminating || stopNs === 0);
+        return;
+      }
+      if (owner.leftChild) {
+        // The tree never finishes its stop; what waits on it goes on.
+        owner.leftBehind = true;
+        for (const wake of owner.closed.splice(0)) wake();
         return;
       }
       this.closeValueAsync(
@@ -8293,6 +8331,7 @@ class ExecutorV1 {
           ),
         );
       } else {
+        actor.releasing = true;
         this.closeValueAsync(
           actor.state,
           this.faultText(actor.closingFault),
@@ -8565,27 +8604,26 @@ class ExecutorV1 {
     );
   }
 
-  /// Cancel what can never wake. `main` unwinds. A stuck turn is cancelled and
-  /// its actor's queue discarded; the actor itself still stops in order with
-  /// its hooks. An actor stuck in its own stop, or whose turn already ignored
-  /// its cancellation, is terminated. False when nothing is left to cancel.
+  /// Cancel what can never wake (HEW-SPEC-2026 §5.9.5). `main` unwinds, and
+  /// every parked handler turn is cancelled and its actor's queue discarded;
+  /// the actor itself still stops in order with its hooks. When nothing more
+  /// can be cancelled, an actor stuck in its stop is terminated, and one whose
+  /// cleanup still waits after that is left behind. False when nothing is
+  /// left to do.
   private cancelStalledWork(): boolean {
     let cancelled = this.cancelMain();
     const stuck = this.actorsWithWork().reverse();
     const emptied: ActorInstance[] = [];
     for (const actor of stuck) {
       const turn = actor.turn ? actor.active : null;
-      const stopping = this.phase === "stopping" && actor.closing;
-      if (turn && !turn.pendingCancellation && !stopping) {
-        turn.pendingCancellation = {
-          kind: "panic",
-          message: "task cancelled",
-          cancelled: true,
-        };
-        turn.cancel?.(turn.pendingCancellation);
-        emptied.push(actor);
-      } else if (!actor.terminating) this.requestActorTerminate(actor);
-      else continue;
+      if (!turn || turn.pendingCancellation) continue;
+      turn.pendingCancellation = {
+        kind: "panic",
+        message: "task cancelled",
+        cancelled: true,
+      };
+      turn.cancel?.(turn.pendingCancellation);
+      emptied.push(actor);
       cancelled = true;
     }
     for (const actor of emptied)
@@ -8598,7 +8636,40 @@ class ExecutorV1 {
         this.cancelConstruction(owner.constructor);
         cancelled = true;
       }
+    if (cancelled) return true;
+    for (const actor of stuck)
+      if (!actor.terminating) {
+        this.requestActorTerminate(actor);
+        cancelled = true;
+      }
+    if (cancelled) return true;
+    for (const actor of stuck) cancelled = this.leaveBehind(actor) || cancelled;
+    // A supervisor stop that reached a nested tree left behind by a stop
+    // another owner requested goes on to its next child.
+    for (const owner of this.supervisors.values()) {
+      const child = owner.teardownChild;
+      if (
+        child?.kind === "supervisor" &&
+        this.supervisorFor(child).leftBehind
+      ) {
+        owner.teardownLeave?.();
+        cancelled = true;
+      }
+    }
     return cancelled;
+  }
+
+  /// Not even termination ended `actor`: what its cleanup waits for cannot
+  /// arrive. A supervisor stop waiting on it goes on to the next child. True
+  /// when one did.
+  private leaveBehind(actor: ActorInstance): boolean {
+    if (actor.leftBehind) return false;
+    actor.leftBehind = true;
+    const owner = actor.supervisor?.owner;
+    const child = owner?.teardownChild;
+    if (child?.kind !== "actor" || this.actorFor(child) !== actor) return false;
+    owner!.teardownLeave?.();
+    return true;
   }
 
   private cancelConstruction(constructor: FrameContext): void {
@@ -8681,7 +8752,11 @@ class ExecutorV1 {
   /// runtime names the process thread.
   private workLine(actor: ActorInstance): string {
     const running = this.running && this.current.context.actor === actor;
-    const parked = Boolean(actor.active?.parked || actor.terminalHook?.parked);
+    const parked = Boolean(
+      actor.active?.parked ||
+      actor.terminalHook?.parked ||
+      actor.terminalClose?.parked,
+    );
     const activity = running
       ? "running on the main thread"
       : this.scheduler.isReady(actor.id)
@@ -8713,7 +8788,6 @@ class ExecutorV1 {
   private async stopProgram(): Promise<void> {
     this.phase = "stopping";
     this.ended = true;
-    this.stallReported = false;
     this.scheduler.clearDeadline();
     for (const actor of this.actors.values()) this.cancelActorTimers(actor);
     const seen = new Set<ActorInstance | SupervisorInstance>();

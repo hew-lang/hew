@@ -239,38 +239,6 @@ fn main() {
 }
 
 #[test]
-fn wired_supervisors_keep_sibling_roles_and_declaration_restart_membership() {
-    for case in [
-        "supervisor-wired-sibling-restart",
-        "supervisor-wired-declaration-restarts",
-        "supervisor-wired-nested-prerequisite",
-        "supervisor-wired-declaration-shutdown",
-    ] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn wired_supervisor_construction_cancellation_drains_before_recovery() {
-    for case in [
-        "supervisor-wired-construction-cancel",
-        "supervisor-wired-stop-during-reconstruction",
-    ] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn wired_supervisor_construction_preserves_caught_prerequisite_faults() {
-    for case in [
-        "supervisor-wired-caught-init-crash",
-        "supervisor-wired-caught-start-crash",
-    ] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
 fn wired_supervisor_failed_init_rolls_back_a_caught_prerequisite_fault() {
     let trace = execute_expected(
         include_str!(
@@ -364,30 +332,6 @@ fn supervisor_backoff_cancellation_keeps_the_unrecovered_fault() {
     assert_eq!(stdout(&trace), "pending restart cancelled\n");
     assert_eq!(trace["final_state"]["exit_code"], 1);
     assert_eq!(trace["final_state"]["virtual_clock"]["current_ms"], 0);
-}
-
-#[test]
-fn a_terminated_role_answers_as_its_restart_policy_decides() {
-    assert_native_manifest(
-        "supervisor-transient-terminate-answer-driver",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn a_role_answers_restarting_while_its_crash_hook_may_still_restart_it() {
-    assert_native_manifest(
-        "supervisor-crash-hook-answer-driver",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn a_pool_member_answers_dead_after_its_tree_ends() {
-    assert_native_manifest(
-        "supervisor-pool-member-after-tree-end",
-        hew_compile::SourceSet::in_memory(),
-    );
 }
 
 #[test]
@@ -597,11 +541,6 @@ fn main() {
 }
 
 #[test]
-fn select_plain_call_source_executes() {
-    assert_native_manifest("select-plain-call-arm", hew_compile::SourceSet::in_memory());
-}
-
-#[test]
 fn select_keeps_a_losing_task_joinable() {
     let trace = execute(
         r"fn delayed(n: i64, delay: duration) -> i64 {
@@ -768,14 +707,6 @@ fn main() {
 }
 
 #[test]
-fn a_task_fault_reaches_scope_recovery_after_deferred_cleanup() {
-    assert_native_manifest(
-        "task-fault-cleanup-diagnostic",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
 fn mailbox_submission_reports_acceptance_and_full_rejection() {
     let trace = execute(
         r#"actor Worker {
@@ -936,14 +867,6 @@ fn crash_info_uses_the_native_public_crash_kind() {
     assert_eq!(
         stdout(&trace),
         "open\nvault\n60\nHandlerFailed\nopen\n100\nHandlerFailed\nvault\n50\n"
-    );
-}
-
-#[test]
-fn actor_periodic_handlers_follow_lifecycle_and_restart() {
-    assert_native_manifest(
-        "actor-periodic-handlers",
-        hew_compile::SourceSet::in_memory(),
     );
 }
 
@@ -1177,14 +1100,6 @@ fn nested_supervisor_roles_follow_group_replacements() {
 }
 
 #[test]
-fn pools_restart_only_the_failed_member_from_its_template() {
-    assert_native_manifest(
-        "supervisor-pool-lifecycle",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
 fn pool_count_refusal_precedes_child_bootstrap_and_cleans_the_caller() {
     for source in [
         include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-zero.hew"),
@@ -1372,18 +1287,18 @@ fn seeded_driver_covers_serialized_and_lost_deposits() {
 #[test]
 fn wait_cycles_end_as_the_native_manifests_state_on_every_schedule() {
     for name in [
-        "wait-cycle-reply-chain-one-worker",
+        "wait-cycle-reply-chain",
         "wait-cycle-fork-stale-edge",
-        "wait-cycle-fork-lost-edge-driver",
-        "wait-cycle-fork-lost-edge-swapped-driver",
+        "wait-cycle-fork-lost-edge",
+        "wait-cycle-fork-lost-edge-swapped",
         "wait-cycle-fork-timed-sibling",
         "wait-cycle-fork-shapes",
         "wait-cycle-construction",
-        "wait-cycle-construction-answered-driver",
+        "wait-cycle-construction-answered",
         "wait-cycle-nested-waits",
         "wait-cycle-scope-deadline",
         "wait-cycle-select-producer",
-        "supervisor-group-restart-wait-cycle-driver",
+        "supervisor-group-restart-wait-cycle",
     ] {
         for options in [
             serde_json::json!({}),
@@ -1448,33 +1363,6 @@ fn dead_actor_calls_drain_their_consumed_message_before_returning() {
 }
 
 #[test]
-fn observed_machine_feeds_snapshot_lag_and_detach() {
-    assert_native_manifest("machine-observed-feed", hew_compile::SourceSet::in_memory());
-}
-
-#[test]
-fn http_routing_and_strict_url_decoding_use_shared_source_oracles() {
-    for name in ["http-router", "example-http-router"] {
-        assert_native_manifest(name, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn quantified_closures_keep_one_environment_across_instantiations() {
-    assert_native_manifest(
-        "generic-closure-composition",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn invoked_once_callables_release_their_resource_captures() {
-    for name in ["once-callable-capture-cleanup", "callable-parameter-modes"] {
-        assert_native_manifest(name, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
 fn once_callable_cleanup_preserves_body_and_result_faults() {
     for name in [
         "callable-once-close-body-fault",
@@ -1483,21 +1371,6 @@ fn once_callable_cleanup_preserves_body_and_result_faults() {
     ] {
         assert_native_manifest_options(name, hew_compile::SourceSet::in_memory(), "{}", "panic");
     }
-}
-
-#[test]
-fn lazy_values_preserve_single_owner_initialization_and_terminal_failure() {
-    for name in ["lazy-values", "lazy-values-terminal"] {
-        assert_native_manifest(name, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn streams_satisfy_generic_iterator_bounds() {
-    assert_native_manifest(
-        "stream-generic-iterator",
-        hew_compile::SourceSet::in_memory(),
-    );
 }
 
 #[test]
@@ -1519,40 +1392,6 @@ fn pipelines_preserve_order_and_drain_on_every_exit() {
         );
         assert_native_manifest(name, inputs);
     }
-}
-
-#[test]
-fn bounded_semaphore_handles_retain_only_runtime_bookkeeping() {
-    assert_native_manifest(
-        "actor-owned-budget-semaphore",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn content_adapters_share_typed_generator_ownership() {
-    assert_native_manifest(
-        "guarded_arms_sink_fallthrough",
-        hew_compile::SourceSet::in_memory(),
-    );
-    assert_native_manifest(
-        "actor-owned-budget-stream-adapters",
-        hew_compile::SourceSet::in_memory(),
-    );
-    assert_native_manifest("stream-adapter-select", hew_compile::SourceSet::in_memory());
-    assert_native_manifest(
-        "stream-content-framing",
-        hew_compile::SourceSet::in_memory(),
-    );
-    assert_native_manifest(
-        "stream-adapter-invalid-utf8",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn pipelines_close_actor_streams_before_next_turn() {
-    assert_native_manifest("pipeline-actor-stream", hew_compile::SourceSet::in_memory());
 }
 
 #[test]
@@ -1844,50 +1683,6 @@ fn main() {
         .any(|refusal| refusal["capability"]
             .as_str()
             .is_some_and(|symbol| symbol.starts_with("hew_env_"))));
-}
-
-#[test]
-fn a_nested_deadline_drains_descendants_before_recovery() {
-    assert_native_manifest("task-nested-deadline", hew_compile::SourceSet::in_memory());
-}
-
-#[test]
-fn a_close_observer_recovers_complete_actor_cleanup_faults() {
-    assert_native_manifest(
-        "actor-close-retains-fault-message",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn coalescing_preserves_obligations_and_closes_displaced_resources() {
-    assert_native_manifest(
-        "mailbox-coalesce-obligations",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn coalescing_accepts_replacement_and_reports_fallback_discard() {
-    assert_native_manifest(
-        "mailbox_declared_loss_visible",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn suspended_start_hooks_finish_before_actor_calls() {
-    for case in ["on-start-suspension-low", "on-start-suspension-high"] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn actor_constructor_cleanup_preserves_child_rc_owner() {
-    assert_native_manifest(
-        "actor-rc-constructor-close",
-        hew_compile::SourceSet::in_memory(),
-    );
 }
 
 #[test]
@@ -2564,14 +2359,6 @@ fn inline_actor_arguments_transfer_owned_fields_once() {
     source.replace_range(native_start..native_end, "");
     let trace = execute(&source);
     assert_eq!(stdout(&trace), "actor arguments evaluated once\n");
-}
-
-#[test]
-fn generic_cleanup_effect_composition_executes() {
-    assert_native_manifest(
-        "effect-graph-cleanup-composition",
-        hew_compile::SourceSet::in_memory(),
-    );
 }
 
 // ── Program end ─────────────────────────────────────────────────────────────

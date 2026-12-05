@@ -245,10 +245,12 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
     // A queued lifecycle event can outlive its parent's restart budget or
     // the program's deadline. In either case teardown owns the remaining
     // roster, and this envelope still owns its fault record. SupervisorStop
-    // must reach the teardown path even while a cut is in progress.
+    // must reach the teardown path even while a cut is in progress, and a
+    // pending group restart settles its own failures once a cut forbids it.
     // SAFETY: state points to the live supervisor backing this dispatch.
     if unsafe { (*sup).running.load(Ordering::Acquire) } == 0
-        || (kind != HewSysMsg::SupervisorStop && !crate::program_end::permits_restart())
+        || (!matches!(kind, HewSysMsg::SupervisorStop | HewSysMsg::GroupRestart)
+            && !crate::program_end::permits_restart())
     {
         // SAFETY: this dispatch owns the validated system envelope.
         unsafe { settle_stopped_child_event(kind, data, data_size) };

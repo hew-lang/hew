@@ -1026,6 +1026,13 @@ pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
             .pending_group_restart = Some(group);
         return;
     }
+    if !crate::program_end::permits_restart() {
+        // A shutdown cut began while the group stopped its siblings: nothing
+        // restarts, so the failures it answers go unrecovered.
+        group.abandon();
+        wake_restart_waiters(sup);
+        return;
+    }
     crate::tracing::ensure_supervisor_trace_root();
     // SAFETY: the dispatch keeps `sup` live through the stops and spawns; the
     // strategy is immutable after construction.

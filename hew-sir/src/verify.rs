@@ -17,7 +17,7 @@ pub enum SirDiagnosticKind {
     /// A demanded generator transfer retains a value that is not Send.
     InvalidGeneratorSend {
         message: String,
-        site: crate::GeneratorSendSite,
+        site: crate::SourceSite,
     },
     /// A source linear owner remains at a normal scope exit or replacement.
     UnconsumedLinear {

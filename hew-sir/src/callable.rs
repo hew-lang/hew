@@ -68,7 +68,7 @@ pub struct SemClosure {
     /// Exact source producer refinement for generator construction.
     pub generator_type: Option<ResolvedTy>,
     /// Source Send demands whose retained-frame proof this instance owes.
-    pub generator_send_sites: Vec<GeneratorSendSite>,
+    pub generator_send_sites: Vec<SourceSite>,
     pub id: ClosureId,
     pub instance: ClosureInstanceKey,
     pub entries: Vec<SemClosureEntry>,
@@ -76,8 +76,9 @@ pub struct SemClosure {
     pub fields: Vec<SemCaptureField>,
 }
 
+/// A byte range and the source file it indexes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GeneratorSendSite {
+pub struct SourceSite {
     pub span: std::ops::Range<usize>,
     pub source: crate::FunctionSourceOrigin,
 }

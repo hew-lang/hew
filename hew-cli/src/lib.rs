@@ -189,13 +189,24 @@ fn render_session_error(
         error @ hew_compile::SessionError::Semantic(_) => {
             emit_semantic_error("E_SIR_VERIFY", &error.to_string(), DiagChannel::Internal)
         }
-        hew_compile::SessionError::Lowering { error, span, .. } => {
-            diagnostic::render_lowering_error(
-                &error,
-                span.as_ref(),
-                sources.root().0,
-                sources.root().1,
-            )
+        hew_compile::SessionError::Lowering { error, site, .. } => {
+            // A refusal renders against the file its site indexes, an
+            // imported module's included.
+            let located = site.and_then(|site| {
+                let (source, filename) = sources.origin_source(&site.source)?;
+                Some((site.span, source, filename))
+            });
+            match located {
+                Some((span, source, filename)) => {
+                    diagnostic::render_lowering_error(&error, Some(&span), &source, &filename)
+                }
+                None => diagnostic::render_lowering_error(
+                    &error,
+                    None,
+                    sources.root().0,
+                    sources.root().1,
+                ),
+            }
         }
         hew_compile::SessionError::Selection(message) => {
             emit_semantic_error("E_SOURCE_SELECTION", &message, DiagChannel::User)

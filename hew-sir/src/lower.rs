@@ -8,8 +8,6 @@ use std::ops::Range;
 use crate::model::dyn_passing_admits;
 use crate::SirLoweringError;
 
-use hew_parser::ast::Span;
-
 #[path = "lower_projection.rs"]
 mod projection;
 #[path = "lower_writable.rs"]
@@ -106,12 +104,12 @@ pub enum SirLoweringStatus {
     },
     Failed {
         reason: SirLoweringError,
-        /// The declaring function's extent, when one is known. A diagnostic
-        /// renders this as its provoking construct's span (#3384); it is the
-        /// enclosing declaration, not the exact expression that refused,
-        /// since refusal reasons form deep inside body lowering with no span
-        /// of their own to report.
-        span: Option<Span>,
+        /// The declaring function's extent and the file it indexes, when both
+        /// are known. A diagnostic renders this as its provoking construct's
+        /// span (#3384); it is the enclosing declaration, not the exact
+        /// expression that refused, since refusal reasons form deep inside
+        /// body lowering with no span of their own to report.
+        site: Option<crate::SourceSite>,
     },
     /// The declaration has an admitted SIR callable header but the entry
     /// closure never reached it, so no body was attempted.
@@ -574,7 +572,7 @@ struct InstanceService<'a> {
     statuses: Vec<Option<SirLoweringStatus>>,
     by_instance: HashMap<SirInstanceKey, CallableId>,
     closures: Vec<crate::SemClosure>,
-    generator_send_obligations: Vec<(CallableId, ResolvedTy, crate::GeneratorSendSite)>,
+    generator_send_obligations: Vec<(CallableId, ResolvedTy, crate::SourceSite)>,
     actors: Vec<crate::SemActor>,
     actor_sources: HashMap<CallableId, ActorBodySource>,
     supervisors: Vec<crate::SemSupervisor>,

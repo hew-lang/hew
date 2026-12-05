@@ -352,7 +352,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 self.service.generator_send_obligations.push((
                     self.callable.id,
                     self.ty(&ty),
-                    crate::GeneratorSendSite {
+                    crate::SourceSite {
                         span: site.start..site.end,
                         source: self.callable.source_origin.clone(),
                     },

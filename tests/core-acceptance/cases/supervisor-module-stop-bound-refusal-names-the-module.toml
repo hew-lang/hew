@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-module-stop-bound-refusal-names-the-module"
+intent = "A refusal in an imported supervisor's stop bound is reported against that module's file and line."
+source = "cases/supervisor-module-stop-bound-refusal-names-the-module.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+file = "supervisor_refusal_support/bounded.hew"
+line = 17
+column = 51

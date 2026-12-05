@@ -55,7 +55,7 @@ impl Session {
                         error: hew_sir::SirLoweringError::Internal(format!(
                             "C export `{name}` has no checked declaration identity"
                         )),
-                        span: None,
+                        site: None,
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;

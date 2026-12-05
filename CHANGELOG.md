@@ -97,6 +97,12 @@
   budget leaves no fault, nested or not: a nested give-up of that kind no
   longer makes the program exit 1.
 
+### Diagnostics
+
+- An ownership refusal in a function or supervisor declared in an imported
+  module names that module's file, line and column; it previously printed no
+  location.
+
 ## [0.11.3] - 2026-12-02
 
 ### Program lifetime and shutdown

@@ -1,0 +1,14 @@
+[[case]]
+id = "stop-none-scopes-warns"
+intent = "The warning for `stop: none` beside a function named `none` in an imported module is reported against that module, once."
+source = "fixtures/stop-none-scopes/main.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "SupervisorStopNoneNamesNoValue"
+severity = "warning"
+file = "stop-none-scopes/clock.hew"
+line = 18
+column = 49

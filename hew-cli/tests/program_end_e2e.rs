@@ -705,6 +705,18 @@ fn a_supervisor_stop_goes_on_beside_other_work() {
 }
 
 #[test]
+fn stop_none_beside_a_function_sets_no_limit() {
+    check(&Case {
+        intent: "`stop: none` beside a function named `none` sets no limit; `none()` bounds",
+        source: include_str!(
+            "../../tests/core-acceptance/cases/supervisor-stop-none-beside-a-function.hew"
+        ),
+        stdout: "open flushed\nmain done\n",
+        ..QUIET
+    });
+}
+
+#[test]
 fn a_nested_give_up_after_a_graceful_stop_succeeds() {
     check(&Case {
         intent: "a budget a graceful stop spent gives up without a fault, nested or not",

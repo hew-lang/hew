@@ -189,12 +189,11 @@ impl LowerCtx<'_> {
                         .as_ref()
                         .and_then(|stop| match stop {
                             hew_parser::ast::StopBound::Within(duration) => Some(duration),
-                            // The checker resolved `none` only where it names
-                            // a value; otherwise the stop has no bound.
+                            // The checker publishes each `none` that sets no
+                            // limit; any other names the bound.
                             hew_parser::ast::StopBound::Unbounded(word) => {
-                                (!matches!(word.0, Expr::Ident(_))
-                                    || self.resolutions.contains_key(&self.mk_key(&word.1)))
-                                .then_some(word)
+                                (!self.unbounded_stops.contains(&self.mk_key(&word.1)))
+                                    .then_some(word)
                             }
                         })
                         .map(|duration| self.lower_expr(duration, IntentKind::Read)),

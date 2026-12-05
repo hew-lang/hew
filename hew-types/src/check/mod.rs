@@ -3055,6 +3055,7 @@ impl Checker {
             annotation_types: self.annotation_types.clone(),
             interpolation_display_types: self.interpolation_display_types.clone(),
             unrendered_assertion_operands: self.unrendered_assertion_operands.clone(),
+            unbounded_stops: self.unbounded_stops.clone(),
             user_comparison_dispatch: self.user_comparison_dispatch.clone(),
             numeric_operand_coercions: self.numeric_operand_coercions.clone(),
             extern_method_origins: self.extern_method_origins.clone(),
@@ -4216,6 +4217,7 @@ impl Checker {
                 .map(|(key, ty)| (key, self.subst.resolve(&ty).materialize_literal_defaults()))
                 .collect(),
             unrendered_assertion_operands: std::mem::take(&mut self.unrendered_assertion_operands),
+            unbounded_stops: std::mem::take(&mut self.unbounded_stops),
             user_comparison_dispatch: std::mem::take(&mut self.user_comparison_dispatch),
             numeric_operand_coercions: std::mem::take(&mut self.numeric_operand_coercions)
                 .into_iter()

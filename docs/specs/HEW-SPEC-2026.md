@@ -6796,8 +6796,10 @@ fn main() {
     It is evaluated once, in declaration order, when the supervisor is
     constructed; a fault while evaluating it fails the construction, and a
     negative bound has already passed and acts as `0s`.
-    `none` is contextual here: where it names a value in scope, such as a
-    supervisor parameter named `none`, that value is the bound.
+    `none` is contextual here: where it names a binding in scope, such as a
+    supervisor parameter named `none`, or a constant, that value is the bound.
+    Where it names any other declaration, such as a function, the clause
+    still sets no limit and the compiler warns; `stop: none()` calls it.
     The order in which children stop is given by §5.9.4.
   - `count: <N>` — pool arity. Required on a `pool` child, rejected on a
     `child` declaration; it has no default, because a pool with a guessed size

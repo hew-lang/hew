@@ -483,6 +483,7 @@ mod program_end {
             "program-end-stop-order-clients-first",
             "program-end-stop-none-child",
             "program-end-stop-none-names-a-parameter",
+            "stop-none-scopes",
         ]);
     }
 

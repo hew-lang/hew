@@ -93,6 +93,9 @@
 - A closure in a supervisor's child argument, pool count, backoff policy or
   `stop:` bound may capture the supervisor's parameters; such a closure
   previously stopped the build with an internal error.
+- `stop: none` beside a function named `none` still sets no limit, and the
+  compiler now warns that the function is not the bound; `stop: none()` calls
+  it.
 - A supervisor that gives up because a child's graceful stop spent its restart
   budget leaves no fault, nested or not: a nested give-up of that kind no
   longer makes the program exit 1.

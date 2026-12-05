@@ -467,6 +467,9 @@ pub struct TypeCheckOutput {
     /// Compared operands of an `assert` whose type has no structural
     /// rendering; the failure report names the type instead of the value.
     pub unrendered_assertion_operands: HashSet<SpanKey>,
+    /// Each `stop: none` the checker read as no limit, keyed by the word's
+    /// span; elsewhere `none` names the value that bounds the stop.
+    pub unbounded_stops: HashSet<SpanKey>,
     /// `==`/`!=`/`<`/`<=`/`>`/`>=` binary expressions whose operand type has
     /// a user-provided `impl` overriding the derived comparison (D340). See
     /// [`UserComparisonDispatch`].
@@ -3568,6 +3571,8 @@ pub struct Checker {
     pub(super) annotation_types: HashMap<SpanKey, (Ty, Option<String>)>,
     pub(super) interpolation_display_types: HashMap<SpanKey, Ty>,
     pub(super) unrendered_assertion_operands: HashSet<SpanKey>,
+    /// Checker-side accumulator for [`TypeCheckOutput::unbounded_stops`].
+    pub(super) unbounded_stops: HashSet<SpanKey>,
     /// Checker-side accumulator for
     /// [`TypeCheckOutput::user_comparison_dispatch`].
     pub(super) user_comparison_dispatch: HashMap<SpanKey, UserComparisonDispatch>,
@@ -4701,6 +4706,7 @@ impl Checker {
             annotation_types: HashMap::new(),
             interpolation_display_types: HashMap::new(),
             unrendered_assertion_operands: HashSet::new(),
+            unbounded_stops: HashSet::new(),
             user_comparison_dispatch: HashMap::new(),
             numeric_operand_coercions: HashMap::new(),
             extern_method_origins: HashMap::new(),

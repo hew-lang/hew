@@ -1401,6 +1401,11 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         ProgramEndReport::Quiet,
     ),
     (
+        "supervisor-stop-none-beside-a-function",
+        "tests/core-acceptance/cases/supervisor-stop-none-beside-a-function.hew",
+        ProgramEndReport::Quiet,
+    ),
+    (
         "supervisor-stop-goes-on-beside-other-work",
         "tests/core-acceptance/cases/supervisor-stop-goes-on-beside-other-work.hew",
         ProgramEndReport::Quiet,
@@ -2437,6 +2442,32 @@ fn imported_supervisor_stop_bounds_match_native() {
         &ParityCase {
             test_name: "imported_supervisor_stop_bound",
             source_rel: "tests/core-acceptance/fixtures/imported-supervisor-stop-bound/main.hew",
+        },
+        "",
+        inputs,
+    );
+}
+
+/// Each module reads `stop: none` in its own scope, including two clauses at
+/// the same byte offset in different files.
+#[cfg(unix)]
+#[test]
+fn stop_none_scopes_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let mut inputs = hew_compile::SourceSet::in_memory();
+    inputs.insert(
+        "lib.hew",
+        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/lib.hew"),
+    );
+    inputs.insert(
+        "clock.hew",
+        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/clock.hew"),
+    );
+    assert_case_with_inputs(
+        &ParityCase {
+            test_name: "stop_none_scopes",
+            source_rel: "tests/core-acceptance/fixtures/stop-none-scopes/main.hew",
         },
         "",
         inputs,

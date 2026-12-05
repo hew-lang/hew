@@ -723,6 +723,9 @@ pub enum SupervisorErrorKind {
     WiredToTypeMismatch,
     /// `E_SUPERVISOR_WIRED_CYCLE`: the `wired_to` dependency graph has a cycle.
     WiredCycle,
+    /// A warning: `stop: none` where `none` names a declaration that is not a
+    /// value, such as a function. The clause sets no limit.
+    StopNoneNamesNoValue,
 }
 
 impl SupervisorErrorKind {
@@ -745,6 +748,7 @@ impl SupervisorErrorKind {
             Self::WiredToUnknownSibling => "SupervisorWiredToUnknownSibling",
             Self::WiredToTypeMismatch => "SupervisorWiredToTypeMismatch",
             Self::WiredCycle => "SupervisorWiredCycle",
+            Self::StopNoneNamesNoValue => "SupervisorStopNoneNamesNoValue",
         }
     }
 }
@@ -2076,6 +2080,7 @@ mod tests {
             SupervisorErrorKind::WiredToUnknownSibling,
             SupervisorErrorKind::WiredToTypeMismatch,
             SupervisorErrorKind::WiredCycle,
+            SupervisorErrorKind::StopNoneNamesNoValue,
         ];
 
         let via_subkind: HashSet<&'static str> = ALL.iter().map(|s| s.as_kind_str()).collect();

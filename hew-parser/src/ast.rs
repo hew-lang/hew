@@ -2247,9 +2247,9 @@ pub enum StopBound {
     /// terminated.
     Within(Spanned<Expr>),
     /// `stop: none`: the stop hook may take as long as it needs. The word is
-    /// contextual and kept as the identifier it is: where `none` names a value
-    /// in scope, such as a supervisor parameter, that value is the bound, as
-    /// with `Within`.
+    /// contextual and kept as the identifier it is: where `none` names a
+    /// binding or constant in scope, such as a supervisor parameter, that
+    /// value is the bound, as with `Within`.
     Unbounded(Spanned<Expr>),
 }
 

@@ -1085,7 +1085,7 @@ impl ChildStopWait {
         // SAFETY: the caller keeps `child` live.
         let groups = unsafe { record_stop_origin(child, None, Some(Arc::clone(control))) };
         // SAFETY: as above.
-        unsafe { actor::hew_actor_request_stop(child) };
+        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
         for group in &groups {
             group.wake_waits();
         }

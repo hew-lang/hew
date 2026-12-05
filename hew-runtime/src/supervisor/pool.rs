@@ -738,49 +738,78 @@ pub(crate) unsafe fn snapshot_final_roster(
         // SAFETY: the same pin or claim retains the allocation.
         pool: unsafe { pool_extent(&*supervisor, &roster) },
     });
+    // The stop under way ends every child the roster holds after the ones
+    // that began to end before it, so each role's latest end is its occupant,
+    // or for a vacant role the incarnation that last left it.
     let actors = roster
         .children
         .iter()
-        .map(|actor| {
+        .zip(&roster.child_specs)
+        .map(|(actor, spec)| {
             if actor.is_null() {
-                return None;
+                return spec.latest_end.clone();
             }
             // SAFETY: the roster keeps the exact child live under this guard.
-            unsafe { &**actor }
-                .native_completion()
-                .cloned()
-                .map(|completion| crate::actor_native::NativeWaitTarget {
-                    completion,
-                    // SAFETY: the same roster guard retains this incarnation.
-                    actor: unsafe { crate::lifetime::live_actors::ActorIncarnation::of(*actor) },
-                    supervisor_token: None,
-                })
+            unsafe { actor_wait_target(*actor) }
         })
         .collect();
-    let nested_tokens = roster
+    let nested_roles = roster
         .child_supervisors
         .iter()
         .enumerate()
         .map(|(index, pointer)| {
-            (!pointer.is_null())
+            let held = (!pointer.is_null())
                 .then(|| roster.child_supervisor_tokens.get(index).copied())
-                .flatten()
+                .flatten();
+            (held, roster.nested_latest_end.get(index).cloned().flatten())
         })
         .collect::<Vec<_>>();
     drop(roster);
-    let nested = nested_tokens
+    // The handle registry is read after the roster is released.
+    let nested = nested_roles
         .into_iter()
-        .map(|token| {
-            token
-                .and_then(crate::lifetime::local_handles::current_supervisor_completion)
-                .map(|completion| crate::actor_native::NativeWaitTarget {
-                    completion,
-                    actor: crate::lifetime::live_actors::ActorIncarnation::NONE,
-                    supervisor_token: token,
-                })
-        })
+        .map(|(held, latest)| held.and_then(nested_wait_target).or(latest))
         .collect();
+    // SAFETY: the caller's pin or claim retains `supervisor`.
+    unsafe { record_nested_end(supervisor) };
     crate::lifetime::local_handles::FinalRoster { actors, nested }
+}
+
+/// Record a nested supervisor whose stop has begun as the latest end of the
+/// role it holds in its parent, which `stopped` on that role then waits for.
+///
+/// # Safety
+/// The caller's pin or claim retains `supervisor`; a parent outlives its
+/// nested supervisors.
+unsafe fn record_nested_end(supervisor: *mut HewSupervisor) {
+    // SAFETY: both fields are immutable after registration.
+    let (parent, index, token) = unsafe {
+        (
+            (*supervisor).parent,
+            (*supervisor).index_in_parent,
+            (*supervisor).local_pid_id,
+        )
+    };
+    if parent.is_null() {
+        return;
+    }
+    let Some(target) = nested_wait_target(token) else {
+        return;
+    };
+    // SAFETY: the parent outlives this nested supervisor.
+    let mut roster = unsafe { &(*parent).roster }.lock_or_recover();
+    // The role's last published incarnation is this one, also once its
+    // parent has taken it out of the slot to replace it.
+    let holds = roster
+        .child_supervisor_last
+        .get(index)
+        .and_then(Option::as_ref)
+        .is_some_and(|last| last.token == token);
+    if holds {
+        if let Some(latest) = roster.nested_latest_end.get_mut(index) {
+            *latest = Some(target);
+        }
+    }
 }
 
 /// Request a transition for the nested supervisor selected by a stable role.
@@ -805,20 +834,6 @@ pub extern "C" fn hew_supervisor_native_role_request(
         .control()
         .notify_parent_on_stop(owner_pin.control().direct_id(), slot);
     drop(child_pin);
-    // `stopped` on the role waits for this incarnation, not its replacement.
-    if let Some(completion) = crate::lifetime::local_handles::current_supervisor_completion(target)
-    {
-        crate::lifetime::local_handles::record_current_role_stop(
-            owner,
-            slot,
-            crate::lifetime::local_handles::SupervisorRoleKind::Supervisor,
-            crate::actor_native::NativeWaitTarget {
-                completion,
-                actor: crate::lifetime::live_actors::ActorIncarnation::NONE,
-                supervisor_token: Some(target),
-            },
-        );
-    }
     drop(owner_pin);
     if terminate != 0 {
         hew_supervisor_terminate_native(target);
@@ -827,10 +842,10 @@ pub extern "C" fn hew_supervisor_native_role_request(
     }
 }
 
-/// Observe the incarnation a role names for `stopped`: the one the latest stop
-/// through the role selected while its owner runs, else the one occupying it
-/// at this call's resolution. Once the owner's route closes, its own stop's
-/// snapshot is the latest stop of every role it owns.
+/// Observe the incarnation a role names for `stopped` (spec 5.10.4): the one
+/// that most recently began to end, by any cause, else the one it holds. Once
+/// the owner's route closes, its own stop's snapshot names it for every role
+/// it owns.
 ///
 /// # Safety
 /// `waker` describes a live wake target for registration.
@@ -841,66 +856,92 @@ pub unsafe extern "C" fn hew_supervisor_native_role_wait_new(
     waker: *const crate::wake::HewWaker,
     role_kind: c_int,
 ) -> *mut crate::actor_native::HewNativeActorWait {
-    let owner_pin = crate::lifetime::local_handles::pin_current_supervisor(owner);
-    if owner_pin.is_none() {
-        let resolved = crate::lifetime::local_handles::current_supervisor_role_wait_owner(owner);
-        if let Some(pin) = resolved.and_then(crate::lifetime::local_handles::pin_current_supervisor)
-        {
-            let target = if role_kind == ROLE_KIND_SUPERVISOR {
-                nested_child_token(pin.supervisor(), slot)
-            } else {
-                actor_child_token(pin.supervisor(), slot)
-            }
-            .unwrap_or(crate::lifetime::local_handles::HewLocalPidId::INVALID);
-            // SAFETY: this pin holds the selected roster until registration.
-            return unsafe { crate::actor_native::hew_actor_wait_new(target, waker) };
+    let nested = role_kind == ROLE_KIND_SUPERVISOR;
+    let pin = crate::lifetime::local_handles::pin_current_supervisor(owner).or_else(|| {
+        crate::lifetime::local_handles::current_supervisor_role_wait_owner(owner)
+            .and_then(crate::lifetime::local_handles::pin_current_supervisor)
+    });
+    let target = match pin {
+        // SAFETY: the pin retains the owner's roster through the read.
+        Some(pin) => unsafe { role_end_target(pin.supervisor(), slot, nested) },
+        None => {
+            crate::lifetime::local_handles::current_supervisor_role_wait_target(owner, slot, nested)
         }
-        let target = crate::lifetime::local_handles::current_supervisor_role_wait_target(
-            owner,
-            slot,
-            role_kind == ROLE_KIND_SUPERVISOR,
-        );
-        // SAFETY: registration retains the caller's live descriptor.
-        return unsafe { crate::actor_native::wait_from_target(target, waker) };
-    }
-    let kind = if role_kind == ROLE_KIND_SUPERVISOR {
-        crate::lifetime::local_handles::SupervisorRoleKind::Supervisor
-    } else {
-        crate::lifetime::local_handles::SupervisorRoleKind::Actor
     };
-    if let Some(stopped) = crate::lifetime::local_handles::current_role_stop(owner, slot, kind) {
-        // SAFETY: registration retains the caller's live descriptor.
-        return unsafe { crate::actor_native::wait_from_target(Some(stopped), waker) };
-    }
-    let target = owner_pin
-        .as_ref()
-        .and_then(|pin| {
-            if role_kind == ROLE_KIND_SUPERVISOR {
-                nested_child_token(pin.supervisor(), slot)
-            } else {
-                actor_child_token(pin.supervisor(), slot)
-            }
-        })
-        .unwrap_or(crate::lifetime::local_handles::HewLocalPidId::INVALID);
-    // SAFETY: registration clones completion and the caller supplied the waker.
-    unsafe { crate::actor_native::hew_actor_wait_new(target, waker) }
+    // SAFETY: registration retains the caller's live descriptor.
+    unsafe { crate::actor_native::wait_from_target(target, waker) }
 }
 
-/// Copy an actor role's selected incarnation even after admission has closed.
-/// A stopped role still owes its terminal cleanup before `stopped(role)` may
-/// return, so the live-only child lookup is too narrow for this observation.
-fn actor_child_token(
+/// The incarnation `stopped` on role `slot` of a running `supervisor` waits
+/// for: an actor occupant whose end has begun, else the incarnation of the
+/// role that last began to end, else the one the role holds.
+///
+/// # Safety
+/// The caller's pin retains `supervisor`.
+unsafe fn role_end_target(
     supervisor: *mut HewSupervisor,
     slot: u32,
-) -> Option<crate::lifetime::local_handles::HewLocalPidId> {
-    // SAFETY: the caller retains an owner pin; the roster guards its child.
+    nested: bool,
+) -> Option<crate::actor_native::NativeWaitTarget> {
+    let index = slot as usize;
+    // SAFETY: the caller's pin retains the roster's allocation.
     let roster = unsafe { &(*supervisor).roster }.lock_or_recover();
-    let actor = *roster.children.get(slot as usize)?;
-    if actor.is_null() {
-        return None;
+    if nested {
+        let latest = roster.nested_latest_end.get(index).cloned().flatten();
+        let held = (!roster.child_supervisors.get(index)?.is_null())
+            .then(|| roster.child_supervisor_tokens.get(index).copied())
+            .flatten();
+        // The handle registry is read after the roster is released.
+        drop(roster);
+        return latest.or_else(|| nested_wait_target(held?));
     }
-    // SAFETY: the roster owns this child pointer until the guard is released.
-    Some(unsafe { (*actor).local_pid_id })
+    let spec = roster.child_specs.get(index)?;
+    let child = roster
+        .children
+        .get(index)
+        .copied()
+        .unwrap_or(ptr::null_mut());
+    if child.is_null() {
+        return spec.latest_end.clone();
+    }
+    // SAFETY: the roster keeps its non-null child live under this guard.
+    let held = unsafe { actor_wait_target(child) };
+    // SAFETY: as above.
+    if super::role::occupant_end(unsafe { &*child }).is_some() {
+        return held;
+    }
+    spec.latest_end.clone().or(held)
+}
+
+/// The child itself, as `stopped` waits for it.
+///
+/// # Safety
+/// The caller's roster guard keeps `child` live.
+unsafe fn actor_wait_target(child: *mut HewActor) -> Option<crate::actor_native::NativeWaitTarget> {
+    // SAFETY: forwarded from this function's contract.
+    let actor = unsafe { &*child };
+    actor
+        .native_completion()
+        .cloned()
+        .map(|completion| crate::actor_native::NativeWaitTarget {
+            completion,
+            // SAFETY: as above.
+            actor: unsafe { crate::lifetime::live_actors::ActorIncarnation::of(child) },
+            supervisor_token: None,
+        })
+}
+
+/// A nested supervisor incarnation, as `stopped` waits for it.
+fn nested_wait_target(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+) -> Option<crate::actor_native::NativeWaitTarget> {
+    crate::lifetime::local_handles::current_supervisor_completion(token).map(|completion| {
+        crate::actor_native::NativeWaitTarget {
+            completion,
+            actor: crate::lifetime::live_actors::ActorIncarnation::NONE,
+            supervisor_token: Some(token),
+        }
+    })
 }
 
 /// Copy a nested incarnation identity while the caller pins its owner.

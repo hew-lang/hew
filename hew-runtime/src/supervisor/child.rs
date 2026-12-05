@@ -307,11 +307,9 @@ fn child_get_from_supervisor(
     key: u32,
     handle_kind: ChildHandleKind,
 ) -> ChildLookupResult {
-    // Fast-path: supervisor-level shutdown check (no lock required — atomics).
+    // Fast-path: an ending supervisor holds no live role (no lock required).
     // SAFETY: caller keeps `sup` live for these atomic reads.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire) || (*sup).running.load(Ordering::Acquire) == 0
-    } {
+    if unsafe { role::supervisor_ending(sup) } {
         return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
     }
 
@@ -330,9 +328,7 @@ fn child_get_from_supervisor(
     // acquiring the lock).
     // SAFETY: the stable-identity pin keeps the allocation live through this
     // atomic re-check.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire) || (*sup).running.load(Ordering::Acquire) == 0
-    } {
+    if unsafe { role::supervisor_ending(sup) } {
         return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
     }
 
@@ -361,55 +357,8 @@ fn child_get_from_supervisor(
         return ChildLookupResult::live(handle);
     }
 
-    // Slot is null — classify why using the per-child spec.
-    classify_null_child_slot(s, i)
-}
-
-/// Classify a null child slot from its per-child spec (the FSM in §2.2):
-/// circuit-breaker cooldown, backoff timer pending, or an active restart.
-/// Shared by the classified lookups and the owner-scoped role ask so both
-/// surfaces name the same slot state. Caller holds `roster`;
-/// `child_specs` is parallel to `children` after `hew_supervisor_start`, so
-/// the index is always valid here.
-pub(crate) fn classify_null_child_slot(s: &SupervisorRoster, i: usize) -> ChildLookupResult {
-    // every caller holds this supervisor's
-    // `roster` for the complete borrowed-spec classification.
-    let spec = &s.child_specs[i];
-
-    // The supervisor already ruled against restarting this role, so the slot
-    // never refills. Dead, not Transient: a restart barrier must return rather
-    // than wait for a restart that will not come.
-    if spec.spent {
-        return ChildLookupResult::dead(ChildSlotReason::BudgetExhausted);
-    }
-
-    // The slot emptied for an end the supervisor will not restart; its
-    // ruling is still landing. Dead, as the occupied slot answered.
-    if spec
-        .vacated
-        .as_ref()
-        .is_some_and(|vacancy| !vacancy.returns)
-    {
-        return ChildLookupResult::dead(ChildSlotReason::BudgetExhausted);
-    }
-
-    // CB OPEN = circuit breaker is suppressing restarts during cooldown.
-    // Value 1 = HEW_CIRCUIT_BREAKER_OPEN (from hew_supervisor_set_circuit_breaker).
-    if spec.circuit_breaker.state == 1 {
-        return ChildLookupResult::transient(ChildSlotReason::CircuitOpen);
-    }
-
-    // Backoff delay: next_restart_time_ns is a monotonic nanosecond deadline
-    // set by restart_child_from_spec when exponential backoff is configured.
-    // A non-zero value > now means the timer hasn't fired yet.
-    let now_ns = monotonic_time_ns();
-    if spec.backoff.next_restart_time_ns > 0 && spec.backoff.next_restart_time_ns > now_ns {
-        return ChildLookupResult::transient(ChildSlotReason::BackoffDelay);
-    }
-
-    // Default transient: slot is null, no CB suppression, no pending backoff —
-    // the restart machinery is actively spawning the replacement actor.
-    ChildLookupResult::transient(ChildSlotReason::Restarting)
+    // Slot is null — the role's ruling says why.
+    role::vacant_ruling(&s.child_specs[i]).lookup()
 }
 
 /// Look up a static child through a stable supervisor identity.
@@ -529,6 +478,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
         revision: 1,
         spent: false,
         vacated: None,
+        latest_end: None,
         name: name_copy,
         state_template: Arc::new(ChildStateTemplate {
             borrows_typed_fields: false,

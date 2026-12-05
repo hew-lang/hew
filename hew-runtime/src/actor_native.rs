@@ -23,7 +23,7 @@ pub use close::{
     hew_actor_stop_native, hew_actor_terminate_native, hew_actor_wait_free, hew_actor_wait_new,
     hew_actor_wait_poll, hew_actor_wait_take_fault, HewNativeActorWait, NativeActorCompletion,
 };
-pub(crate) use close::{wait_from_target, NativeActor, NativeWaitTarget};
+pub(crate) use close::{wait_from_target, EndCause, NativeActor, NativeWaitTarget};
 #[path = "actor_native_wait_graph.rs"]
 pub(crate) mod wait_graph;
 

@@ -359,17 +359,46 @@ pub(crate) unsafe fn close_admission(actor: *mut HewActor) {
     crate::timer_periodic::cancel_all_timers_for_actor(actor);
 }
 
-/// Request a graceful actor stop without waiting for the actor's release.
-///
-/// Closing admission preserves every queued message and the active turn. An
-/// idle actor is scheduled to observe the closed mailbox on a worker, so even
-/// a synchronous stop hook cannot hold the caller inside this request.
+/// Begin `actor`'s end for `cause` (spec 5.10.2): the one place a requested
+/// end starts. The cause is recorded on the incarnation's completion before
+/// admission closes, so every answer read from it while the end is under way
+/// names the end that began, and the request returns without waiting for the
+/// actor's release.
 ///
 /// # Safety
 ///
 /// `actor` must be a valid pointer returned by a spawn function.
-pub(crate) unsafe fn hew_actor_request_stop(actor: *mut HewActor) {
+pub(crate) unsafe fn begin_end(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
     cabi_guard!(actor.is_null());
+    // SAFETY: Caller guarantees `actor` is live throughout this request.
+    unsafe { record_end_cause(&*actor, cause) };
+    match cause {
+        // SAFETY: as above.
+        crate::actor_native::EndCause::Stop => unsafe { request_stop(actor) },
+        crate::actor_native::EndCause::Terminate | crate::actor_native::EndCause::OwnStop => {
+            // SAFETY: as above.
+            unsafe { request_terminate(actor) }
+        }
+        // A fault ends the actor on its own path; the cause only records it.
+        crate::actor_native::EndCause::Crash => {}
+    }
+}
+
+fn record_end_cause(a: &HewActor, cause: crate::actor_native::EndCause) {
+    if let Some(completion) = a.native_completion() {
+        completion.begin(cause);
+    }
+}
+
+/// A graceful stop: closing admission preserves every queued message and the
+/// active turn. An idle actor is scheduled to observe the closed mailbox on a
+/// worker, so even a synchronous stop hook cannot hold the caller inside this
+/// request.
+///
+/// # Safety
+///
+/// `actor` must be a valid pointer returned by a spawn function.
+unsafe fn request_stop(actor: *mut HewActor) {
     // SAFETY: Caller guarantees `actor` is live throughout this request.
     unsafe { close_admission(actor) };
     // SAFETY: as above.
@@ -444,9 +473,10 @@ pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
 pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
     cabi_guard!(actor.is_null());
     // SAFETY: caller keeps the actor and its mailbox live.
-    unsafe { close_admission(actor) };
-    // SAFETY: as above.
     let a = unsafe { &*actor };
+    record_end_cause(a, crate::actor_native::EndCause::Stop);
+    // SAFETY: as above.
+    unsafe { close_admission(actor) };
     let mb = a.mailbox.cast::<HewMailbox>();
     if a.native
         .as_ref()
@@ -490,17 +520,24 @@ thread_local! {
         const { Cell::new(None) };
 }
 
-/// Request forceful actor termination without waiting for release.
-///
-/// Admission closes immediately, queued messages are discarded by the next
-/// actor activation, and a parked turn is woken so its cancellation edges run.
-/// The request escalates a graceful stop that has not yet completed.
+/// Request forceful actor termination without waiting for release: the C ABI
+/// form of [`begin_end`] with `EndCause::Terminate`.
 ///
 /// # Safety
 /// `actor` must be a live actor pointer returned by a spawn function.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_terminate(actor: *mut HewActor) {
-    cabi_guard!(actor.is_null());
+    // SAFETY: forwarded from this function's contract.
+    unsafe { begin_end(actor, crate::actor_native::EndCause::Terminate) };
+}
+
+/// A cut: admission closes immediately, queued messages are discarded by the
+/// next actor activation, and a parked turn is woken so its cancellation
+/// edges run. It escalates a graceful stop that has not yet completed.
+///
+/// # Safety
+/// `actor` must be a live actor pointer returned by a spawn function.
+unsafe fn request_terminate(actor: *mut HewActor) {
     // SAFETY: caller guarantees the actor is live for this request.
     let a = unsafe { &*actor };
     let mb = a.mailbox.cast::<HewMailbox>();

@@ -274,11 +274,12 @@ impl HewActorCall {
         self.poll_deadline()
     }
 
-    /// A request its receiver's mailbox freed unrun, when that incarnation
-    /// ended, answers `Restarting` if the role it was called through comes
-    /// back: its handler never ran, so the caller may wait for the role and
-    /// call again. Through an actor's own handle, or a role that does not come
-    /// back, it stays orphaned and answers `Dead`.
+    /// A request its receiver's mailbox freed unrun answers by the ruling of
+    /// the role it was called through (spec 5.10.3): `Restarting` while the
+    /// role comes back or a later incarnation holds it, since its handler
+    /// never ran and the caller may call again. Through an actor's own handle,
+    /// a role that is gone, or a turn a stall cancelled on a live
+    /// incarnation, it stays orphaned and answers `Dead`.
     fn answer_unrun(&self, status: i32) -> i32 {
         if status != AskError::OrphanedAsk as i32 {
             return status;
@@ -290,10 +291,12 @@ impl HewActorCall {
         if unsafe { crate::reply_channel::native_request_dispatched(local.channel) } {
             return status;
         }
-        if crate::supervisor::role_returns_after(local.token, queued_on) {
-            AskError::ActorRestarting as i32
-        } else {
-            status
+        match crate::supervisor::actor_role_ruling(local.token) {
+            (crate::supervisor::Ruling::Returning(_), _) => AskError::ActorRestarting as i32,
+            (crate::supervisor::Ruling::Live, Some(current)) if current != queued_on => {
+                AskError::ActorRestarting as i32
+            }
+            _ => status,
         }
     }
 

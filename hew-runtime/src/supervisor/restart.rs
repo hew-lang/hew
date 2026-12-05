@@ -365,7 +365,7 @@ unsafe fn begin_sibling_stop(child: *mut HewActor, stop_ns: i64) -> SiblingStop 
         SiblingStop::Terminated
     } else {
         // SAFETY: the caller owns the live child.
-        unsafe { actor::hew_actor_request_stop(child) };
+        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
         SiblingStop::Graceful
     }
 }

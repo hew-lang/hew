@@ -2821,34 +2821,6 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
     true
 }
 
-/// The end an ending incarnation's terminal event carries, read while the
-/// event is in flight. Once the terminal edge is claimed it is the end the
-/// event records, even while terminal cleanup, such as a suspended crash hook,
-/// holds the event and the actor's state; before that, a crash under way or
-/// an external trap already claimed ends it as a crash.
-pub(crate) fn end_in_flight(a: &HewActor) -> crate::internal::types::ActorEndReason {
-    if let Some(end) = a
-        .native
-        .as_ref()
-        .and_then(crate::actor_native::NativeActor::pending_end)
-    {
-        return end;
-    }
-    let state = a.actor_state.load(Ordering::Acquire);
-    let crashed = state == HewActorState::Crashed as i32
-        || state == HewActorState::Crashing as i32
-        || a.pending_external_trap_code.load(Ordering::Acquire) != 0;
-    crate::internal::types::ActorEndReason::from_terminal(
-        if crashed {
-            HewActorState::Crashed as i32
-        } else {
-            HewActorState::Stopped as i32
-        },
-        // SAFETY: the caller keeps the actor, and with it its mailbox, live.
-        unsafe { mailbox::mailbox_terminate_requested(a.mailbox.cast()) },
-    )
-}
-
 /// Consume a deferred external terminal request after its checked turn drains.
 pub(crate) fn take_deferred_external_trap(a: &HewActor) -> Option<i32> {
     let code = a.pending_external_trap_code.swap(0, Ordering::AcqRel);
@@ -2951,11 +2923,6 @@ pub(crate) struct TerminalNotification {
 unsafe impl Send for TerminalNotification {}
 
 impl TerminalNotification {
-    /// The end this notification publishes to observers and the supervisor.
-    pub(crate) fn end_reason(&self) -> crate::internal::types::ActorEndReason {
-        self.end_reason
-    }
-
     /// The end and crash code this notification publishes.
     pub(crate) fn reason(&self) -> crate::monitor::TerminalMonitorReason {
         crate::monitor::TerminalMonitorReason::new(self.end_reason, self.error_code)

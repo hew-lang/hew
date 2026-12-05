@@ -444,7 +444,10 @@ pub unsafe extern "C-unwind" fn hew_actor_ask_submit_native(
             crate::mailbox::SendOutcome::Enqueued => return AskError::None as i32,
             crate::mailbox::SendOutcome::Failed => AskError::MailboxFull,
             crate::mailbox::SendOutcome::Closed => {
-                if crate::supervisor::actor_role_is_restarting(token) {
+                if matches!(
+                    crate::supervisor::actor_role_ruling(token).0,
+                    crate::supervisor::Ruling::Returning(_)
+                ) {
                     AskError::ActorRestarting
                 } else {
                     AskError::ActorStopped

@@ -504,6 +504,22 @@ pub(crate) enum LastOccupant {
 }
 
 impl LastOccupant {
+    /// The child itself, as `stopped` waits for it.
+    fn end_target(&self) -> Option<crate::actor_native::NativeWaitTarget> {
+        let Self::Child {
+            actor,
+            completion: Some(completion),
+        } = self
+        else {
+            return None;
+        };
+        Some(crate::actor_native::NativeWaitTarget {
+            completion: Arc::clone(completion),
+            actor: *actor,
+            supervisor_token: None,
+        })
+    }
+
     /// # Safety
     ///
     /// The caller's roster guard keeps `child` live.
@@ -1320,6 +1336,9 @@ pub(crate) struct SupervisorRoster {
     /// The incarnation last published into each nested role, kept after it
     /// leaves the slot so a role path through the vacancy still reaches it.
     child_supervisor_last: Vec<Option<crate::lifetime::local_handles::RoleOwner>>,
+    /// The incarnation of each nested role that most recently began to stop,
+    /// which `stopped(role)` waits for.
+    nested_latest_end: Vec<Option<crate::actor_native::NativeWaitTarget>>,
     retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
     pending_group_restart: Option<PendingGroupRestart>,
     restart_times: restart_history::RestartHistory,
@@ -1354,6 +1373,7 @@ impl SupervisorRoster {
             .push(crate::lifetime::local_handles::HewLocalPidId::INVALID);
         self.child_supervisor_specs.push(spec);
         self.child_supervisor_last.push(None);
+        self.nested_latest_end.push(None);
         if !child.is_null() {
             // SAFETY: forwarded from this function's contract.
             unsafe { self.publish_nested(index, child, token) };
@@ -2103,6 +2123,10 @@ struct InternalChildSpec {
     /// role first empties, and once teardown takes the child, whose final
     /// roster already names it.
     vacated: Option<Vacancy>,
+    /// The incarnation of this role that most recently began to end, by any
+    /// cause, once its slot let it go (spec 5.10.4). It is kept across
+    /// replacements: `stopped(role)` waits for it.
+    latest_end: Option<crate::actor_native::NativeWaitTarget>,
     name: *mut c_char,
     /// Immutable, reference-counted template generation. Restart clones this
     /// Arc under `roster`, then may call the user/codegen clone callback
@@ -2255,6 +2279,7 @@ impl Default for InternalChildSpec {
             revision: 1,
             spent: false,
             vacated: None,
+            latest_end: None,
             name: ptr::null_mut(),
             state_template: Arc::new(ChildStateTemplate {
                 borrows_typed_fields: false,
@@ -2832,9 +2857,14 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> (*mut 
     if !child.is_null() {
         // The group restarts this role, and no end event reports the child it
         // stops: observers follow the child itself until it finishes.
-        roster.child_specs[index].vacated = Some(Vacancy {
-            // SAFETY: the roster keeps the child live until it is detached here.
-            last: unsafe { LastOccupant::child(child) },
+        // SAFETY: the roster keeps the child live until it is detached here.
+        let last = unsafe { LastOccupant::child(child) };
+        let spec = &mut roster.child_specs[index];
+        if let Some(target) = last.end_target() {
+            spec.latest_end = Some(target);
+        }
+        spec.vacated = Some(Vacancy {
+            last,
             returns: true,
         });
     }
@@ -2876,6 +2906,10 @@ fn take_child_slot_for_event(
         returns,
     };
     let spec = &mut roster.child_specs[index];
+    // SAFETY: the non-null roster slot owns the actor for this critical section.
+    if let Some(target) = unsafe { LastOccupant::child(child) }.end_target() {
+        spec.latest_end = Some(target);
+    }
     spec.vacated = Some(vacancy);
     let identity = spec.identity;
     roster.children[index] = ptr::null_mut();

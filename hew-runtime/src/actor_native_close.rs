@@ -71,15 +71,6 @@ impl NativeActor {
             .map(|_| self.crash_action.load(Ordering::Relaxed))
     }
 
-    /// The end the terminal notification held for publication carries, while
-    /// terminal cleanup holds it.
-    pub(crate) fn pending_end(&self) -> Option<crate::internal::types::ActorEndReason> {
-        self.terminal_notice
-            .lock_or_recover()
-            .as_ref()
-            .map(crate::actor::TerminalNotification::end_reason)
-    }
-
     pub(crate) fn defer_terminal_notification(&self, notice: crate::actor::TerminalNotification) {
         let previous = self.terminal_notice.lock_or_recover().replace(notice);
         assert!(
@@ -205,9 +196,72 @@ pub struct NativeActorCompletion {
     /// How an actor incarnation ended, as its monitors heard it: set before
     /// they hear it, and before the allocation can retire.
     end: std::sync::OnceLock<crate::monitor::TerminalMonitorReason>,
+    /// Why a requested end began ([`EndCause`]), or 0 before one did.
+    cause: AtomicU8,
+}
+
+/// Why an incarnation's end began (spec 5.10.1). A requested end stores it
+/// before admission closes, and a later cause may only escalate it: a stop
+/// becomes a cut, and any end becomes a crash. Before terminal cleanup claims
+/// a fault, the fault is read from the incarnation's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum EndCause {
+    /// `stop(x)`, `stop(self)`, a supervisor's or the program's stop.
+    Stop = 1,
+    /// `terminate(x)`, a `#[background]` actor at the program's end, or a
+    /// stop cut short.
+    Terminate = 2,
+    /// The ending actor's turn waited with `restarted` on a role its own stop
+    /// takes.
+    OwnStop = 3,
+    /// A fault, once terminal cleanup claims it.
+    Crash = 4,
+}
+
+impl EndCause {
+    const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::Stop),
+            2 => Some(Self::Terminate),
+            3 => Some(Self::OwnStop),
+            4 => Some(Self::Crash),
+            _ => None,
+        }
+    }
+
+    /// The end this cause settles as, before any fault.
+    pub(crate) const fn end(self) -> crate::internal::types::ActorEndReason {
+        match self {
+            Self::Stop => crate::internal::types::ActorEndReason::Stopped,
+            Self::Terminate | Self::OwnStop => crate::internal::types::ActorEndReason::Terminated,
+            Self::Crash => crate::internal::types::ActorEndReason::Crashed,
+        }
+    }
 }
 
 impl NativeActorCompletion {
+    /// Record why the end begins. Only the first cause is kept, or a cut that
+    /// follows a stop, or a crash that follows any end.
+    pub(crate) fn begin(&self, cause: EndCause) {
+        let _ =
+            self.cause
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    match EndCause::from_raw(current) {
+                        None => Some(cause as u8),
+                        Some(EndCause::Crash) => None,
+                        Some(_) if cause == EndCause::Crash => Some(cause as u8),
+                        Some(EndCause::Stop) if cause != EndCause::Stop => Some(cause as u8),
+                        Some(_) => None,
+                    }
+                });
+    }
+
+    /// Why the requested end began, if one has.
+    pub(crate) fn cause(&self) -> Option<EndCause> {
+        EndCause::from_raw(self.cause.load(Ordering::Acquire))
+    }
+
     pub(crate) fn is_finished(&self) -> bool {
         self.phase.load(Ordering::Acquire) == 2
     }
@@ -305,6 +359,11 @@ pub(crate) unsafe fn finish_native_terminal_after_terminate(actor: &HewActor) {
             .is_err()
     {
         return;
+    }
+    if state == HewActorState::Crashed as i32 {
+        // Terminal cleanup may hand the actor back to the scheduler to run its
+        // crash hook, so the end is recorded before its state stops saying so.
+        native.completion.begin(EndCause::Crash);
     }
     // A pending timer owns a registered payload. Retire it before terminal
     // cleanup closes the inbox and waits for its remaining owners.
@@ -425,9 +484,8 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
 #[no_mangle]
 pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
     local_handles::with_current_actor(token, |actor| {
-        record_role_stop(token, actor);
         // SAFETY: the guard pins the actor while admission closes.
-        unsafe { crate::actor::hew_actor_request_stop(actor) };
+        unsafe { crate::actor::begin_end(actor, EndCause::Stop) };
     });
 }
 
@@ -435,29 +493,9 @@ pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
 #[no_mangle]
 pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId) {
     local_handles::with_current_actor(token, |actor| {
-        record_role_stop(token, actor);
         // SAFETY: the guard pins the actor while cancellation is latched.
-        unsafe { crate::actor::hew_actor_terminate(actor) };
+        unsafe { crate::actor::begin_end(actor, EndCause::Terminate) };
     });
-}
-
-/// A stop through a supervised role selects the incarnation `stopped` on that
-/// role then waits for, even once a replacement fills the slot.
-fn record_role_stop(token: local_handles::HewLocalPidId, actor: *mut crate::actor::HewActor) {
-    let Some((owner, slot, kind)) = local_handles::current_actor_role_owner_slot(token) else {
-        return;
-    };
-    // SAFETY: the caller's pin retains this exact incarnation.
-    let Some(completion) = unsafe { &*actor }.native_completion().cloned() else {
-        return;
-    };
-    let target = NativeWaitTarget {
-        completion,
-        // SAFETY: as above.
-        actor: unsafe { live_actors::ActorIncarnation::of(actor) },
-        supervisor_token: None,
-    };
-    local_handles::record_current_role_stop(owner, slot, kind, target);
 }
 
 #[derive(Debug)]
@@ -469,7 +507,7 @@ pub struct HewNativeActorWait {
 }
 
 /// One role resolution retains the chosen incarnation through owner teardown.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct NativeWaitTarget {
     pub(crate) completion: Arc<NativeActorCompletion>,
     pub(crate) actor: live_actors::ActorIncarnation,

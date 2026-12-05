@@ -106,11 +106,8 @@ pub enum SirLoweringStatus {
     },
     Failed {
         reason: SirLoweringError,
-        /// The declaring function's extent, when one is known. A diagnostic
-        /// renders this as its provoking construct's span (#3384); it is the
-        /// enclosing declaration, not the exact expression that refused,
-        /// since refusal reasons form deep inside body lowering with no span
-        /// of their own to report.
+        /// The refused source step for an ownership refusal, otherwise the
+        /// declaring function's extent, when one is known in the root file.
         span: Option<Span>,
     },
     /// The declaration has an admitted SIR callable header but the entry
@@ -588,6 +585,13 @@ struct InstanceService<'a> {
     callable_specializations: Vec<Vec<ResolvedTy>>,
     callable_demands: BTreeMap<ResolvedTy, BTreeSet<crate::CallableSpecializationId>>,
     callable_coercions: BTreeSet<(ResolvedTy, ResolvedTy)>,
+    /// The seat state a loop's header starts from, by the callable, the loop
+    /// and the state its entry edge carries, once a body lowering found that
+    /// a back edge widens it.
+    loop_headers:
+        HashMap<(CallableId, hew_hir::HirNodeId, deferred::SeatState), deferred::SeatState>,
+    /// A body lowering widened a loop header and must run again.
+    loop_header_widened: bool,
     /// Dispatch tables demanded by the erasure sites this module lowered.
     vtables: Vec<crate::SemVtable>,
     vtables_by_erasure: HashMap<(ResolvedTy, ResolvedTy), crate::SemVtableId>,
@@ -1600,6 +1604,18 @@ fn lower_initial_value_transfer(
     context: &str,
     binding_use: OwnedBindingUse,
 ) -> Result<ValueId, SirLoweringError> {
+    let outer = builder.current_span.replace(expr.span.clone());
+    let value = transfer_initial_value(builder, expr, context, binding_use)?;
+    builder.current_span = outer;
+    Ok(value)
+}
+
+fn transfer_initial_value(
+    builder: &mut Builder<'_, '_>,
+    expr: &HirExpr,
+    context: &str,
+    binding_use: OwnedBindingUse,
+) -> Result<ValueId, SirLoweringError> {
     let ty = builder.ty(&expr.ty);
     if expr.intent == IntentKind::Borrow && binding_use == OwnedBindingUse::Probe {
         if let Some(place) = builder.expression_projection(expr)? {
@@ -1791,6 +1807,22 @@ struct ControlState {
     state_unsettled: BTreeMap<PlaceId, deferred::CleanSeat>,
 }
 
+impl ControlState {
+    fn seats(&self) -> deferred::SeatState {
+        deferred::SeatState {
+            taken: self.state_taken.clone(),
+            locals: self.local_taken.clone(),
+            unsettled: self.state_unsettled.clone(),
+        }
+    }
+
+    fn set_seats(&mut self, seats: deferred::SeatState) {
+        self.state_taken = seats.taken;
+        self.local_taken = seats.locals;
+        self.state_unsettled = seats.unsettled;
+    }
+}
+
 /// Whether a scope drain is being emitted, and whether a fault may already be
 /// parked on it: a failure-only defer runs on a normal drain only then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1966,6 +1998,11 @@ struct Builder<'hir, 'service> {
     /// The source site of the most recently lowered expression, which is the
     /// point a sealed terminator belongs to.
     current_site: Option<hew_hir::SiteId>,
+    /// The innermost source expression being lowered: the step an
+    /// ownership refusal names.
+    current_span: Option<Span>,
+    /// The step that can fail whose fault exit is being lowered.
+    failing_step: Option<Span>,
     current: BlockId,
     values: u32,
     ops: u32,
@@ -2050,6 +2087,9 @@ struct Builder<'hir, 'service> {
     /// The receiver an exit's drain took from `receiver_seat` for the caller,
     /// once the body's deferred actions had run.
     returned_receiver: Option<ValueId>,
+    /// The seat state each loop edge carries to its target block, so a loop
+    /// header and exit join what reaches them.
+    loop_edge_seats: Vec<(BlockId, deferred::SeatState)>,
     /// The fault cleanup rungs this body has emitted. Rungs are blocks, not
     /// lexical state, so control-state snapshots never carry them.
     cleanup_ladder: cleanup::CleanupLadder,

@@ -1,6 +1,7 @@
-// A failure can leave a body at any point after a value moves, running the
-// pending defers before the body assigns it again. A defer that reads the
-// value is refused even though every normal exit restores it.
+// A call that can fail while an actor field is moved into it runs the pending
+// defers before the body assigns the field again. A defer that reads the
+// field, here through one of the actor's own methods, is refused at that
+// call even though every normal exit restores the field.
 #[resource]
 type Seat { label: string; }
 impl Seat { fn close(consume self) { println(f"close {self.label}"); } }

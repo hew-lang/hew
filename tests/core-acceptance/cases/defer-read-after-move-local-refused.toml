@@ -1,0 +1,13 @@
+[[case]]
+id = "defer-read-after-move-local-refused"
+intent = "A deferred action that reads a local is refused at a call that can fail while the local is moved into it, because the failure runs the action on the empty local."
+source = "cases/defer-read-after-move-local-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_USE_AFTER_MOVE"
+line = 14
+column = 13

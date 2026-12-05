@@ -114,6 +114,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             substitution,
             blocks: vec![PendingBlock::new(entry, Vec::new())],
             current_site: None,
+            current_span: None,
+            failing_step: None,
+            loop_edge_seats: Vec::new(),
             current: entry,
             values,
             ops: 0,
@@ -292,10 +295,54 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "lower one checked body and publish its ownership and Send obligations"
-    )]
+    /// Queue the concrete frame audit each inferred generator's Send
+    /// obligation in this body needs. Ordinary Send facts are discharged by
+    /// the checker.
+    fn record_generator_send_obligations(&mut self) -> Result<(), SirLoweringError> {
+        let Some(owner) = self.service.checked_body(self.callable.id) else {
+            return Ok(());
+        };
+        for (site, ty) in self.service.callable_facts.send_obligations(&owner) {
+            if !ty.contains_inferred_generator() {
+                continue;
+            }
+            let ty = ResolvedTy::from_ty(&ty)
+                .map_err(|error| SirLoweringError::from(error.to_string()))?;
+            self.service.generator_send_obligations.push((
+                self.callable.id,
+                self.ty(&ty),
+                crate::GeneratorSendSite {
+                    span: site.start..site.end,
+                    source: self.callable.source_origin.clone(),
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    fn lower_body(&mut self, source: BodySource) -> Result<(), SirLoweringError> {
+        self.enter_task_scope()?;
+        self.lower_safepoint()?;
+        let result = self.lower_source_body(source)?;
+        let result = result
+            .map(|operand| {
+                self.coerce_value(
+                    operand.value,
+                    &self.callable.signature.return_ty.clone(),
+                    Provenance::Synthesized,
+                )
+                .map(|value| Operand { value })
+            })
+            .transpose()?;
+        if self.is_open() {
+            self.finish_return_value(result.map(|operand| crate::BoundaryOperand {
+                operand,
+                decision: crate::BoundaryDecision::Move,
+            }))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn lower(mut self, source: BodySource) -> Result<SemFunction, SirLoweringError> {
         if self.callable.function != self.function.id
             || self.callable.declaration != self.function.declaration
@@ -351,43 +398,10 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 self.ty(&self.function.return_ty).user_facing()
             ).into());
         }
-        if let Some(owner) = self.service.checked_body(self.callable.id) {
-            for (site, ty) in self.service.callable_facts.send_obligations(&owner) {
-                // Ordinary Send facts are discharged by the checker. Only
-                // inferred generators require a concrete frame audit here.
-                if !ty.contains_inferred_generator() {
-                    continue;
-                }
-                let ty = ResolvedTy::from_ty(&ty)
-                    .map_err(|error| SirLoweringError::from(error.to_string()))?;
-                self.service.generator_send_obligations.push((
-                    self.callable.id,
-                    self.ty(&ty),
-                    crate::GeneratorSendSite {
-                        span: site.start..site.end,
-                        source: self.callable.source_origin.clone(),
-                    },
-                ));
-            }
-        }
-        self.enter_task_scope()?;
-        self.lower_safepoint()?;
-        let result = self.lower_source_body(source)?;
-        let result = result
-            .map(|operand| {
-                self.coerce_value(
-                    operand.value,
-                    &self.callable.signature.return_ty.clone(),
-                    Provenance::Synthesized,
-                )
-                .map(|value| Operand { value })
-            })
-            .transpose()?;
-        if self.is_open() {
-            self.finish_return_value(result.map(|operand| crate::BoundaryOperand {
-                operand,
-                decision: crate::BoundaryDecision::Move,
-            }))?;
+        self.record_generator_send_obligations()?;
+        if let Err(error) = self.lower_body(source) {
+            // A refusal names the source step that made it.
+            return Err(error.at(self.current_span.clone()));
         }
         let blocks = std::mem::take(&mut self.blocks)
             .into_iter()
@@ -509,7 +523,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             if self.ended_loans.contains(&source) {
                 return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                     "`{name}` borrows a collection that was since mutated or drained; the loan ended there and cannot be read again"
-                ) });
+                ), span: None });
             }
             return Ok(Some(source));
         }
@@ -517,7 +531,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         if self.value_own_kind(source) != Some(OwnKind::Owned) {
             return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                 "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
-            ) });
+            ), span: None });
         }
         Ok(None)
     }
@@ -611,6 +625,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                                             kind: SirOwnershipError::ConsumeBorrowed,
                                             message: "capture transfer requires consuming access"
                                                 .into(),
+                                            span: None,
                                         });
                                     }
                                     take = false;
@@ -618,17 +633,18 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                             }
                         }
                         take = take && !self.state_field_leaves_as_copy(place, expr)?;
-                        if take && self.in_var_self_receiver(place) {
-                            self.state_taken.insert(place);
-                        }
-                        return self.emit(
+                        let value = self.emit(
                             expr,
                             if take {
                                 SemOpKind::LoadTake { place }
                             } else {
                                 SemOpKind::LoadCopy { place }
                             },
-                        );
+                        )?;
+                        if take && self.in_var_self_receiver(place) {
+                            self.state_taken.insert(place);
+                        }
+                        return Ok(value);
                     }
                     BindingTarget::Value(source) => {
                         // A probe only reads a guaranteed binding. Reuse its
@@ -752,9 +768,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                                 return Err("capture extraction lacks consuming access".into());
                             }
                         }
-                        self.note_taken_seat(place);
                     }
-                    self.emit_typed(
+                    let value = self.emit_typed(
                         provenance,
                         &ty,
                         if take {
@@ -762,7 +777,11 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                         } else {
                             SemOpKind::LoadCopy { place }
                         },
-                    )?
+                    )?;
+                    if take {
+                        self.note_taken_seat(place);
+                    }
+                    value
                 }
                 BindingTarget::Value(source) => {
                     if take && self.value_own_kind(source) == Some(OwnKind::Owned) {
@@ -864,13 +883,14 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 }
                 return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                     "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
-                ) });
+                ), span: None });
             }
             return Err(SirLoweringError::Ownership {
                 kind: SirOwnershipError::GuardConsume,
                 message: format!(
                 "match guard consumes pattern binding `{name}`; a guard can only read its bindings"
             ),
+                span: None,
             });
         }
         Ok(())
@@ -1172,12 +1192,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.join_control_states(states, Vec::new(), edge_args)
     }
 
-    /// Every predecessor of a join must expose the same declarations, live
-    /// temporaries and settled seats.
-    fn check_join_predecessors(
-        states: &[ControlState],
-        unsettled: &BTreeSet<PlaceId>,
-    ) -> Result<(), SirLoweringError> {
+    /// Every predecessor of a join must expose the same declarations and live
+    /// temporaries.
+    fn check_join_predecessors(states: &[ControlState]) -> Result<(), SirLoweringError> {
         let first = &states[0];
         let keys = first.bindings.keys().copied().collect::<BTreeSet<_>>();
         if states.iter().any(|state| {
@@ -1199,17 +1216,6 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         {
             return Err(
                 "control-flow predecessors disagree on which deferred actor fields are initialized"
-                    .into(),
-            );
-        }
-        if states.iter().any(|state| {
-            state
-                .state_taken
-                .difference(unsettled)
-                .ne(first.state_taken.difference(unsettled))
-        }) {
-            return Err(
-                "control-flow predecessors disagree on consumed actor state or receiver fields"
                     .into(),
             );
         }
@@ -1239,44 +1245,13 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         if edge_args.len() != states.len() {
             return Err("control-flow join has inconsistent edge metadata".into());
         }
-        let unsettled = states
-            .iter()
-            .flat_map(|state| state.state_unsettled.keys().copied())
-            .collect::<BTreeSet<_>>();
-        Self::check_join_predecessors(&states, &unsettled)?;
+        Self::check_join_predecessors(&states)?;
+        let seats = super::deferred::SeatState::meet(
+            &states.iter().map(ControlState::seats).collect::<Vec<_>>(),
+        )?;
         let mut joined = first.clone();
         joined.cleanup_may_fail = states.iter().any(|state| state.cleanup_may_fail);
-        joined.local_taken = states
-            .iter()
-            .flat_map(|state| state.local_taken.iter().copied())
-            .collect();
-        joined
-            .state_taken
-            .retain(|place| !unsettled.contains(place));
-        // Paths meeting here agree on what the no-fault alternative holds in
-        // a seat only when each of them does.
-        joined.state_unsettled = unsettled
-            .into_iter()
-            .map(|seat| {
-                let mut holdings = states.iter().map(|state| {
-                    super::deferred::holding(
-                        &state.state_taken,
-                        &state.local_taken,
-                        &state.state_unsettled,
-                        seat,
-                    )
-                });
-                let first = holdings
-                    .next()
-                    .unwrap_or(super::deferred::CleanSeat::Unknown);
-                let clean = if holdings.all(|clean| clean == first) {
-                    first
-                } else {
-                    super::deferred::CleanSeat::Unknown
-                };
-                (seat, clean)
-            })
-            .collect();
+        joined.set_seats(seats);
         self.binding_declarations
             .clone_from(&first.binding_declarations);
         self.bindings.clone_from(&first.bindings);

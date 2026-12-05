@@ -10,4 +10,4 @@ kind = "check"
 severity = "error"
 code = "E_OWN_UNSETTLED_SEAT"
 line = 14
-column = 9
+column = 15

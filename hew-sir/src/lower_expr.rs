@@ -28,13 +28,16 @@ impl Builder<'_, '_> {
         expr: &HirExpr,
         binding_use: OwnedBindingUse,
     ) -> Result<ValueId, SirLoweringError> {
+        let outer = self.current_span.replace(expr.span.clone());
         if let Some(value) = self.lower_receiver_chain(expr)? {
+            self.current_span = outer;
             return Ok(value);
         }
         let loan_floor = self.scope_loans.len();
         let value = hew_parser::stack::ensure_sufficient_stack(|| {
             self.lower_expr_inner(expr, binding_use)
         })?;
+        self.current_span = outer;
         self.finish_expression_value(expr, value, loan_floor)
     }
 

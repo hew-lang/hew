@@ -639,11 +639,11 @@ fn check_ownership_error_renders_with_source_span() {
         "expected a `{file_name}:<line>:<col>: ... E_OWN_CONSUME_BORROWED` header; got:\n{stderr}"
     );
     // A source excerpt with a caret underline, the same shape every other
-    // diagnostic renders — this is the fixture's own declaring line, not
-    // a Rust `{:?}` payload.
+    // diagnostic renders — this is the step that mutates the borrowed
+    // collection, not a Rust `{:?}` payload.
     assert!(
-        stderr.contains("fn main()"),
-        "expected the declaring function's source line in the excerpt; got:\n{stderr}"
+        stderr.contains("m.insert(\"b\", Tok { id: 2 });"),
+        "expected the mutating step's source line in the excerpt; got:\n{stderr}"
     );
     assert!(
         stderr.lines().any(|line| line
@@ -705,8 +705,8 @@ fn check_ownership_error_renders_with_source_span_for_actor_handler() {
         "expected a `{file_name}:<line>:<col>: ... E_OWN_CONSUME_BORROWED` header for the actor handler; got:\n{stderr}"
     );
     assert!(
-        stderr.contains("var m: HashMap<string, Tok> = HashMap.new();"),
-        "expected the handler body's own source line in the excerpt, not a bare line; got:\n{stderr}"
+        stderr.contains("m.insert(\"b\", Tok { id: 2 });"),
+        "expected the handler's mutating step in the excerpt, not a bare line; got:\n{stderr}"
     );
     assert!(
         stderr.lines().any(|line| line

@@ -1,0 +1,10 @@
+[[case]]
+id = "defer-refill-settles-before-failing-step"
+intent = "A move followed straight away by its refill, with nothing between them that can fail, leaves no exit where a deferred action finds the value empty, for a local, a record field and an actor field; a conditional deferred store of an actor field runs from what the body left on the exit that refilled it and on the one where the refill failed."
+source = "cases/defer-refill-settles-before-failing-step.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\nlocal sees 10\nclose 10\nclose 2\nfield sees 20\nclose 20\nlocals 17\nclose 3\ndesk sees 30\nclose 30\nswap 10\nclose 4\nclose 57\nstore 4\nclose 1\nlocal sees 10\nclose 10\nlocals failed\nclose 3\ndesk sees 30\nclose 30\nswap failed\nclose 4\nclose 40\nstore failed\n"
+exit = 1

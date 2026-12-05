@@ -8,6 +8,7 @@ pub enum SirOwnershipError {
     PartialConsume,
     UnsettledSeat,
     UnsettledLocal,
+    UseAfterMove,
 }
 
 impl SirOwnershipError {
@@ -19,6 +20,7 @@ impl SirOwnershipError {
             Self::PartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::UnsettledSeat => "E_OWN_UNSETTLED_SEAT",
             Self::UnsettledLocal => "E_OWN_UNSETTLED_LOCAL",
+            Self::UseAfterMove => "E_OWN_USE_AFTER_MOVE",
         }
     }
 }
@@ -29,10 +31,12 @@ impl SirOwnershipError {
 pub enum SirLoweringError {
     /// Checked HIR or an intermediate semantic contract is incomplete.
     Internal(String),
-    /// SIR's ownership facts reject the source operation.
+    /// SIR's ownership facts reject the source operation at `span`, when
+    /// the step is known.
     Ownership {
         kind: SirOwnershipError,
         message: String,
+        span: Option<hew_parser::ast::Span>,
     },
     /// A finite compiler resource budget was exhausted.
     Limit(String),
@@ -44,9 +48,24 @@ impl SirLoweringError {
         let message = format!("{context}: {}", self.message());
         match self {
             Self::Internal(_) => Self::Internal(message),
-            Self::Ownership { kind, .. } => Self::Ownership { kind, message },
+            Self::Ownership { kind, span, .. } => Self::Ownership {
+                kind,
+                message,
+                span,
+            },
             Self::Limit(_) => Self::Limit(message),
         }
+    }
+
+    /// Name `span` as the refused step when the refusal has none yet.
+    #[must_use]
+    pub fn at(mut self, at: Option<hew_parser::ast::Span>) -> Self {
+        if let Self::Ownership { span, .. } = &mut self {
+            if span.is_none() {
+                *span = at;
+            }
+        }
+        self
     }
 
     #[must_use]

@@ -678,7 +678,7 @@ impl Builder<'_, '_> {
             )?;
             if self.value_own_kind(value) != Some(OwnKind::Owned) {
                 return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "functional update of a borrowed base cannot transfer its non-copyable fields"
-                        .into() });
+                        .into(), span: None });
             }
             value
         } else {

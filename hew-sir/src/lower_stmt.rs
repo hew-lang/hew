@@ -506,7 +506,10 @@ impl Builder<'_, '_> {
     /// no semantic value to define, but the call itself must remain in SIR so
     /// later lowering can realize its call/continuation CFG edge.
     pub(super) fn lower_discarded_expr(&mut self, expr: &HirExpr) -> Result<(), SirLoweringError> {
-        hew_parser::stack::ensure_sufficient_stack(|| self.lower_discarded_expr_inner(expr))
+        let outer = self.current_span.replace(expr.span.clone());
+        hew_parser::stack::ensure_sufficient_stack(|| self.lower_discarded_expr_inner(expr))?;
+        self.current_span = outer;
+        Ok(())
     }
 
     #[expect(
@@ -665,10 +668,10 @@ impl Builder<'_, '_> {
                 condition,
                 body,
             } => {
-                return self.lower_while(label.as_deref(), Some(condition), body);
+                return self.lower_while(expr.node, label.as_deref(), Some(condition), body);
             }
             HirExprKind::Loop { label, body } => {
-                return self.lower_while(label.as_deref(), None, body);
+                return self.lower_while(expr.node, label.as_deref(), None, body);
             }
             HirExprKind::ForRange {
                 label,
@@ -676,7 +679,7 @@ impl Builder<'_, '_> {
                 range,
                 body,
             } => {
-                return self.lower_for_range(label.as_deref(), binding, range, body);
+                return self.lower_for_range(expr.node, label.as_deref(), binding, range, body);
             }
             _ => {}
         }

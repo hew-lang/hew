@@ -420,6 +420,20 @@ pub enum SessionError {
 }
 
 impl SessionError {
+    /// The `E_OWN_*` refusal of a root-file construct this error reports: its
+    /// code, its message and the construct's span.
+    #[must_use]
+    pub fn source_refusal(&self) -> Option<(&'static str, &str, Range<usize>)> {
+        match self {
+            Self::Lowering {
+                error: hew_sir::SirLoweringError::Ownership { kind, message, .. },
+                span: Some(span),
+                ..
+            } => Some((kind.code(), message, span.clone())),
+            _ => None,
+        }
+    }
+
     fn from_semantic_diagnostics(diagnostics: Vec<hew_sir::SirDiagnostic>) -> Self {
         if diagnostics.iter().all(|diagnostic| {
             matches!(
@@ -474,11 +488,17 @@ fn require_complete_semantics(
                 .module
                 .callable(*callable)
                 .map_or("<unknown>", |item| item.symbol.as_str());
-            return Err(SessionError::Lowering {
-                callable: Some(*callable),
-                error: reason
+            // An ownership refusal names its source step; the emitted
+            // symbol only helps diagnose a compiler failure.
+            let error = match reason {
+                hew_sir::SirLoweringError::Ownership { .. } => reason.clone(),
+                _ => reason
                     .clone()
                     .with_context(&format!("semantic lowering of `{name}`")),
+            };
+            return Err(SessionError::Lowering {
+                callable: Some(*callable),
+                error,
                 span: span.clone(),
             });
         }
@@ -626,6 +646,7 @@ mod session_completion_tests {
             reason: hew_sir::SirLoweringError::Ownership {
                 kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
                 message: "deliberate ownership refusal".into(),
+                span: None,
             },
             span: None,
         };

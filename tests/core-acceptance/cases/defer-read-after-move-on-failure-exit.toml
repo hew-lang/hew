@@ -1,22 +1,13 @@
 [[case]]
 id = "defer-read-after-move-on-failure-exit"
-intent = "A defer that reads a value moved later in its scope is refused even when every normal exit assigns it again, because a fault after the move runs the defer first."
+intent = "A defer that reads an actor field through the actor's own method is refused at a call that can fail while the field is moved into it, even when every normal exit assigns it again."
 source = "cases/defer-read-after-move-on-failure-exit.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "UseAfterConsume"
-line = 15
-column = 23
-
-[[case.expected.diagnostics]]
-code = "UseAfterMove"
-line = 21
-column = 23
-
-[[case.expected.diagnostics]]
-code = "UseAfterMove"
-line = 30
-column = 19
+severity = "error"
+code = "E_OWN_USE_AFTER_MOVE"
+line = 17
+column = 17

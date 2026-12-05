@@ -9,5 +9,5 @@ kind = "check"
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_OWN_UNSETTLED_SEAT"
-line = 18
-column = 9
+line = 24
+column = 13

@@ -641,14 +641,18 @@ fn compile_from_semantics(
 /// Render a semantic boundary failure the way the browser analysis surface
 /// does, so an editor and a run report the same thing.
 fn semantic_diagnostic(error: &hew_compile::SessionError) -> Diagnostic {
+    let (kind, message, span) = error.source_refusal().map_or_else(
+        || ("E_SIR_VERIFY", error.to_string(), 0..0),
+        |(code, message, span)| (code, message.to_string(), span),
+    );
     Diagnostic {
         severity: "error".to_string(),
         phase: "sir".to_string(),
-        message: error.to_string(),
-        span: DiagnosticSpan { start: 0, end: 0 },
-        start_offset: 0,
-        end_offset: 0,
-        kind: "E_SIR_VERIFY".to_string(),
+        message,
+        span: DiagnosticSpan::from_span(&span),
+        start_offset: span.start,
+        end_offset: span.end,
+        kind: kind.to_string(),
         notes: Vec::new(),
         suggestions: Vec::new(),
         source_module: None,

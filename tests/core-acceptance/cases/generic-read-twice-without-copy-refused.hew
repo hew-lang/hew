@@ -1,0 +1,27 @@
+// A generic body may read a value twice when its instantiation can copy it.
+// An instantiation whose type has no copy moves the value at the first read,
+// so the second read is refused there, naming the instantiated type.
+#[resource]
+type Conn { id: i64; }
+impl Conn { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn present<T>(consume o: Option<T>) -> i64 {
+    let first = match o { .Some(_) => 1, .None => 0 };
+    let second = match o { .Some(_) => 1, .None => 0 };
+    first + second
+}
+
+fn tap<T>(consume o: Option<T>) -> Option<T> {
+    match o {
+        .Some(_) => println("some"),
+        .None => println("none"),
+    }
+    o
+}
+
+fn main() {
+    println(present(.Some(1)));
+    println(tap(.Some(2)).is_some());
+    println(present(.Some(Conn { id: 3 })));
+    println(tap(.Some(Conn { id: 4 })).is_some());
+}

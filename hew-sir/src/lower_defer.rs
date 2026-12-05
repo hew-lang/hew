@@ -36,7 +36,7 @@ pub(super) struct BodyBoundary {
 
 /// Which actor-state and receiver seats a path has taken, which locals it may
 /// have emptied, and which of either earlier paths left unsettled.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct SeatState {
     pub(super) taken: BTreeSet<PlaceId>,
     pub(super) locals: BTreeSet<PlaceId>,
@@ -45,7 +45,7 @@ pub(super) struct SeatState {
 
 /// What an unsettled seat or local holds on a drain's no-fault alternative,
 /// where every deferred action ran to completion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum CleanSeat {
     Taken,
     Full,
@@ -79,6 +79,51 @@ pub(super) fn holding(
 impl SeatState {
     fn holding(&self, place: PlaceId) -> CleanSeat {
         holding(&self.taken, &self.locals, &self.unsettled, place)
+    }
+
+    /// The state where the paths in `states` meet at an ordinary join: a
+    /// local any path emptied may be empty, and a seat any path left
+    /// unsettled, or that some paths took and others did not, is unsettled.
+    /// What the no-fault alternative holds there is known only where every
+    /// path agrees. The checker refuses a join of source paths that disagree
+    /// on a seat; only a fault inside a deferred action reaches one.
+    pub(super) fn meet(states: &[SeatState]) -> Result<SeatState, SirLoweringError> {
+        let first = states.first().ok_or_else(|| {
+            SirLoweringError::from("control-flow join has no predecessor".to_string())
+        })?;
+        let mut unsettled = states
+            .iter()
+            .flat_map(|state| state.unsettled.keys().copied())
+            .collect::<BTreeSet<_>>();
+        for state in &states[1..] {
+            unsettled.extend(first.taken.symmetric_difference(&state.taken).copied());
+        }
+        let unsettled = unsettled
+            .into_iter()
+            .map(|seat| {
+                let mut holdings = states.iter().map(|state| state.holding(seat));
+                let first = holdings.next().unwrap_or(CleanSeat::Unknown);
+                let clean = if holdings.all(|clean| clean == first) {
+                    first
+                } else {
+                    CleanSeat::Unknown
+                };
+                (seat, clean)
+            })
+            .collect::<BTreeMap<_, _>>();
+        Ok(SeatState {
+            taken: first
+                .taken
+                .iter()
+                .copied()
+                .filter(|seat| !unsettled.contains_key(seat))
+                .collect(),
+            locals: states
+                .iter()
+                .flat_map(|state| state.locals.iter().copied())
+                .collect(),
+            unsettled,
+        })
     }
 
     /// The state after the paths in `states` meet at a deferred action's
@@ -168,6 +213,17 @@ impl SeatState {
             }
         }
     }
+}
+
+/// How to keep a value full wherever a step can fail: a call that consumes
+/// it can fail too, so the replacement goes in before the old value leaves.
+fn refill_hint(name: Option<&str>) -> String {
+    let name = name.unwrap_or("value");
+    format!(
+        "prepare the replacement first, then move `{name}` into a new binding and assign the \
+         replacement straight away (`let next = ...; let old = {name}; {name} = next;`) before \
+         passing `old` on"
+    )
 }
 
 fn edge(target: BlockId) -> Edge {
@@ -341,7 +397,7 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn set_seat_state(&mut self, seats: SeatState) {
+    pub(super) fn set_seat_state(&mut self, seats: SeatState) {
         self.state_taken = seats.taken;
         self.local_taken = seats.locals;
         self.state_unsettled = seats.unsettled;
@@ -354,6 +410,57 @@ impl Builder<'_, '_> {
             .keys()
             .copied()
             .find(|&seat| self.place_within(place, seat) || self.place_within(seat, place))
+    }
+
+    /// The emptied local or taken seat that `place` is, lies beneath, or
+    /// contains, if any.
+    fn emptied_overlap(&self, place: PlaceId) -> Option<PlaceId> {
+        self.local_taken
+            .iter()
+            .chain(&self.state_taken)
+            .copied()
+            .find(|&emptied| self.place_within(place, emptied) || self.place_within(emptied, place))
+    }
+
+    /// Refuse a load of `place`, which an earlier step moved out. The checker
+    /// proves this cannot happen on a path it sees; SIR alone sees a deferred
+    /// action run by a failing step, and a generic body instantiated with a
+    /// type that has no copy.
+    fn moved_use_error(&self, place: PlaceId) -> SirLoweringError {
+        let name = self.place_name(place);
+        let spelled = name
+            .as_ref()
+            .map_or_else(|| "a value".to_string(), |name| format!("`{name}`"));
+        let (message, span) = if self.in_deferred_body() {
+            (
+                format!(
+                    "{spelled} is moved out when this step can fail, and the failure runs a \
+                     deferred action that uses it; {}",
+                    refill_hint(name.as_deref())
+                ),
+                self.failing_step.clone(),
+            )
+        } else if matches!(self.callable.instance, crate::CallableInstance::Generic(_)) {
+            let ty = self.ty(&self.places[place.0 as usize].ty);
+            (
+                format!(
+                    "{spelled} is used after an earlier step moved it out: in this \
+                     instantiation `{}` has no copy, so reading it moves it",
+                    ty.user_facing()
+                ),
+                None,
+            )
+        } else {
+            (
+                format!("{spelled} is used after an earlier step moved it out"),
+                None,
+            )
+        };
+        SirLoweringError::Ownership {
+            kind: crate::SirOwnershipError::UseAfterMove,
+            message,
+            span,
+        }
     }
 
     /// The local binding storage `place` lies in, if it lies in one that is
@@ -403,6 +510,14 @@ impl Builder<'_, '_> {
         });
         if let Some(place) = refused {
             return Err(self.unsettled_error(place, UnsettledUse::Use));
+        }
+        if let SemOpKind::LoadCopy { place }
+        | SemOpKind::LoadTake { place }
+        | SemOpKind::LoadBorrow { place } = kind
+        {
+            if let Some(emptied) = self.emptied_overlap(*place) {
+                return Err(self.moved_use_error(emptied));
+            }
         }
         let place = match kind {
             SemOpKind::LoadTake { place }
@@ -498,22 +613,30 @@ impl Builder<'_, '_> {
             UnsettledUse::Use => "a later step uses it",
             UnsettledUse::Return => "the body returns",
         };
+        // A local's storage records whether it holds a value, so a handler
+        // can refill it; a seat cannot be stored while it is unsettled.
+        let handler = if local {
+            ", assign it again in the `handle` block"
+        } else {
+            ""
+        };
         SirLoweringError::Ownership {
             kind,
+            span: None,
             message: format!(
                 "the {what} {name} is empty on some paths and full on others where {step}: \
                  a step that can fail ran while it was empty, inside a deferred action or a \
-                 `scope` whose failure is handled; keep each step between emptying and \
-                 refilling {name} from failing, for instance by preparing the refill value \
-                 before the deferred action or `scope` and moving it in, or use {name} \
-                 before that action runs"
+                 `scope` whose failure is handled; {}{handler}, or use {name} before that \
+                 action runs",
+                refill_hint(self.place_name(place).as_deref())
             ),
         }
     }
 
     /// A private actor method reads and writes the state fields it names.
-    /// Refuse the call while one of them is an unsettled seat, or holds one.
-    pub(super) fn refuse_unsettled_method_fields(
+    /// Refuse the call while one of them is moved out, is an unsettled
+    /// seat, or holds one.
+    pub(super) fn refuse_unavailable_method_fields(
         &self,
         actor: crate::ActorId,
         method: crate::CallableId,
@@ -524,25 +647,34 @@ impl Builder<'_, '_> {
         else {
             return Ok(());
         };
-        for &seat in self.state_unsettled.keys() {
-            if self.tracked_local(seat).is_some() {
-                continue;
-            }
-            let mut place = seat;
-            while let PlaceOrigin::Aggregate {
-                base: crate::PlaceBase::Place(parent),
-                ..
-            } = self.places[place.0 as usize].origin
-            {
-                place = parent;
-            }
-            if let PlaceOrigin::ActorState { field, .. } = self.places[place.0 as usize].origin {
-                if fields.binary_search(&field).is_ok() {
-                    return Err(self.unsettled_error(seat, UnsettledUse::Use));
-                }
-            }
+        let names_field = |seat: PlaceId| {
+            self.tracked_local(seat).is_none()
+                && self
+                    .state_field(seat)
+                    .is_some_and(|field| fields.binary_search(&field).is_ok())
+        };
+        if let Some(&seat) = self.state_taken.iter().find(|&&seat| names_field(seat)) {
+            return Err(self.moved_use_error(seat));
+        }
+        if let Some(&seat) = self.state_unsettled.keys().find(|&&seat| names_field(seat)) {
+            return Err(self.unsettled_error(seat, UnsettledUse::Use));
         }
         Ok(())
+    }
+
+    /// The actor state field `place` is, or lies beneath.
+    fn state_field(&self, mut place: PlaceId) -> Option<u32> {
+        while let PlaceOrigin::Aggregate {
+            base: crate::PlaceBase::Place(parent),
+            ..
+        } = self.places[place.0 as usize].origin
+        {
+            place = parent;
+        }
+        match self.places[place.0 as usize].origin {
+            PlaceOrigin::ActorState { field, .. } => Some(field),
+            _ => None,
+        }
     }
 
     /// Resume a drain's normal continuation: no deferred action failed, so
@@ -603,6 +735,13 @@ impl Builder<'_, '_> {
 
     /// Generate a fault successor without changing its sibling's lexical state.
     pub(super) fn finish_fault_exit(&mut self) -> Result<(), SirLoweringError> {
+        let outer_step = std::mem::replace(&mut self.failing_step, self.current_span.clone());
+        self.lower_fault_exit()?;
+        self.failing_step = outer_step;
+        Ok(())
+    }
+
+    fn lower_fault_exit(&mut self) -> Result<(), SirLoweringError> {
         let saved = self.control_state();
         self.restore_indexed_containers()?;
         self.drain = super::Drain::FaultPending;

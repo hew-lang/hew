@@ -282,6 +282,7 @@ impl Builder<'_, '_> {
                     return Err(SirLoweringError::Ownership {
                         kind: SirOwnershipError::ConsumeBorrowed,
                         message: "call argument names an ended loan".into(),
+                        span: None,
                     });
                 }
                 return Ok(Operand { value });
@@ -384,6 +385,7 @@ impl Builder<'_, '_> {
                      loan; the loop or read holding it must end before the collection is \
                      mutated or drained"
                         .to_string(),
+                    span: None,
                 });
             }
             ending.extend(live);
@@ -578,10 +580,10 @@ impl Builder<'_, '_> {
                 .get(binding)
                 .is_some_and(|target| matches!(target, BindingTarget::Value(value) if self.value_own_kind(*value) == Some(OwnKind::Guaranteed)))
             {
-                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a borrowed aggregate field cannot be consumed; acquire an owned aggregate and destructure it first".into() });
+                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a borrowed aggregate field cannot be consumed; acquire an owned aggregate and destructure it first".into(), span: None });
             }
         }
-        Err(SirLoweringError::Ownership { kind: SirOwnershipError::PartialConsume, message: "a live aggregate field cannot be consumed; destructure the aggregate into owning bindings before calling the once field".into() })
+        Err(SirLoweringError::Ownership { kind: SirOwnershipError::PartialConsume, message: "a live aggregate field cannot be consumed; destructure the aggregate into owning bindings before calling the once field".into(), span: None })
     }
 
     /// A state field the body cannot publish back leaves as a copy, so the seat
@@ -669,13 +671,14 @@ impl Builder<'_, '_> {
         expression: &HirExpr,
     ) -> Result<Option<ValueId>, SirLoweringError> {
         if let Some(place) = self.expression_projection(expression)? {
-            let kind = if self.state_field_leaves_as_copy(place, expression)? {
-                SemOpKind::LoadCopy { place }
-            } else {
-                self.note_taken_seat(place);
-                SemOpKind::LoadTake { place }
-            };
-            return self.emit(expression, kind).map(Some);
+            if self.state_field_leaves_as_copy(place, expression)? {
+                return self
+                    .emit(expression, SemOpKind::LoadCopy { place })
+                    .map(Some);
+            }
+            let value = self.emit(expression, SemOpKind::LoadTake { place })?;
+            self.note_taken_seat(place);
+            return Ok(Some(value));
         }
         let mut root = expression;
         let mut projections = Vec::new();
@@ -711,6 +714,7 @@ impl Builder<'_, '_> {
             return Err(SirLoweringError::Ownership {
                 kind: SirOwnershipError::ConsumeBorrowed,
                 message: "projected consumption requires an owned aggregate".into(),
+                span: None,
             });
         }
         for (ty, shape, field) in projections.into_iter().rev() {
@@ -755,7 +759,7 @@ impl Builder<'_, '_> {
         value: ValueId,
     ) -> Result<ValueId, SirLoweringError> {
         if self.value_own_kind(value) != Some(OwnKind::Owned) {
-            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a consuming argument requires an owned value; declare the forwarding parameter consume".into() });
+            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a consuming argument requires an owned value; declare the forwarding parameter consume".into(), span: None });
         }
         self.owned_live.remove(&value);
         self.emit(
@@ -786,6 +790,7 @@ impl Builder<'_, '_> {
                         message:
                             "consuming a captured argument requires an owning capture transfer"
                                 .into(),
+                        span: None,
                     });
                 }
             }
@@ -1244,7 +1249,7 @@ impl Builder<'_, '_> {
                 return Err("actor method is entered only from its own actor's bodies".into());
             }
             if let PreparedCallee::Direct { target, .. } = &callee {
-                self.refuse_unsettled_method_fields(actor, *target)?;
+                self.refuse_unavailable_method_fields(actor, *target)?;
             }
             let state = ValueId(0);
             // The callee mutates state exclusively; arguments read from it
@@ -2544,6 +2549,7 @@ impl Builder<'_, '_> {
                          loan; the loop or read holding it must end before the collection is \
                          mutated or drained"
                             .to_string(),
+                        span: None,
                     });
                 }
             }
@@ -2619,14 +2625,15 @@ impl Builder<'_, '_> {
                     leaf: projected,
                     taken: true,
                 });
-                if self.in_var_self_receiver(projected) {
-                    self.state_taken.insert(projected);
-                }
-                self.emit_typed(
+                let taken = self.emit_typed(
                     provenance.clone(),
                     &receiver_ty,
                     SemOpKind::LoadTake { place: projected },
-                )?
+                )?;
+                if self.in_var_self_receiver(projected) {
+                    self.state_taken.insert(projected);
+                }
+                taken
             };
             self.owned_live.remove(&source);
             let moved = self.emit_typed(

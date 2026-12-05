@@ -39,6 +39,8 @@ impl<'a> InstanceService<'a> {
             callable_specializations: Vec::new(),
             callable_demands: BTreeMap::new(),
             callable_coercions: BTreeSet::new(),
+            loop_headers: HashMap::new(),
+            loop_header_widened: false,
             vtables: Vec::new(),
             vtables_by_erasure: HashMap::new(),
             offloads: Vec::new(),
@@ -1180,15 +1182,22 @@ impl<'a> InstanceService<'a> {
         &mut self,
         callable: CallableId,
     ) -> Result<SemFunction, SirLoweringError> {
-        let input = self.input_for_callable(callable)?;
-        Builder::new(
-            input.function,
-            input.callable,
-            input.substitution,
-            &input.source,
-            self,
-        )?
-        .lower(input.source)
+        loop {
+            let input = self.input_for_callable(callable)?;
+            let result = Builder::new(
+                input.function,
+                input.callable,
+                input.substitution,
+                &input.source,
+                self,
+            )?
+            .lower(input.source);
+            // A loop header that a back edge widened is lowered again from
+            // the joined state; the seat lattice is finite, so this settles.
+            if !std::mem::take(&mut self.loop_header_widened) {
+                return result;
+            }
+        }
     }
 
     pub(super) fn record_callable_result(
@@ -1205,12 +1214,8 @@ impl<'a> InstanceService<'a> {
             }
             Err(reason) => {
                 self.states[index] = CallableState::Failed;
-                // Body lowering has no span of its own to report (#3384): the
-                // typed failure is built deep inside `Builder`,
-                // with no source location threaded alongside it. The
-                // declaring function's own span is the coarsest attribution
-                // available without threading a span through every fallible
-                // lowering step, so it stands in as the diagnostic's span.
+                // An ownership refusal carries the source step it refused.
+                // Any other failure is attributed to the declaring function.
                 //
                 // Restricted to the root compilation unit, matching the same
                 // cross-module safety rule `hew-codegen-rs::CodegenError`
@@ -1235,9 +1240,16 @@ impl<'a> InstanceService<'a> {
                 let span = self
                     .callable(callable)
                     .is_some_and(|meta| meta.source_origin == FunctionSourceOrigin::RootUnit)
-                    .then(|| self.input_for_callable(callable).ok())
-                    .flatten()
-                    .map(|input| input.function.span.clone());
+                    .then(|| match &reason {
+                        SirLoweringError::Ownership {
+                            span: Some(span), ..
+                        } => Some(span.clone()),
+                        _ => self
+                            .input_for_callable(callable)
+                            .ok()
+                            .map(|input| input.function.span.clone()),
+                    })
+                    .flatten();
                 self.statuses[index] = Some(SirLoweringStatus::Failed { reason, span });
             }
         }

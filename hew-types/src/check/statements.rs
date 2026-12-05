@@ -102,12 +102,10 @@ impl Checker {
         }
     }
 
-    /// Mark `root` moved. A failure can leave the callable at any point after
-    /// the move, so the pending defers must accept the moved state too, even
-    /// when the place is assigned again before every normal exit.
+    /// Mark `root` moved. Whether a failure can find it empty is decided
+    /// by SIR, which knows which steps can fail.
     pub(in crate::check) fn move_binding(&mut self, root: Ident, span: &Span) {
         self.env.mark_moved(root, span.clone());
-        self.check_failure_exit();
     }
 
     /// Mark the strict sub-place `root.path` moved; see [`Self::move_binding`].
@@ -118,22 +116,6 @@ impl Checker {
         span: &Span,
     ) {
         self.env.mark_place_moved(root, path, span.clone());
-        self.check_failure_exit();
-    }
-
-    /// Run the pending defers as a failure here would, without changing the
-    /// state the statements after this point see.
-    fn check_failure_exit(&mut self) {
-        if self.deferred_body.is_some() {
-            return;
-        }
-        let defers = self.env.return_edge_defers(true);
-        if defers.is_empty() {
-            return;
-        }
-        let ownership = self.env.ownership_snapshot();
-        self.run_deferred_actions(&defers);
-        self.env.restore_ownership(&ownership);
     }
 
     fn run_current_scope_defers(&mut self) {
@@ -2445,10 +2427,7 @@ impl Checker {
                 self.env.exit_initialization_boundary();
                 self.deferred_body = previous;
                 self.env.restore_ownership(&ownership);
-                if self.env.register_defer(action) {
-                    // A fault right after registration runs the action too.
-                    self.check_failure_exit();
-                } else {
+                if !self.env.register_defer(action) {
                     self.errors.push(
                         TypeError::new(
                             TypeErrorKind::InvalidOperation,

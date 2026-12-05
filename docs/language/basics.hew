@@ -59,8 +59,9 @@
 //! `let small: u8 = 1;` rather than `1u8`. Integers may use `0x`, `0o` or `0b`
 //! for hexadecimal, octal or binary, with `_` between digits, as in
 //! `0xFF_FF`. A float has digits on both sides of its point, as in `0.5` and
-//! `1.0e-3`, and a float literal beyond its type's range, or too small to be
-//! anything but zero, is an error. A float prints with at most six significant digits:
+//! `1.0e-3`. A float literal is rounded to its type, and one that rounds to
+//! infinity, or that is non-zero and rounds below the type's smallest normal
+//! value (a subnormal such as `1.0e-310` included), is an error. A float prints with at most six significant digits:
 //! `println(0.1 + 0.2)` prints `0.3`, and `1000000.0` prints `1e+06`.
 //! Integer division by zero stops the program; float division gives `inf`,
 //! `-inf` or `nan`.
@@ -87,10 +88,14 @@
 //! an `i32` plus an `i64` is an `i64`. A compound assignment meets the same
 //! way, so `wide += small` is accepted while `small += wide` is not, and an
 //! index is an `i64` that a narrower signed integer widens to; an unsigned
-//! index needs `as i64`. A constant declared from a literal behaves like the
-//! literal beside a value whose type holds it, and otherwise keeps its own
-//! type. The values of an `if` or `match` keep
-//! their types as a binding does. An `i32` with a `u32`, an integer with a
+//! index needs `as i64`. Widening needs the narrower type to be known where
+//! the operands meet: an element of a `Vec.new()` that is still empty there
+//! takes the other operand's type, so push to it first. On a `duration`,
+//! `d *= 2` and `d /= 2` scale it and `t += 5ms` moves an `instant`, while
+//! `d *= 2s` is an error, as `d * 2s` is. A constant declared from a literal
+//! behaves like the literal beside a value whose type holds it, in an `if` or
+//! `match` too, and otherwise keeps its own type. The values of an `if` or
+//! `match` keep their types as a binding does. An `i32` with a `u32`, an integer with a
 //! float, or `isize` or `usize` with any other type needs `as` on one side.
 //! `as` sign-extends or zero-extends a widening integer conversion, keeps the
 //! low bits of a narrowing one, and truncates a float toward zero, saturating
@@ -107,7 +112,9 @@
 //! `pair.0`; there is no one-element tuple. A fixed array has type `[T; N]`.
 //! A bracket literal, `[seed; N]` included, is a `Vec` unless the expected
 //! type is a fixed array or `bytes`. Tuples and vectors compare element by
-//! element with `==`; a fixed array has no `==`. `v[i]` past the end stops the
+//! element with `==`; a fixed array, a `HashMap` and a `HashSet` have no
+//! `==`. Tuples also order element by element with `<`; a `Vec`, a fixed
+//! array and `bytes` have no ordering. `v[i]` past the end stops the
 //! program with `IndexOutOfBounds`; on a `Vec`, `bytes` or `string`,
 //! `v.get(i)` returns an `Option` instead.
 //!

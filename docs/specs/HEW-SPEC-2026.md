@@ -1232,8 +1232,8 @@ literal and part of the type. It is written `[a, b, c]` or `[seed; N]` where
 the expected type is `[T; N]`. A bracket literal with no such expected type is
 a `Vec<T>`, so `let xs = [1, 2, 3];` and `var ys = [0; 4];` are growable
 vectors; the bare type spelling `[T]` is `Vec<T>` too (§3.3.1). A fixed array
-has no `==`: compare its elements one by one. A `Vec` compares element by
-element with `==`.
+has no `==` and no ordering: compare its elements one by one. A `Vec`
+compares element by element with `==` and has no ordering either.
 
 Indexing with `v[i]` reads element `i` of a `Vec`, fixed array, `bytes` or
 `string`. An index is an `i64`; a narrower signed integer is accepted there
@@ -2504,7 +2504,10 @@ by negating the reverse strict comparison.
   is the operator that does (§12.2).
 
 Records, enums, tuples, `Option` and `Result` compare lexicographically when
-their members derive ordering. Every predicate preserves partial-order
+their members derive ordering. `string` orders by code point and `bool` with
+`false` before `true`. A `Vec`, a fixed array, `bytes`, a `HashMap` and a
+`HashSet` have no ordering: `<`, `<=`, `>` and `>=` on one are refused at
+compile time; compare the elements one by one. Every predicate preserves partial-order
 incomparability; in particular, a NaN member makes `<`, `<=`, `>` and `>=`
 false at the first field where it is encountered.
 
@@ -9360,10 +9363,13 @@ through every binding, aggregate, call, closure, generator and task that carries
 it; the width fixed there is the width of every other use. An open integer
 literal may become any integer or float type, an open float literal any float
 type. A literal no use constrains is an `i64` or an `f64`. A value that does
-not fit the type its literal ends with is refused at the literal; for a float
-type that means beyond its largest finite value, or non-zero and below its
-smallest normal value, so `1.0e309` and `1.0e-400` are errors for any float
-type and `1.0e39` for `f32`.
+not fit the type its literal ends with is refused at the literal. A float
+literal is rounded to the nearest value of its type, and it fits unless it
+rounds to infinity or, being non-zero, rounds below the type's smallest normal
+value. So `1.0e309`, `1.0e-400` and the subnormal `4.9e-324` are errors for
+any float type, `1.0e39` and `1.0e-39` are errors for `f32`, and the usual
+spellings of the limits, such as `3.40282347e38` and `1.17549435e-38` for
+`f32` or `1.7976931348623158e308` for `f64`, round to them and are accepted.
 
 Integer arithmetic and bitwise operators on open literals are integer arithmetic
 whatever their context: the result takes an integer width, and where a float is
@@ -9372,7 +9378,8 @@ Selecting a method or a `dyn` conversion by the receiver's width, and inferring
 a `-> _` result, fix an open literal at its default. A constant declared `i64`
 or `f64` from a literal converts to a contextual type its value fits, as its
 literal would: with `a: i32`, `a + LIMIT` is an `i32` when `LIMIT`'s value
-fits `i32`. When it does not fit, the constant keeps its declared type and
+fits `i32`, and `if c { a } else { LIMIT }` is an `i32` in either order, as it
+is in a `match`. When it does not fit, the constant keeps its declared type and
 meets the operand beside it by the operand rule of **Numeric conversions**
 below, so with `const BIG: i64 = 5000000000;`, `a + BIG` is an `i64`.
 
@@ -9406,10 +9413,16 @@ narrower operand is converted exactly, so no value is lost. The same rule
 gives the two places where a value meets a fixed type as an operand: the
 right side of a compound assignment `x op= v`, which is `x = x op v` and must
 give `x`'s type, so `wide += small` is accepted and `small += wide` is not;
-and an index, which meets `i64`. The values of an
+and an index, which meets `i64`. Widening applies where the narrower type is
+known at the operation. A value whose type is not yet settled there, such as
+an element of a `Vec.new()` that nothing has been pushed to yet, takes the
+other operand's type, as an untyped literal does, and its later uses must
+agree: after `var zs = Vec.new(); let q = v[zs[0]];` the elements are `i64`,
+so a later `zs.push(small)` with `small: i16` is refused, while the same push
+before the index is accepted and widens. The values of an
 `if` or `match` are not operands: like a binding they keep their types, so
-two concrete numeric types must be equal there, and only a literal value
-takes the type of the others. Signed with
+two concrete numeric types must be equal there, and only a literal value, or
+a constant declared from one, takes the type of the others. Signed with
 unsigned integers, an integer with a float, and `isize` or `usize` with any
 other integer type do not meet: `a + b` with an `i32` and a `u32`, or `x < y`
 with an `i64` and an `f64`, is an error. A literal adapts to its context, as
@@ -9530,12 +9543,12 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 8. Bitwise XOR: `^`
 9. Bitwise OR: `|`
 10. Relational: `<`, `<=`, `>`, `>=`
-11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
+11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison, except that a `HashMap` and a `HashSet` have no `==`: compare their lengths and look each key up in the other. A fixed array has no `==` either; compare its elements. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
 12. Logical AND: `&&`
 13. Logical OR: `||`
 14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
-16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float, `duration` or `instant`; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. Any other target is refused at compile time
+16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. On a `duration`, `instant` or `timestamp` an operator applies when `x op v` is defined for the two types (§12.3) and gives `x`'s type: `d += 1s`, `d %= 1s`, `d *= 2` and `d /= 2` on a `duration`, and `t += 5ms` and `t -= 5ms` on an `instant` or `timestamp`; `d *= 2s` and `d /= 2s` are refused, since `d * 2s` has no meaning and `d / 2s` is an `i64`. Any other target is refused at compile time
 
 > **Prefix operators and casts:** a prefix operator applies before `as`, so `-x as i64` is `(-x) as i64`, `-1.5 as u32` is `(-1.5) as u32`, and `!flag as i32` is `(!flag) as i32`. Postfix forms still bind first: `-v.len() as i32` is `(-(v.len())) as i32`. A cast applies to the operand next to it, so `a * b as i64` is `a * (b as i64)`. Write `-(x as i64)` to negate after widening: with `x: i8 = -128`, `-x as i64` traps on the `i8` negation while `-(x as i64)` yields `128`.
 
@@ -9611,11 +9624,19 @@ arithmetic results are also `duration`.
 ```
 duration + duration → duration
 duration - duration → duration
-duration * i64      → duration
+duration * i64      → duration      i64 * duration → duration
 duration / i64      → duration
+duration / duration → i64 (the ratio)
 duration % duration → duration
+duration * duration → COMPILE ERROR
 duration + i64      → COMPILE ERROR (type mismatch — enforced)
 ```
+
+The count that scales a duration is an `i64`: a literal takes that type and a
+narrower signed integer widens to it, as an operand does (§12.1, Numeric
+conversions), while an unsigned count needs `as i64`. A compound assignment on
+a `duration` applies the same table and must give a `duration`: `d *= 2` and
+`d /= 2` are accepted, `d *= 2s` and `d /= 2s` are refused.
 
 **Accessor methods** (return `i64`): `.nanos()`, `.micros()`, `.millis()`,
 `.secs()`, `.mins()`, `.hours()` truncate toward zero. `.millis_ceil()` rounds

@@ -33,6 +33,7 @@ fn main() {
     restarted(a);
     a.quit().expect("quit");
     stopped(a);
+    restarted(a);
     println("stopped waited for the quit after a stop");
 
     let t = root.after_terminate;
@@ -40,6 +41,7 @@ fn main() {
     restarted(t);
     t.quit().expect("quit");
     stopped(t);
+    restarted(t);
     println("stopped waited for the quit after a terminate");
 
     let inner = root.branch.worker;
@@ -50,6 +52,7 @@ fn main() {
     let again = root.branch.worker;
     again.quit().expect("quit");
     stopped(again);
+    restarted(again);
     println("stopped waited for the nested quit");
 
     stop(root);

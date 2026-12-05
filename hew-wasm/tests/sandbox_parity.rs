@@ -1036,6 +1036,23 @@ fn deferred_ownership_matches_native() {
             test_name: "scope-temporaries-end-with-the-scope",
             source_rel: "tests/core-acceptance/cases/scope-temporaries-end-with-the-scope.hew",
         },
+        ParityCase {
+            test_name: "defer-refill-settles-before-failing-step",
+            source_rel: "tests/core-acceptance/cases/defer-refill-settles-before-failing-step.hew",
+        },
+        ParityCase {
+            test_name: "loop-refill-settles-each-iteration",
+            source_rel: "tests/core-acceptance/cases/loop-refill-settles-each-iteration.hew",
+        },
+        ParityCase {
+            test_name: "var-self-call-on-collection-element",
+            source_rel: "tests/core-acceptance/cases/var-self-call-on-collection-element.hew",
+        },
+        ParityCase {
+            test_name: "actor-state-tuple-element-and-sibling-loans",
+            source_rel:
+                "tests/core-acceptance/cases/actor-state-tuple-element-and-sibling-loans.hew",
+        },
     ] {
         assert_case(&case, "");
     }

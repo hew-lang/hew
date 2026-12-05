@@ -130,6 +130,7 @@ type Fault = (
       deadline?: boolean;
       handlerFailed?: boolean;
       timerOverdue?: boolean;
+      waitCycle?: boolean;
       actorSendFailed?: boolean;
     }
   | { kind: "trap"; trap: TrapName; message?: string }
@@ -4690,6 +4691,7 @@ class ExecutorV1 {
         fail: (path) =>
           fail({
             kind: "panic",
+            waitCycle: true,
             message: `local actor wait cycle at ${operation}: ${path.map((actor) => actor.identity).join(" -> ")}`,
           }),
       }),
@@ -9189,6 +9191,7 @@ function faultInfo(fault: Fault): [number, string] {
   if (fault.kind === "panic") {
     if (fault.handlerFailed) return [213, "ActorUnhandledFailure"];
     if (fault.timerOverdue) return [214, "ActorTimerOverdue"];
+    if (fault.waitCycle) return [217, "ActorWaitCycle"];
     if (fault.actorSendFailed) return [206, "ActorSendFailed"];
     if (fault.cancelled) return [-1, "Cancelled"];
     if (fault.deadline) return [-2, "Deadline"];

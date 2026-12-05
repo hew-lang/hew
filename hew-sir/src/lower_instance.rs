@@ -1216,14 +1216,8 @@ impl<'a> InstanceService<'a> {
                 self.states[index] = CallableState::Failed;
                 // An ownership refusal carries the source step it refused.
                 // Any other failure is attributed to the declaring function.
-                //
-                // Restricted to the root compilation unit, matching the same
-                // cross-module safety rule `hew-codegen-rs::CodegenError`
-                // already uses: a byte range only ever indexes the file it
-                // was parsed from, and the CLI renders it against the root
-                // source. A foreign-module function's span would index the
-                // wrong file, so it stays spanless rather than render a caret
-                // against unrelated text.
+                // A byte range only indexes the file it was parsed from, so
+                // the status names that file's unit with it.
                 //
                 // `SemCallable::source_origin` is the one authority for that
                 // fact — every callable (direct, generic, closure, actor
@@ -1237,20 +1231,24 @@ impl<'a> InstanceService<'a> {
                 // when declared in the root file. Trust the stored fact
                 // instead of reconstructing it from a table that does not
                 // cover every callable shape.
-                let span = self
+                let source = self
                     .callable(callable)
-                    .is_some_and(|meta| meta.source_origin == FunctionSourceOrigin::RootUnit)
-                    .then(|| match &reason {
-                        SirLoweringError::Ownership {
-                            span: Some(span), ..
-                        } => Some(span.clone()),
-                        _ => self
-                            .input_for_callable(callable)
-                            .ok()
-                            .map(|input| input.function.span.clone()),
-                    })
-                    .flatten();
-                self.statuses[index] = Some(SirLoweringStatus::Failed { reason, span });
+                    .map(|meta| meta.source_origin.clone())
+                    .unwrap_or_default();
+                let span = match &reason {
+                    SirLoweringError::Ownership {
+                        span: Some(span), ..
+                    } => Some(span.clone()),
+                    _ => self
+                        .input_for_callable(callable)
+                        .ok()
+                        .map(|input| input.function.span.clone()),
+                };
+                self.statuses[index] = Some(SirLoweringStatus::Failed {
+                    reason,
+                    span,
+                    source,
+                });
             }
         }
     }
@@ -1931,12 +1929,8 @@ impl<'a> InstanceService<'a> {
             SirLoweringStatus::NotReached,
             |reason| SirLoweringStatus::Failed {
                 reason: reason.clone(),
-                // Same root-unit-only rule as the body-lowering site above.
-                span: matches!(
-                    function_source_origin(self.module, function),
-                    FunctionSourceOrigin::RootUnit
-                )
-                .then(|| function.span.clone()),
+                span: Some(function.span.clone()),
+                source: function_source_origin(self.module, function),
             },
         )
     }

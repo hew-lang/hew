@@ -753,31 +753,36 @@ fn build_semantic_lsp_diagnostics(
     let result = hew_compile::Session::source_roots(program, tco)
         .and_then(|roots| session.lower_analyzed_hir(analysis, tco, &roots));
     if let Err(error) = result {
-        if let hew_compile::SessionError::Ownership(findings) = error {
-            let findings =
-                hew_compile::ownership_diagnostics_to_frontend(findings, admitted_sources);
-            return build_frontend_diagnostics_by_uri(
-                root_uri,
-                root_source,
-                root_line_offsets,
-                &findings,
-                None,
-            );
-        }
-        for (code, message, span) in error.coded_diagnostics() {
-            insert_diagnostic(
-                &mut diagnostics_by_uri,
-                root_uri.clone(),
-                Diagnostic {
-                    range: super::span_to_range(root_source, root_line_offsets, &span),
-                    severity: Some(DiagnosticSeverity::ERROR),
-                    code: Some(NumberOrString::String(code.to_string())),
-                    source: Some("hew-sir".to_string()),
-                    message,
-                    ..Default::default()
-                },
-            );
-        }
+        let findings = match error {
+            hew_compile::SessionError::Ownership(findings) => {
+                hew_compile::ownership_diagnostics_to_frontend(findings, admitted_sources)
+            }
+            hew_compile::SessionError::Refusals(refusals) => {
+                hew_compile::refusals_to_frontend(refusals, admitted_sources)
+            }
+            error => {
+                insert_diagnostic(
+                    &mut diagnostics_by_uri,
+                    root_uri.clone(),
+                    Diagnostic {
+                        range: zero_range(),
+                        severity: Some(DiagnosticSeverity::ERROR),
+                        code: Some(NumberOrString::String("E_SIR_VERIFY".to_string())),
+                        source: Some("hew-sir".to_string()),
+                        message: error.to_string(),
+                        ..Default::default()
+                    },
+                );
+                return diagnostics_by_uri;
+            }
+        };
+        return build_frontend_diagnostics_by_uri(
+            root_uri,
+            root_source,
+            root_line_offsets,
+            &findings,
+            None,
+        );
     }
 
     diagnostics_by_uri
@@ -2361,13 +2366,35 @@ pub(super) mod tests {
     /// A textbook accumulator loop where every store is read.
     const SEMANTIC_AGREEMENT_SOURCE: &str = "fn sum(n: i64) -> i64 {\nvar total = 0;\nfor i in 0..n {\ntotal = total + i;\n}\ntotal\n}\nfn main() {\nlet _ = sum(3);\n}\n";
 
-    #[test]
-    fn lsp_and_build_session_report_the_same_semantic_diagnostics() {
+    /// Two functions that each change a collection their `for` loop holds.
+    const TWO_REFUSALS_SOURCE: &str = "#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f\"close {self.number}\"); } }
+fn push_while_walking() -> i64 {
+    var seats: Vec<Seat> = [Seat { number: 2 }];
+    var t = 0;
+    for s in seats { t = t + s.number; seats.push(Seat { number: 9 }); }
+    t
+}
+fn replace_while_walking() -> i64 {
+    var seats: Vec<Seat> = [Seat { number: 2 }];
+    var t = 0;
+    for s in seats { t = t + s.number; seats = [Seat { number: 70 }]; }
+    t
+}
+fn main() { println(push_while_walking() + replace_while_walking()); }
+";
+
+    /// Coded diagnostics with their ranges, in report order.
+    type CodedRanges = Vec<(String, Range)>;
+
+    /// The codes and ranges the editor and a build report for `source`.
+    fn semantic_reports(source: &str) -> (CodedRanges, CodedRanges) {
         let uri = Url::parse("file:///session_agreement.hew").unwrap();
-        let parse_result = hew_parser::parse(SEMANTIC_AGREEMENT_SOURCE);
+        let parse_result = hew_parser::parse(source);
         let checked = hew_compile::typecheck_program(
             &parse_result.program,
-            SEMANTIC_AGREEMENT_SOURCE,
+            source,
             "/session_agreement.hew",
             &hew_compile::FrontendOptions::default(),
         )
@@ -2380,35 +2407,65 @@ pub(super) mod tests {
             dedup_hir_diagnostics(lower_output.diagnostics, analysis.diagnostics().to_vec());
         assert!(hir_diagnostics.is_empty(), "fixture must lower cleanly");
 
-        let build = hew_compile::Session::new(
+        let line_offsets = compute_line_offsets(source);
+        let roots = hew_compile::Session::source_roots(&parse_result.program, tco).unwrap();
+        let build = match hew_compile::Session::new(
             hew_compile::SessionTarget::native(),
             hew_compile::DiagnosticPolicy::default(),
         )
-        .lower_hir_module(&module, tco, &[]);
+        .lower_hir_module(&module, tco, &roots)
+        {
+            Ok(_) => Vec::new(),
+            Err(hew_compile::SessionError::Refusals(refusals)) => refusals
+                .into_iter()
+                .map(|refusal| {
+                    let span = refusal.span.expect("a root refusal names its step");
+                    (
+                        refusal.kind.code().to_string(),
+                        super::super::span_to_range(source, &line_offsets, &span),
+                    )
+                })
+                .collect(),
+            Err(_) => vec![("E_SIR_VERIFY".to_string(), zero_range())],
+        };
         let lsp = build_semantic_lsp_diagnostics(
             &uri,
-            SEMANTIC_AGREEMENT_SOURCE,
-            &compute_line_offsets(SEMANTIC_AGREEMENT_SOURCE),
+            source,
+            &line_offsets,
             &parse_result.program,
             analysis,
             tco,
             &checked.sources,
-        );
-        let lsp_codes = lsp
-            .get(&uri)
-            .into_iter()
-            .flatten()
-            .filter_map(|diagnostic| match &diagnostic.code {
-                Some(NumberOrString::String(code)) => Some(code.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let build_codes = if build.is_err() {
-            vec!["E_SIR_VERIFY".to_string()]
-        } else {
-            Vec::new()
-        };
+        )
+        .remove(&uri)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|diagnostic| match diagnostic.code {
+            Some(NumberOrString::String(code)) => Some((code, diagnostic.range)),
+            _ => None,
+        })
+        .collect();
+        (lsp, build)
+    }
 
-        assert_eq!(lsp_codes, build_codes);
+    #[test]
+    fn lsp_and_build_session_report_the_same_semantic_diagnostics() {
+        let (lsp, build) = semantic_reports(SEMANTIC_AGREEMENT_SOURCE);
+        assert!(lsp.is_empty(), "{lsp:?}");
+        assert_eq!(lsp, build);
+
+        // Each refused function is reported at its own step.
+        let (lsp, build) = semantic_reports(TWO_REFUSALS_SOURCE);
+        let at = |line: u32, character: u32| Position { line, character };
+        assert_eq!(
+            lsp.iter()
+                .map(|(code, range)| (code.as_str(), range.start))
+                .collect::<Vec<_>>(),
+            [
+                ("E_OWN_CONSUME_BORROWED", at(6, 39)),
+                ("E_OWN_CONSUME_BORROWED", at(12, 39)),
+            ]
+        );
+        assert_eq!(lsp, build);
     }
 }

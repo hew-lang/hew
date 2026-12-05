@@ -642,24 +642,26 @@ fn collect_semantic_diagnostics(
                 .map(frontend_diagnostic_to_wasm)
                 .collect()
         }
-        Err(error) => error
-            .coded_diagnostics()
-            .into_iter()
-            .map(|(kind, message, span)| WasmDiagnostic {
-                source_hash: None,
-                fixes: Vec::new(),
-                severity: "error".to_string(),
-                phase: "sir",
-                message,
-                span: WasmSpan::from_span(&span),
-                start_offset: span.start,
-                end_offset: span.end,
-                kind: kind.to_string(),
-                notes: Vec::new(),
-                suggestions: Vec::new(),
-                source_module: None,
-            })
-            .collect(),
+        Err(hew_compile::SessionError::Refusals(refusals)) => {
+            hew_compile::refusals_to_frontend(refusals, sources)
+                .into_iter()
+                .map(frontend_diagnostic_to_wasm)
+                .collect()
+        }
+        Err(error) => vec![WasmDiagnostic {
+            source_hash: None,
+            fixes: Vec::new(),
+            severity: "error".to_string(),
+            phase: "sir",
+            message: error.to_string(),
+            span: WasmSpan::from_span(&(0..0)),
+            start_offset: 0,
+            end_offset: 0,
+            kind: "E_SIR_VERIFY".to_string(),
+            notes: Vec::new(),
+            suggestions: Vec::new(),
+            source_module: None,
+        }],
     }
 }
 

@@ -559,22 +559,23 @@ fn compile_from_semantics(
     let mut semantics = match session.lower_program(program, type_output) {
         Ok(output) => output,
         Err(error) => {
+            let sources = &state
+                .typecheck_result
+                .as_ref()
+                .expect("checked frontend")
+                .sources;
             match error {
-                hew_compile::SessionError::Ownership(findings) => {
-                    diagnostics.extend(
-                        hew_compile::ownership_diagnostics_to_frontend(
-                            findings,
-                            &state
-                                .typecheck_result
-                                .as_ref()
-                                .expect("checked frontend")
-                                .sources,
-                        )
+                hew_compile::SessionError::Ownership(findings) => diagnostics.extend(
+                    hew_compile::ownership_diagnostics_to_frontend(findings, sources)
                         .iter()
                         .map(frontend_diagnostic),
-                    );
-                }
-                error => diagnostics.extend(semantic_diagnostics(error)),
+                ),
+                hew_compile::SessionError::Refusals(refusals) => diagnostics.extend(
+                    hew_compile::refusals_to_frontend(refusals, sources)
+                        .iter()
+                        .map(frontend_diagnostic),
+                ),
+                error => diagnostics.push(semantic_diagnostic(&error)),
             }
             return Ok((
                 CompileOutput {
@@ -640,23 +641,19 @@ fn compile_from_semantics(
 
 /// Render a semantic boundary failure the way the browser analysis surface
 /// does, so an editor and a run report the same thing.
-fn semantic_diagnostics(error: hew_compile::SessionError) -> Vec<Diagnostic> {
-    error
-        .coded_diagnostics()
-        .into_iter()
-        .map(|(kind, message, span)| Diagnostic {
-            severity: "error".to_string(),
-            phase: "sir".to_string(),
-            message,
-            span: DiagnosticSpan::from_span(&span),
-            start_offset: span.start,
-            end_offset: span.end,
-            kind: kind.to_string(),
-            notes: Vec::new(),
-            suggestions: Vec::new(),
-            source_module: None,
-        })
-        .collect()
+fn semantic_diagnostic(error: &hew_compile::SessionError) -> Diagnostic {
+    Diagnostic {
+        severity: "error".to_string(),
+        phase: "sir".to_string(),
+        message: error.to_string(),
+        span: DiagnosticSpan::from_span(&(0..0)),
+        start_offset: 0,
+        end_offset: 0,
+        kind: "E_SIR_VERIFY".to_string(),
+        notes: Vec::new(),
+        suggestions: Vec::new(),
+        source_module: None,
+    }
 }
 
 fn convert_parse_diagnostics(parse_errors: &[hew_parser::ParseError]) -> Vec<Diagnostic> {

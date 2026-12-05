@@ -136,7 +136,8 @@ pub enum Provenance {
 /// path owns diagnostic attribution instead of borrowing it from a legacy
 /// lowered function template.  The variants deliberately match the proven
 /// attribution model in HIR: absence is `Unknown`, never an inferred root.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// The order puts the root unit first, so reports read root file first.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum FunctionSourceOrigin {
     RootUnit,
     Foreign(String),

@@ -87,7 +87,8 @@
   methods inside a loop over one of its fields is refused, since the method
   may change the field.
 - Every ownership refusal in a program is reported, one for each function
-  it refuses, rather than only the first.
+  it refuses, rather than only the first. A refusal in an imported module
+  names its file and line, where it had no location.
 - An actor state field of type `Option`, `Vec` or tuple can move into a
   `consume` parameter, a literal, a `move` closure, a spawned actor, a
   message or a forked task, including while a sibling field is borrowed.

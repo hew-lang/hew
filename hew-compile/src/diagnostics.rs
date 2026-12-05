@@ -413,6 +413,22 @@ impl SourceSnapshot {
         &self.modules
     }
 
+    /// The admitted text and file name of the unit that declares a function,
+    /// when it is known.
+    #[must_use]
+    pub fn unit_source(
+        &self,
+        origin: &hew_sir::FunctionSourceOrigin,
+    ) -> Option<(Arc<str>, String)> {
+        match origin {
+            hew_sir::FunctionSourceOrigin::RootUnit => {
+                Some((Arc::clone(&self.root_source), self.root_filename.clone()))
+            }
+            hew_sir::FunctionSourceOrigin::Foreign(module) => self.source(module),
+            hew_sir::FunctionSourceOrigin::Unknown => None,
+        }
+    }
+
     pub(crate) fn source(&self, origin: &str) -> Option<(Arc<str>, String)> {
         self.modules.get(origin).cloned().or_else(|| {
             self.documents
@@ -635,27 +651,43 @@ pub fn hir_diagnostics_to_frontend(
         .collect()
 }
 
+/// Locate each ownership refusal in the file that declares its function.
+#[must_use]
+pub fn refusals_to_frontend(
+    refusals: Vec<crate::session::SourceRefusal>,
+    sources: &SourceSnapshot,
+) -> Vec<FrontendDiagnostic> {
+    refusals
+        .into_iter()
+        .map(|refusal| {
+            let code = refusal.kind.code();
+            match (refusal.span, sources.unit_source(&refusal.source)) {
+                (Some(span), Some((source, filename))) => FrontendDiagnostic::coded_message_at(
+                    code,
+                    refusal.message,
+                    span,
+                    source,
+                    &filename,
+                ),
+                _ => FrontendDiagnostic::coded_message(code, refusal.message),
+            }
+        })
+        .collect()
+}
+
 /// Attribute ownership findings using the same admitted source text as type checking.
 #[must_use]
 pub fn ownership_diagnostics_to_frontend(
     diagnostics: Vec<hew_sir::SirDiagnostic>,
     sources: &SourceSnapshot,
 ) -> Vec<FrontendDiagnostic> {
-    let source_for = |origin: &hew_sir::FunctionSourceOrigin| match origin {
-        hew_sir::FunctionSourceOrigin::RootUnit => Some((
-            Arc::clone(&sources.root_source),
-            sources.root_filename.clone(),
-        )),
-        hew_sir::FunctionSourceOrigin::Foreign(module) => sources.source(module),
-        hew_sir::FunctionSourceOrigin::Unknown => None,
-    };
     diagnostics
         .into_iter()
         .map(|diagnostic| {
             if let hew_sir::SirDiagnosticKind::InvalidGeneratorSend { message, site } =
                 &diagnostic.kind
             {
-                return source_for(&site.source).map_or_else(
+                return sources.unit_source(&site.source).map_or_else(
                     || FrontendDiagnostic::coded_message("InvalidSend", message.clone()),
                     |(source, filename)| FrontendDiagnostic {
                         source: Some(source),
@@ -684,7 +716,7 @@ pub fn ownership_diagnostics_to_frontend(
                     format!("linear value `{binding}` must be consumed before this normal exit")
                 },
             );
-            source_for(&source_origin).map_or_else(
+            sources.unit_source(&source_origin).map_or_else(
                 || FrontendDiagnostic::coded_message("E_MUST_CONSUME", message.clone()),
                 |(source, filename)| {
                     FrontendDiagnostic::coded_message_at(

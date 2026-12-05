@@ -1707,6 +1707,39 @@ fn confined_supplied_services_keep_generic_and_erased_cleanup_authority() {
     }
 }
 
+#[test]
+fn every_ownership_refusal_is_reported_at_its_step() {
+    let source =
+        include_str!("../../tests/core-acceptance/cases/for-walk-holds-collection-refused.hew");
+    let rejected = hew_wasm::sandbox::compile_to_sandbox_bytecode_with_inputs(
+        source,
+        Some("sandbox-vm-export"),
+        hew_compile::SourceSet::in_memory(),
+    )
+    .expect("source refusal is a diagnostic");
+    assert!(rejected.bytecode.is_none());
+    let line_and_column = |offset: usize| {
+        let before = &source[..offset];
+        let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+        (before.matches('\n').count() + 1, offset - line_start + 1)
+    };
+    let refusals = rejected
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.severity.as_str(),
+                diagnostic.kind.as_str(),
+                line_and_column(diagnostic.start_offset),
+            )
+        })
+        .collect::<Vec<_>>();
+    // The positions the native check case expects, one per refused function.
+    let expected = [(16, 13), (26, 28), (38, 9), (48, 9), (61, 32), (69, 13)]
+        .map(|position| ("error", "E_OWN_CONSUME_BORROWED", position));
+    assert_eq!(refusals, expected);
+}
+
 fn assert_native_manifest(name: &str, inputs: hew_compile::SourceSet) -> serde_json::Value {
     assert_native_manifest_options(name, inputs, "{}", "ok")
 }

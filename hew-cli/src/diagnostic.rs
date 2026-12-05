@@ -254,8 +254,8 @@ pub(crate) fn render_lowering_error(
     channel
 }
 
-/// Render one coded error at `span` in the root source, or as a plain line
-/// when it has no span there.
+/// Render one coded error at `span` in `source`, or as a plain line when it
+/// has no span there.
 pub(crate) fn render_coded_error(
     channel: hew_types::error::DiagChannel,
     code: &str,

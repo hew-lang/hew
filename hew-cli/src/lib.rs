@@ -198,14 +198,24 @@ fn render_session_error(
             )
         }
         hew_compile::SessionError::Refusals(refusals) => {
+            // A refusal renders like the checker's ownership errors with its
+            // code, in the file that declares the refused function.
             for refusal in &refusals {
+                let located = refusal
+                    .span
+                    .as_ref()
+                    .zip(sources.unit_source(&refusal.source));
+                let (span, source, filename) = match &located {
+                    Some((span, (source, filename))) => (Some(*span), &**source, filename.as_str()),
+                    None => (None, sources.root().0, sources.root().1),
+                };
                 diagnostic::render_coded_error(
                     DiagChannel::User,
                     refusal.kind.code(),
                     &refusal.message,
-                    Some(&refusal.span),
-                    sources.root().0,
-                    sources.root().1,
+                    span,
+                    source,
+                    filename,
                 );
             }
             DiagChannel::User

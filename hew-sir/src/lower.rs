@@ -107,8 +107,11 @@ pub enum SirLoweringStatus {
     Failed {
         reason: SirLoweringError,
         /// The refused source step for an ownership refusal, otherwise the
-        /// declaring function's extent, when one is known in the root file.
+        /// declaring function's extent, when one is known. It indexes the
+        /// file `source` names.
         span: Option<Span>,
+        /// The unit that declares the failed function.
+        source: FunctionSourceOrigin,
     },
     /// The declaration has an admitted SIR callable header but the entry
     /// closure never reached it, so no body was attempted.

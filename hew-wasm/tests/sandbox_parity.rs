@@ -12,10 +12,8 @@ use std::sync::OnceLock;
 
 #[cfg(unix)]
 use assert_cmd::Command;
-#[cfg(unix)]
 use hew_wasm::sandbox::{compile_to_sandbox_bytecode_with_inputs, Diagnostic};
 
-#[cfg(unix)]
 const SANDBOX_PROFILE: &str = "sandbox-vm-export";
 #[cfg(unix)]
 const HEW_SEED: &str = "42";

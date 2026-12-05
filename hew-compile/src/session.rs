@@ -268,7 +268,11 @@ impl Session {
         let mut sir =
             hew_sir::VerifiedModule::new(sir).map_err(SessionError::from_semantic_diagnostics)?;
         let semantic = &sir.lowered().module;
-        require_complete_semantics(sir.lowered(), module.entry_exit_plan.is_some())?;
+        require_complete_semantics(
+            sir.lowered(),
+            module.entry_exit_plan.is_some(),
+            &module.defs,
+        )?;
         if semantic.test_entries.len() != module.test_entry_plans.len()
             || semantic
                 .test_entries
@@ -456,10 +460,12 @@ impl std::fmt::Display for SessionError {
 impl std::error::Error for SessionError {}
 
 /// Headers without bodies are valid SIR, but a selected executable must close
-/// every demanded body. Join by resolved identity, never by emitted names.
+/// every demanded body. Join by resolved identity, never by emitted names: a
+/// refusal names its callable's declaration as `defs` renders it.
 fn require_complete_semantics(
     sir: &hew_sir::LoweredModule,
     entry_required: bool,
+    defs: &hew_types::DefTable,
 ) -> Result<(), SessionError> {
     if entry_required && sir.module.entry_callable.is_none() {
         return Err(SessionError::Lowering {
@@ -475,7 +481,9 @@ fn require_complete_semantics(
             let name = sir
                 .module
                 .callable(*callable)
-                .map_or("<unknown>", |item| item.symbol.as_str());
+                .map_or("<unknown>".into(), |item| {
+                    defs.callable_diagnostic_path(item.declaration)
+                });
             return Err(SessionError::Lowering {
                 callable: Some(*callable),
                 error: reason
@@ -537,7 +545,7 @@ mod session_completion_tests {
     use super::*;
     use crate::pipeline::{parse_source, run_file_frontend_to_typecheck};
 
-    fn complete_module() -> hew_sir::LoweredModule {
+    fn complete_module() -> (hew_sir::LoweredModule, std::sync::Arc<hew_types::DefTable>) {
         let program = parse_source(
             "fn leaf() -> i64 { 7 } fn unused() -> i64 { 9 } fn main() -> i64 { leaf() }",
             "completion.hew",
@@ -547,10 +555,11 @@ mod session_completion_tests {
             hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
         let tco = checker.check_program(&program);
         assert!(tco.errors.is_empty(), "{:?}", tco.errors);
-        Session::new(SessionTarget::native(), DiagnosticPolicy::default())
+        let sir = Session::new(SessionTarget::native(), DiagnosticPolicy::default())
             .lower_program(&program, &tco)
             .unwrap()
-            .into_semantics()
+            .into_semantics();
+        (sir, std::sync::Arc::clone(&tco.defs))
     }
 
     /// `unused` is declared and never called. Demand reaches neither its
@@ -559,7 +568,7 @@ mod session_completion_tests {
     /// selected capability plans, not for every declaration in the source.
     #[test]
     fn a_declaration_the_entry_never_reaches_does_not_make_a_module_incomplete() {
-        let sir = complete_module();
+        let (sir, defs) = complete_module();
         assert!(
             sir.module
                 .callables
@@ -568,23 +577,23 @@ mod session_completion_tests {
             "an uncalled declaration must not be admitted a callable: {:?}",
             sir.module.callables
         );
-        require_complete_semantics(&sir, true).unwrap();
+        require_complete_semantics(&sir, true, &defs).unwrap();
     }
 
     #[test]
     fn selected_entry_must_have_a_callable_and_body() {
-        let mut sir = complete_module();
+        let (mut sir, defs) = complete_module();
         let entry = sir.module.entry_callable.unwrap();
         sir.module
             .functions
             .retain(|function| function.callable != entry);
         assert!(matches!(
-            require_complete_semantics(&sir, true),
+            require_complete_semantics(&sir, true, &defs),
             Err(SessionError::Lowering { callable: Some(id), error: hew_sir::SirLoweringError::Internal(_), .. }) if id == entry
         ));
         sir.module.entry_callable = None;
         assert!(matches!(
-            require_complete_semantics(&sir, true),
+            require_complete_semantics(&sir, true, &defs),
             Err(SessionError::Lowering {
                 callable: None,
                 error: hew_sir::SirLoweringError::Internal(_),
@@ -595,7 +604,7 @@ mod session_completion_tests {
 
     #[test]
     fn demanded_callee_must_have_a_body() {
-        let mut sir = complete_module();
+        let (mut sir, defs) = complete_module();
         let callee = sir
             .module
             .functions
@@ -610,14 +619,14 @@ mod session_completion_tests {
             .functions
             .retain(|function| function.callable != callee);
         assert!(matches!(
-            require_complete_semantics(&sir, true),
+            require_complete_semantics(&sir, true, &defs),
             Err(SessionError::Lowering { callable: Some(id), error: hew_sir::SirLoweringError::Internal(_), .. }) if id == callee
         ));
     }
 
     #[test]
     fn lowering_refusal_cannot_be_hidden_by_a_verified_body() {
-        let mut sir = complete_module();
+        let (mut sir, defs) = complete_module();
         let entry = sir.module.entry_callable.unwrap();
         let (_, status) = sir
             .callable_statuses
@@ -632,9 +641,10 @@ mod session_completion_tests {
             site: None,
         };
         assert!(matches!(
-            require_complete_semantics(&sir, true),
+            require_complete_semantics(&sir, true, &defs),
             Err(SessionError::Lowering { callable: Some(id), error, .. })
                 if id == entry && matches!(error, hew_sir::SirLoweringError::Ownership { kind: hew_sir::SirOwnershipError::ConsumeBorrowed, .. }) && error.message().contains("deliberate ownership refusal")
+                    && error.message().contains("semantic lowering of `main`")
         ));
     }
 

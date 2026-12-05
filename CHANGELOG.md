@@ -104,7 +104,8 @@
 
 - An ownership refusal in a function or supervisor declared in an imported
   module names that module's file, line and column; it previously printed no
-  location.
+  location. It names the declaration as written, such as `lib.rename`, rather
+  than an internal symbol.
 
 ## [0.11.3] - 2026-12-02
 

@@ -46,8 +46,131 @@ struct Case {
     /// `kind = "run"` only: arguments after the executable name, in input order.
     #[serde(default)]
     argv: Vec<String>,
+    /// The engines that run the case. Absent, the case runs once, natively,
+    /// under `[case.env]` as written. Present, the runner owns the scheduler
+    /// environment: `threads` runs once per entry of `workers` and `driver`
+    /// runs under `deterministic`, so `HEW_WORKERS` and `HEW_DETERMINISTIC`
+    /// are refused in `[case.env]`. `wasi` and `vm` name the sandbox engines
+    /// whose tests (`hew-cli/tests/wasi_run_e2e.rs`,
+    /// `hew-wasm/tests/sandbox_parity.rs`) select the same case.
+    #[serde(default)]
+    engines: Vec<Engine>,
+    /// Worker counts the `threads` engine runs; none means the default.
+    #[serde(default)]
+    workers: Vec<u32>,
+    /// The `HEW_DETERMINISTIC` value of the `driver` engine; none means the
+    /// driver's default schedule.
+    #[serde(default)]
+    deterministic: Option<String>,
     #[serde(default)]
     expected: ExpectedOutcome,
+}
+
+/// An engine that runs a case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Engine {
+    Threads,
+    Driver,
+    Wasi,
+    Vm,
+}
+
+const WORKERS_VARIABLE: &str = "HEW_WORKERS";
+const DETERMINISTIC_VARIABLE: &str = "HEW_DETERMINISTIC";
+
+/// One native execution of a case: the scheduler it runs under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    driver: bool,
+    workers: Option<String>,
+    schedule: Option<String>,
+}
+
+impl Row {
+    fn label(&self) -> String {
+        format!(
+            "engine={} workers={} schedule={}",
+            if self.driver { "driver" } else { "threads" },
+            self.workers.as_deref().unwrap_or("default"),
+            self.schedule.as_deref().unwrap_or("none"),
+        )
+    }
+}
+
+impl Case {
+    /// The native executions of the case: the engines it names, or the one
+    /// its `[case.env]` describes.
+    fn rows(&self) -> Vec<Row> {
+        if self.engines.is_empty() {
+            let schedule = self.env.get(DETERMINISTIC_VARIABLE).cloned();
+            return vec![Row {
+                driver: schedule.is_some(),
+                workers: self.env.get(WORKERS_VARIABLE).cloned(),
+                schedule,
+            }];
+        }
+        let mut rows = Vec::new();
+        if self.engines.contains(&Engine::Threads) {
+            if self.workers.is_empty() {
+                rows.push(Row {
+                    driver: false,
+                    workers: None,
+                    schedule: None,
+                });
+            }
+            rows.extend(self.workers.iter().map(|workers| Row {
+                driver: false,
+                workers: Some(workers.to_string()),
+                schedule: None,
+            }));
+        }
+        if self.engines.contains(&Engine::Driver) {
+            rows.push(Row {
+                driver: true,
+                workers: None,
+                schedule: Some(self.deterministic.clone().unwrap_or_default()),
+            });
+        }
+        rows
+    }
+}
+
+/// The program-end reports of a run's stderr, the lines the runtime writes
+/// when a program cannot end as asked, with a worker's number removed: which
+/// worker ran a turn is not part of the report.
+pub(crate) fn program_end_reports(stderr: &str) -> String {
+    const HEADINGS: [&str; 5] = [
+        "hew: program cannot finish",
+        "hew: shutdown deadline",
+        "hew: stopping",
+        "hew: main ",
+        "hew: exiting without",
+    ];
+    let mut reported = String::new();
+    let mut within = false;
+    for line in stderr.lines() {
+        let detail = line
+            .strip_prefix("hew:   ")
+            .filter(|detail| !detail.starts_with("in actor") && !detail.starts_with("supervised"));
+        within = match detail {
+            Some(_) => within,
+            None => HEADINGS.iter().any(|heading| line.starts_with(heading)),
+        };
+        if within {
+            match line.split_once("running on worker ") {
+                Some((before, after)) => {
+                    let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+                    let _ = writeln!(reported, "{before}running on worker N{rest}");
+                }
+                None => {
+                    reported.push_str(line);
+                    reported.push('\n');
+                }
+            }
+        }
+    }
+    reported
 }
 
 /// What a case proves.
@@ -125,6 +248,15 @@ struct ExpectedOutcome {
     /// severity and source provenance.
     #[serde(default)]
     diagnostics: Vec<ExpectedDiagnostic>,
+    /// `kind = "run"` only: the program-end reports on stderr, normalised by
+    /// `program_end_reports`. Absent, stderr is not compared; an empty string
+    /// says the program ends without a report. Every engine compares it.
+    #[serde(default)]
+    reports: Option<String>,
+    /// The reports a `threads` run may write instead of `reports`, for a
+    /// state a worker snapshots as it moves.
+    #[serde(default)]
+    threaded_reports: Vec<String>,
 }
 
 impl ExpectedOutcome {
@@ -184,6 +316,8 @@ struct Options {
     /// `Some((shard, total))` selects a stable 1-of-`total` slice of the
     /// selected cases, sorted by id. `shard` is 0-based.
     partition: Option<(usize, usize)>,
+    /// Print each selected execution instead of running it.
+    list: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -242,6 +376,9 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     if let Some(partition) = options.partition {
         selected = partition_cases(selected, partition);
     }
+    if options.list {
+        return list_rows(&selected);
+    }
     let fingerprint = compiler_fingerprint(&options.hew_bin)?;
     let instrumentation_request = if options.suite == "safety" {
         if !cfg!(target_os = "linux") {
@@ -279,6 +416,36 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         requests::end_by(signal);
     }
     report(&verdicts, &ratchet)
+}
+
+/// Print one line per execution the selection would make, then the counts:
+/// a run case executes each of its rows at O0 and at O2, and a check case
+/// runs once.
+fn list_rows(selected: &[&Case]) -> Result<()> {
+    let mut executions = 0;
+    for case in selected {
+        if case.kind == CaseKind::Run {
+            for row in case.rows() {
+                for profile in [Profile::O0, Profile::O2] {
+                    println!(
+                        "ROW {} profile={} {}",
+                        case.id,
+                        profile.label(),
+                        row.label()
+                    );
+                    executions += 1;
+                }
+            }
+        } else {
+            println!("ROW {} kind={}", case.id, case.kind.label());
+            executions += 1;
+        }
+    }
+    println!(
+        "core-acceptance list: {} cases, {executions} executions",
+        selected.len()
+    );
+    Ok(())
 }
 
 /// Report the verdicts against the ledger: an unlisted failure is an error.
@@ -452,6 +619,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
     let mut kinds = Vec::new();
     let mut jobs = None;
     let mut partition = None;
+    let mut list = false;
     let mut index = 0;
 
     while index < args.len() {
@@ -500,6 +668,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
                 let value = required_value(args, &mut index, "--partition")?;
                 partition = Some(parse_partition(value)?);
             }
+            "--list" => list = true,
             "--help" | "-h" => return Err("--help must be used on its own".to_string()),
             _ => {
                 return Err(format!(
@@ -535,6 +704,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
         compile_timeout_seconds,
         jobs,
         partition,
+        list,
     })
 }
 
@@ -607,6 +777,7 @@ fn usage() -> String {
         "  --timeout-seconds N                   override each runtime or check timeout",
         "  --compile-timeout-seconds N           compiler process deadline (default: 120)",
         "  --partition K/N                       run only shard K of N (0-based, stable by id)",
+        "  --list                                print the selected executions and their count, run nothing",
     ]
     .join("\n")
 }
@@ -754,6 +925,7 @@ fn validate_case(case: &Case, root: &Path) -> Result<()> {
             case.kind.label()
         ));
     }
+    validate_engines(case)?;
     let source = case_source(root, case);
     if !source.is_file() {
         return Err(format!(
@@ -761,6 +933,69 @@ fn validate_case(case: &Case, root: &Path) -> Result<()> {
             case.id,
             source.display()
         ));
+    }
+    Ok(())
+}
+
+/// What a case's `engines`, `workers` and `deterministic` require of each
+/// other and of its environment and expectation.
+fn validate_engines(case: &Case) -> Result<()> {
+    let id = &case.id;
+    let reports_expected =
+        case.expected.reports.is_some() || !case.expected.threaded_reports.is_empty();
+    if case.engines.is_empty() {
+        if !case.workers.is_empty() || case.deterministic.is_some() || reports_expected {
+            return Err(format!(
+                "{id} declares workers, deterministic or reports without engines"
+            ));
+        }
+        return Ok(());
+    }
+    if case.kind != CaseKind::Run {
+        return Err(format!(
+            "{id} has kind {} but declares engines",
+            case.kind.label()
+        ));
+    }
+    for (index, engine) in case.engines.iter().enumerate() {
+        if case.engines[..index].contains(engine) {
+            return Err(format!("{id} names an engine twice"));
+        }
+    }
+    if !case.engines.contains(&Engine::Threads) && !case.engines.contains(&Engine::Driver) {
+        return Err(format!("{id} must run on the threads or the driver engine"));
+    }
+    for name in [WORKERS_VARIABLE, DETERMINISTIC_VARIABLE] {
+        if case.env.contains_key(name) {
+            return Err(format!(
+                "{id} declares engines, so the runner owns {name}; use workers or deterministic"
+            ));
+        }
+    }
+    if !case.workers.is_empty() && !case.engines.contains(&Engine::Threads) {
+        return Err(format!("{id} declares workers without the threads engine"));
+    }
+    if case.workers.contains(&0)
+        || case
+            .workers
+            .iter()
+            .enumerate()
+            .any(|(index, count)| case.workers[..index].contains(count))
+    {
+        return Err(format!("{id} declares an invalid worker count list"));
+    }
+    if case.deterministic.is_some() && !case.engines.contains(&Engine::Driver) {
+        return Err(format!(
+            "{id} declares deterministic without the driver engine"
+        ));
+    }
+    if !case.expected.threaded_reports.is_empty() && !case.engines.contains(&Engine::Threads) {
+        return Err(format!(
+            "{id} declares threaded_reports without the threads engine"
+        ));
+    }
+    if !case.expected.threaded_reports.is_empty() && case.expected.reports.is_none() {
+        return Err(format!("{id} declares threaded_reports without reports"));
     }
     Ok(())
 }
@@ -1055,7 +1290,11 @@ impl Runner<'_> {
         let Some(binary) = self.compile(case, profile, &source, &emit_dir, log) else {
             return false;
         };
-        self.execute(case, profile, &binary, log)
+        let mut passed = true;
+        for (index, row) in case.rows().iter().enumerate() {
+            passed &= self.execute(case, profile, &binary, (index, row), log);
+        }
+        passed
     }
 
     fn timeout(&self, case: &Case) -> Duration {
@@ -1174,7 +1413,7 @@ impl Runner<'_> {
         }
     }
 
-    fn prepare_inputs(&self, case: &Case, profile: Profile) -> Result<PathBuf> {
+    fn prepare_inputs(&self, case: &Case, profile: Profile, row: usize) -> Result<PathBuf> {
         let Some(fixtures) = &case.fixtures else {
             return Ok(self.root.to_path_buf());
         };
@@ -1183,7 +1422,7 @@ impl Runner<'_> {
             .run_dir
             .join(&case.id)
             .join(profile.label())
-            .join("inputs");
+            .join(format!("inputs-{row}"));
         fs::create_dir_all(&destination)
             .map_err(|err| format!("create fixture directory: {err}"))?;
         for entry in fs::read_dir(&source)
@@ -1206,20 +1445,33 @@ impl Runner<'_> {
         Ok(destination)
     }
 
-    fn execute(&self, case: &Case, profile: Profile, binary: &Path, log: &mut String) -> bool {
+    fn execute(
+        &self,
+        case: &Case,
+        profile: Profile,
+        binary: &Path,
+        (index, row): (usize, &Row),
+        log: &mut String,
+    ) -> bool {
         let mut command = Command::new(binary);
         command.args(&case.argv);
         for (name, value) in &case.env {
             command.env(name, value);
         }
-        let working_dir = match self.prepare_inputs(case, profile) {
+        if let Some(workers) = &row.workers {
+            command.env(WORKERS_VARIABLE, workers);
+        }
+        if let Some(schedule) = &row.schedule {
+            command.env(DETERMINISTIC_VARIABLE, schedule);
+        }
+        let profile_label = format!("{} {}", profile.label(), row.label());
+        let working_dir = match self.prepare_inputs(case, profile, index) {
             Ok(directory) => directory,
             Err(err) => {
                 let _ = writeln!(
                     log,
                     "FAIL {} profile={} class=environment-failure detail={err}",
-                    case.id,
-                    profile.label()
+                    case.id, profile_label
                 );
                 return false;
             }
@@ -1234,8 +1486,7 @@ impl Runner<'_> {
                 let _ = writeln!(
                     log,
                     "FAIL {} profile={} class=environment-failure detail={err}",
-                    case.id,
-                    profile.label()
+                    case.id, profile_label
                 );
                 return false;
             }
@@ -1246,7 +1497,7 @@ impl Runner<'_> {
                     log,
                     "FAIL {} profile={} class=timeout phase=run timeout_seconds={}{}{}",
                     case.id,
-                    profile.label(),
+                    profile_label,
                     self.timeout(case).as_secs(),
                     summarise(&stdout),
                     summarise(&stderr)
@@ -1262,7 +1513,7 @@ impl Runner<'_> {
                     log,
                     "FAIL {} profile={} class=program-crash{}{}",
                     case.id,
-                    profile.label(),
+                    profile_label,
                     summarise(&stdout),
                     summarise(&stderr)
                 );
@@ -1274,7 +1525,14 @@ impl Runner<'_> {
                 stderr,
             } => {
                 let actual_exit = status.code().expect("checked above");
-                self.report_run(case, profile, actual_exit, &stdout, &stderr, log)
+                self.report_run(
+                    case,
+                    (&profile_label, row),
+                    actual_exit,
+                    &stdout,
+                    &stderr,
+                    log,
+                )
             }
         }
     }
@@ -1283,7 +1541,7 @@ impl Runner<'_> {
     fn report_run(
         &self,
         case: &Case,
-        profile: Profile,
+        (profile_label, row): (&str, &Row),
         actual_exit: i32,
         stdout: &str,
         stderr: &str,
@@ -1301,7 +1559,7 @@ impl Runner<'_> {
                 log,
                 "FAIL {} profile={} class=sanitizer{}{}",
                 case.id,
-                profile.label(),
+                profile_label,
                 summarise(stdout),
                 summarise(stderr)
             );
@@ -1313,7 +1571,7 @@ impl Runner<'_> {
                 log,
                 "FAIL {} profile={} class=wrong-exit expected={} actual={}{}{}",
                 case.id,
-                profile.label(),
+                profile_label,
                 expected_exit,
                 actual_exit,
                 summarise(stdout),
@@ -1326,20 +1584,34 @@ impl Runner<'_> {
                 log,
                 "FAIL {} profile={} class=wrong-output expected={:?} actual={:?}{}",
                 case.id,
-                profile.label(),
+                profile_label,
                 expected_stdout,
                 stdout,
                 summarise(stderr)
             );
             return false;
         }
+        if let Some(expected) = &case.expected.reports {
+            let actual = program_end_reports(stderr);
+            let threaded = &case.expected.threaded_reports;
+            let matches = if !row.driver && !threaded.is_empty() {
+                threaded.contains(&actual)
+            } else {
+                actual == *expected
+            };
+            if !matches {
+                let _ = writeln!(
+                    log,
+                    "FAIL {} profile={} class=wrong-reports expected={:?} alternatives={:?} actual={:?}",
+                    case.id, profile_label, expected, threaded, actual
+                );
+                return false;
+            }
+        }
         let _ = writeln!(
             log,
             "PASS {} profile={} exit={} instrumentation-requested={}",
-            case.id,
-            profile.label(),
-            actual_exit,
-            self.instrumentation_request
+            case.id, profile_label, actual_exit, self.instrumentation_request
         );
         true
     }
@@ -1568,6 +1840,7 @@ mod tests {
             kinds: Vec::new(),
             jobs: 1,
             partition: None,
+            list: false,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
             compile_timeout_seconds: 120,
@@ -1578,14 +1851,14 @@ mod tests {
             run_dir: directory.path(),
             instrumentation_request: "none",
         };
-        let first = runner.prepare_inputs(&case, Profile::O0).unwrap();
+        let first = runner.prepare_inputs(&case, Profile::O0, 0).unwrap();
         assert_eq!(fs::read(first.join("input.txt")).unwrap(), bytes);
         fs::write(first.join("input.txt"), "changed by program").unwrap();
-        let second = runner.prepare_inputs(&case, Profile::O2).unwrap();
+        let second = runner.prepare_inputs(&case, Profile::O2, 0).unwrap();
         assert_eq!(fs::read(second.join("input.txt")).unwrap(), bytes);
         assert_eq!(fs::read(fixture.join("input.txt")).unwrap(), bytes);
         case.fixtures = Some("missing".into());
-        assert!(runner.prepare_inputs(&case, Profile::O0).is_err());
+        assert!(runner.prepare_inputs(&case, Profile::O0, 0).is_err());
     }
 
     #[test]
@@ -1621,6 +1894,7 @@ mod tests {
             kinds: Vec::new(),
             jobs: 1,
             partition: None,
+            list: false,
             hew_bin: binary.clone(),
             timeout_seconds: None,
             compile_timeout_seconds: 120,
@@ -1642,7 +1916,13 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                runner.execute(&case, Profile::O0, &binary, &mut String::new()),
+                runner.execute(
+                    &case,
+                    Profile::O0,
+                    &binary,
+                    (0, &case.rows()[0]),
+                    &mut String::new()
+                ),
                 accepted
             );
         }
@@ -1928,12 +2208,17 @@ mod tests {
             kind,
             env: BTreeMap::new(),
             argv: Vec::new(),
+            engines: Vec::new(),
+            workers: Vec::new(),
+            deterministic: None,
             expected: ExpectedOutcome {
                 stdout: None,
                 stdout_file: None,
 
                 exit: None,
                 diagnostics,
+                reports: None,
+                threaded_reports: Vec::new(),
             },
         }
     }
@@ -2240,6 +2525,7 @@ exit 1
             kinds: Vec::new(),
             jobs: 1,
             partition: None,
+            list: false,
             hew_bin: fake_hew,
             timeout_seconds: None,
             compile_timeout_seconds: 30,
@@ -2304,6 +2590,7 @@ exit 1
             kinds: Vec::new(),
             jobs: 1,
             partition: None,
+            list: false,
             hew_bin: fake_hew,
             timeout_seconds: None,
             compile_timeout_seconds: 120,
@@ -2350,5 +2637,152 @@ exit 1
             !runner.run_check(&wrong_position_case, &mut String::new()),
             "a check case naming the wrong position must fail the runner, not pass it"
         );
+    }
+
+    // -----------------------------------------------------------------
+    // Engines, workers and reports
+    // -----------------------------------------------------------------
+
+    fn engine_case(extra: &str) -> Case {
+        let text = format!(
+            "[[case]]\nid = \"engine-case\"\nintent = \"engines\"\nsource = \"cases/case.hew\"\n\
+             suites = [\"acceptance\"]\ntimeout_seconds = 5\n{extra}\n"
+        );
+        let mut manifest: Manifest = toml::from_str(&text).expect("engine case parses");
+        manifest.cases.remove(0)
+    }
+
+    fn run_expectation() -> &'static str {
+        "[case.expected]\nstdout = \"\"\nexit = 0\n"
+    }
+
+    #[test]
+    fn a_case_without_engines_runs_once_under_its_environment() {
+        let case = engine_case(&format!(
+            "[case.env]\nHEW_WORKERS = \"4\"\n{}",
+            "[case.expected]\nstdout = \"\"\nexit = 0"
+        ));
+        assert_eq!(
+            case.rows(),
+            vec![Row {
+                driver: false,
+                workers: Some("4".into()),
+                schedule: None
+            }]
+        );
+        let driver = engine_case(&format!(
+            "[case.env]\nHEW_DETERMINISTIC = \"schedule=fifo\"\n{}",
+            "[case.expected]\nstdout = \"\"\nexit = 0"
+        ));
+        assert_eq!(driver.rows().len(), 1);
+        assert!(driver.rows()[0].driver);
+    }
+
+    #[test]
+    fn engines_expand_to_one_row_per_worker_count_and_one_driver_row() {
+        let case = engine_case(&format!(
+            "engines = [\"driver\", \"threads\", \"wasi\", \"vm\"]\nworkers = [1, 2]\n\
+             deterministic = \"schedule=random,seed=1\"\n{}",
+            run_expectation()
+        ));
+        assert_eq!(
+            case.rows(),
+            vec![
+                Row {
+                    driver: false,
+                    workers: Some("1".into()),
+                    schedule: None
+                },
+                Row {
+                    driver: false,
+                    workers: Some("2".into()),
+                    schedule: None
+                },
+                Row {
+                    driver: true,
+                    workers: None,
+                    schedule: Some("schedule=random,seed=1".into())
+                },
+            ]
+        );
+        validate_engines(&case).unwrap();
+        let default = engine_case(&format!("engines = [\"threads\"]\n{}", run_expectation()));
+        assert_eq!(default.rows().len(), 1);
+        assert_eq!(default.rows()[0].workers, None);
+    }
+
+    #[test]
+    fn engines_refuse_what_the_runner_owns_or_cannot_run() {
+        for (extra, refusal) in [
+            ("engines = [\"threads\"]\n[case.env]\nHEW_WORKERS = \"1\"\n", "HEW_WORKERS"),
+            ("engines = [\"driver\"]\n[case.env]\nHEW_DETERMINISTIC = \"\"\n", "HEW_DETERMINISTIC"),
+            ("engines = [\"driver\"]\nworkers = [1]\n", "workers without the threads"),
+            ("engines = [\"threads\"]\ndeterministic = \"x\"\n", "deterministic without the driver"),
+            ("engines = [\"wasi\", \"vm\"]\n", "threads or the driver"),
+            ("engines = [\"threads\", \"threads\"]\n", "twice"),
+            ("engines = [\"threads\"]\nworkers = [2, 2]\n", "worker count"),
+            ("workers = [1]\n", "without engines"),
+            ("[case.expected]\nreports = \"\"\n", "without engines"),
+            ("engines = [\"driver\"]\n[case.expected]\nreports = \"\"\nthreaded_reports = [\"\"]\n", "threaded_reports without the threads"),
+            ("engines = [\"threads\"]\n[case.expected]\nthreaded_reports = [\"\"]\n", "threaded_reports without reports"),
+        ] {
+            let case = engine_case(extra);
+            let error = validate_engines(&case).expect_err(extra);
+            assert!(error.contains(refusal), "{extra}: {error}");
+        }
+    }
+
+    #[test]
+    fn program_end_reports_keep_the_report_lines_and_drop_the_worker_number() {
+        let stderr = "hew: failure: Boom (1)\nhew:   in actor X#1 handler h\n\
+                      hew: shutdown deadline (20ms) reached; cancelled 1 actor\n\
+                      hew:   Spin#1 handler turn: running on worker 3\n\
+                      hew:   in actor Spin#1 handler turn\n\
+                      hew:   supervised as roles\nunrelated line\n\
+                      hew: exiting without 1 actor\n";
+        assert_eq!(
+            program_end_reports(stderr),
+            "hew: shutdown deadline (20ms) reached; cancelled 1 actor\n\
+             hew:   Spin#1 handler turn: running on worker N\n\
+             hew: exiting without 1 actor\n"
+        );
+        assert_eq!(program_end_reports("hew: failure: Boom (1)\n"), "");
+    }
+
+    #[test]
+    fn a_threaded_run_may_match_an_alternative_report() {
+        let directory = tempfile::tempdir().unwrap();
+        let options = Options {
+            suite: "acceptance".into(),
+            cases: Vec::new(),
+            kinds: Vec::new(),
+            jobs: 1,
+            partition: None,
+            list: false,
+            hew_bin: directory.path().join("hew"),
+            timeout_seconds: None,
+            compile_timeout_seconds: 120,
+        };
+        let runner = Runner {
+            options: &options,
+            root: directory.path(),
+            run_dir: directory.path(),
+            instrumentation_request: "none",
+        };
+        let mut case = engine_case(&format!(
+            "engines = [\"threads\", \"driver\"]\n{}",
+            run_expectation()
+        ));
+        case.expected.reports = Some("hew: main \n".to_string());
+        case.expected.threaded_reports = vec!["hew: main  threaded\n".to_string()];
+        let (threads, driver) = (&case.rows()[0], &case.rows()[1]);
+        let check = |row: &Row, stderr: &str| {
+            runner.report_run(&case, ("label", row), 0, "", stderr, &mut String::new())
+        };
+        assert!(check(threads, "hew: main  threaded\n"));
+        assert!(!check(threads, "hew: main \n"));
+        assert!(check(driver, "hew: main \n"));
+        assert!(!check(driver, "hew: main  threaded\n"));
+        assert!(!check(driver, ""));
     }
 }

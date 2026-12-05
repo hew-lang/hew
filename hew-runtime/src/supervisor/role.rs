@@ -177,21 +177,26 @@ pub(super) fn vacant_ruling(spec: &InternalChildSpec) -> Ruling {
     Ruling::Returning(ChildSlotReason::Restarting)
 }
 
-/// How an occupant whose end has begun ends, for the ruling: the cause its
-/// end began with, which a later fault does not change, or a crash when a
-/// fault began it. `None` while it runs.
+/// How an occupant whose end has begun ends, for the ruling: a fault ends it
+/// as a crash, otherwise the cause its requested end began with. A fault in
+/// the stop hooks that terminal cleanup runs for a requested end keeps that
+/// end's cause, so a requested stop is not restarted because its hook failed
+/// (D631(3)); its observers still see the crash. `None` while it runs.
 pub(super) fn occupant_end(actor: &HewActor) -> Option<crate::internal::types::ActorEndReason> {
-    if let Some(cause) = actor
-        .native_completion()
-        .and_then(|completion| completion.cause())
-    {
-        return Some(cause.end());
-    }
+    use crate::actor_native::EndCause;
+    use crate::internal::types::ActorEndReason;
+    let completion = actor.native_completion();
+    let cause = completion.and_then(|completion| completion.cause());
     let state = actor.actor_state.load(Ordering::Acquire);
-    (state == HewActorState::Crashed as i32
+    let faulted = state == HewActorState::Crashed as i32
         || state == HewActorState::Crashing as i32
-        || actor.pending_external_trap_code.load(Ordering::Acquire) != 0)
-        .then_some(crate::internal::types::ActorEndReason::Crashed)
+        || actor.pending_external_trap_code.load(Ordering::Acquire) != 0;
+    let in_hooks = completion.is_some_and(|completion| completion.cleanup_in_progress());
+    match cause {
+        Some(EndCause::Crash) => Some(ActorEndReason::Crashed),
+        Some(cause) if !faulted || in_hooks => Some(cause.end()),
+        _ => faulted.then_some(ActorEndReason::Crashed),
+    }
 }
 
 /// Whether the supervisor brings a role back after its occupant ends with

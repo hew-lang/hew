@@ -200,13 +200,10 @@ pub struct NativeActorCompletion {
     cause: AtomicU8,
 }
 
-/// Why an incarnation's end began (spec 5.10.1), which the role's ruling
-/// reads. A requested end stores it before admission closes, and a later
-/// request may only escalate it: a stop becomes a cut. A fault after a
-/// requested end keeps the request's cause, so a requested stop is not
-/// restarted because its stop hook failed (D631(3)); observers read the
-/// crash from the incarnation's end. Before terminal cleanup claims a fault,
-/// the fault is read from the incarnation's state.
+/// Why an incarnation's end began (spec 5.10.1). A requested end stores it
+/// before admission closes, and a later cause may only escalate it: a stop
+/// becomes a cut, and any end becomes a crash. Before terminal cleanup claims
+/// a fault, the fault is read from the incarnation's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum EndCause {
@@ -252,11 +249,9 @@ impl NativeActorCompletion {
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                     match EndCause::from_raw(current) {
                         None => Some(cause as u8),
-                        Some(EndCause::Stop)
-                            if matches!(cause, EndCause::Terminate | EndCause::OwnStop) =>
-                        {
-                            Some(cause as u8)
-                        }
+                        Some(EndCause::Crash) => None,
+                        Some(_) if cause == EndCause::Crash => Some(cause as u8),
+                        Some(EndCause::Stop) if cause != EndCause::Stop => Some(cause as u8),
                         Some(_) => None,
                     }
                 });
@@ -277,7 +272,6 @@ impl NativeActorCompletion {
         self.end.get().copied()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn cleanup_in_progress(&self) -> bool {
         matches!(self.phase.load(Ordering::Acquire), 1 | 3)
     }

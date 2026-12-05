@@ -1,6 +1,6 @@
 [[case]]
 id = "defer-unsettled-method-reader-refused"
-intent = "A later deferred action that reads an actor state field through one of the actor's own methods, after a failing step left the field empty, is refused, as a direct read is."
+intent = "A later deferred action that reads an unsettled actor state field through one of the actor's own methods is refused, as a direct read is."
 source = "cases/defer-unsettled-method-reader-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_USE_AFTER_MOVE"
-line = 19
-column = 9
+code = "E_OWN_UNSETTLED_SEAT"
+line = 17
+column = 34

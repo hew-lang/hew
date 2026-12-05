@@ -105,6 +105,15 @@ actor Booth {
         1
     }
 
+    fn rotate(c: bool) -> i64 {
+        var n = 0;
+        if c { n = take(seat); }
+        seat = Seat { number: 30 };
+        n
+    }
+
+    receive fn helper(c: bool) -> i64 { rotate(c) + seat.number }
+
     receive fn number() -> i64 { seat.number }
 }
 
@@ -137,6 +146,8 @@ fn main() {
     show(b.rounds(1));
     show(b.rounds(7));
     show(b.refill_after_fault(0));
+    show(b.helper(true));
+    show(b.helper(false));
     show(b.number());
     stop(b);
     stopped(b);

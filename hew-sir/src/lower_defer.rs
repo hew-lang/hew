@@ -645,6 +645,10 @@ impl Builder<'_, '_> {
             self.state_field(seat)
                 .is_some_and(|field| fields.binary_search(&field).is_ok())
         };
+        // An unsettled seat may also be empty; name what a fault path did.
+        if let Some(&seat) = self.seats.unsettled.keys().find(|&&seat| names_field(seat)) {
+            return Err(self.unsettled_error(seat, UnsettledUse::Use));
+        }
         if let Some(&seat) = self
             .seats
             .maybe_empty
@@ -652,9 +656,6 @@ impl Builder<'_, '_> {
             .find(|&&seat| names_field(seat))
         {
             return Err(self.moved_use_error(seat));
-        }
-        if let Some(&seat) = self.seats.unsettled.keys().find(|&&seat| names_field(seat)) {
-            return Err(self.unsettled_error(seat, UnsettledUse::Use));
         }
         Ok(())
     }

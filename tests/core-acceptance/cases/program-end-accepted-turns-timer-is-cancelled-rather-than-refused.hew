@@ -1,0 +1,16 @@
+actor Poller {
+    receive fn fired() { println("fired"); }
+    receive fn poll() {
+        shutdown();
+        let _ = mailbox(self, after: 1ms).fired();
+        sleep(20ms);
+        println("polled");
+    }
+    #[on(stop)]
+    fn stopped() { println("flushed"); }
+}
+
+fn main() {
+    let poller = spawn Poller;
+    let _ = mailbox(poller).poll();
+}

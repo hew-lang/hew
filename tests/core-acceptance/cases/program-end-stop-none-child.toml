@@ -4,10 +4,10 @@ intent = "A supervised child declared `stop: none` finishes its stop hook howeve
 source = "cases/program-end-stop-none-child.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main done\npatient flushed at 31000ms\n"
 exit = 0
+reports = ""

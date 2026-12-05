@@ -4,10 +4,10 @@ intent = "A permanent child cancelled at the shutdown deadline finishes without 
 source = "cases/program-end-cut-permanent-child.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "started\n"
 exit = 1
+reports = "hew: shutdown deadline (10ms) reached; cancelled 1 actor\nhew:   Worker#1 handler work: sleeping, wakes in 59m\n"

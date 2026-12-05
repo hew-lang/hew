@@ -4,6 +4,7 @@ intent = "A release fence makes the timer win before a forked task can complete;
 source = "cases/fork-outlives-timed-select.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "stranded timer won: true\nbounded deadline hit: true\ndeadline bounds the task: -1\njoined after the timer: 1\n"

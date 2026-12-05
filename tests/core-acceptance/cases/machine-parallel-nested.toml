@@ -4,6 +4,7 @@ intent = "Nested cross-region writes preserve unrelated outer siblings and fresh
 source = "cases/machine-parallel-nested.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "nested regions and initial payload passed\n"

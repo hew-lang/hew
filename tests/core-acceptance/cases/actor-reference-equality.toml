@@ -4,6 +4,7 @@ intent = "`==` on actor references compares handle identity as `is` does, and re
 source = "cases/actor-reference-equality.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "same handle: true\nother actor: false\nnot equal: true\nagrees with is: true\nrecord: true\nrecord other: false\noption: true\ntuple: true\nvector: true\nvector other: false\naccepted: true\nrole alias: true\nrole vs occupant: false false\n"

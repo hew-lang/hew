@@ -4,6 +4,7 @@ intent = "A fault in an initial constructor discards staged outputs and preserve
 source = "cases/machine-initial-rollback.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "rollback:ORIGINAL\n"

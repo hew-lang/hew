@@ -158,15 +158,11 @@ pub(crate) fn program_end_reports(stderr: &str) -> String {
             None => HEADINGS.iter().any(|heading| line.starts_with(heading)),
         };
         if within {
-            match line.split_once("running on worker ") {
-                Some((before, after)) => {
-                    let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
-                    let _ = writeln!(reported, "{before}running on worker N{rest}");
-                }
-                None => {
-                    reported.push_str(line);
-                    reported.push('\n');
-                }
+            if let Some((before, after)) = line.split_once("running on worker ") {
+                let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+                let _ = writeln!(reported, "{before}running on worker N{rest}");
+            } else {
+                let _ = writeln!(reported, "{line}");
             }
         }
     }
@@ -377,7 +373,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         selected = partition_cases(selected, partition);
     }
     if options.list {
-        return list_rows(&selected);
+        list_rows(&selected);
+        return Ok(());
     }
     let fingerprint = compiler_fingerprint(&options.hew_bin)?;
     let instrumentation_request = if options.suite == "safety" {
@@ -421,7 +418,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
 /// Print one line per execution the selection would make, then the counts:
 /// a run case executes each of its rows at O0 and at O2, and a check case
 /// runs once.
-fn list_rows(selected: &[&Case]) -> Result<()> {
+fn list_rows(selected: &[&Case]) {
     let mut executions = 0;
     for case in selected {
         if case.kind == CaseKind::Run {
@@ -445,7 +442,6 @@ fn list_rows(selected: &[&Case]) -> Result<()> {
         "core-acceptance list: {} cases, {executions} executions",
         selected.len()
     );
-    Ok(())
 }
 
 /// Report the verdicts against the ledger: an unlisted failure is an error.

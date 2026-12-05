@@ -4,9 +4,8 @@ intent = "A restart backoff armed by a crash while accepted work finishes is wor
 source = "cases/program-end-deadline-cuts-restart.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "worker started\nmember started\n"

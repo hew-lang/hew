@@ -4,6 +4,7 @@ intent = "An assertion, a rendered value, a math operation and a stream read rea
 source = "cases/compiler-calls-beside-source-names.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "true false\ntrue false\ntrue false\ntrue false\none\ntwo\n(1, 2) 3 2.5\ntext\n20\n32\n"

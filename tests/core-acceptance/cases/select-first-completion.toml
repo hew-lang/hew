@@ -4,6 +4,7 @@ intent = "A selection over a slow forked task and a ready pipe receive takes the
 source = "cases/select-first-completion.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "channel payload-with-owned-heap\nslow finished\nscope joined\nafter second\n"

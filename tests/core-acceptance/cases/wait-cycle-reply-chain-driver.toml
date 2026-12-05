@@ -5,9 +5,8 @@ source = "cases/wait-cycle-reply-chain.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 argv = ["require-overtake"]
-
-[case.env]
-HEW_DETERMINISTIC = "schedule=random,seed=1"
+engines = ["driver"]
+deterministic = "schedule=random,seed=1"
 
 [case.expected]
 stdout = "1400 from the chain, 200 call backs\n"

@@ -4,6 +4,7 @@ intent = "Tuples are written `(a, b)` with types `(A, B)`, read with `.0` and de
 source = "cases/tuples-and-fixed-arrays.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "width 40\n-2 9\n2 three\ntrue true\n3 24\n4 0\n4 true\nreading 4\n"

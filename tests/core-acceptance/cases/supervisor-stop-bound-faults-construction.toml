@@ -4,6 +4,7 @@ intent = "A `stop:` bound that faults while its supervisor is constructed fails 
 source = "cases/supervisor-stop-bound-faults-construction.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "constructing\n"

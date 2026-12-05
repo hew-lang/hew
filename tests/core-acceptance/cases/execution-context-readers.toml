@@ -4,6 +4,7 @@ intent = "An actor handler reads its installed actor, supervisor and trace conte
 source = "cases/execution-context-readers.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "true\n"

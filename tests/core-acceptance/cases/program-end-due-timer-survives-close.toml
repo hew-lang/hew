@@ -4,10 +4,10 @@ intent = "A zero-delay one-shot armed before Close is delivered, and a future on
 source = "cases/program-end-due-timer-survives-close.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "rang\n"
 exit = 0
+reports = ""

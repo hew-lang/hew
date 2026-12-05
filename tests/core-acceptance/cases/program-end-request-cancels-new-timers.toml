@@ -4,10 +4,10 @@ intent = "A timer that an accepted turn arms after a shutdown request is cancell
 source = "cases/program-end-request-cancels-new-timers.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "poll 1\narmed\nlease 1 closed\npoller stop\n"
 exit = 0
+reports = ""

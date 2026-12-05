@@ -4,10 +4,10 @@ intent = "A #[background] actor sleeping in a handler does not hold the program 
 source = "cases/program-end-background-sleeper.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "report written\nlease closed at once\n"
 exit = 0
+reports = ""

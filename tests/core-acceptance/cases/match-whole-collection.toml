@@ -4,6 +4,7 @@ intent = "A match or let-else on a collection binds it whole or ignores it, rele
 source = "cases/match-whole-collection.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "ignored\n3\ndone\n"

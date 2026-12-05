@@ -4,6 +4,7 @@ intent = "Record shorthand binds in a for binding and nested inside tuple and re
 source = "cases/record-shorthand-binding-positions.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "3\n7\n8\ncorner 6\n"

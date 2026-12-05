@@ -1,0 +1,11 @@
+actor Worker {
+    receive fn work() {
+        let _ = mailbox(self).work();
+        shutdown(within: 0ms);
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    let _ = mailbox(worker).work();
+}

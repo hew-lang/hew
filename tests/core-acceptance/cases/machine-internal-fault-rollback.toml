@@ -4,6 +4,7 @@ intent = "An ordinary helper fault during stabilization rolls back the preceding
 source = "cases/machine-internal-fault-rollback.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "true\n"

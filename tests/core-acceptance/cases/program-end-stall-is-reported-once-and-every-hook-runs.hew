@@ -1,0 +1,28 @@
+import std.stream;
+
+actor Producer {
+    let out: Sink<i64>;
+    receive fn produce() { let _ = out.send(7); }
+    #[on(stop)]
+    fn stopped() { println("producer stopped"); }
+}
+
+actor Consumer {
+    let input: Stream<i64>;
+    receive fn drain() {
+        match input.recv() {
+            .Some(value) => println(f"got {value}"),
+            .None => println("ended"),
+        }
+    }
+    #[on(stop)]
+    fn stopped() { println("consumer stopped"); }
+}
+
+fn main() {
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let producer = spawn Producer { out: out };
+    let consumer = spawn Consumer { input: input };
+    let _ = mailbox(consumer).drain();
+    let _ = producer;
+}

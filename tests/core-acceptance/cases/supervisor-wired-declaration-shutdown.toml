@@ -4,6 +4,7 @@ intent = "Wiring changes startup order while shutdown remains the reverse of dec
 source = "cases/supervisor-wired-declaration-shutdown.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "ledger start\ncheckout start\ntail start\ntail stop\nledger stop\ncheckout stop\n"

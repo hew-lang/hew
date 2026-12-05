@@ -4,10 +4,10 @@ intent = "A #[background] actor that is always ready does not hold the clock: sl
 source = "cases/program-end-background-spinner-yields-the-clock.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main woke\nledger answered 41\ntimer fired\nflusher stop saw 41\nmain done\n"
 exit = 0
+reports = ""

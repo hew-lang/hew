@@ -4,6 +4,7 @@ intent = "A compound assignment reads its target, with the bounds check, before 
 source = "cases/evaluation-order-fault-compound.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "eval index\n"

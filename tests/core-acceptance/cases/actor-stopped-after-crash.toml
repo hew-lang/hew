@@ -4,6 +4,7 @@ intent = "`stopped` on a crashed actor reports a secondary state-close fault to 
 source = "cases/actor-stopped-after-crash.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "trapped\nafter crash-only stopped\ntrapped\ncaught close fault\nafter cleanup stopped\ndead\n"

@@ -4,6 +4,7 @@ intent = "A recovered task fault preserves its application message after child a
 source = "cases/task-fault-cleanup-diagnostic.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "child cleaned\nparent cleaned\nchild failed\n"

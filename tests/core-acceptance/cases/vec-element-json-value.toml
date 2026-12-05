@@ -4,6 +4,7 @@ intent = "An owning encoding value is a collection element by its value class, n
 source = "cases/vec-element-json-value.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "pushed=3 first=1\ncopy=4 source=3\niterated=1;\"two\";true;\nmap=2 a=10\nremoved=\"beta\" left=1\n"

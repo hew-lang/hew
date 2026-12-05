@@ -4,10 +4,10 @@ intent = "A deadline cancels a main that only computes at its next safepoint: it
 source = "cases/program-end-deadline-cuts-running-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main deferred\n"
 exit = 1
+reports = "hew: shutdown deadline (0s) reached; cancelled 1 actor\nhew:   main: running\nhew:   Sleeper#1 handler nap: sleeping, wakes in 8s\n"

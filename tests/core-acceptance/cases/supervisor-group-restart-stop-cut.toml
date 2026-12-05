@@ -4,9 +4,8 @@ intent = "A shutdown(within:) cut that arrives while a group restart is still st
 source = "cases/supervisor-group-restart-stop-cut.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "the trigger fails\nafter: stop hook\n"

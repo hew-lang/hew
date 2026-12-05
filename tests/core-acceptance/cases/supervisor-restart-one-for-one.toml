@@ -4,6 +4,7 @@ intent = "A crashed child restarts from its declaration and the supervisor's con
 source = "cases/supervisor-restart-one-for-one.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "start keeper\n1\nstart keeper\n0\nstop keeper\nstopped\n"

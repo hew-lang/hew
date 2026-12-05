@@ -4,6 +4,7 @@ intent = "An imported supervisor's stop bounds use its module's own constant and
 source = "fixtures/imported-supervisor-stop-bound/main.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "kept flushed\nstore stopped\nentry flushed\ncache stopped\n"

@@ -4,6 +4,7 @@ intent = "A supervisor stopped while its group restart still stops an actor or n
 source = "cases/supervisor-group-restart-stop-interrupted-long-bound.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "a sibling stopping: the running turn Ok(2)\na nested supervisor stopping: the running turn Ok(2)\n"

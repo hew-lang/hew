@@ -4,6 +4,7 @@ intent = "Generic sum and product preserve narrow, wide unsigned and floating-po
 source = "cases/numeric-iterator-terminals.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "numeric iterators ok\n"

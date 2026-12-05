@@ -4,6 +4,7 @@ intent = "Duration and unit patterns compose at match roots and inside enum payl
 source = "cases/scalar-pattern-composition.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "five\nother\nnegative\ntimed five\ntimed other\nunit\neffect\ntrue\n"

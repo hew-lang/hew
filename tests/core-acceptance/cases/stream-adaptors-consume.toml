@@ -4,6 +4,7 @@ intent = "Source collection drains a consumed Stream through checked iteration. 
 source = "cases/stream-adaptors-consume.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "round-0|\nforwarded 9\nabandoned 0\nround-1|\nforwarded 9\nabandoned 1\nround-2|\nforwarded 9\nabandoned 2\nround-3|\nforwarded 9\nabandoned 3\n"

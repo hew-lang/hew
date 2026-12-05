@@ -4,6 +4,7 @@ intent = "A restored child's entry fault preserves the previous machine and save
 source = "cases/machine-history-entry-rollback.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "true\nentry rollback retained history\n"

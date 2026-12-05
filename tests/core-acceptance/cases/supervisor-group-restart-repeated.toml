@@ -4,9 +4,8 @@ intent = "Repeated crashes under one_for_all and rest_for_one, including a crash
 source = "cases/supervisor-group-restart-repeated.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi"]
+deterministic = ""
 
 [case.expected]
 stdout = "repeated group restarts recovered\n"

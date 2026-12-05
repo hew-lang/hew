@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stall-cancels-stuck-turns-before-it-stops-anything"
+intent = "A later supervisor's hook call to an earlier supervisor's stuck child is answered."
+source = "cases/program-end-stall-cancels-stuck-turns-before-it-stops-anything.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "main done\nreporter saw 3\nconsumer stop\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Consumer#1 handler drain: waiting on a stream\n"

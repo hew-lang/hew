@@ -4,10 +4,10 @@ intent = "A turn waiting only for Close allows natural completion and runs its c
 source = "cases/program-end-idle-observer.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "closed\nstopped\n"
 exit = 0
+reports = ""

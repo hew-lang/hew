@@ -4,7 +4,9 @@ intent = "A supervised child whose resource close never returns is reported and 
 source = "cases/program-end-close-never-returns-supervised.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "main done\nloose stop\nc stop\nholder stop\nlease close begins\na stop\nfirst stop\n"
 exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Holder#5: waiting on a stream\n"

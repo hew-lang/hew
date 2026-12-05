@@ -4,6 +4,7 @@ intent = "Unit-bearing decimal literals remain exact through calls, timestamp ar
 source = "cases/duration-decimals.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "exact duration decimals\n"

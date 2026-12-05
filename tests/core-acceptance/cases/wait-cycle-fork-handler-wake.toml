@@ -1,12 +1,12 @@
 [[case]]
 id = "wait-cycle-fork-handler-wake"
-intent = "On one worker, a wait cycle through a forked call is reported by a member although the forking handler received from a pipe after the call began."
+intent = "A wait cycle through a forked call is reported by a member instead of ending as a deadlock, although the forking handler received from a pipe after the call began."
 source = "cases/wait-cycle-fork-handler-wake.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_WORKERS = "1"
+engines = ["threads", "driver"]
+workers = [1]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "wait cycle reported\n"

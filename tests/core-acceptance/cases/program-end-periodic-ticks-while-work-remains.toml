@@ -4,10 +4,10 @@ intent = "A periodic handler keeps ticking after main returns while another acto
 source = "cases/program-end-periodic-ticks-while-work-remains.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main done\nwork done at 1025ms\nflusher stop after 20 flushes at 1025ms\n"
 exit = 0
+reports = ""

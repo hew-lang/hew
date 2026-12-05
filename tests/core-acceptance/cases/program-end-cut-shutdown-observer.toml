@@ -4,10 +4,14 @@ intent = "A due shutdown cut cancels main at a sticky observation and runs its d
 source = "cases/program-end-cut-shutdown-observer.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "released\n"
 exit = 1
+reports = "hew: shutdown deadline (0s) reached; cancelled 0 actors\nhew:   main: running\n"
+threaded_reports = [
+  "hew: shutdown deadline (0s) reached; cancelled 0 actors\nhew:   main: running\n",
+  "hew: shutdown deadline (0s) reached; cancelled 0 actors\nhew:   main: suspended\n",
+]

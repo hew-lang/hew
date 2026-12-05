@@ -4,7 +4,9 @@ intent = "With a role stop and its parent's stop under way at once, the nested t
 source = "cases/program-end-stall-in-a-stop-another-stop-waits-on.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "inner last stop\nholder stop begins\ninner first stop\nlease close begins\nlease close begins\nouter first stop\n"
 exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   main: suspended\nhew:   Holder#6: waiting on a stream\n"

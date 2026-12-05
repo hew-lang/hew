@@ -4,6 +4,7 @@ intent = "Scalar constants preserve integer width and wrapping, floating-point r
 source = "cases/scalar-constant-composition.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "131\n124\n1\n1\n6.5\n0\ntrue\ntrue\n42\nconstant\n"

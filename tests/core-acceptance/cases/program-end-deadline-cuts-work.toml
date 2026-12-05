@@ -4,10 +4,10 @@ intent = "A shutdown(within:) deadline that arrives with work remaining cancels 
 source = "cases/program-end-deadline-cuts-work.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "shutdown requested\nlease closed at 2000ms\n"
 exit = 1
+reports = "hew: shutdown deadline (2s) reached; cancelled 2 actors\nhew:   Sleeper#1 handler nap: sleeping, wakes in 8s\nhew:   Queue#2 handler item: sleeping, wakes in 1s, 3 queued\n"

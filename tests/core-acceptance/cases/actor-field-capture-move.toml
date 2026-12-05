@@ -4,6 +4,7 @@ intent = "A move closure takes a resource out of its state seat and the handler 
 source = "cases/actor-field-capture-move.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "held 1 seat 2\nclosed 1\n2\nheld 2 seat 3\nclosed 2\n3\nnotes 1 0\n0\nclosed 3\nclosed 4\nfailed true\n"

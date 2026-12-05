@@ -4,10 +4,10 @@ intent = "With only idle actors, one of them periodic, the program stops when ma
 source = "cases/program-end-idle-actors-stop-in-reverse-order.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main done\nsession stop\ncache stop\nticker stop after 0 ticks\n"
 exit = 0
+reports = ""

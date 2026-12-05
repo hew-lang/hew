@@ -1,0 +1,13 @@
+[[case]]
+id = "wait-cycle-fork-lost-edge-swapped"
+intent = "A wait cycle through the later of two forked calls is reported by a member instead of ending as a deadlock of actor waits."
+source = "cases/wait-cycle-fork-lost-edge-swapped.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver"]
+workers = [1, 2]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "wait cycle reported\n"
+exit = 1

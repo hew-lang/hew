@@ -4,9 +4,9 @@ intent = "An actor that links to a peer which already crashed and was reclaimed 
 source = "cases/link-crashed-peer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "driver"]
+workers = [2]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "linked after the peer crashed: survives=false\n"

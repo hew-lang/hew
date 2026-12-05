@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-due-deadline-goes-ahead-of-ready-work-1"
+intent = "`within: 0s` cuts what is queued before it runs."
+source = "cases/program-end-due-deadline-goes-ahead-of-ready-work-1.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["driver", "wasi"]
+
+[case.expected]
+stdout = ""
+exit = 1
+reports = "hew: shutdown deadline (0s) reached; cancelled 1 actor\nhew:   Worker#1: runnable, 2 queued\n"

@@ -20,11 +20,38 @@ require those operating systems, such as POSIX signals or FIFOs. Omitting
 These exclusions describe fixture requirements, not execution parity.
 
 `[case.env]` supplies the program's execution environment, overriding inherited
-values only for the named variables. Native–sandbox parity reuses these values
-by matching each manifest's declared source path, including sources outside
-`cases/`. Unconfigured variables retain the caller's environment and harness
-defaults. Cases may select scheduler workers when their authored event order
-requires it; separate native actor tests exercise multiple workers.
+values only for the named variables. Unconfigured variables retain the caller's
+environment and harness defaults.
+
+## Engines
+
+`engines = ["threads", "driver", "wasi", "vm"]` names every engine that runs the
+case; one manifest is the only list of them. Without `engines` a case runs once,
+natively, under `[case.env]` as written.
+
+- `threads` runs the native binary on worker threads, once for each count in
+  `workers` (one run at the default count when `workers` is absent).
+- `driver` runs it under the deterministic driver with `HEW_DETERMINISTIC` set
+  to `deterministic` (the driver's default schedule when absent).
+- `wasi` and `vm` name the engines that `hew-cli/tests/wasi_run_e2e.rs` and
+  `hew-wasm/tests/sandbox_parity.rs` select from the manifests: they run the
+  case under `wasmtime` and in the sandbox VM and compare the manifest's stdout,
+  exit and `reports`. The VM test also compares the sandbox with a native run
+  under the driver row's schedule, or the first threads row's.
+
+A case that names `engines` must run on `threads` or `driver`, and the runner
+owns the scheduler: `HEW_WORKERS` and `HEW_DETERMINISTIC` are refused in
+`[case.env]`. Each native row runs at O0 and O2; `make core-acceptance`
+prints `engine=`, `workers=` and `schedule=` on every result line, and
+`cargo xtask core-acceptance --list` prints every execution a selection would
+make without running it.
+
+`[case.expected]` may carry `reports`, the program-end lines of stderr (the
+shutdown cut, the stall and the stop-order notices) with a worker's number
+written `N`. An empty string says the program ends without a report; absent,
+stderr is not compared. Every engine compares it. `threaded_reports` lists the
+reports a `threads` run may write instead, for a state a worker snapshots as it
+moves.
 
 ## Expectation kinds
 

@@ -4,9 +4,9 @@ intent = "Replies of 8, 16 and 24 bytes, from a budgeted or an unbudgeted replie
 source = "cases/actor-owned-budget-reply-sizes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "driver"]
+workers = [2]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "6000\n8 bytes refused: true\n16 bytes refused: true\n24 bytes refused: true\n6000\n6000\n8 bytes between budgets refused: true\n16 bytes between budgets refused: true\n24 bytes between budgets refused: true\n8 bytes refused to the replier: true\n16 bytes refused to the replier: true\n24 bytes refused to the replier: true\n2\n"

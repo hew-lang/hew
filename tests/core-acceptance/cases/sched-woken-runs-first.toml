@@ -1,12 +1,12 @@
 [[case]]
 id = "sched-woken-runs-first"
-intent = "On one worker, an actor woken during a turn runs before that turn ends, although the turn spends eight compute budgets."
+intent = "An actor woken during a turn runs before that turn ends, although the turn spends eight compute budgets."
 source = "cases/sched-woken-runs-first.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "1"
+engines = ["threads", "driver"]
+workers = [1]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "listener ran\nworker finished\n"

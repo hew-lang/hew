@@ -4,10 +4,10 @@ intent = "Close refuses a root call parked on a full mailbox at once, while a ca
 source = "cases/program-end-close-refuses-parked-root-call.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main sent 2, refused 3 at 10ms\nrelay delivered 3\nrelayed did 3\ndirect did 2\n"
 exit = 0
+reports = ""

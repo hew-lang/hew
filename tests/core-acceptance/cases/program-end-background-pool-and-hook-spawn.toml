@@ -4,7 +4,9 @@ intent = "#[background] pool members never hold the program open, and a backgrou
 source = "cases/program-end-background-pool-and-hook-spawn.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "main done\ncloser stop\n"
 exit = 0
+reports = ""

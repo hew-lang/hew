@@ -4,10 +4,10 @@ intent = "Returning from main keeps the program running until every accepted one
 source = "cases/program-end-queued-work-finishes.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "submitted\nresized 100 after 20000ms\n"
 exit = 0
+reports = ""

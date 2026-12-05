@@ -4,7 +4,9 @@ intent = "A supervisor stop that main starts and does not wait for finishes befo
 source = "cases/program-end-stop-under-way-finishes-first.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "main done\njournal 2\nstore 10\ncache 101\njournal stop\nstore stop\n"
 exit = 0
+reports = ""

@@ -4,6 +4,7 @@ intent = "EXIT and DOWN hooks that sleep and ask another actor resume with their
 source = "cases/actor-notification-hooks-suspend.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "hooks 11\n"

@@ -4,10 +4,10 @@ intent = "A nested supervisor's child that waits on nothing while main waits for
 source = "cases/program-end-stuck-stop-in-nested-supervisor.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "consumer stop\n"
 exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   main: suspended\nhew:   Consumer#1 handler drain: waiting on a stream\n"

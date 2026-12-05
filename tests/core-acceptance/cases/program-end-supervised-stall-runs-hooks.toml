@@ -4,10 +4,10 @@ intent = "A supervised child stuck in a turn nothing can wake is reported as a s
 source = "cases/program-end-supervised-stall-runs-hooks.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main done\nconsumer stop\n"
 exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Consumer#1 handler drain: waiting on a stream\n"

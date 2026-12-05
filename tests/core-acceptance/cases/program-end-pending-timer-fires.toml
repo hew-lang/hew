@@ -4,10 +4,10 @@ intent = "A one-shot mailbox timer pending when main returns fires and its handl
 source = "cases/program-end-pending-timer-fires.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main done\nrang after 30000ms\n"
 exit = 0
+reports = ""

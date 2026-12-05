@@ -4,6 +4,7 @@ intent = "A consuming encoding value and nested caller sibling both clean up whe
 source = "cases/yaml-value-argument-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "2\n"

@@ -1,12 +1,12 @@
 [[case]]
 id = "link-cleanly-stopped-peer"
-intent = "A clean stop is not a failure: an actor linked to a peer that stops cleanly survives, and so does one that links to a peer which already stopped cleanly."
+intent = "A clean stop is not a failure: an actor linked to a peer that stops cleanly survives, and so does one that links to a peer which already stopped cleanly. On the deterministic driver an actor that links to a peer before or after its clean stop survives the peer's end."
 source = "cases/link-cleanly-stopped-peer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "driver"]
+workers = [2]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "linked, then the peer stopped: survives=true\nlinked after the peer stopped: survives=true\n"

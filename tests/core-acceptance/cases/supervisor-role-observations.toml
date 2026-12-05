@@ -4,6 +4,7 @@ intent = "A watcher that monitors or links an occupied supervised role observes 
 source = "cases/supervisor-role-observations.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "monitor: Ok(pong)\nmonitored role crashed\nlink: Ok(pong)\nlinked role exited\nreplacement: Ok(pong)\nvacant monitor: Ok(vacant monitor registered)\nvacant link: Ok(vacant role linked)\nafter a clean end: downs=Ok(2) exits=Ok(1)\npool monitor: Ok(pong)\nmonitored role crashed\n"

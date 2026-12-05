@@ -4,6 +4,7 @@ intent = "A key equality fault while one map looks up another's key ends the com
 source = "cases/map-equality-callback-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "before\n"

@@ -4,6 +4,7 @@ intent = "A close observer receives the complete primary and secondary state-cle
 source = "cases/actor-close-retains-fault-message.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "close 2\nclose 1\nrecovered complete close fault\nready after recovery\n"

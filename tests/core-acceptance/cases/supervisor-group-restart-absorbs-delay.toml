@@ -4,9 +4,8 @@ intent = "A one_for_all restart triggered by an immediate child replaces a sibli
 source = "cases/supervisor-group-restart-absorbs-delay.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "start slow\nstart quick\nstart slow\nstart quick\n0\none group restart\n"

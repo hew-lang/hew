@@ -4,6 +4,7 @@ intent = "Checked mapping enumeration preserves exact ordered string keys, null 
 source = "cases/yaml-mapping-keys.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "ok\n"

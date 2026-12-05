@@ -4,6 +4,7 @@ intent = "A bounded actor can retain semaphore bookkeeping without inventing a m
 source = "cases/actor-owned-budget-semaphore.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "1\n"

@@ -4,6 +4,7 @@ intent = "Quantified closures compose with default argument providers and retain
 source = "cases/generic-closure-composition.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "generic closure composition\n"

@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-accepted-turns-tasks-call-and-spawn-after-the-request"
+intent = "A task of an accepted turn is accepted work."
+source = "cases/program-end-accepted-turns-tasks-call-and-spawn-after-the-request.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "called 3\nspawned 3\nturn 3\n"
+exit = 0
+reports = ""

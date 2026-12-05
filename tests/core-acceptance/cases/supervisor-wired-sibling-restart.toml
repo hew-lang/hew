@@ -4,6 +4,7 @@ intent = "Forward wiring supplies a stable sibling role during init; the held ro
 source = "cases/supervisor-wired-sibling-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

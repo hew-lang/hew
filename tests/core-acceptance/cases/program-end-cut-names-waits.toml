@@ -4,10 +4,10 @@ intent = "A deadline cut names each cancelled turn's handler and what it waits o
 source = "cases/program-end-cut-names-waits.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = ""
 exit = 1
+reports = "hew: shutdown deadline (1s) reached; cancelled 6 actors\nhew:   Callee#1 handler slow: sleeping, wakes in 59m\nhew:   Caller#2 handler call: waiting for a reply\nhew:   Joiner#3 handler join: waiting for a task\nhew:   Reader#4 handler read: waiting on a stream\nhew:   Callee#6 handler slow: sleeping, wakes in 59m\nhew:   Picker#7 handler pick: suspended\n"

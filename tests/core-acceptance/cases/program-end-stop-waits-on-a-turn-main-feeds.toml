@@ -4,9 +4,8 @@ intent = "A stop waits for the child's turn to end, and the turn waits on data `
 source = "cases/program-end-stop-waits-on-a-turn-main-feeds.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi"]
+deterministic = ""
 
 [case.expected]
 stdout = "got 7\nreader stop\nmain after stop\n"

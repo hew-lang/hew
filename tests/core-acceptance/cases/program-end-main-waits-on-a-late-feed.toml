@@ -4,7 +4,9 @@ intent = "A main that waits on a pipe a sleeping handler will feed is not stalle
 source = "cases/program-end-main-waits-on-a-late-feed.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "got 7\n"
 exit = 0
+reports = ""

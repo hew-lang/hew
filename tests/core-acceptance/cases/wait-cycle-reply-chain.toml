@@ -1,0 +1,12 @@
+[[case]]
+id = "wait-cycle-reply-chain"
+intent = "A reply chain whose tail calls back into the waiting head after answering never faults as a wait cycle: the middle already holds its reply."
+source = "cases/wait-cycle-reply-chain.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "1400 from the chain, 200 call backs\n"
+exit = 0

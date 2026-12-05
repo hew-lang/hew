@@ -4,9 +4,8 @@ intent = "A stop hook that sends to `main` runs beside it: `main` drains what th
 source = "cases/program-end-stop-hook-feeds-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi"]
+deterministic = ""
 
 [case.expected]
 stdout = "buffer flushed\ndrained 6\n"

@@ -4,6 +4,7 @@ intent = "A recursive type inside an unused generic argument remains finite thro
 source = "cases/phantom-recursive-argument.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "LEAF\n42\n"

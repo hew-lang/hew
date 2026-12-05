@@ -4,6 +4,7 @@ intent = "Numeric bounds justify scalar operations and zero/one identities while
 source = "cases/generic-numeric-bounds.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "9 24\n9 24\n9 24\n0 1\n43\nfirst\nsecond\n"

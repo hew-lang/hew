@@ -4,6 +4,7 @@ intent = "Nested exclusive and regional initial constructors carry parent payloa
 source = "cases/machine-initial-constructors.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "initial constructors passed\n"

@@ -4,6 +4,7 @@ intent = "A consume parameter of a value that is not affine leaves the caller bi
 source = "cases/consume-copyable-parameters.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "10 1.5 false 65 4\n6 11 2\ncaller keeps 5 3 true A text 1 2\n"

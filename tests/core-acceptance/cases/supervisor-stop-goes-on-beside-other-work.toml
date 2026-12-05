@@ -4,10 +4,10 @@ intent = "A supervisor's stop takes each child in turn as soon as the one before
 source = "cases/supervisor-stop-goes-on-beside-other-work.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main done\nsecond stop\nfirst stop\nchain done\n"
 exit = 0
+reports = ""

@@ -4,6 +4,8 @@ intent = "Initializer faults and cancellation clean captured resources once and 
 source = "cases/lazy-values-terminal.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
+
 [case.expected]
 stdout = "initialize 1\nclose 1\ninitialize 2\nclose 2\nlazy terminal states passed\n"
 exit = 0

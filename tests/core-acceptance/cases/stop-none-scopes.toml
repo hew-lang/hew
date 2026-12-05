@@ -4,6 +4,7 @@ intent = "Each module reads `stop: none` in its own scope: no limit where nothin
 source = "fixtures/stop-none-scopes/main.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "own flushed\nclock flushed\nmain done\n"

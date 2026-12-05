@@ -4,6 +4,7 @@ intent = "A supervised child whose init faults after storing a deferred owned fi
 source = "cases/actor-init-deferred-supervised-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = ""

@@ -4,7 +4,9 @@ intent = "Supervised and unsupervised #[background] actors, sleeping or busy, ne
 source = "cases/program-end-background-actors-end-quietly.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "worked 499500\nworker stop\nstore stop\n"
 exit = 0
+reports = ""

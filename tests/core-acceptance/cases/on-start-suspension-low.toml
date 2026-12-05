@@ -4,6 +4,7 @@ intent = "Lifecycle-hook suspend/resume coro-frame reclamation (#2269). Shape `l
 source = "cases/on-start-suspension-low.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

@@ -4,10 +4,10 @@ intent = "Close honours an armed restart and recovers the crashed child."
 source = "cases/program-end-close-preserves-backoff.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "started\nstarted\n"
 exit = 0
+reports = ""

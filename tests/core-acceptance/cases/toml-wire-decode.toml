@@ -4,6 +4,7 @@ intent = "Typed #[wire] TOML encode and decode handle table-before-scalar field 
 source = "cases/toml-wire-decode.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "toml-wire-ok\n"

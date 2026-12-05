@@ -4,10 +4,10 @@ intent = "A #[background] child's armed restart backoff does not hold the progra
 source = "cases/program-end-background-backoff-is-not-work.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main done\nstore stop\n"
 exit = 1
+reports = ""

@@ -4,6 +4,7 @@ intent = "A state Vec whose element has no copy is pushed, explicitly replaced b
 source = "cases/actor-state-vec-seat.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "U:m1 V:m1 \nafter drain 0\nafter refill 1\nW:m2 \nseat 3\nseat 2\ndone\n"

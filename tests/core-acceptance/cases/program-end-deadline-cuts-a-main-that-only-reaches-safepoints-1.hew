@@ -1,0 +1,10 @@
+fn main() {
+    
+    shutdown(within: 20ms);
+    var count = 0;
+    while count >= 0 {
+        count += 1;
+        if count > 1000000000000 { break; }
+    }
+    println("never");
+}

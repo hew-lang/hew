@@ -4,6 +4,7 @@ intent = "A call to a pool member after its pool or the tree holding it has ende
 source = "cases/supervisor-pool-member-after-tree-end.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "pool member while it runs: answers\npool member after stop(pool): Dead\nnested pool member after terminate(tree): Dead\n"

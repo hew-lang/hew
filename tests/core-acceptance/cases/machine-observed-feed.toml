@@ -4,6 +4,7 @@ intent = "Observed machine owners retain independent values, publish ordered not
 source = "cases/machine-observed-feed.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "detached\nordered\nordered\nlagged\nclosed\n"

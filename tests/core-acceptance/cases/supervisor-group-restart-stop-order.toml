@@ -4,6 +4,7 @@ intent = "A group restart stops its siblings one at a time, the last declared fi
 source = "cases/supervisor-group-restart-stop-order.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "one_for_all stops: last nested first, at most 1 at once\nrest_for_one stops: last middle, at most 1 at once\n"

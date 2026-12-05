@@ -4,6 +4,7 @@ intent = "A prerequisite start fault prevents dependent init and rolls back reta
 source = "cases/supervisor-wired-start-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = ""

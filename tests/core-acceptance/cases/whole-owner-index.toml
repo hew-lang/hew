@@ -4,6 +4,7 @@ intent = "Projected affine collection replacement opens and restores its resourc
 source = "cases/whole-owner-index.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "1\n2\n2\n"

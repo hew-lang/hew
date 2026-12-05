@@ -4,6 +4,7 @@ intent = "Recursive calls preserve generic resource-close receiver substitutions
 source = "cases/effect-graph-cleanup-composition.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "closed 1\n4\nclosed 2\nclosed 3\nclosed 4\ndone\n"

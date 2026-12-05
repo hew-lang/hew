@@ -4,6 +4,7 @@ intent = "Generic sorting and reversal preserve numeric and owning string inputs
 timeout_seconds = 30
 suites = ["acceptance", "safety"]
 source = "cases/sort-values.hew"
+engines = ["threads", "vm"]
 
 [case.expected]
 exit = 0

@@ -4,6 +4,8 @@ intent = "Closing a mapped receive-generator stream cancels its parked producer 
 source = "cases/pipeline-actor-stream.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
+
 [case.expected]
 stdout = "pipeline actor turn closed\n"
 exit = 0

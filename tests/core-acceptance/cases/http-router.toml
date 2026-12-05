@@ -4,6 +4,7 @@ intent = "Pure Hew typed HTTP routing composes strict URL decoding, path specifi
 source = "cases/http-router.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "http routing ok\n"

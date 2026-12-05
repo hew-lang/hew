@@ -4,6 +4,7 @@ intent = "Lexical path helpers preserve independent string values, native root a
 source = "cases/path-value-copies.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

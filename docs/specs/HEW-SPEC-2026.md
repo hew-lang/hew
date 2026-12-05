@@ -4831,6 +4831,13 @@ fn main() {
 }
 ```
 
+**HashMap equality.** `a == b` holds when both maps have the same length and
+every key of `a` is present in `b` with an equal value, whatever order either
+was built in; it needs `V: Eq` beside the key's `Hash + Eq`. A `HashSet` is
+equal to another of the same length whose every element it contains. A record,
+tuple, `Option`, `Vec` or enum holding a map or set compares through it. Maps
+and sets have no hash and no ordering, so neither is a map key or set element.
+
 **HashMap value ownership.** Keys must satisfy `Hash` and `Eq` as well as the
 supported layout contract. Values need a release contract. `get` may borrow a
 clone-free value, and `remove` transfers it; operations that return independent
@@ -9543,7 +9550,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 8. Bitwise XOR: `^`
 9. Bitwise OR: `|`
 10. Relational: `<`, `<=`, `>`, `>=`
-11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison, except that a `HashMap` and a `HashSet` have no `==`: compare their lengths and look each key up in the other. A fixed array has no `==` either; compare its elements. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
+11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. Two `HashMap`s are equal when they have the same length and every key of one is present in the other with an equal value, which needs `V: Eq`; two `HashSet`s are equal when they have the same length and every element of one is in the other. Iteration and insertion order never matter. A fixed array has no `==`; compare its elements. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
 12. Logical AND: `&&`
 13. Logical OR: `||`
 14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1

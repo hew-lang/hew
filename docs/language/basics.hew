@@ -112,11 +112,11 @@
 //! `pair.0`; there is no one-element tuple. A fixed array has type `[T; N]`.
 //! A bracket literal, `[seed; N]` included, is a `Vec` unless the expected
 //! type is a fixed array or `bytes`. Tuples and vectors compare element by
-//! element with `==`; a fixed array, a `HashMap` and a `HashSet` have no
-//! `==`. Tuples also order element by element with `<`; a `Vec`, a fixed
-//! array and `bytes` have no ordering. `v[i]` past the end stops the
-//! program with `IndexOutOfBounds`; on a `Vec`, `bytes` or `string`,
-//! `v.get(i)` returns an `Option` instead.
+//! element with `==`, and a `HashMap` or `HashSet` compares its contents in
+//! any order; a fixed array has no `==`. Tuples also order element by element
+//! with `<`; a `Vec`, a fixed array and `bytes` have no ordering. `v[i]` past
+//! the end stops the program with `IndexOutOfBounds`; on a `Vec`, `bytes` or
+//! `string`, `v.get(i)` returns an `Option` instead.
 //!
 //! ```hew
 //! fn main() {

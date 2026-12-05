@@ -565,10 +565,99 @@ impl CondvarExt for Condvar {
     }
 }
 
+/// The global allocator of this crate's test binary: the system allocator,
+/// with a count of the bytes it holds and a watch for one block's release.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod test_allocator {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+    /// Address of the watched block, or 0 once it is released.
+    static WATCHED: AtomicUsize = AtomicUsize::new(0);
+    /// The layout the watched block was released with; alignment 0 until then.
+    static RELEASED_SIZE: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED_ALIGN: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestAllocator;
+
+    // SAFETY: every call is forwarded unchanged to the system allocator; the
+    // counters only observe sizes and addresses.
+    unsafe impl GlobalAlloc for TestAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller upholds the `GlobalAlloc` contract.
+            let ptr = unsafe { System.alloc(layout) };
+            if !ptr.is_null() {
+                LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            }
+            ptr
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller upholds the `GlobalAlloc` contract.
+            let ptr = unsafe { System.alloc_zeroed(layout) };
+            if !ptr.is_null() {
+                LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            }
+            ptr
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+            let address = ptr as usize;
+            if WATCHED.load(Ordering::Relaxed) == address
+                && WATCHED
+                    .compare_exchange(address, 0, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                RELEASED_SIZE.store(layout.size(), Ordering::Relaxed);
+                RELEASED_ALIGN.store(layout.align(), Ordering::Release);
+            }
+            // SAFETY: the caller upholds the `GlobalAlloc` contract.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: the caller upholds the `GlobalAlloc` contract.
+            let new = unsafe { System.realloc(ptr, layout, new_size) };
+            if !new.is_null() {
+                LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+                LIVE_BYTES.fetch_add(new_size, Ordering::Relaxed);
+            }
+            new
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: TestAllocator = TestAllocator;
+
+    /// Bytes this process currently holds from the allocator.
+    pub(crate) fn live_bytes() -> u64 {
+        LIVE_BYTES.load(Ordering::Relaxed) as u64
+    }
+
+    /// Watch for `block` to be released to the allocator, replacing any
+    /// earlier watch.
+    pub(crate) fn watch_release(block: *mut u8) {
+        RELEASED_ALIGN.store(0, Ordering::Relaxed);
+        RELEASED_SIZE.store(0, Ordering::Relaxed);
+        WATCHED.store(block as usize, Ordering::Release);
+    }
+
+    /// The layout the watched block was released with, once it has been.
+    pub(crate) fn watched_release() -> Option<Layout> {
+        let align = RELEASED_ALIGN.load(Ordering::Acquire);
+        (align != 0).then(|| {
+            Layout::from_size_align(RELEASED_SIZE.load(Ordering::Relaxed), align)
+                .expect("a released layout")
+        })
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     #[test]
     fn json_array_empty_returns_empty_array() {
@@ -603,46 +692,299 @@ mod tests {
         assert_eq!(parsed, "hew");
     }
 
-    /// A release after the thread's pool is torn down, from a thread-local
-    /// destructor that runs later, goes to the allocator instead of aborting.
+    /// Blocks a test pool retains at most.
+    const TEST_POOL_CAP: u32 = 8;
+
+    /// A pool hands blocks back newest first and, once full, releases each
+    /// further block to the allocator with the pool's layout.
     #[test]
-    #[cfg(target_os = "linux")]
-    fn a_release_after_pool_teardown_uses_the_allocator() {
-        const BLOCK: Layout = Layout::new::<[usize; 4]>();
-        static RELEASED_AFTER_TEARDOWN: AtomicUsize = AtomicUsize::new(0);
+    fn a_pool_reuses_newest_first_and_releases_what_it_cannot_keep() {
+        std::thread_local! {
+            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TEST_POOL_CAP) };
+        }
+
+        let cached = || POOL.with(TlsPool::cached);
+        let alloc = || alloc_block(&POOL, |pool| pool, TEARDOWN_BLOCK);
+        // SAFETY: every block below came from `alloc` and is released once.
+        let free = |block| unsafe { free_block(&POOL, |pool| pool, block, TEARDOWN_BLOCK) };
+
+        if !cfg!(hew_sanitized) {
+            let first = alloc();
+            let second = alloc();
+            free(first);
+            free(second);
+            assert_eq!(cached(), 2);
+            assert_eq!(alloc(), second);
+            assert_eq!(alloc(), first);
+            assert_eq!(cached(), 0);
+            free(first);
+            free(second);
+        }
+
+        let cap = TEST_POOL_CAP as usize;
+        let mut blocks: Vec<_> = (0..cap + 4).map(|_| alloc()).collect();
+        for block in blocks.drain(..cap) {
+            free(block);
+        }
+        let kept = if cfg!(hew_sanitized) {
+            0
+        } else {
+            TEST_POOL_CAP
+        };
+        let _watch = WATCH.lock_or_recover();
+        for block in blocks {
+            assert_eq!(cached(), kept);
+            test_allocator::watch_release(block);
+            free(block);
+            assert_eq!(
+                test_allocator::watched_release(),
+                Some(TEARDOWN_BLOCK),
+                "a full pool kept or leaked a released block"
+            );
+        }
+        assert_eq!(cached(), kept);
+    }
+
+    /// Pooled blocks the teardown tests watch; any layout a pool accepts.
+    const TEARDOWN_BLOCK: Layout = Layout::new::<[usize; 6]>();
+
+    /// The allocator's release watch is one per process.
+    static WATCH: Mutex<()> = Mutex::new(());
+
+    /// Freeing pooled storage from a thread-local destructor that runs after
+    /// the thread's pool is torn down reaches the allocator with the block's
+    /// layout, and neither that free nor a fresh allocation consults the dead
+    /// pool. The pool's own teardown returns the block it cached.
+    #[test]
+    fn a_release_after_its_pool_is_torn_down_reaches_the_allocator() {
+        static CACHED_RETURNED: AtomicBool = AtomicBool::new(false);
+        static TORN_DOWN: AtomicBool = AtomicBool::new(false);
+        static FRESH: AtomicBool = AtomicBool::new(false);
+        static RELEASED: AtomicUsize = AtomicUsize::new(0);
+        static SELECTED: AtomicUsize = AtomicUsize::new(0);
 
         std::thread_local! {
-            static POOL: TlsPool = const { TlsPool::new(BLOCK, 4) };
+            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TEST_POOL_CAP) };
             static HOLDER: Holder = const { Holder(Cell::new(ptr::null_mut())) };
+        }
+
+        fn counted(pool: &TlsPool) -> &TlsPool {
+            SELECTED.fetch_add(1, Ordering::SeqCst);
+            pool
         }
 
         struct Holder(Cell<*mut u8>);
 
         impl Drop for Holder {
             fn drop(&mut self) {
-                if POOL.try_with(|_| ()).is_err() {
-                    RELEASED_AFTER_TEARDOWN.fetch_add(1, Ordering::Relaxed);
+                CACHED_RETURNED.store(
+                    test_allocator::watched_release() == Some(TEARDOWN_BLOCK),
+                    Ordering::SeqCst,
+                );
+                TORN_DOWN.store(POOL.try_with(|_| ()).is_err(), Ordering::SeqCst);
+                SELECTED.store(0, Ordering::SeqCst);
+                let fresh = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
+                FRESH.store(!fresh.is_null(), Ordering::SeqCst);
+                for block in [self.0.get(), fresh] {
+                    if block.is_null() {
+                        continue;
+                    }
+                    test_allocator::watch_release(block);
+                    // SAFETY: each block came from `alloc_block` with this
+                    // layout and is released once.
+                    unsafe { free_block(&POOL, counted, block, TEARDOWN_BLOCK) };
+                    if test_allocator::watched_release() == Some(TEARDOWN_BLOCK) {
+                        RELEASED.fetch_add(1, Ordering::SeqCst);
+                    }
                 }
-                // SAFETY: the holder owns this one block from `alloc_block`.
-                unsafe { free_block(&POOL, |pool| pool, self.0.get(), BLOCK) };
             }
         }
 
+        let _watch = WATCH.lock_or_recover();
         std::thread::spawn(|| {
             // Register the holder's destructor first, then the pool's: thread
             // locals are destroyed in reverse order, so the pool goes first.
+            // A sanitized build never touches it, so it is touched here.
             HOLDER.with(|holder| {
-                // Sanitized allocations bypass the pool, so initialize its
-                // destructor explicitly in both configurations.
                 POOL.with(|_| ());
-                holder.0.set(alloc_block(&POOL, |pool| pool, BLOCK));
+                holder.0.set(alloc_block(&POOL, counted, TEARDOWN_BLOCK));
             });
-            let warm = alloc_block(&POOL, |pool| pool, BLOCK);
-            // SAFETY: `warm` came from `alloc_block` and is freed once.
-            unsafe { free_block(&POOL, |pool| pool, warm, BLOCK) };
+            let cached = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
+            test_allocator::watch_release(cached);
+            // SAFETY: `cached` came from `alloc_block` and is released once.
+            unsafe { free_block(&POOL, counted, cached, TEARDOWN_BLOCK) };
         })
         .join()
         .expect("thread exits after releasing into a torn-down pool");
-        assert_eq!(RELEASED_AFTER_TEARDOWN.load(Ordering::Relaxed), 1);
+        assert!(
+            CACHED_RETURNED.load(Ordering::SeqCst),
+            "the pool's teardown returns its cached block"
+        );
+        assert!(
+            TORN_DOWN.load(Ordering::SeqCst),
+            "the holder is destroyed after the pool"
+        );
+        assert!(
+            FRESH.load(Ordering::SeqCst),
+            "an allocation after teardown is served"
+        );
+        assert_eq!(
+            RELEASED.load(Ordering::SeqCst),
+            2,
+            "both late frees reach the allocator with the pool's layout"
+        );
+        assert_eq!(
+            SELECTED.load(Ordering::SeqCst),
+            0,
+            "nothing after teardown consults the dead pool"
+        );
+    }
+
+    /// A block freed from a thread-local destructor while its pool still
+    /// lives is cached there, and the pool's own teardown then returns it to
+    /// the allocator with its layout.
+    #[test]
+    fn a_release_cached_during_teardown_reaches_the_allocator_with_its_pool() {
+        static POOL_ALIVE: AtomicBool = AtomicBool::new(false);
+        static RELEASED_AT_FREE: AtomicBool = AtomicBool::new(true);
+        static SELECTED: AtomicUsize = AtomicUsize::new(0);
+
+        std::thread_local! {
+            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TEST_POOL_CAP) };
+            static HOLDER: Holder = const { Holder(Cell::new(ptr::null_mut())) };
+        }
+
+        fn counted(pool: &TlsPool) -> &TlsPool {
+            SELECTED.fetch_add(1, Ordering::SeqCst);
+            pool
+        }
+
+        struct Holder(Cell<*mut u8>);
+
+        impl Drop for Holder {
+            fn drop(&mut self) {
+                POOL_ALIVE.store(POOL.try_with(|_| ()).is_ok(), Ordering::SeqCst);
+                SELECTED.store(0, Ordering::SeqCst);
+                test_allocator::watch_release(self.0.get());
+                // SAFETY: the holder owns this one block from `alloc_block`.
+                unsafe { free_block(&POOL, counted, self.0.get(), TEARDOWN_BLOCK) };
+                RELEASED_AT_FREE.store(
+                    test_allocator::watched_release().is_some(),
+                    Ordering::SeqCst,
+                );
+            }
+        }
+
+        let _watch = WATCH.lock_or_recover();
+        std::thread::spawn(|| {
+            // The pool's destructor is registered first, so it runs last.
+            POOL.with(|_| ());
+            let block = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
+            HOLDER.with(|holder| holder.0.set(block));
+        })
+        .join()
+        .expect("thread exits after its pool returns the cached block");
+        assert!(
+            POOL_ALIVE.load(Ordering::SeqCst),
+            "the holder is destroyed before the pool"
+        );
+        let cached = !cfg!(hew_sanitized);
+        assert_eq!(
+            RELEASED_AT_FREE.load(Ordering::SeqCst),
+            !cached,
+            "a live pool keeps the block until its teardown"
+        );
+        assert_eq!(SELECTED.load(Ordering::SeqCst), usize::from(cached));
+        assert_eq!(
+            test_allocator::watched_release(),
+            Some(TEARDOWN_BLOCK),
+            "the pool's teardown returns the block with its layout"
+        );
+    }
+
+    /// A free from an `atexit` handler, after `exit` has torn down the
+    /// calling thread's pool, reaches the allocator with the block's layout
+    /// without consulting the dead pool. It runs in a child process, so the
+    /// exit, or an abort from touching the dead pool, ends only the child.
+    /// These systems run the exiting thread's local destructors in `exit`.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn a_release_from_an_atexit_handler_reaches_the_allocator() {
+        /// The child's status when `exit` returns without running the handler.
+        const HANDLER_SKIPPED: i32 = 40;
+
+        static HELD: std::sync::atomic::AtomicPtr<u8> =
+            std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+        static SELECTED: AtomicUsize = AtomicUsize::new(0);
+
+        std::thread_local! {
+            static POOL: TlsPool = const { TlsPool::new(TEARDOWN_BLOCK, TEST_POOL_CAP) };
+        }
+
+        fn counted(pool: &TlsPool) -> &TlsPool {
+            SELECTED.fetch_add(1, Ordering::SeqCst);
+            pool
+        }
+
+        extern "C" fn release_at_exit() {
+            let outcome = (|| {
+                if POOL.try_with(|_| ()).is_ok() {
+                    return Err("the pool was still alive in the exit handler\n");
+                }
+                SELECTED.store(0, Ordering::SeqCst);
+                let fresh = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
+                if fresh.is_null() {
+                    return Err("an allocation after teardown was refused\n");
+                }
+                for block in [HELD.load(Ordering::SeqCst), fresh] {
+                    test_allocator::watch_release(block);
+                    // SAFETY: each block came from `alloc_block` with this
+                    // layout and is released once.
+                    unsafe { free_block(&POOL, counted, block, TEARDOWN_BLOCK) };
+                    if test_allocator::watched_release() != Some(TEARDOWN_BLOCK) {
+                        return Err("a late free did not reach the allocator with its layout\n");
+                    }
+                }
+                if SELECTED.load(Ordering::SeqCst) == 0 {
+                    Ok(())
+                } else {
+                    Err("a late call consulted the dead pool\n")
+                }
+            })();
+            let status = match outcome {
+                Ok(()) => crate::ISOLATED_TEST_PASSED,
+                Err(reason) => {
+                    // SAFETY: a raw write of a live buffer to stderr touches
+                    // no thread-local state.
+                    unsafe { libc::write(2, reason.as_ptr().cast(), reason.len()) };
+                    1
+                }
+            };
+            // SAFETY: ending the process from its exit handler skips the
+            // remaining handlers, which this child does not need.
+            unsafe { libc::_exit(status) };
+        }
+
+        crate::run_in_isolated_test_process(
+            "util::tests::a_release_from_an_atexit_handler_reaches_the_allocator",
+            "HEW_TLS_POOL_ATEXIT_CHILD",
+            || {
+                // Cache one block, hold another, then exit from this thread:
+                // `exit` destroys this thread's locals before it runs exit
+                // handlers. A sanitized build never touches the pool, so it is
+                // touched here.
+                POOL.with(|_| ());
+                let cached = alloc_block(&POOL, counted, TEARDOWN_BLOCK);
+                HELD.store(
+                    alloc_block(&POOL, counted, TEARDOWN_BLOCK),
+                    Ordering::SeqCst,
+                );
+                // SAFETY: `cached` came from `alloc_block` and is released once.
+                unsafe { free_block(&POOL, counted, cached, TEARDOWN_BLOCK) };
+                // SAFETY: the handler is a plain function that ends the process.
+                assert_eq!(unsafe { libc::atexit(release_at_exit) }, 0);
+                std::process::exit(HANDLER_SKIPPED);
+            },
+        );
     }
 }

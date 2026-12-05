@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-transient-terminate-answer-driver"
+intent = "On the deterministic driver, a call to a role whose child just ended reports Restarting for a terminated permanent or transient child, which then answers, and Dead for a terminated temporary child or a stopped transient child, which stays away."
+source = "cases/supervisor-transient-terminate-answer.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "Restarting, then Ok(1)\nRestarting, then Ok(1)\nDead, then Dead\nstopped: Dead, then Dead\n"
+exit = 0

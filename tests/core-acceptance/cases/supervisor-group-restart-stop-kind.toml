@@ -1,0 +1,10 @@
+[[case]]
+id = "supervisor-group-restart-stop-kind"
+intent = "A group restart stops each sibling as its supervisor's own stop does: gracefully without a stop bound, at once under stop: 0s, and by termination once a bound passes."
+source = "cases/supervisor-group-restart-stop-kind.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "without a bound: the running turn Ok(2), the call behind it Ok(1), then Ok(1)\nstop: 0s: the running turn Dead, the call behind it Restarting, then Ok(1)\npast its bound: the running turn Dead, the call behind it Restarting, then Ok(1)\n"
+exit = 0

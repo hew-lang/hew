@@ -1,0 +1,16 @@
+[[case]]
+id = "actor-call-queued-behind-terminate"
+intent = "A call queued on a role behind a running turn that another actor terminates answers Restarting for a permanent or transient child, which then answers, and Dead for a temporary child or a spent budget; a graceful stop runs it."
+source = "cases/actor-call-queued-behind-terminate.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = """
+terminate(permanent): the running turn Dead, the call behind it Restarting, then Ok(1)
+terminate(transient): the running turn Dead, the call behind it Restarting, then Ok(1)
+terminate(temporary): the running turn Dead, the call behind it Dead, then Dead
+stop(permanent): the running turn Ok(2), the call behind it Ok(1), then Ok(1)
+budget spent: the running turn Dead, the call behind it Dead, then Dead
+"""
+exit = 0

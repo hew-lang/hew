@@ -26,33 +26,39 @@ impl Checker {
             let Some((_, parameters, _)) = types.get(key).and_then(Ty::callable_signature) else {
                 continue;
             };
-            let requirement = match target {
-                super::CallTarget::Builtin { endpoint }
-                    if crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(endpoint)
-                        .is_some() =>
-                {
-                    Some((0, endpoint.as_str(), true))
+            let operand = match target {
+                super::CallTarget::Builtin { endpoint } => {
+                    crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(endpoint)
+                        .as_ref()
+                        .and_then(super::calls::ActorOperand::lifecycle)
                 }
-                _ => Self::actor_call_operand(target).map(|(slot, name)| (slot, name, false)),
-            };
-            let Some((slot, name, allows_view)) = requirement else {
+                _ => None,
+            }
+            .or_else(|| Self::actor_call_operand(target));
+            let Some(operand) = operand else {
                 continue;
             };
-            let valid = parameters.get(slot).is_some_and(|parameter| {
-                if allows_view {
-                    parameter.ty.addresses_local_actor()
+            let name = operand.callee;
+            let ty = parameters.get(operand.slot).map(|parameter| &parameter.ty);
+            let valid = ty.is_some_and(|ty| {
+                if operand.allows_view {
+                    ty.addresses_local_actor()
                 } else {
-                    parameter.ty.as_local_actor_ref().is_some()
+                    ty.as_local_actor_ref().is_some()
                 }
             });
-            if !valid {
-                let mut error = TypeError::new(TypeErrorKind::InvalidOperation, key.start..key.end,
-                    format!("`{name}` as a function value requires a concrete actor operand; select an actor parameter type or wrap a direct call in a closure"));
-                if let Some(module) = self.expr_type_source_modules.get(key).cloned().flatten() {
-                    error = error.with_source_module(module);
-                }
-                self.errors.push(error);
+            let supervisor =
+                ty.filter(|ty| valid && operand.observes_exit && self.is_supervisor_handle(ty));
+            let mut error = match supervisor {
+                Some(ty) => super::calls::supervisor_observation_error(ty, name, key.start..key.end),
+                None if valid => continue,
+                None => TypeError::new(TypeErrorKind::InvalidOperation, key.start..key.end,
+                    format!("`{name}` as a function value requires a concrete actor operand; select an actor parameter type or wrap a direct call in a closure")),
+            };
+            if let Some(module) = self.expr_type_source_modules.get(key).cloned().flatten() {
+                error = error.with_source_module(module);
             }
+            self.errors.push(error);
         }
     }
 

@@ -1,0 +1,62 @@
+// A turn sends to a listener and then stays inside foreign calls until
+// another actor has taken a turn. The loop stays under one compute budget of
+// 4000 rounds and calls (spec 4.5), so the sender never yields: only another
+// worker can run the listener, and it must, even though the woken listener
+// sits in the blocked worker's slot.
+import std.observe;
+
+extern "C" {
+    fn usleep(micros: u32) -> i32;
+}
+
+actor Listener {
+    var hits: i64 = 0;
+
+    receive fn hit() {
+        hits += 1;
+    }
+
+    receive fn count() -> i64 {
+        hits
+    }
+}
+
+actor Driver {
+    let peer: Listener;
+
+    receive fn send_then_block() -> bool {
+        let before = observe.read("actors.turns_total").expect("turn counter is collected");
+        let _ = mailbox(peer).hit();
+        for _ in 0..1000 {
+            let now = observe.read("actors.turns_total").expect("turn counter is collected");
+            if now > before {
+                return true;
+            }
+            unsafe {
+                usleep(3000);
+            }
+        }
+        false
+    }
+}
+
+fn main() -> i64 {
+    let listener = spawn Listener;
+    let driver = spawn Driver { peer: listener };
+    let ran = driver.send_then_block().expect("driver answers");
+    let hits = listener.count().expect("listener answers");
+    stop(driver);
+    stopped(driver);
+    stop(listener);
+    stopped(listener);
+    if !ran {
+        println("the listener was stranded behind a blocked turn");
+        return 1;
+    }
+    if hits != 1 {
+        println(f"the listener handled {hits} messages for one send");
+        return 1;
+    }
+    println("the listener ran once while its sender was blocked");
+    0
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-group-restart-stop-cut"
+intent = "A shutdown(within:) cut that arrives while a group restart is still stopping a sibling cancels that sibling without its stop hook, and the run exits 1."
+source = "cases/supervisor-group-restart-stop-cut.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = ""
+
+[case.expected]
+stdout = "the trigger fails\nafter: stop hook\n"
+exit = 1

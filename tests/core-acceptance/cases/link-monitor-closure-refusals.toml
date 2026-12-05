@@ -1,0 +1,32 @@
+[[case]]
+id = "link-monitor-closure-refusals"
+intent = "A closure whose parameter reaches monitor, link or stop stays generic and each call is judged with the value it passes: an uncalled one reports nothing, a call passing no actor is refused once at that call, including inside a generic function and inside a defer body checked again at each exit, and a direct operand that settles after the defer is refused once."
+source = "cases/link-monitor-closure-refusals.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 33
+column = 9
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 34
+column = 17
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 40
+column = 21
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 40
+column = 21
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 51
+column = 20

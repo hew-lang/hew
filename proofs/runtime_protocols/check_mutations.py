@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Require a counterexample for one implementation defect per new guarantee."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import SimpleQueue
 import argparse
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from run import command
 
@@ -43,6 +47,38 @@ MUTATIONS = [
         "self.0.discarded();",
         "// Deliberately lose the unconsumed delivery claim.",
         "one_shot_firing_cancel",
+    ),
+    (
+        "one_shot_unobligated_loss_open",
+        "one_shot",
+        "timer_actor/protocol.rs",
+        "                    Phase::Cancelled\n                };\n                Some(obligated)",
+        "                    Phase::Fired\n                };\n                Some(obligated)",
+        "one_shot_inductive_custody",
+    ),
+    (
+        "one_shot_deadline_retires_disarmed",
+        "one_shot",
+        "timer_actor/protocol.rs",
+        "Phase::Disarmed if discarded =>",
+        "Phase::Disarmed =>",
+        "one_shot_firing_cancel",
+    ),
+    (
+        "one_shot_discarded_disarmed_open",
+        "one_shot",
+        "timer_actor/protocol.rs",
+        "            Phase::Disarmed if discarded => {\n                self.phase = Phase::Cancelled;",
+        "            Phase::Disarmed if discarded => {",
+        "one_shot_inductive_custody",
+    ),
+    (
+        "one_shot_deadline_ignored",
+        "one_shot",
+        "timer_actor/protocol.rs",
+        "            Phase::Fired if self.deadline.is_some_and(|deadline| now >= deadline) => {",
+        "            Phase::Fired if self.deadline.is_some_and(|deadline| now > deadline) => {",
+        "one_shot_inductive_custody",
     ),
     (
         "periodic_initial_publish",
@@ -96,16 +132,32 @@ MUTATIONS = [
         "periodic_skip_slots",
         "periodic_loom",
         "timer_periodic/entry.rs",
-        "if next_fire_ns < cursor_ns {",
-        "if false && next_fire_ns < cursor_ns {",
+        "cursor_ns.saturating_sub(fired_ns) / ctx.interval_ns + 1;",
+        "{ let _ = cursor_ns; 1 };",
+        "late_phase",
+    ),
+    (
+        "periodic_slot_at_cursor",
+        "periodic_loom",
+        "timer_periodic/entry.rs",
+        "cursor_ns.saturating_sub(fired_ns) /",
+        "cursor_ns.saturating_sub(fired_ns + 1) /",
+        "late_phase",
+    ),
+    (
+        "periodic_slot_to_come",
+        "periodic_loom",
+        "timer_periodic/entry.rs",
+        "cursor_ns.saturating_sub(fired_ns) / ctx.interval_ns + 1;",
+        "cursor_ns.saturating_sub(fired_ns) / ctx.interval_ns + 2;",
         "late_phase",
     ),
     (
         "periodic_phase",
         "periodic_loom",
         "timer_periodic/entry.rs",
-        "next_fire_ns = next_fire_ns.saturating_add(ctx.interval_ns.saturating_mul(skipped_slots));",
-        "next_fire_ns = cursor_ns.saturating_add(ctx.interval_ns);",
+        "fired_ns.saturating_add(ctx.interval_ns.saturating_mul(slots));",
+        "cursor_ns.saturating_add(ctx.interval_ns.saturating_mul(slots.min(1)));",
         "late_phase",
     ),
     (
@@ -197,6 +249,94 @@ MUTATIONS = [
         "earlier_insert",
     ),
     (
+        "reactor_insert_rounding",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "notify_inserted(tw, deadline.saturated_nanos().min(u64::MAX - 1));",
+        "notify_inserted(tw, deadline.millis.saturating_add(1).saturating_mul(1_000_000));",
+        "same_millisecond_insert",
+    ),
+    (
+        "reactor_bucket_order",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "d.min((*entry).deadline())",
+        "d",
+        "earliest_timer",
+    ),
+    (
+        "reactor_level_order",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 1);",
+        "let l1_start = (w.current_ms / L1_MS) as usize & (L1_SIZE - 1);",
+        "earliest_timer",
+    ),
+    (
+        "reactor_overflow_order",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "while !(*pp).is_null() && (**pp).deadline() <= (*entry).deadline() {",
+        "while false && !(*pp).is_null() {",
+        "earliest_timer",
+    ),
+    (
+        "reactor_level_overlap",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "[l0, l1, overflow].into_iter().flatten().min()",
+        "l0.or(l1).or(overflow)",
+        "earliest_timer",
+    ),
+    (
+        "reactor_slot_start",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "let l0_start = (w.current_ms / L0_MS) as usize & (L0_SIZE - 1);",
+        "let l0_start = (w.current_ms / L0_MS) as usize & (L0_SIZE - 2);",
+        "earliest_timer",
+    ),
+    (
+        "reactor_bucket_start",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 1);",
+        "let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 2);",
+        "earliest_timer",
+    ),
+    (
+        "reactor_insert_saturated",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "notify_inserted(tw, deadline.saturated_nanos().min(u64::MAX - 1));",
+        "notify_inserted(tw, deadline.saturated_nanos());",
+        "empty_saturated_insert",
+    ),
+    (
+        "reactor_insert_lock",
+        "reactor_loom",
+        "timer_wheel.rs",
+        "    drop(w);\n    notify_inserted(",
+        "    notify_inserted(",
+        "empty_insert",
+    ),
+    (
+        "worker_wake_refused_spinner",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    spinning.fetch_sub(1, Ordering::SeqCst);\n    false",
+        "    false",
+        "refused_spin",
+    ),
+    (
+        "worker_wake_leaves_twice",
+        "worker_wake_loom",
+        "scheduler_wake.rs",
+        "    parked.fetch_sub(1, Ordering::SeqCst);",
+        "    parked.fetch_sub(2, Ordering::SeqCst);",
+        "another_left",
+    ),
+    (
         "worker_wake_publisher_fence",
         "worker_wake_loom",
         "scheduler_wake.rs",
@@ -219,6 +359,294 @@ MUTATIONS = [
         "    spinning.fetch_sub(1, Ordering::SeqCst);\n    fence(Ordering::SeqCst);",
         "    spinning.fetch_sub(1, Ordering::SeqCst);",
         "pass_on",
+    ),
+    (
+        "wait_slot_epoch",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "let pending = ((word & !MODE_MASK).wrapping_add(EPOCH_ONE)) | PENDING;",
+        "let pending = (word & !MODE_MASK) | PENDING;",
+        "loom_re_pend_after_a_read_is_not_pending_throughout",
+    ),
+    (
+        "wait_slot_claim_epoch",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.state\n            .compare_exchange(\n                node.state,\n                node.state & !MODE_MASK,\n                Ordering::SeqCst,\n                Ordering::Acquire,\n            )\n            .is_ok()",
+        "        self.disarm()",
+        "loom_re_pend_after_a_read_is_not_pending_throughout",
+    ),
+    (
+        "wait_slot_prepare_rmw",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        let _ = self\n            .state\n            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {\n                Some((word & !MODE_MASK) | ARMED)\n            });",
+        "        let word = self.state.load(Ordering::SeqCst);\n        self.state.store((word & !MODE_MASK) | ARMED, Ordering::SeqCst);",
+        "loom_wake_never_leaves_a_satisfied_wait_pending",
+    ),
+    (
+        "wait_slot_pending_visibility",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.state.load(Ordering::SeqCst) & MODE_MASK == PENDING\n    }",
+        "        self.state.load(Ordering::Acquire) & MODE_MASK == PENDING\n    }",
+        "loom_concurrent_cycle_is_seen_by_one_member",
+    ),
+    (
+        "wait_slot_claim_or_wake",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.state.fetch_and(!MODE_MASK, Ordering::SeqCst) & MODE_MASK == PENDING",
+        "        let word = self.state.load(Ordering::SeqCst);\n        self.state.store(word & !MODE_MASK, Ordering::SeqCst);\n        word & MODE_MASK == PENDING",
+        "loom_claim_and_wake_have_one_winner",
+    ),
+    (
+        "wait_slot_registration",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "            if self.state.load(Ordering::SeqCst) == state {",
+        "            if true {",
+        "loom_snapshot_never_reads_a_torn_registration",
+    ),
+    (
+        "wait_slot_read_period",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "            if self.state.load(Ordering::SeqCst) == state {",
+        "            if self.state.load(Ordering::SeqCst) & MODE_MASK == PENDING {",
+        "loom_select_replacing_an_ask_is_read_whole",
+    ),
+    (
+        "wait_slot_read_overlaps_end",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "            if self.state.load(Ordering::SeqCst) == state {",
+        "            if self.seq.load(Ordering::Relaxed) == seq {",
+        "loom_ended_select_is_read_whole_or_not_at_all",
+    ),
+    (
+        "wait_slot_read_order",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "let state = self.state.load(Ordering::SeqCst);\n            if state & MODE_MASK != PENDING {\n                return None;\n            }\n            let seq = self.seq.load(Ordering::Acquire);",
+        "let seq = self.seq.load(Ordering::Acquire);\n            let state = self.state.load(Ordering::SeqCst);\n            if state & MODE_MASK != PENDING {\n                return None;\n            }",
+        "loom_select_replacing_an_ask_is_read_whole",
+    ),
+    (
+        "wait_slot_early_flags",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.disarm();\n\n        let mut observed",
+        "        self.flags.store(\n            if wait.extra.is_empty() && wait.waker.is_none() { 0 } else { FLAG_HAS_EXTRA }\n                | if wait.shielded { FLAG_SHIELDED } else { 0 },\n            Ordering::Relaxed,\n        );\n        self.disarm();\n\n        let mut observed",
+        "loom_ask_replacing_a_select_is_read_whole",
+    ),
+    (
+        "wait_slot_inherited_pending",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.disarm();\n\n        let mut observed",
+        "        let mut observed",
+        "loom_unconfirmed_registration_is_never_read_as_pending",
+    ),
+    (
+        "wait_slot_lost_alternatives",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "                targets: wait.extra.into(),",
+        "                targets: Box::default(),",
+        "loom_select_replacing_an_ask_is_read_whole",
+    ),
+    (
+        "wait_slot_stale_token",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.primary_token\n            .store(primary.token().as_usize(), Ordering::Relaxed);\n",
+        "",
+        "loom_select_replacing_an_ask_is_read_whole",
+    ),
+    (
+        "wait_slot_stale_flags",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "self.flags.store(flags, Ordering::Relaxed);",
+        "self.flags.fetch_or(flags, Ordering::Relaxed);",
+        "loom_ask_replacing_cleanup_is_read_whole",
+    ),
+    (
+        "wait_slot_shield_ignored",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "                    shielded: flags & FLAG_SHIELDED != 0,",
+        "                    shielded: false,",
+        "loom_cleanup_replacing_a_select_is_read_whole",
+    ),
+    (
+        "wait_slot_no_target",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        self.primary_target.is_some() && !self.shielded",
+        "        !self.shielded",
+        "loom_wait_on_tasks_alone_cannot_fault",
+    ),
+    (
+        "wait_slot_lost_waker",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "                waker: wait.waker.cloned(),",
+        "                waker: None,",
+        "loom_resumed_ask_replacing_a_select_is_read_whole",
+    ),
+    (
+        "wait_slot_waker_without_extra",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "let has_extra = !wait.extra.is_empty() || wait.waker.is_some();",
+        "let has_extra = !wait.extra.is_empty();",
+        "loom_resumed_ask_replacing_a_select_is_read_whole",
+    ),
+    (
+        "wait_slot_ended_pending",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "let was_pending = current && self.disarm();",
+        "let was_pending = current && self.is_pending();",
+        "loom_ended_ask_is_read_whole_or_not_at_all",
+    ),
+    (
+        "wait_slot_ended_rearm",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "self.seq.store(reg_seq + 2, Ordering::Release);",
+        "self.seq.store(reg_seq, Ordering::Release);",
+        "loom_ended_ask_is_read_whole_or_not_at_all",
+    ),
+    (
+        "wait_slot_ended_skips_alternatives",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "if !current || self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA != 0 {",
+        "if !current {",
+        "loom_ended_resumed_ask_is_read_whole_or_not_at_all",
+    ),
+    (
+        "wait_slot_ended_waker_kept",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "            extra.take_if(|extra| extra.seq == reg_seq)",
+        "            None::<Box<Extra>>",
+        "loom_ended_resumed_ask_is_read_whole_or_not_at_all",
+    ),
+    (
+        "wait_slot_replaced_arm",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "    pub(crate) fn prepare(&self, reg_seq: u64) {\n        if self.seq.load(Ordering::Acquire) != reg_seq {",
+        "    pub(crate) fn prepare(&self, reg_seq: u64) {\n        if false {",
+        "loom_replaced_registration_cannot_touch_its_successor",
+    ),
+    (
+        "wait_slot_replaced_confirm",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "        if self.seq.load(Ordering::Acquire) != reg_seq {\n            return false;",
+        "        if false {\n            return false;",
+        "loom_replaced_registration_cannot_touch_its_successor",
+    ),
+    (
+        "wait_slot_replaced_end",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "let current = self\n            .seq\n            .compare_exchange(reg_seq, reg_seq + 1, Ordering::AcqRel, Ordering::Acquire)\n            .is_ok();",
+        "let current = true;",
+        "loom_replaced_registration_cannot_touch_its_successor",
+    ),
+    (
+        "wait_slot_confirmed_twice",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "if word & MODE_MASK != ARMED {",
+        "if word & MODE_MASK == 0 {",
+        "loom_wait_pends_once_per_arming",
+    ),
+    (
+        "wait_slot_claim_stays_armed",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "node.state & !MODE_MASK,",
+        "(node.state & !MODE_MASK) | ARMED,",
+        "loom_wait_pends_once_per_arming",
+    ),
+    (
+        "wait_slot_ended_revived",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "self.seq.store(reg_seq + 2, Ordering::Release);",
+        "self.seq.store(reg_seq - 2, Ordering::Release);",
+        "loom_ended_wait_is_never_revived",
+    ),
+    (
+        "wait_slot_ended_blocks_next",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "self.seq.store(reg_seq + 2, Ordering::Release);",
+        "self.seq.store(reg_seq + 1, Ordering::Release);",
+        "loom_ended_wait_is_never_revived",
+    ),
+    (
+        "wait_slot_end_unclaimed",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "let current = self\n            .seq\n            .compare_exchange(reg_seq, reg_seq + 1, Ordering::AcqRel, Ordering::Acquire)\n            .is_ok();",
+        "let current = self.seq.load(Ordering::Acquire) == reg_seq;",
+        "loom_end_from_another_continuation_spares_an_ask",
+    ),
+    (
+        "wait_slot_replaced_end_keeps_waker",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "if !current || self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA != 0 {",
+        "if current && self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA != 0 {",
+        "loom_end_from_another_continuation_spares_an_ask",
+    ),
+    (
+        "wait_slot_read_ending",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "            if seq & 1 != 0 {\n                spin_loop();\n                continue;\n            }\n",
+        "",
+        "loom_ended_select_is_read_whole_or_not_at_all",
+    ),
+    (
+        "wait_slot_walk_visibility",
+        "wait_slot_loom",
+        "actor_native_wait_graph_slot.rs",
+        "let state = self.state.load(Ordering::SeqCst);\n            if state & MODE_MASK != PENDING {\n                return None;",
+        "let state = self.state.load(Ordering::Acquire);\n            if state & MODE_MASK != PENDING {\n                return None;",
+        "loom_concurrent_cycle_is_walked_by_one_member",
+    ),
+    (
+        "cancellation_later_phase",
+        "cancellation",
+        "cancel_state.rs",
+        ".is_ok()",
+        ".is_ok() || state.load(Ordering::Acquire) > HewCancellationState::Completed as i32",
+        None,
+    ),
+    (
+        "await_later_phase",
+        "await",
+        "await_state.rs",
+        "        .is_err()\n",
+        "        .is_err()\n        && state.load(Ordering::Acquire) <= AwaitCancelStatus::TimedOut as i32\n",
+        None,
+    ),
+    (
+        "read_slot_lost_deposit",
+        "read_slot",
+        "read_slot.rs",
+        "    if s.cancelled.load(Ordering::Acquire) != 0 {\n        return false;",
+        "    if s.cancelled.load(Ordering::Acquire) != 0 || status == ReadStatus::Error {\n        return false;",
+        "read_slot_teardown",
     ),
     (
         "deadline_rounding",
@@ -301,6 +729,406 @@ MUTATIONS = [
         "observation",
     ),
     (
+        "channel_order_poll_send",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.push_back(envelope.into());",
+        "inner.queue.push_front(envelope.into());",
+        "order",
+    ),
+    (
+        "channel_order_try_send",
+        "channel_loom",
+        "channel_core.rs",
+        "return (TrySendResult::Full, Some(item));\n            }\n            inner.queue.push_back(",
+        "return (TrySendResult::Full, Some(item));\n            }\n            inner.queue.push_front(",
+        "order",
+    ),
+    (
+        "channel_order_await_send",
+        "channel_loom",
+        "channel_core.rs",
+        "{\n                inner.queue.push_back(item.into());",
+        "{\n                inner.queue.push_front(item.into());",
+        "order",
+    ),
+    (
+        "channel_order_blocking_send",
+        "channel_loom",
+        "channel_core.rs",
+        "{\n                    inner.queue.push_back(item.into());",
+        "{\n                    inner.queue.push_front(item.into());",
+        "order",
+    ),
+    (
+        "channel_order_poll_receive",
+        "channel_loom",
+        "channel_core.rs",
+        "match inner.queue.pop_front()",
+        "match inner.queue.pop_back()",
+        "order",
+    ),
+    (
+        "channel_order_pop",
+        "channel_loom",
+        "channel_core.rs",
+        "item = inner.queue.pop_front()",
+        "item = inner.queue.pop_back()",
+        "order",
+    ),
+    (
+        "channel_order_blocking_receive",
+        "channel_loom",
+        "channel_core.rs",
+        "if let Some(v) = inner.queue.pop_front()",
+        "if let Some(v) = inner.queue.pop_back()",
+        "order",
+    ),
+    (
+        "channel_order_promoted_message",
+        "channel_loom",
+        "channel_core.rs",
+        "w.item.take() {\n            inner.queue.push_back(",
+        "w.item.take() {\n            inner.queue.push_front(",
+        "promotion",
+    ),
+    (
+        "channel_order_promoted_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.producers.pop_front()?",
+        "inner.producers.pop_back()?",
+        "promotion",
+    ),
+    (
+        "channel_order_parked_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.producers.push_back(",
+        "inner.producers.push_front(",
+        "promotion",
+    ),
+    (
+        "channel_capacity_try_send",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.len() >= inner.capacity {\n                return (TrySendResult::Full",
+        "inner.queue.len() > inner.capacity {\n                return (TrySendResult::Full",
+        "order",
+    ),
+    (
+        "channel_capacity_await_send",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.len() < inner.capacity {\n                inner",
+        "inner.queue.len() <= inner.capacity {\n                inner",
+        "order",
+    ),
+    (
+        "channel_capacity_blocking_send",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.len() < inner.capacity {\n                    inner",
+        "inner.queue.len() <= inner.capacity {\n                    inner",
+        "blocked_sender",
+    ),
+    (
+        "channel_capacity_race",
+        "channel_loom",
+        "channel_core.rs",
+        "return (TrySendResult::Full, Some(item));\n            }\n",
+        "return (TrySendResult::Full, Some(item));\n            }\n            drop(inner);\n            let mut inner = self.locked();\n",
+        "two_senders",
+    ),
+    (
+        "channel_room_for_one",
+        "channel_loom",
+        "channel_core.rs",
+        "capacity: capacity.max(1),",
+        "capacity: 1,",
+        "order",
+    ),
+    (
+        "channel_delivery_parked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.queue.push_back(envelope.into());\n            consumer_wake = inner.consumer.take();",
+        "inner.queue.push_back(envelope.into());\n            consumer_wake = None;",
+        "delivery",
+    ),
+    (
+        "channel_delivery_blocked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "item = None;\n                    break;\n                }\n                inner.foreign_waiters += 1;",
+        "item = None;\n                    break;\n                }\n                inner.foreign_waiters += 0;",
+        "delivery",
+    ),
+    (
+        "channel_close_parked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();",
+        "inner.sink_closed = true;\n            consumer_wake = None;",
+        "closed_reader",
+    ),
+    (
+        "channel_close_polling_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "            consumer.wake();\n        }\n        if notify_foreign {\n            self.cv.notify_all();\n        }\n    }\n\n    /// The consumer closed",
+        "            drop(consumer);\n        }\n        if notify_foreign {\n            self.cv.notify_all();\n        }\n    }\n\n    /// The consumer closed",
+        "closed_reader",
+    ),
+    (
+        "channel_close_blocked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            notify_foreign = inner.foreign_waiters != 0;",
+        "inner.sink_closed = true;\n            consumer_wake = inner.consumer.take();\n            native_consumer = inner\n                .native_consumer\n                .take()\n                .and_then(NativeRegistration::into_waker);\n            notify_foreign = false;",
+        "closed_reader",
+    ),
+    (
+        "channel_close_parked_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "wakes.push(w);",
+        "let _ = w;",
+        "closed_writer",
+    ),
+    (
+        "channel_close_blocked_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "wakes.push(w);\n            }\n            notify_foreign = inner.foreign_waiters != 0;",
+        "wakes.push(w);\n            }\n            notify_foreign = false;",
+        "closed_writer",
+    ),
+    (
+        "channel_close_discards_accepted",
+        "channel_loom",
+        "channel_core.rs",
+        "            inner.sink_closed = true;\n            consumer_wake",
+        "            inner.sink_closed = true;\n            inner.queue.clear();\n            consumer_wake",
+        "ended_drain",
+    ),
+    (
+        "channel_end_before_message_poll",
+        "channel_loom",
+        "channel_core.rs",
+        "match inner.queue.pop_front()",
+        "match (!inner.sink_closed).then(|| inner.queue.pop_front()).flatten()",
+        "ended_drain",
+    ),
+    (
+        "channel_end_before_message_pop",
+        "channel_loom",
+        "channel_core.rs",
+        "item = inner.queue.pop_front()",
+        "item = (!inner.sink_closed).then(|| inner.queue.pop_front()).flatten()",
+        "ended_drain",
+    ),
+    (
+        "channel_end_before_message_blocking",
+        "channel_loom",
+        "channel_core.rs",
+        "if let Some(v) = inner.queue.pop_front()",
+        "if let Some(v) = (!inner.sink_closed).then(|| inner.queue.pop_front()).flatten()",
+        "ended_drain",
+    ),
+    (
+        "channel_end_before_message_ready",
+        "channel_loom",
+        "channel_core.rs",
+        "        if !inner.queue.is_empty() {\n            return 1;",
+        "        if !inner.queue.is_empty() && !inner.sink_closed {\n            return 1;",
+        "ended_drain",
+    ),
+    (
+        "channel_end_parks_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "        if !inner.queue.is_empty() || inner.sink_closed || inner.sink_fault {\n            // A faulted",
+        "        if (inner.queue.is_empty() && inner.sink_closed)\n            || (!inner.queue.is_empty() && !inner.sink_closed)\n            || inner.sink_fault\n        {\n            // A faulted",
+        "ended_drain",
+    ),
+    (
+        "channel_fault_before_message",
+        "channel_loom",
+        "channel_core.rs",
+        "            let mut inner = self.locked();\n            match inner.queue",
+        "            let mut inner = self.locked();\n            if inner.sink_fault {\n                return (3, None);\n            }\n            match inner.queue",
+        "ended_drain",
+    ),
+    (
+        "channel_open_answers_end",
+        "channel_loom",
+        "channel_core.rs",
+        "                if inner.sink_closed {\n                    item = None;",
+        "                if true {\n                    item = None;",
+        "delivery",
+    ),
+    (
+        "channel_close_first_parked_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "            while let Some(mut w) = inner.producers.pop_front() {\n                if let Some(item) = w.item.take() {\n                    discarded",
+        "            if let Some(mut w) = inner.producers.pop_front() {\n                if let Some(item) = w.item.take() {\n                    discarded",
+        "closed_writer",
+    ),
+    (
+        "channel_close_first_polling_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "Self::wake_native(native_producers);\n        for w in wakes",
+        "Self::wake_native(native_producers.into_iter().take(1).collect());\n        for w in wakes",
+        "closed_writer",
+    ),
+    (
+        "channel_close_first_blocked_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "            unsafe { Self::wake(w) };\n        }\n        if notify_foreign {\n            self.cv.notify_all();\n        }\n        (layout, discarded)",
+        "            unsafe { Self::wake(w) };\n        }\n        if notify_foreign {\n            self.cv.notify_one();\n        }\n        (layout, discarded)",
+        "closed_writer",
+    ),
+    (
+        "channel_close_first_blocked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "        if notify_foreign {\n            self.cv.notify_all();\n        }\n    }\n\n    /// The consumer closed",
+        "        if notify_foreign {\n            self.cv.notify_one();\n        }\n    }\n\n    /// The consumer closed",
+        "closed_reader",
+    ),
+    (
+        "channel_closed_stream_delivers",
+        "channel_loom",
+        "channel_core.rs",
+        "discarded.extend(inner.queue.drain(..).map(QueueItem::into_content));",
+        "",
+        "closed_writer",
+    ),
+    (
+        "channel_fault_parked_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "            consumer_wake = inner.consumer.take();\n            layout = inner.elem_layout;",
+        "            consumer_wake = None;\n            layout = inner.elem_layout;",
+        "closed_reader",
+    ),
+    (
+        "channel_fault_polling_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "            native_wakes = inner\n                .native_consumer\n                .take()",
+        "            native_wakes = None::<NativeRegistration>",
+        "closed_reader",
+    ),
+    (
+        "channel_fault_first_parked_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "while let Some(mut producer) = inner.producers.pop_front()",
+        "if let Some(mut producer) = inner.producers.pop_front()",
+        "closed_writer",
+    ),
+    (
+        "channel_fault_polling_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "for peer in native_wakes {",
+        "for peer in native_wakes.into_iter().take(1) {",
+        "closed_writer",
+    ),
+    (
+        "channel_fault_blocked_waiter",
+        "channel_loom",
+        "channel_core.rs",
+        "                .collect::<Vec<_>>();\n            notify_foreign = inner.foreign_waiters != 0;",
+        "                .collect::<Vec<_>>();\n            notify_foreign = false;",
+        "closed_writer",
+    ),
+    (
+        "channel_detach_first_sender",
+        "channel_loom",
+        "channel_core.rs",
+        "inner.producers.remove(pos)",
+        "inner.producers.pop_front()",
+        "detached_sender",
+    ),
+    (
+        "channel_detach_other_receiver",
+        "channel_loom",
+        "channel_core.rs",
+        "Some(w) if w.slot == slot => inner.consumer.take(),",
+        "Some(_) => inner.consumer.take(),",
+        "detached_receiver",
+    ),
+    (
+        "channel_cancelled_slot_woken",
+        "channel_loom",
+        "channel_core.rs",
+        "        if do_wake {",
+        "        if do_wake || true {",
+        "detached_receiver",
+    ),
+    (
+        "channel_room_polling_sender_pop",
+        "channel_loom",
+        "channel_core.rs",
+        "                std::mem::take(&mut inner.native_producers)\n            } else {\n                SmallVec::new()\n            };\n            notify_foreign = inner.foreign_waiters != 0;\n        }\n        if let Some(w) = producer_wake {\n            // SAFETY: the waiter",
+        "                SmallVec::new()\n            } else {\n                SmallVec::new()\n            };\n            notify_foreign = inner.foreign_waiters != 0;\n        }\n        if let Some(w) = producer_wake {\n            // SAFETY: the waiter",
+        "room",
+    ),
+    (
+        "channel_least_capacity",
+        "channel_loom",
+        "channel_core.rs",
+        "capacity: capacity.max(1),",
+        "capacity,",
+        "least_capacity",
+    ),
+    (
+        "channel_slot_reference",
+        "channel_loom",
+        "channel_core.rs",
+        "        unsafe { hew_read_slot_free(w.slot) };\n    }\n\n    // ── Checked native peers",
+        "        let _ = w.slot;\n    }\n\n    // ── Checked native peers",
+        "promotion",
+    ),
+    (
+        "channel_teardown_slot_reference",
+        "channel_loom",
+        "channel_core.rs",
+        "                Self::drop_envelope(layout.as_ref(), item);\n            }\n            // SAFETY: as above — the core owned this in-flight ref.\n            unsafe { hew_read_slot_free(w.slot) };",
+        "                Self::drop_envelope(layout.as_ref(), item);\n            }",
+        "abandoned",
+    ),
+    (
+        "channel_release_lock",
+        "channel_loom",
+        "channel_core.rs",
+        "                drop(inner);\n                Self::drop_envelope(layout.as_ref(), item);\n                return STREAM_AWAIT_READY;",
+        "                Self::drop_envelope(layout.as_ref(), item);\n                return STREAM_AWAIT_READY;",
+        "refused_send",
+    ),
+    (
+        "channel_registration_lock",
+        "channel_loom",
+        "channel_core.rs",
+        "                        drop(inner);\n                        drop(previous);",
+        "                        drop(previous);",
+        "replaced_receiver",
+    ),
+    (
+        "channel_cancelled_wait",
+        "channel_loom",
+        "channel_core.rs",
+        "        cancelled.store(true, std::sync::atomic::Ordering::Release);\n        if inner.foreign_waiters != 0 {",
+        "        cancelled.store(true, std::sync::atomic::Ordering::Release);\n        if false && inner.foreign_waiters != 0 {",
+        "cancelled_wait",
+    ),
+    (
         "fault_id_wrap",
         "fault_records",
         "exit_status/state.rs",
@@ -339,6 +1167,46 @@ MUTATIONS = [
         "if !record.is_some() || !ruling.settles() {",
         "if ruling == FaultRuling::Handled { self.terminal.store(false, Ordering::Release); }\n        if !record.is_some() || !ruling.settles() {",
         None,
+    ),
+    (
+        "fault_slot_claim_race",
+        "fault_loom",
+        "exit_status/state.rs",
+        "            if slot\n                .compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire)\n                .is_ok()\n            {",
+        "            if slot.load(Ordering::Acquire) == 0 {\n                slot.store(id, Ordering::Release);",
+        "two_crashes",
+    ),
+    (
+        "fault_slot_overwrite",
+        "fault_records",
+        "exit_status/state.rs",
+        "            if slot\n                .compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire)\n                .is_ok()\n            {",
+        "            slot.store(id, Ordering::Release);\n            if true {",
+        "fault_table_exhaustion",
+    ),
+    (
+        "fault_shutdown_open_record",
+        "fault_loom",
+        "exit_status/state.rs",
+        "self.publication_in_flight() || self.open_count() > 0",
+        "self.publication_in_flight()",
+        "publication_shutdown",
+    ),
+    (
+        "restart_window_clock_wrap",
+        "restart",
+        "supervisor/restart_history.rs",
+        "now.wrapping_sub(stamp) <=",
+        "now.saturating_sub(stamp) <=",
+        "restart_window_full_width",
+    ),
+    (
+        "restart_window_never_expires",
+        "failure_properties",
+        "supervisor/restart_history.rs",
+        ".take_while(|time| within_window(now, **time, window_secs))",
+        ".take_while(|_| true)",
+        "generated_crash_histories",
     ),
     (
         "restart_budget_fixed_32",
@@ -411,6 +1279,30 @@ MUTATIONS = [
         "        Ordering::AcqRel,\n        Ordering::Acquire,",
         "        Ordering::Relaxed,\n        Ordering::Relaxed,",
         "two_resumes",
+    ),
+    (
+        "executor_crash_teardown",
+        "executor_loom",
+        "coro_exec.rs",
+        "        _ => return ExecGuard::Refused,\n    };\n    if !won",
+        "        ContTag::Resuming => cas_tag(a, ContTag::Resuming, ContTag::Destroyed),\n        _ => return ExecGuard::Refused,\n    };\n    if !won",
+        "crash_destroy",
+    ),
+    (
+        "executor_crash_leak",
+        "executor_loom",
+        "coro_exec.rs",
+        "unsafe { cont::hew_cont_frame_free(handle) };",
+        "let _ = handle; // Deliberately leak the crashed frame.",
+        "two_crashes",
+    ),
+    (
+        "executor_resume_before_park_ends",
+        "executor_loom",
+        "coro_exec.rs",
+        "    if handle.is_null() {\n        return None;",
+        "    if false && handle.is_null() {\n        return None;",
+        "park_resume",
     ),
     (
         "waker",
@@ -582,6 +1474,70 @@ MUTATIONS = [
         "general_heap_realloc",
     ),
     (
+        "heap_empty_layout",
+        "heap",
+        "mem.rs",
+        "    if size == 0 {\n        return None;\n    }\n",
+        "",
+        "general_heap_layout",
+    ),
+    (
+        "heap_unchecked_layout",
+        "heap",
+        "mem.rs",
+        "    let Some(layout) = floor_layout(size, align) else {\n        return ptr::null_mut();\n    };\n    // SAFETY: layout has",
+        "    let layout = unsafe { Layout::from_size_align_unchecked(size, align) };\n    // SAFETY: layout has",
+        "general_heap_alloc_asks",
+    ),
+    (
+        "heap_rounded_layout",
+        "heap",
+        "mem.rs",
+        "    let ptr = unsafe { alloc(layout) };",
+        "    let ptr = unsafe { alloc(layout.pad_to_align()) };",
+        "general_heap_alloc_asks",
+    ),
+    (
+        "heap_unchecked_growth",
+        "heap",
+        "mem.rs",
+        "    if floor_layout(new_size, align).is_none() {",
+        "    if false {",
+        "general_heap_realloc_asks",
+    ),
+    (
+        "heap_unchecked_old_layout",
+        "heap",
+        "mem.rs",
+        "    let Some(old_layout) = floor_layout(old_size, align) else {\n        return ptr::null_mut();\n    };",
+        "    let old_layout = unsafe { Layout::from_size_align_unchecked(old_size, align) };",
+        "general_heap_realloc_asks",
+    ),
+    (
+        "heap_unpaired_free_returns",
+        "heap",
+        "mem.rs",
+        "        std::alloc::handle_alloc_error(Layout::new::<u8>());",
+        "        return;",
+        "general_heap_dealloc_asks",
+    ),
+    (
+        "heap_free_rounded_layout",
+        "heap",
+        "mem.rs",
+        "    unsafe { dealloc(ptr, layout) };",
+        "    unsafe { dealloc(ptr, layout.pad_to_align()) };",
+        "general_heap_dealloc_asks",
+    ),
+    (
+        "heap_failed_growth_returns",
+        "heap",
+        "mem.rs",
+        "    if new_ptr.is_null() {",
+        "    if false && new_ptr.is_null() {",
+        "general_heap_realloc_asks",
+    ),
+    (
         "read_slot_publication",
         "read_slot",
         "read_slot.rs",
@@ -694,6 +1650,62 @@ MUTATIONS = [
         "vector_shared_set",
     ),
     (
+        "vector_width_push_move",
+        "vector_width",
+        "vec.rs",
+        "            if moved != 0 {\n                hew_vec_push_owned_move(v, data);",
+        "            if moved == 0 {\n                hew_vec_push_owned_move(v, data);",
+        None,
+    ),
+    (
+        "vector_width_set_move",
+        "vector_width",
+        "vec/managed.rs",
+        "let displaced = if moved != 0 {",
+        "let displaced = if moved == 0 {",
+        None,
+    ),
+    (
+        "vector_width_backing_owner",
+        "vector_width",
+        "vec.rs",
+        "if (*buffer_owner(v)).fetch_add(1, Ordering::Relaxed) >= isize::MAX as usize {",
+        "if (*buffer_owner(v)).fetch_add(0, Ordering::Relaxed) >= isize::MAX as usize {",
+        None,
+    ),
+    (
+        "vector_width_element_owner",
+        "vector_width",
+        "vec.rs",
+        "let displaced = HewReleaseCursor::detached(slot.cast(), layout);",
+        "let displaced = HewReleaseCursor::detached(scratch.cast(), layout);",
+        None,
+    ),
+    (
+        "vector_width_remove",
+        "vector_width",
+        "vec.rs",
+        "((*v).len - index - 1) * width,",
+        "0, // Deliberately omit the suffix shift.",
+        None,
+    ),
+    (
+        "vector_width_release_rest",
+        "vector_width",
+        "vec.rs",
+        "        if stop < end {\n            pending.push(ReleaseItem::VectorElements {",
+        "        if false && stop < end {\n            pending.push(ReleaseItem::VectorElements {",
+        None,
+    ),
+    (
+        "vector_width_narrowing",
+        "vector_width",
+        "vec/bounds.rs",
+        "W::try_from(index)",
+        "W::try_from(index as usize as i64)",
+        None,
+    ),
+    (
         "vector_spurious_abort",
         "vector",
         "vec.rs",
@@ -782,6 +1794,14 @@ MUTATIONS = [
         "vector_owned_copy_move",
     ),
     (
+        "vector_direct_abort",
+        "vector",
+        "vec.rs",
+        "align.max(core::mem::align_of::<AtomicUsize>()))\n                .unwrap_or_else(|_| abort_vector());",
+        "align.max(core::mem::align_of::<AtomicUsize>()))\n                .unwrap_or_else(|_| libc::abort());",
+        "vector_buffer_layout_checks_full_width_extents",
+    ),
+    (
         "vector_clear",
         "vector",
         "vec.rs",
@@ -798,42 +1818,89 @@ MUTATIONS = [
         "vector_owned_self_overwrite",
     ),
 ]
-FILES = [
-    "timer_actor/protocol.rs",
-    "timer_periodic/entry.rs",
-    "reactor_wait.rs",
-    "scheduler_wake.rs",
-    "timer_deadline.rs",
-    "waker_target.rs",
-    "ready_state.rs",
-    "cancel_state.rs",
-    "cancel_token.rs",
-    "cancel_token_wake.rs",
-    "await_state.rs",
-    "await_cancel.rs",
-    "timer_entry.rs",
-    "timer_wheel.rs",
-    "coro_sleep.rs",
-    "request_deadline.rs",
-    "semaphore.rs",
-    "read_slot.rs",
-    "bytes_value.rs",
-    "mem.rs",
-    "lifetime/pin_state.rs",
-    "owned_value_budget/account.rs",
-    "owned_value_budget/budget_limit.rs",
-    "coro_root/poll.rs",
-    "vec.rs",
-    "vec/managed.rs",
-    "vec/bounds.rs",
-    "coro_exec.rs",
-    "internal/cont_tag.rs",
-    "channel_core.rs",
-    "channel_core/item.rs",
-    "channel_envelope.rs",
-    "exit_status/state.rs",
-    "supervisor/restart_policy.rs",
-    "supervisor/restart_history.rs",
+DETACH = "hew_vec_make_unique(v);"
+REMOVED = """
+        // Move the removed element OUT into `out` before the shift. No drop —
+        // possession transfers to the caller.
+        if idx != 0 {
+            """
+SCALARS = ".add(index).write(val);"
+SLICE = "\n        let slice = core::slice::from_raw_parts_mut((*v).data.cast"
+# Each site that detaches a shared backing before it writes, but for strings:
+# the text around the detach.
+DETACHES = {
+    "grow": ("if capacity - (*v).front >= needed {\n            ", ""),
+    "set_i32": ("", "\n        (*v).data.cast::<i32>()" + SCALARS),
+    "set_bool": ("", "\n        (*v).data.cast::<bool>()" + SCALARS),
+    "set_scalar": ("", "\n                (*v).data.cast::<$ty>()" + SCALARS),
+    "set_i64": ("", "\n        (*v).data.cast::<i64>()" + SCALARS),
+    "set_f64": ("", "\n        (*v).data.cast::<f64>()" + SCALARS),
+    "set_ptr": ("", "\n        let slot = (*v).data.cast::<*mut c_void>().add(index);"),
+    "sort_i32": ("", SLICE + "::<i32>(), len);\n        slice.sort_unstable();"),
+    "sort_i64": ("", SLICE + "::<i64>(), len);"),
+    "sort_f64": ("", SLICE + "::<f64>(), len);"),
+    "reverse_i32": ("", SLICE + "::<i32>(), len);\n        slice.reverse();"),
+    "remove_value": ("", "\n                let data = (*v).data.cast::<$ty>();"),
+    "remove_scalar": (
+        "",
+        "\n        }\n                let data = (*v).data.cast::<$ty>();",
+    ),
+    "remove_ptr": (
+        "",
+        "\n        }\n        let data = (*v).data.cast::<*mut c_void>();",
+    ),
+    "remove_layout": ("abort_layout_aware_operation();\n        }" + REMOVED, ""),
+    "remove_owned": ('require_index(index, len, "Vec.remove()");' + REMOVED, ""),
+    "swap": ("", "\n        let elem_size = (*v).elem_size;\n        let pi ="),
+    "take": ("", "\n        let src = (*v).data.add(index * layout.size);"),
+}
+MUTATIONS += [
+    (
+        f"vector_width_{name}_detach",
+        "vector_width",
+        "vec.rs",
+        before + DETACH + after,
+        before + after,
+        None,
+    )
+    for name, (before, after) in DETACHES.items()
+]
+MUTATIONS += [
+    (
+        "vector_width_managed_detach",
+        "vector_width",
+        "vec/managed.rs",
+        "else {\n            hew_vec_make_unique(vector);",
+        "else {",
+        None,
+    ),
+]
+# Each send's refusal at an ended channel: the text after its check.
+REFUSALS = {
+    "poll": "return (2, Some(envelope));",
+    "slot": "// Consumer gone",
+    "blocking": "// The channel reached",
+    "try": "return (TrySendResult::Closed, Some(item));",
+}
+ENDS = ["stream_closed", "sink_closed", "sink_fault"]
+
+
+def refuses(ends):
+    return "if " + " || ".join(f"inner.{end}" for end in ends) + " {"
+
+
+MUTATIONS += [
+    (
+        f"channel_{name}_send_after_{end}",
+        "channel_loom",
+        "channel_core.rs",
+        refuses(ENDS) + indent + after,
+        refuses([e for e in ENDS if e != end]) + indent + after,
+        "refused_send",
+    )
+    for name, after in REFUSALS.items()
+    for indent in ["\n" + " " * (20 if name == "blocking" else 16)]
+    for end in ENDS
 ]
 CONCURRENT = {
     "cancellation_delivery",
@@ -844,6 +1911,194 @@ CONCURRENT = {
     "managed_budget",
     "read_slot",
 }
+# Loom binaries: feature -> (binary, assertion prefix its models name).
+BINARIES = {
+    "periodic_loom": ("periodic", "periodic:"),
+    "reactor_loom": ("reactor", "reactor:"),
+    "worker_wake_loom": ("worker-wake", "worker wake:"),
+    "channel_loom": ("channels", "channel:"),
+    "fault_loom": ("faults", "fault:"),
+    "executor_loom": ("executor", "executor:"),
+}
+# Defects that leave a thread waiting for good, which Loom reports itself.
+STRANDED = {
+    "channel_callback_lock",
+    "channel_delivery_blocked_receiver",
+    "channel_close_blocked_receiver",
+    "channel_close_blocked_sender",
+    "channel_close_first_blocked_receiver",
+    "channel_close_first_blocked_sender",
+    "channel_fault_blocked_waiter",
+    "channel_release_lock",
+    "channel_registration_lock",
+    "reactor_insert_lock",
+    "channel_cancelled_wait",
+    "channel_blocking_send_after_stream_closed",
+    "channel_blocking_send_after_sink_closed",
+    "channel_blocking_send_after_sink_fault",
+}
+# Features whose proofs need up to ten gigabytes each.
+HEAVY = {"vector", "fault_records"}
+KANI_PREFIXES = (
+    "protocol",
+    "wheel",
+    "lifecycle",
+    "heap",
+    "root",
+    "vector",
+    "executor",
+    "fault",
+    "restart",
+    "one-shot",
+)
+
+
+def cargo(proof, *args):
+    return [
+        "cargo",
+        args[0],
+        "--manifest-path",
+        str(proof / "Cargo.toml"),
+        "--locked",
+        *args[1:],
+    ]
+
+
+def check(proof, name, feature, harness):
+    """The command that must find the defect, and whether its output did."""
+    if feature in BINARIES:
+        binary, prefix = BINARIES[feature]
+        args = cargo(proof, "run", "--features", feature, "--bin", binary)
+        if harness:
+            args += ["--", harness]
+
+        def detected(result):
+            failure = result.returncode != 0 and "panicked at" in result.stderr
+            if name == "executor_relaxed_publication":
+                return (
+                    failure
+                    and "Causality violation:" in result.stderr
+                    and "UnsafeCell" in result.stderr
+                )
+            stranded = name in STRANDED and "deadlock" in result.stderr
+            return failure and (prefix in result.stderr or stranded)
+
+        return args, detected
+    if feature in ("failure_properties", "wait_slot_loom"):
+        selection = harness or "failure_properties"
+        args = cargo(proof, "test", "--features", feature, "--lib", "--", selection)
+
+        def detected(result):
+            if feature == "failure_properties":
+                return (
+                    result.returncode != 0
+                    and "minimal failing input:" in result.stdout
+                    and "Test failed:" in result.stdout
+                )
+            return (
+                result.returncode != 0
+                and "panicked at" in result.stdout
+                and f"{selection} ... FAILED" in result.stdout
+            )
+
+        return args, detected
+    if feature == "vector_width":
+        args = [sys.executable, proof / "check_vector_widths.py", "--runtime-only"]
+
+        # Only a 32-bit word narrows an index to one the vector holds.
+        widths = [32] if name == "vector_width_narrowing" else [64, 32]
+
+        def detected(result):
+            return result.returncode != 0 and all(
+                f"Production Vec mismatch on {bits}-bit" in result.stdout
+                for bits in widths
+            )
+
+        return args, detected
+    if feature in CONCURRENT and harness is None:
+        args = cargo(
+            proof, "run", "--features", "loom", "--bin", "protocols", "--", feature
+        )
+
+        def detected(result):
+            return (
+                result.returncode != 0
+                and "panicked at" in result.stderr
+                and any(p + ":" in result.stderr for p in ("protocol", "lifecycle"))
+            )
+
+        return args, detected
+    args = command(proof, feature, playback=True)
+    if harness and feature != "read_slot":
+        if "--harness" in args:
+            args[args.index("--harness") + 1] = harness
+        else:
+            args += ["--harness", harness]
+
+    def detected(result):
+        named = any(f'Failed Checks: "{p}:' in result.stdout for p in KANI_PREFIXES)
+        # These witnesses free a retained object. Their expected violation is
+        # Kani's built-in memory check, not a user assertion after UB.
+        freed = name in ("read_slot_lifetime", "vector_interior") and (
+            "Failed Checks: dereference failure: deallocated dynamic object"
+            in result.stdout
+            or (
+                name == "vector_interior"
+                and "Failed Checks: memcpy source region readable" in result.stdout
+            )
+        )
+        # A C abort outside `abort_vector` fails as an invoked process abort.
+        aborted = (
+            name == "vector_direct_abort"
+            and "Failed Checks: Function abort() was invoked" in result.stdout
+        )
+        return (
+            result.returncode == 1
+            and (named or freed or aborted)
+            and "kani::concrete_playback_run" in result.stdout
+        )
+
+    return args, detected
+
+
+class Tree:
+    """A copy of the runtime source and its proofs, with its own build output."""
+
+    def __init__(self, folder):
+        # The whole runtime source tree, so every file a host includes is present.
+        self.runtime = folder / "hew-runtime/src"
+        shutil.copytree(ROOT / "hew-runtime/src", self.runtime)
+        self.proof = folder / "proofs/runtime_protocols"
+        shutil.copytree(
+            PROOFS, self.proof, ignore=shutil.ignore_patterns("target", "__pycache__")
+        )
+        manifest = self.proof / "Cargo.toml"
+        manifest.write_text(
+            manifest.read_text().replace(
+                'path = "../../hew-cabi"', f'path = "{ROOT / "hew-cabi"}"'
+            )
+        )
+        self.env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target")}
+
+    def survives(self, logs, name, feature, filename, before, after, harness):
+        """Why the checks accept this defect, or None where they reject it."""
+        source = (ROOT / "hew-runtime/src" / filename).read_text()
+        if source.count(before) != 1:
+            return f"{name}: mutation site is not unique in {filename}"
+        args, detected = check(self.proof, name, feature, harness)
+        try:
+            (self.runtime / filename).write_text(source.replace(before, after, 1))
+            result = subprocess.run(args, text=True, capture_output=True, env=self.env)
+        finally:
+            (self.runtime / filename).write_text(source)
+        log = logs / f"mutant-{name}.log"
+        log.write_text(result.stdout + result.stderr)
+        if detected(result):
+            print(f"Rejected {name} with a counterexample", flush=True)
+            return None
+        timed_out = "CBMC timed out" in result.stdout
+        reason = "the proof timed out" if timed_out else "no counterexample"
+        return f"{name}: {reason}; see {log}"
 
 
 def main():
@@ -851,6 +2106,10 @@ def main():
     parser.add_argument("--mutation", choices=[mutation[0] for mutation in MUTATIONS])
     parser.add_argument(
         "--feature", choices=sorted({mutation[1] for mutation in MUTATIONS})
+    )
+    # Most checks keep one core busy.
+    parser.add_argument(
+        "--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 1) // 2))
     )
     selected = parser.parse_args()
     mutations = [
@@ -863,231 +2122,41 @@ def main():
         raise SystemExit("No implementation defects selected")
     logs = PROOFS / "target/proof-logs"
     logs.mkdir(parents=True, exist_ok=True)
+    jobs = min(selected.jobs, len(mutations))
+    # Heavy proofs run one after another in as many chains as memory holds.
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    chains = max(1, min(jobs, memory // (12 << 30)))
+    heavy = [m for m in mutations if m[1] in HEAVY]
+    work = [heavy[chain::chains] for chain in range(chains)]
+    work += [[m] for m in mutations if m[1] not in HEAVY]
     with tempfile.TemporaryDirectory(prefix="hew-protocol-mutants-") as directory:
-        folder = Path(directory)
-        runtime = folder / "hew-runtime/src"
-        runtime.mkdir(parents=True)
-        for name in FILES:
-            (runtime / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / "hew-runtime/src" / name, runtime / name)
-        proof = folder / "proofs/runtime_protocols"
-        shutil.copytree(PROOFS / "src", proof / "src")
-        shutil.copytree(PROOFS / "examples", proof / "examples")
-        for name in ["Cargo.toml", "Cargo.lock", "build.rs"]:
-            shutil.copy2(PROOFS / name, proof / name)
-        manifest = proof / "Cargo.toml"
-        manifest.write_text(
-            manifest.read_text().replace(
-                'path = "../../hew-cabi"', f'path = "{ROOT / "hew-cabi"}"'
+        trees = SimpleQueue()
+        for number in range(jobs):
+            trees.put(Tree(Path(directory) / str(number)))
+
+        def survivor(mutation):
+            tree = trees.get()
+            try:
+                defect = tree.survives(logs, *mutation)
+            finally:
+                trees.put(tree)
+            if defect:
+                print(f"SURVIVED {defect}", flush=True)
+            return defect
+
+        with ThreadPoolExecutor(jobs) as pool:
+            results = pool.map(lambda chain: [survivor(m) for m in chain], work)
+            survivors = [defect for chain in results for defect in chain if defect]
+    if survivors:
+        raise SystemExit(
+            "\n".join(
+                [
+                    f"{len(survivors)} of {len(mutations)} implementation defects survived:"
+                ]
+                + survivors
             )
         )
-        for name, feature, filename, before, after, harness in mutations:
-            source = (ROOT / "hew-runtime/src" / filename).read_text()
-            if source.count(before) != 1:
-                raise SystemExit(f"Mutation site changed; review {feature}: {before!r}")
-            (runtime / filename).write_text(source.replace(before, after, 1))
-            if feature == "periodic_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "periodic",
-                    "--",
-                    harness,
-                ]
-            elif feature == "reactor_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "reactor",
-                    "--",
-                    harness,
-                ]
-            elif feature == "worker_wake_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "worker-wake",
-                    "--",
-                    harness,
-                ]
-            elif feature in ("channel_loom", "fault_loom"):
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--bin",
-                    "channels" if feature == "channel_loom" else "faults",
-                ]
-                if harness:
-                    args += ["--", harness]
-            elif feature == "failure_properties":
-                args = [
-                    "cargo",
-                    "test",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    feature,
-                    "--lib",
-                    harness or "failure_properties",
-                ]
-            elif feature == "executor_loom":
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "executor_loom",
-                    "--bin",
-                    "executor",
-                    "--",
-                    harness,
-                ]
-            elif feature in CONCURRENT and harness is None:
-                args = [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(proof / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "loom",
-                    "--bin",
-                    "protocols",
-                    "--",
-                    feature,
-                ]
-            else:
-                args = command(proof, feature, playback=True)
-                if harness and feature != "read_slot":
-                    if "--harness" in args:
-                        index = args.index("--harness")
-                        args[index + 1] = harness
-                    else:
-                        args += ["--harness", harness]
-            result = subprocess.run(args, text=True, capture_output=True)
-            (logs / f"mutant-{name}.log").write_text(result.stdout + result.stderr)
-            if feature == "periodic_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "periodic:" in result.stderr
-                )
-            elif feature == "reactor_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "reactor:" in result.stderr
-                )
-            elif feature == "worker_wake_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "worker wake:" in result.stderr
-                )
-            elif feature in ("channel_loom", "fault_loom"):
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and (
-                        "channel:" in result.stderr
-                        or "fault:" in result.stderr
-                        or (
-                            name == "channel_callback_lock"
-                            and "deadlock" in result.stderr
-                        )
-                    )
-                )
-            elif feature == "failure_properties":
-                detected = (
-                    result.returncode != 0
-                    and "minimal failing input:" in result.stdout
-                    and "Test failed:" in result.stdout
-                )
-            elif feature == "executor_loom":
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and "Causality violation:" in result.stderr
-                    and "UnsafeCell" in result.stderr
-                )
-            elif feature in CONCURRENT and harness is None:
-                detected = (
-                    result.returncode != 0
-                    and "panicked at" in result.stderr
-                    and any(
-                        prefix + ":" in result.stderr
-                        for prefix in ("protocol", "lifecycle")
-                    )
-                )
-            else:
-                named_failure = any(
-                    f'Failed Checks: "{prefix}:' in result.stdout
-                    for prefix in (
-                        "protocol",
-                        "wheel",
-                        "lifecycle",
-                        "heap",
-                        "root",
-                        "vector",
-                        "executor",
-                        "fault",
-                        "restart",
-                        "one-shot",
-                    )
-                )
-                # This witness frees a retained object. Its expected violation
-                # is Kani's built-in memory check, not a user assertion after UB.
-                use_after_free = name in ("read_slot_lifetime", "vector_interior") and (
-                    "Failed Checks: dereference failure: deallocated dynamic object"
-                    in result.stdout
-                    or (
-                        name == "vector_interior"
-                        and "Failed Checks: memcpy source region readable"
-                        in result.stdout
-                    )
-                )
-                detected = (
-                    result.returncode == 1
-                    and (named_failure or use_after_free)
-                    and "kani::concrete_playback_run" in result.stdout
-                )
-            if not detected:
-                print(result.stdout)
-                print(result.stderr)
-                raise SystemExit(
-                    f"Expected a protocol counterexample for {name}; see {logs}"
-                )
-            (runtime / filename).write_text(source)
-            print(
-                f"Rejected {name} implementation defect with a counterexample",
-                flush=True,
-            )
+    print(f"Rejected all {len(mutations)} implementation defects", flush=True)
 
 
 if __name__ == "__main__":

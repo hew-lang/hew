@@ -1,0 +1,14 @@
+[[case]]
+id = "observe-mailbox-loss-tier-hot"
+intent = "With the hot observe tier on, the scrape reports every mailbox loss counter family and counts the coalesced and the discarded message."
+source = "cases/observe-mailbox-loss-tier.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "1"
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "dropped\nloss families: 5\nmailbox_dropped_new_total 1\nmailbox_coalesced_total 1\nhot_enabled=1\n"
+exit = 0

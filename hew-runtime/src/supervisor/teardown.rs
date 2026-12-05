@@ -276,6 +276,7 @@ pub(crate) fn take_nested_supervisor_roster(
     let supervisors = std::mem::take(&mut roster.child_supervisors);
     let tokens = std::mem::take(&mut roster.child_supervisor_tokens);
     let specs = std::mem::take(&mut roster.child_supervisor_specs);
+    roster.child_supervisor_last.clear();
     supervisors
         .into_iter()
         .zip(tokens)
@@ -1069,7 +1070,7 @@ impl ChildStopWait {
         child: *mut HewActor,
         index: usize,
         stop_ns: i64,
-        control: &crate::lifetime::local_handles::SupervisorControl,
+        control: &Arc<crate::lifetime::local_handles::SupervisorControl>,
     ) -> Self {
         let now = crate::clock::runtime_now_ns();
         let own = u64::try_from(stop_ns).ok();
@@ -1082,7 +1083,12 @@ impl ChildStopWait {
         }
         .map(|bound| now.saturating_add(bound));
         // SAFETY: the caller keeps `child` live.
+        let groups = unsafe { record_stop_origin(child, None, Some(Arc::clone(control))) };
+        // SAFETY: as above.
         unsafe { actor::hew_actor_request_stop(child) };
+        for group in &groups {
+            group.wake_waits();
+        }
         let elapsed = Arc::new(AtomicBool::new(false));
         let timer = bound.and_then(|at_ns| arm_stop_bound(&elapsed, at_ns));
         Self {
@@ -1322,6 +1328,7 @@ pub(super) fn publish_restart_snapshot(
     circuit_breaker_record_success(spec, sup_actor_id);
     if !child.is_null() {
         spec.backoff.published();
+        spec.vacated = None;
     }
     // SAFETY: the same roster guard protects child-slot mutation.
     if let Some(slot) = roster.children.get_mut(index) {
@@ -1750,8 +1757,8 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
             }
             return ptr::null_mut();
         }
-        s.child_supervisors[index] = new_child;
-        s.child_supervisor_tokens[index] = new_token;
+        // SAFETY: `new_child` is the live allocation returned by `init_fn`.
+        unsafe { s.publish_nested(index, new_child, new_token) };
         if let Some(spec) = s.child_supervisor_specs[index].as_mut() {
             spec.backoff.published();
         }

@@ -1,0 +1,68 @@
+// A supervisor that gives up takes every role below it with it, however deep.
+// Once `restarted` returns for a role whose tree gave up, a call to it answers
+// `Dead`, even while the nested supervisor that holds it has yet to stop the
+// child: the ruling, not the teardown, ends the role. Neither crash is
+// recovered, so the program exits 1.
+actor Store {
+    var value: i64 = 0;
+
+    receive fn set(v: i64) {
+        value = v;
+    }
+
+    receive fn get() -> i64 {
+        value
+    }
+}
+
+actor Fragile {
+    receive fn fail() {
+        panic("a sibling failed");
+    }
+}
+
+supervisor Holder {
+    child store: Store;
+}
+
+supervisor Middle {
+    child holder: Holder;
+}
+
+supervisor Flat {
+    strategy: one_for_all;
+    intensity: 0 within 60s;
+
+    child fragile: Fragile;
+    child store: Store;
+}
+
+supervisor Deep {
+    strategy: one_for_all;
+    intensity: 0 within 60s;
+
+    child fragile: Fragile;
+    child middle: Middle;
+}
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let flat = spawn Flat;
+    let _ = flat.store.set(7);
+    let _ = flat.fragile.fail();
+    restarted(flat.store);
+    println(f"a child of the supervisor that gave up: {answer(flat.store.get())}");
+    let deep = spawn Deep;
+    let _ = deep.middle.holder.store.set(7);
+    let _ = deep.fragile.fail();
+    restarted(deep.middle.holder.store);
+    println(f"a child two supervisors below it: {answer(deep.middle.holder.store.get())}");
+}

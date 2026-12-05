@@ -235,7 +235,15 @@ macro_rules! cabi_guard {
 pub(crate) mod lifetime;
 pub(crate) mod util;
 
+/// Exit status of an isolated test child that ends its own process instead of
+/// returning, once every check has held.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) const ISOLATED_TEST_PASSED: i32 = 45;
+
 /// Run a fixture that changes process-wide state in a fresh test process.
+/// The child passes only when it ran the named test and that test passed, or
+/// it ended its process with [`ISOLATED_TEST_PASSED`]: a name that matches no
+/// test runs nothing and exits 0, which fails.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn run_in_isolated_test_process(test_name: &str, env_key: &str, body: impl FnOnce()) {
     if std::env::var_os(env_key).is_some() {
@@ -253,11 +261,12 @@ pub(crate) fn run_in_isolated_test_process(test_name: &str, env_key: &str, body:
             .output()
             .expect("spawn isolated test process");
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "isolated test process failed for {test_name} (status: {:?})\nstdout:\n{}\nstderr:\n{}",
+        output.status.code() == Some(ISOLATED_TEST_PASSED)
+            || (output.status.success() && stdout.contains("test result: ok. 1 passed;")),
+        "isolated test process failed for {test_name} (status: {:?})\nstdout:\n{stdout}\nstderr:\n{}",
         output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
 }

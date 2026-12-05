@@ -1,0 +1,91 @@
+// A call queued on a role behind a handler that crashes never runs: the
+// incarnation's mailbox drops it as that incarnation ends. Through a role that
+// comes back it answers `Restarting`, so the caller may wait for the role and
+// call again; through a role that does not come back, or an actor's own
+// handle, it answers `Dead`. The crashing handler's own caller sees `Trapped`.
+// A rejecting view answers the same way: its request was accepted, so there is
+// no unaccepted request to hand back. The temporary child's crash and the spent
+// budget are never recovered, so the program exits 1. The crash comes a fifth
+// of a second into the crashing turn, long after the main task's call has
+// joined the queue behind it.
+import std.stream;
+
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+
+    receive fn fail_later(started: stream.Sink<i64>) {
+        started.send(1).expect("the started signal is read");
+        sleep(200ms);
+        panic("worker failed");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 20 within 60s;
+
+    child perm: Worker;
+    child trans: Worker restart: transient;
+    child temp: Worker restart: temporary;
+}
+
+supervisor Brittle {
+    intensity: 0 within 60s;
+
+    child only: Worker;
+}
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(ActorError.Trapped(_)) => "Trapped",
+        .Err(ActorError.Rejected(_)) => "Rejected",
+        .Err(_) => "another error",
+    }
+}
+
+fn fault(result: Result<(), ActorError>) -> string {
+    match result {
+        .Ok(_) => "Ok",
+        .Err(ActorError.Trapped(_)) => "Trapped",
+        .Err(_) => "another error",
+    }
+}
+
+fn queued(label: string, role: Worker) {
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let failing = fork role.fail_later(started);
+    let _ = signal.recv();
+    let queued = answer(role.ping());
+    let crashed = fault(await failing);
+    restarted(role);
+    println(f"{label}: the crashing call {crashed}, the call behind it {queued}, then {answer(role.ping())}");
+}
+
+fn rejecting(role: Worker) {
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let failing = fork role.fail_later(started);
+    let _ = signal.recv();
+    let queued = answer(policy(role, on_full: .Reject).ping());
+    let _ = await failing;
+    restarted(role);
+    println(f"through a rejecting view: the call behind it {queued}, then {answer(role.ping())}");
+}
+
+fn main() {
+    let tree = spawn Tree;
+    queued("permanent", tree.perm);
+    queued("transient", tree.trans);
+    queued("temporary", tree.temp);
+    rejecting(tree.perm);
+    let brittle = spawn Brittle;
+    queued("budget spent", brittle.only);
+    let direct = spawn Worker;
+    queued("own handle", direct);
+    stop(tree);
+    stopped(tree);
+}

@@ -118,6 +118,75 @@
   location. It names the declaration as written, such as `lib.rename`, rather
   than an internal symbol.
 
+### Actors and runtime
+
+- A periodic handler that runs exactly one interval late no longer runs twice
+  at once: the slot the clock has reached is skipped, as the sandbox already
+  did.
+- `observe.read` returns `None` for a hot-tier counter while `HEW_OBSERVE`
+  leaves that tier off, and the scrape leaves the counter out, including the
+  labelled mailbox loss and per-handler turn series, instead of reporting a
+  zero that was never counted.
+- A link reports a crash and nothing else, whether it is made before or after
+  the end: a clean stop or terminate no longer reaches an `#[on(link)]` hook as
+  a fault when the link comes later, and a link made after a role's child
+  crashed, or after its supervisor gave up, delivers that crash.
+- A call to a role whose child just ended reports `Restarting` only when its
+  supervisor will bring the child back: a terminated `transient` child does,
+  and a crashed `temporary` child no longer reports `Restarting` on a
+  multi-worker runtime.
+- A wait cycle is reported even when a task that a generator moved to ends the
+  generator's wait while its actor waits again; before, that end could hide
+  the actor's new wait and leave the cycle hanging.
+- A call to a crashed `transient` child's role reports `Restarting`, not
+  `Dead`, while its `#[on(crash)]` hook has yet to answer, as the sandbox
+  already did.
+- A `monitor` or `link` on a role made after its tree ends, or while a group
+  restart stops the child it held, hears how that child ended, as one made
+  before does: a terminated child reports `Terminated`, not `Stopped`.
+- A call to a pool member after its pool or tree has ended answers `Dead`
+  instead of faulting because the pool is gone.
+- `HEW_OBSERVE=hot` takes effect in a program that starts no actor.
+- `link`, `unlink` and `monitor` on a supervisor handle are refused at compile
+  time; before, they compiled and faulted when they ran. A closure that passes
+  its parameter to one of them, or to `stop`, `terminate`, `stopped` or
+  `restarted`, stays generic and each call is judged with the value it passes:
+  `watch(db); watch(cache);` still runs, while a call passing a supervisor or
+  a non-actor is refused at that call instead of faulting or stopping the
+  compiler.
+- A `defer` body's warnings are reported once, not once per exit.
+- `restarted(role)` after a sibling's crash under `one_for_all`, or an earlier
+  sibling's under `rest_for_one`, waits for the group restart; before, it
+  could return with the incarnation the restart was about to replace.
+- A group restart stops its siblings one at a time, the last declared first,
+  as the sandbox already did; before, their stop hooks ran at the same time.
+- A crash report names the incarnation it was restarted from only within its
+  own supervisor; a new supervisor's first crash no longer names a child of an
+  ended one. The sandbox reports the same line.
+- The sandbox reports a supervisor giving up on a child with the line native
+  writes, and native names a `simple_one_for_one` supervisor's strategy instead
+  of `unknown` in that line.
+- A call queued on a child that crashes, or that another actor terminates,
+  reports `Restarting` when the child will come back, so the caller can await
+  `restarted` and repeat it; before, it reported `Dead`. The sandbox reports
+  the same.
+- A group restart stops each sibling as its supervisor's own stop does: the
+  running turn and the calls queued behind it finish first, within the child's
+  `stop:` bound, and `stop: 0s` terminates at once; before, the running turn
+  was cancelled and the queued calls dropped. A stop of the supervisor, or the
+  program's end, lets a sibling still stopping finish within its bound. A
+  sibling whose turn, or a task the turn started, waits with `restarted` for a
+  role the same restart takes is terminated at once rather than holding the
+  restart until its bound passes. The sandbox applies a `stop:` bound the same
+  way.
+- A call to a role below a nested supervisor answers `Dead` once a supervisor
+  above it gives up, as a call to its own child does; before, it could still
+  reach the child while the nested supervisor had yet to stop it.
+- The sandbox joins a crash that arrives while a group restart still stops its
+  siblings into that restart, as native does; before, it restarted the group a
+  second time. A crash under a restart delay joins once its delay passes, as
+  native does; before, the sandbox held it until the group restart finished.
+
 ## [0.11.3] - 2026-12-02
 
 ### Program lifetime and shutdown

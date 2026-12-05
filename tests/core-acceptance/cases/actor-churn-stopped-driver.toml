@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-churn-stopped-driver"
+intent = "On the deterministic driver, every wait for an actor's end returns in each of twenty thousand spawn, ask, stop and wait rounds."
+source = "cases/actor-churn-stopped.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "sum=199990000\n"
+exit = 0

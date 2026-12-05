@@ -1,4 +1,5 @@
 //! Resource conservation across production lifecycle operations.
+use crate::models::{self, Model};
 use crate::wake::HewWaker;
 use loom::sync::atomic::{AtomicUsize, Ordering};
 use loom::thread;
@@ -446,33 +447,33 @@ fn read_slot(attached: bool) {
 }
 
 #[cfg(feature = "loom")]
-pub fn verify(name: &str) {
-    match name {
-        "semaphore" => {
-            semaphore_abandonment();
-            semaphore_blocking_acquire_release_cancel();
-            for timed in [false, true] {
-                semaphore(false, timed, true);
-            }
-        }
-        "supervisor" => supervisor(),
-        "read_slot" => {
-            read_slot(false);
-            read_slot(true);
-        }
-        "managed_budget" => {
-            for (bytes, limit) in [
-                (0, 0),
-                (8, 8),
-                (9, 8),
-                (u64::MAX, u64::MAX),
-                (u64::MAX, u64::MAX - 1),
-            ] {
-                budget_aliases(bytes, limit);
-            }
-            budget_rollback();
-        }
-        _ => panic!("unknown lifecycle contract: {name}"),
+pub(crate) fn models() -> Vec<Model<'static>> {
+    let mut all = vec![
+        models::model("supervisor", supervisor),
+        models::model("read_slot", || read_slot(false)),
+        models::model("read_slot", || read_slot(true)),
+        models::model("managed_budget", budget_rollback),
+    ];
+    for (bytes, limit) in [
+        (0, 0),
+        (8, 8),
+        (9, 8),
+        (u64::MAX, u64::MAX),
+        (u64::MAX, u64::MAX - 1),
+    ] {
+        all.push(models::model("managed_budget", move || {
+            budget_aliases(bytes, limit)
+        }));
     }
-    println!("Verified lifecycle {name} (two preemptions)");
+    all.push(models::model("semaphore", semaphore_abandonment));
+    all.push(models::model(
+        "semaphore",
+        semaphore_blocking_acquire_release_cancel,
+    ));
+    for timed in [false, true] {
+        all.push(models::model("semaphore", move || {
+            semaphore(false, timed, true)
+        }));
+    }
+    all
 }

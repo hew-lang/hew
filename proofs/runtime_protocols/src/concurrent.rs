@@ -1,4 +1,5 @@
 //! Concurrent compositions using production protocols and modeled locks/CAS.
+use crate::models::{self, Model};
 use crate::wake::{scheduled::ReadyState, HewWaker};
 use loom::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use loom::thread;
@@ -333,29 +334,14 @@ fn sleep_teardown() {
     });
 }
 
-pub(crate) fn verify(selection: Option<&str>) {
-    match selection {
-        Some("cancellation_delivery") => {
-            cancellation_delivery(false);
-            cancellation_delivery(true);
-            println!("Verified concurrent cancellation delivery and detachment (two preemptions)");
-        }
-        Some("await_race") => {
-            await_race(0);
-            await_race(1);
-            await_race(2);
-            println!("Verified completion/cancellation/timeout arbitration (two preemptions)");
-        }
-        Some("sleep_teardown") => {
-            sleep_teardown();
-            collected_sleep_teardown();
-            println!("Verified sleep teardown versus collected callbacks (no preemption bound)");
-        }
-        None => {
-            for name in ["cancellation_delivery", "await_race", "sleep_teardown"] {
-                verify(Some(name));
-            }
-        }
-        Some(other) => panic!("Unknown concurrent composition: {other}"),
-    }
+pub(crate) fn models() -> Vec<Model<'static>> {
+    vec![
+        models::model("cancellation_delivery", || cancellation_delivery(false)),
+        models::model("cancellation_delivery", || cancellation_delivery(true)),
+        models::model("await_race", || await_race(0)),
+        models::model("await_race", || await_race(1)),
+        models::model("await_race", || await_race(2)),
+        models::model("sleep_teardown", sleep_teardown),
+        models::model("sleep_teardown", collected_sleep_teardown),
+    ]
 }

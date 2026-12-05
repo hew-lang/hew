@@ -45,6 +45,7 @@ impl AtomicByte for Atomic {
     }
 }
 
+#[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(3)]
 fn production_refines_lean_rules_for_all_valid_states() {

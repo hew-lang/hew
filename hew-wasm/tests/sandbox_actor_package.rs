@@ -367,6 +367,30 @@ fn supervisor_backoff_cancellation_keeps_the_unrecovered_fault() {
 }
 
 #[test]
+fn a_terminated_role_answers_as_its_restart_policy_decides() {
+    assert_native_manifest(
+        "supervisor-transient-terminate-answer-driver",
+        hew_compile::SourceSet::in_memory(),
+    );
+}
+
+#[test]
+fn a_role_answers_restarting_while_its_crash_hook_may_still_restart_it() {
+    assert_native_manifest(
+        "supervisor-crash-hook-answer-driver",
+        hew_compile::SourceSet::in_memory(),
+    );
+}
+
+#[test]
+fn a_pool_member_answers_dead_after_its_tree_ends() {
+    assert_native_manifest(
+        "supervisor-pool-member-after-tree-end",
+        hew_compile::SourceSet::in_memory(),
+    );
+}
+
+#[test]
 fn supervised_restarting_role_reports_restarting_and_retries_after_recovery() {
     let source = include_str!("../../tests/core-acceptance/cases/supervisor-restarting-error.hew");
     let trace = execute_options(
@@ -1348,10 +1372,10 @@ fn seeded_driver_covers_serialized_and_lost_deposits() {
 #[test]
 fn wait_cycles_end_as_the_native_manifests_state_on_every_schedule() {
     for name in [
-        "wait-cycle-reply-chain-driver",
-        "wait-cycle-fork-stale-edge-driver",
-        "wait-cycle-fork-lost-edge",
-        "wait-cycle-fork-lost-edge-swapped",
+        "wait-cycle-reply-chain-one-worker",
+        "wait-cycle-fork-stale-edge",
+        "wait-cycle-fork-lost-edge-driver",
+        "wait-cycle-fork-lost-edge-swapped-driver",
         "wait-cycle-fork-timed-sibling",
         "wait-cycle-fork-shapes",
         "wait-cycle-construction",
@@ -1359,6 +1383,7 @@ fn wait_cycles_end_as_the_native_manifests_state_on_every_schedule() {
         "wait-cycle-nested-waits",
         "wait-cycle-scope-deadline",
         "wait-cycle-select-producer",
+        "supervisor-group-restart-wait-cycle-driver",
     ] {
         for options in [
             serde_json::json!({}),

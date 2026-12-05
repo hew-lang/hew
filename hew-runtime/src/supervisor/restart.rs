@@ -6,13 +6,10 @@
 use super::*;
 
 pub(crate) use super::restart_policy::RestartChildRole;
-unsafe fn restart_roles_for_strategy(
-    sup: *mut HewSupervisor,
-    strategy: c_int,
-    failed: RestartChildRole,
-) -> Vec<RestartChildRole> {
-    // SAFETY: the caller retains the supervisor through this roster snapshot.
-    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+
+/// Every declared role on `roster` as a strategy chooses among them, each
+/// with whether it is spent.
+pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<(RestartChildRole, bool)> {
     let actors = roster
         .child_specs
         .iter()
@@ -33,15 +30,47 @@ unsafe fn restart_roles_for_strategy(
                     )
                 })
             });
-    super::restart_policy::choose_roles(actors.chain(supervisors), strategy, failed)
+    actors.chain(supervisors).collect()
+}
+
+/// The declared role at one roster slot: an actor child, or with `nested` a
+/// child supervisor.
+pub(super) fn strategy_role_at(
+    roster: &SupervisorRoster,
+    slot: u32,
+    nested: bool,
+) -> Option<RestartChildRole> {
+    let index = slot as usize;
+    if nested {
+        let spec = roster.child_supervisor_specs.get(index)?.as_ref()?;
+        Some(RestartChildRole::Supervisor {
+            index,
+            identity: spec.identity,
+        })
+    } else {
+        let spec = roster.child_specs.get(index)?;
+        Some(RestartChildRole::Actor(spec.identity))
+    }
+}
+
+unsafe fn restart_roles_for_strategy(
+    sup: *mut HewSupervisor,
+    strategy: c_int,
+    failed: RestartChildRole,
+) -> Vec<RestartChildRole> {
+    // SAFETY: the caller retains the supervisor through this roster snapshot.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    super::restart_policy::choose_roles(strategy_roles(&roster).into_iter(), strategy, failed)
 }
 
 /// Apply one restart strategy across both child kinds in declaration order:
-/// stop every role the strategy restarts, then restart the group. A stopped
-/// incarnation finishes its stop hooks and cleanup on its own turn, and those
-/// may suspend, so a group with an incarnation still stopping waits in the
-/// roster and resumes through [`HewSysMsg::GroupRestart`]. A failure while a
-/// group waits joins it, and the joined group rules on every record at once.
+/// stop every role the strategy restarts, then restart the group. The roles
+/// stop one at a time, the last declared first, as the supervisor's own stop
+/// takes them. A stopped incarnation finishes its stop hooks and cleanup on
+/// its own turn, and those may suspend, so a group with an incarnation still
+/// stopping waits in the roster and resumes through
+/// [`HewSysMsg::GroupRestart`] to stop the next. A failure while a group waits
+/// joins it, and the joined group rules on every record at once.
 ///
 /// # Safety
 /// `sup` remains live throughout the restart and its callbacks.
@@ -82,10 +111,12 @@ pub(super) unsafe fn restart_children_for_strategy(
     unsafe { group_restart_ruling(sup, restarted, record) }
 }
 
-/// Stop every occupied role the pending group restarts, then restart the group
-/// once nothing it stopped is still finishing. Returns whether the group came
-/// back together with the failures it answered, or `None` after returning the
-/// group to the roster to wait.
+/// Stop the occupied roles the pending group restarts, one at a time in
+/// reverse declaration order, then restart the group once nothing it stopped
+/// is still finishing. Returns whether the group came back together with the
+/// failures it answered, or `None` after returning the group to the roster to
+/// wait for the incarnation still stopping. A role already taken by an earlier
+/// pass is empty, so each pass resumes at the next occupied one.
 ///
 /// # Safety
 /// `sup` remains live throughout the stops and the spawns.
@@ -111,14 +142,36 @@ unsafe fn advance_group_restart(
         }
     }
     if !restartable {
-        // A failed role was spent or retired while the group waited.
+        // A failed role was spent or retired while the group waited, so the
+        // supervisor gives up; its own stop finishes the siblings still
+        // stopping.
         let failures = std::mem::take(&mut group.failures);
-        group.abandon();
+        group.release_finished();
+        if !group.stopping.is_empty() {
+            // SAFETY: the caller keeps `sup` live for this roster update.
+            unsafe { &(*sup).roster }
+                .lock_or_recover()
+                .pending_group_restart = Some(group);
+        }
         return Some((false, failures));
     }
     roles.sort_unstable_by_key(|role| role.identity());
+    let joined = {
+        let mut taken = group.shared.roles.lock_or_recover();
+        let joined = *taken != roles;
+        taken.clone_from(&roles);
+        joined
+    };
+    if joined {
+        // A wait parked before a joined end added its role re-checks it.
+        group.shared.wake_waits();
+    }
     let mut deferred = Vec::new();
-    for &role in &roles {
+    for &role in roles.iter().rev() {
+        group.release_finished();
+        if !group.stopping.is_empty() {
+            break;
+        }
         // SAFETY: the caller keeps `sup` live through each stop.
         unsafe { stop_group_role(sup, role, &mut group, &mut deferred) };
     }
@@ -178,7 +231,10 @@ unsafe fn advance_native_construction(
 }
 
 /// Stop the incarnation occupying one role of a group restart and hand it to
-/// the group, so no replacement starts beside it.
+/// the group, so no replacement starts beside it. The stop is the one a
+/// supervisor's own stop makes: graceful, so the active turn and the queued
+/// requests finish first, within the child's `stop:` bound, and `stop: 0s`
+/// terminates at once.
 ///
 /// # Safety
 /// `sup` remains live throughout the stop.
@@ -190,26 +246,50 @@ unsafe fn stop_group_role(
 ) {
     match role {
         RestartChildRole::Actor(identity) => {
-            let child = take_child_slot_by_identity(sup, identity);
+            let (child, stop_ns) = take_child_slot_by_identity(sup, identity);
             if child.is_null() {
                 return;
             }
             // SAFETY: the extracted slot transfers this live incarnation here.
-            match unsafe { (*child).native_completion().cloned() } {
+            let completion = unsafe { (*child).native_completion().cloned() };
+            if let Some(completion) = &completion {
+                retain_child_completion(sup, Arc::clone(completion));
+                completion.wake_on_finish(&group.waker);
+            }
+            // SAFETY: the caller keeps `sup` live; its identity is immutable.
+            let token = unsafe { (*sup).local_pid_id };
+            let control =
+                crate::lifetime::local_handles::current_supervisor_control_for_raw(token, sup);
+            // SAFETY: the extracted slot transferred this live incarnation.
+            let groups =
+                unsafe { record_stop_origin(child, Some(Arc::clone(&group.shared)), control) };
+            // SAFETY: the extracted slot transferred this live incarnation.
+            let stop = unsafe { begin_sibling_stop(child, stop_ns) };
+            for group in &groups {
+                group.wake_waits();
+            }
+            match completion {
                 Some(completion) => {
-                    retain_child_completion(sup, Arc::clone(&completion));
-                    completion.wake_on_finish(&group.waker);
+                    let deadline = (stop == SiblingStop::Graceful && stop_ns > 0).then(|| {
+                        // SAFETY: the group's waker outlives the sleep, which
+                        // retains its own reference to it.
+                        let sleep = unsafe {
+                            crate::coro_sleep::hew_coro_sleep_new(stop_ns, group.waker.descriptor())
+                        };
+                        // SAFETY: a non-null descriptor yields an owned sleep.
+                        unsafe { Box::from_raw(sleep) }
+                    });
                     group.stopping.push(StoppedIncarnation {
                         actor: child,
                         completion,
+                        stop,
+                        deadline,
                     });
                 }
                 // Nothing reports when this actor finishes; free it off the
                 // supervisor's turn.
                 None => deferred.push(DeferredFree(child)),
             }
-            // SAFETY: the extracted slot transferred this live incarnation.
-            unsafe { actor::hew_actor_stop(child) };
         }
         RestartChildRole::Supervisor { index, identity } => {
             // The roster's nested pointer is a cached address, not a lifetime:
@@ -240,6 +320,11 @@ unsafe fn stop_group_role(
             let Some((child, token, stop_ns)) = entry else {
                 return;
             };
+            let control =
+                crate::lifetime::local_handles::current_supervisor_control_for_raw(token, child);
+            if let Some(control) = &control {
+                control.record_group_stop(Arc::clone(&group.shared));
+            }
             if let Some(completion) =
                 crate::lifetime::local_handles::current_supervisor_completion(token)
             {
@@ -248,10 +333,40 @@ unsafe fn stop_group_role(
                 group.stopping.push(StoppedIncarnation {
                     actor: ptr::null_mut(),
                     completion,
+                    stop: SiblingStop::Graceful,
+                    deadline: None,
                 });
             }
             stop_detached_nested_supervisor(sup, child, token, stop_ns);
+            // An actor this supervisor's own group restart already stopped
+            // now stops for this group too.
+            group.shared.wake_waits();
         }
+    }
+}
+
+/// Begin stopping a detached sibling as the supervisor's own teardown stops a
+/// child (§5.1): `stop: 0s` terminates it at once, and otherwise its running
+/// turn and queued requests finish first, so the caller bounds a graceful
+/// stop by `stop_ns`.
+///
+/// # Safety
+/// The caller owns the live detached child.
+unsafe fn begin_sibling_stop(child: *mut HewActor, stop_ns: i64) -> SiblingStop {
+    if !crate::platform::executor::actor_progress_available() {
+        // A worker-less runtime keeps the synchronous terminal contract; no
+        // queued request could run there.
+        // SAFETY: the caller owns the live child.
+        unsafe { actor::hew_actor_stop(child) };
+        SiblingStop::Stopped
+    } else if stop_ns == 0 {
+        // SAFETY: the caller owns the live child.
+        unsafe { actor::hew_actor_terminate(child) };
+        SiblingStop::Terminated
+    } else {
+        // SAFETY: the caller owns the live child.
+        unsafe { actor::hew_actor_request_stop(child) };
+        SiblingStop::Graceful
     }
 }
 
@@ -453,7 +568,13 @@ pub(crate) unsafe fn restart_child_supervisor_after_failure(
             .child_supervisor_specs
             .get_mut(failed_index)
             .and_then(Option::as_mut)
-            .filter(|spec| spec.backoff.selected() && spec.restart_policy != RESTART_TEMPORARY)
+            .filter(|spec| {
+                spec.backoff.selected()
+                    && restart_policy_restarts(
+                        spec.restart_policy,
+                        crate::internal::types::ActorEndReason::Crashed,
+                    )
+            })
             .map(|spec| {
                 // SAFETY: restart window is immutable throughout the parent lifetime.
                 let window = u64::try_from(unsafe { (*sup).window_secs })
@@ -753,9 +874,7 @@ unsafe fn decide_child_failure(
                 .saturating_mul(1_000_000_000);
             spec.backoff.advance(monotonic_time_ns(), window_ns);
         }
-        if spec.restart_policy == RESTART_TEMPORARY
-            || (spec.restart_policy == RESTART_TRANSIENT
-                && end_reason == crate::internal::types::ActorEndReason::Stopped)
+        if !restart_policy_restarts(spec.restart_policy, end_reason)
             || !circuit_breaker_should_restart(spec, sup_actor_id)
         {
             // Policy declines the restart: a `temporary` child, or a circuit
@@ -843,7 +962,9 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
     crate::tracing::ensure_supervisor_trace_root();
 
     let idx = event.child_index as usize;
-    let Some((child, spec_identity)) = take_child_slot_for_event(sup, idx, event.child_id) else {
+    let Some((child, spec_identity, native_action)) =
+        take_child_slot_for_event(sup, idx, event.child_id, event.end_reason, event.crash_code)
+    else {
         // The slot no longer names this child (retired, or already
         // replaced): no ruling can be made, so the record it carried
         // reaches no authority.
@@ -854,17 +975,6 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
             );
         }
         return;
-    };
-
-    // Retain the native hook decision before freeing its incarnation.
-    let native_action = if child.is_null() {
-        None
-    } else {
-        // SAFETY: the retired slot still pins this quiescent actor.
-        unsafe { &*child }
-            .native
-            .as_ref()
-            .and_then(crate::actor_native::NativeActor::crash_action)
     };
 
     // Free the old child.
@@ -900,21 +1010,22 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
 ///
 /// `sup` must be the live supervisor backing this dispatch.
 pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
-    let group = {
-        // SAFETY: the dispatch keeps `sup` live; the guard ends in this block.
-        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-        if !roster
-            .pending_group_restart
-            .as_ref()
-            .is_some_and(PendingGroupRestart::finished)
-        {
-            return;
-        }
-        roster.pending_group_restart.take()
-    };
-    let Some(group) = group else {
+    // SAFETY: the dispatch keeps `sup` live; the guard ends with this statement.
+    let pending = unsafe { &(*sup).roster }
+        .lock_or_recover()
+        .pending_group_restart
+        .take();
+    let Some(mut group) = pending else {
         return;
     };
+    group.terminate_overdue();
+    if !group.finished() {
+        // SAFETY: the dispatch keeps `sup` live for this roster update.
+        unsafe { &(*sup).roster }
+            .lock_or_recover()
+            .pending_group_restart = Some(group);
+        return;
+    }
     crate::tracing::ensure_supervisor_trace_root();
     // SAFETY: the dispatch keeps `sup` live through the stops and spawns; the
     // strategy is immutable after construction.
@@ -959,7 +1070,10 @@ pub(crate) unsafe fn dispatch_child_supervisor_stopped(
         else {
             return;
         };
-        let restart = spec.restart_policy == RESTART_PERMANENT;
+        let restart = restart_policy_restarts(
+            spec.restart_policy,
+            crate::internal::types::ActorEndReason::Stopped,
+        );
         spec.spent = !restart;
         roster.child_supervisors[index] = ptr::null_mut();
         roster.child_supervisor_tokens[index] =

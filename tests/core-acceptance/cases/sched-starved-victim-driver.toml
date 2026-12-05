@@ -1,0 +1,13 @@
+[[case]]
+id = "sched-starved-victim-driver"
+intent = "On the deterministic driver, an actor queued before a rally that wakes two actors every turn still runs and answers main while the rally continues."
+source = "cases/sched-starved-victim.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "1\nthe rally goes on\n"
+exit = 0

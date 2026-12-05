@@ -34,24 +34,7 @@ impl Checker {
         {
             super::collect_unresolved_inference_vars(ty, &mut variables);
         }
-        for binding in self.env.visible_bindings() {
-            let mut free = super::HashSet::new();
-            super::collect_unresolved_inference_vars(&self.subst.resolve(&binding.ty), &mut free);
-            variables.retain(|variable| !free.contains(variable));
-        }
-        // Identity admission needs a concrete handle type, not an unrestricted
-        // universal binder. Keep those operands shared with later call-site
-        // inference; the deferred identity check remains their authority.
-        for check in self.deferred_is_checks.values() {
-            let mut constrained = super::HashSet::new();
-            for operand in [&check.lhs_ty, &check.rhs_ty] {
-                super::collect_unresolved_inference_vars(
-                    &self.subst.resolve(operand),
-                    &mut constrained,
-                );
-            }
-            variables.retain(|variable| !constrained.contains(variable));
-        }
+        self.retain_closure_binders(&mut variables);
         if variables.is_empty() {
             return ty;
         }
@@ -110,6 +93,32 @@ impl Checker {
         };
         self.record_type(span, &scheme);
         scheme
+    }
+
+    /// Keep only the variables a closure literal may quantify: none free in
+    /// its environment, and none an identity check still constrains. Identity
+    /// admission needs a concrete handle type, not an unrestricted universal
+    /// binder, so those stay shared with later call-site inference; the
+    /// deferred identity check remains their authority.
+    fn retain_closure_binders(&self, variables: &mut super::HashSet<super::TypeVar>) {
+        let mut constrained = super::HashSet::new();
+        for binding in self.env.visible_bindings() {
+            super::collect_unresolved_inference_vars(
+                &self.subst.resolve(&binding.ty),
+                &mut constrained,
+            );
+        }
+        let operands = self
+            .deferred_is_checks
+            .values()
+            .flat_map(|check| [&check.lhs_ty, &check.rhs_ty]);
+        for operand in operands {
+            super::collect_unresolved_inference_vars(
+                &self.subst.resolve(operand),
+                &mut constrained,
+            );
+        }
+        variables.retain(|variable| !constrained.contains(variable));
     }
 
     /// Refuse each operation on a closure's unannotated parameters that no

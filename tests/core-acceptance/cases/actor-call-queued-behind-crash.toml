@@ -1,0 +1,17 @@
+[[case]]
+id = "actor-call-queued-behind-crash"
+intent = "A call queued on a role behind a crashing handler answers Restarting and succeeds after restarted for a permanent or transient role, through a rejecting view too; it answers Dead for a temporary role, a spent budget and an actor's own handle, while the crashing call answers Trapped."
+source = "cases/actor-call-queued-behind-crash.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = """
+permanent: the crashing call Trapped, the call behind it Restarting, then Ok(1)
+transient: the crashing call Trapped, the call behind it Restarting, then Ok(1)
+temporary: the crashing call Trapped, the call behind it Dead, then Dead
+through a rejecting view: the call behind it Restarting, then Ok(1)
+budget spent: the crashing call Trapped, the call behind it Dead, then Dead
+own handle: the crashing call Trapped, the call behind it Dead, then Dead
+"""
+exit = 1

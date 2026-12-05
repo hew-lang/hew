@@ -99,6 +99,11 @@ impl RequestState {
         self.dispatch.load(Ordering::Acquire) != 1
     }
 
+    /// Whether a worker claimed this request for its handler.
+    pub(crate) fn dispatched(&self) -> bool {
+        self.dispatch.load(Ordering::Acquire) == 2
+    }
+
     fn notify(&self) {
         if let Some(observer) = &self.observer {
             observer.wake();

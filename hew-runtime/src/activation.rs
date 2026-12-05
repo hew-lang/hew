@@ -1446,13 +1446,12 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // Native completion publishes DOWN after typed state cleanup.
                 crate::actor::notify_monitors_on_death(
                     ActorIncarnation::from_parts(a.id, a.local_pid_id),
-                    HewActorState::Stopped as i32,
-                    0,
                     crate::internal::types::ActorEndReason::from_terminal(
                         HewActorState::Stopped as i32,
                         // SAFETY: this terminal actor still owns its mailbox.
                         unsafe { crate::mailbox::mailbox_terminate_requested(a.mailbox.cast()) },
                     ),
+                    0,
                     None,
                 );
             }
@@ -2015,13 +2014,12 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
                 // Native completion publishes DOWN after typed state cleanup.
                 crate::actor::notify_monitors_on_death(
                     ActorIncarnation::from_parts(a.id, a.local_pid_id),
-                    HewActorState::Stopped as i32,
-                    0,
                     crate::internal::types::ActorEndReason::from_terminal(
                         HewActorState::Stopped as i32,
                         // SAFETY: this terminal actor still owns its mailbox.
                         unsafe { crate::mailbox::mailbox_terminate_requested(a.mailbox.cast()) },
                     ),
+                    0,
                     None,
                 );
             }

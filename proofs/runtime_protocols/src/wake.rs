@@ -108,12 +108,16 @@ pub mod blocking {
     }
 }
 
+/// A blocked sender's wait. It never times out here, so a sender that only the
+/// shutdown poll would wake deadlocks.
 #[cfg(feature = "channel")]
 pub(crate) fn wait_for_peer<'a, T>(
     _: &'a crate::runtime_sync::Mutex<T>,
-    _: &crate::runtime_sync::Condvar,
-    _: crate::runtime_sync::MutexGuard<'a, T>,
+    changed: &crate::runtime_sync::Condvar,
+    guard: crate::runtime_sync::MutexGuard<'a, T>,
     _: std::time::Duration,
 ) -> crate::runtime_sync::MutexGuard<'a, T> {
-    panic!("channel: blocking driver path outside this model")
+    changed
+        .wait(guard)
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

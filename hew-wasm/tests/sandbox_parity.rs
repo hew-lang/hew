@@ -1135,6 +1135,83 @@ fn supervisor_wiring_matches_native() {
     }
 }
 
+// A group restart stops its siblings one at a time in reverse declaration
+// order and each as its supervisor's own stop does, a sibling's wait follows
+// the group's restart, and a call queued behind a crash answers by its role's
+// ruling in both executors.
+#[cfg(unix)]
+#[test]
+fn supervisor_group_restart_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "supervisor-group-restart-wait",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-wait.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-stop-order",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-order.hew",
+        },
+        ParityCase {
+            test_name: "actor-call-queued-behind-crash",
+            source_rel: "tests/core-acceptance/cases/actor-call-queued-behind-crash.hew",
+        },
+        ParityCase {
+            test_name: "actor-call-queued-behind-terminate",
+            source_rel: "tests/core-acceptance/cases/actor-call-queued-behind-terminate.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-role-after-tree-gives-up",
+            source_rel: "tests/core-acceptance/cases/supervisor-role-after-tree-gives-up.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-stop-kind",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-kind.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-joins-second-crash",
+            source_rel:
+                "tests/core-acceptance/cases/supervisor-group-restart-joins-second-crash.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-absorbs-delay",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-absorbs-delay.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-stop-interrupted",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-interrupted.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-group-restart-stop-interrupted-long-bound",
+            source_rel: "tests/core-acceptance/cases/supervisor-group-restart-stop-interrupted-long-bound.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
+// A supervisor that spends its budget reports giving up on the child, an actor,
+// a nested supervisor or a pool member, with the same line in both executors.
+#[cfg(unix)]
+#[test]
+fn supervisor_giveup_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "supervisor-zero-budget",
+            source_rel: "tests/core-acceptance/cases/supervisor-zero-budget.hew",
+        },
+        ParityCase {
+            test_name: "supervisor-pool-giveup",
+            source_rel: "tests/core-acceptance/cases/supervisor-pool-giveup.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn machine_parallel_regions_match_native() {
@@ -1271,6 +1348,11 @@ const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
         "program-end-periodic-ticks-while-work-remains",
         "tests/core-acceptance/cases/program-end-periodic-ticks-while-work-remains.hew",
         ProgramEndReport::Quiet,
+    ),
+    (
+        "supervisor-group-restart-stop-cut",
+        "tests/core-acceptance/cases/supervisor-group-restart-stop-cut.hew",
+        ProgramEndReport::Unchecked,
     ),
     (
         "program-end-deadline-cuts-work",
@@ -2891,10 +2973,6 @@ fn comparable_stderr(stderr: &str) -> Vec<String> {
                 || line.starts_with("hew: exiting 1: ")
                     && (line.ends_with(" unrecovered actor crash")
                         || line.ends_with(" unrecovered actor crashes"))
-                || line.starts_with("hew: supervisor ")
-                    && line.contains(" giving up on child ")
-                    && line.contains(": restart intensity ")
-                    && line.ends_with(" exceeded; escalating")
             {
                 return None;
             }
@@ -2963,7 +3041,9 @@ hew:   supervised as supervisor#3/worker\n\
 hew: supervisor supervisor#3 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
 user stderr\nhew: exiting 1: 1 unrecovered actor crashes\n";
     let sandbox = "hew: failure: UserPanic (212): bad: value\n\
-hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
+hew: actor crash in Worker.run (actor 2): UserPanic\n\
+hew: supervisor supervisor#3 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
+user stderr\n";
     assert_eq!(comparable_stderr(native), comparable_stderr(sandbox));
     assert_eq!(
         comparable_stderr(&native.replace(" (thread hew-worker-1)", "")),
@@ -2988,6 +3068,10 @@ hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
     assert_ne!(
         comparable_stderr(native),
         comparable_stderr(&format!("{sandbox}hew: supervisor unexpected failure\n"))
+    );
+    assert_ne!(
+        comparable_stderr(native),
+        comparable_stderr(&sandbox.replace("; escalating", "; stopping"))
     );
     assert_ne!(
         comparable_stderr(native),

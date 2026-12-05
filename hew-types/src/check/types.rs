@@ -2664,9 +2664,17 @@ pub(super) struct GenericRequirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     Eq,
-    BorrowedTransfer { root: String },
-    CaptureSnapshot { root: String },
+    BorrowedTransfer {
+        root: String,
+    },
+    CaptureSnapshot {
+        root: String,
+    },
     ResourceClose,
+    /// The operand of a structural actor builtin, still an inference variable
+    /// where the call was checked: a closure parameter passed to `monitor`,
+    /// `link`, `stop` and the like.
+    ActorOperand(super::calls::ActorOperand),
 }
 
 /// One generic function call site, recorded so type obligations

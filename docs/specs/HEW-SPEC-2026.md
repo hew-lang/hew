@@ -168,7 +168,7 @@ to a compatible handler. Both return the handler completion result. The
 checker requires the same handler name, parameter types and reply contract.
 Dropping the request releases its payload. Rejection is the only outcome
 that returns an unaccepted request for direct resubmission; `ActorError.Restarting`
-also guarantees nothing was accepted, so a caller may await `restarted(role)`
+also guarantees the handler did not run, so a caller may await `restarted(role)`
 and repeat the call. Other variants do not return the request or establish
 whether its handler ran; repeating a call may duplicate work. One view type per
 kind — `policy` completes, `mailbox` submits — and both are immutable.
@@ -6854,8 +6854,23 @@ Then:
 | `rest_for_one`        | The crashed child and all children declared after it are restarted. |
 | `simple_one_for_one`  | A pool-oriented strategy; only the specific crashed `pool` child instance is restarted. Required for supervisors that use `pool` declarations. |
 
-A group restart stops every sibling it restarts and waits for each one's stop
-hooks and cleanup to finish before any replacement starts.
+A group restart stops the siblings it restarts one at a time, the last
+declared first, as a supervisor's own stop takes them (§5.1): each one's stop
+hooks and cleanup finish before the next is stopped, and all of them before any
+replacement starts. Each stop is graceful, as there: the sibling's running turn
+and the requests queued behind it finish first, within its `stop:` bound. Under
+`stop: 0s` the sibling is terminated at once, and one still running when its
+bound passes is terminated then; a request that termination leaves unrun
+reports `Restarting` (§5.6). A stopping sibling whose turn, or a task the
+turn started, waits with `restarted` for a role the same group restart takes
+would wait on its own stop, since that role returns only once the stop
+finishes: the sibling is terminated at once instead, as when its bound passes,
+and so is an actor that a stopped nested supervisor stops in turn. A crash that arrives while a group restart is
+still stopping its siblings joins it: the roles that crash restarts are
+stopped with the rest, and each role restarts once. A stop that reaches the
+supervisor in the meantime, including the program's end, lets a sibling already
+stopping finish within its own bound, as it stops any child; the restart does
+not run.
 
 ### 5.4 Restart Budget and Escalation
 
@@ -6976,9 +6991,12 @@ fn main() {
   restart signal, so it is not an operand. The form resumes when the role holds
   a live incarnation with no crash still awaiting a supervisor's ruling, or when
   the role is permanently gone; a role with nothing pending resumes at once. A
-  crash the caller has already observed — its own completion call returned `Err`
-  — is pending by then, so `let _ = child.fail(); restarted(sup.child);` waits
-  for the ruling. A crash from a one-way mailbox submission that has not been
+  sibling's crash whose restart takes the role with it counts as the role's
+  own: any sibling's under `one_for_all`, an earlier one's under
+  `rest_for_one`. A crash the caller has already observed — its own completion
+  call returned `Err` — is pending by then, so
+  `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and
+  `let _ = sup.sibling.fail(); restarted(sup.child);` waits for the group. A crash from a one-way mailbox submission that has not been
   processed when `restarted` is entered is not yet pending and is not waited
   for. Direct-incarnation and imported references have no local role replacement
   to settle and return immediately; this does not establish their liveness or
@@ -6997,17 +7015,25 @@ fn main() {
 
 A supervised actor reference names a stable role and resolves its current incarnation for
 each call or submission. While the role is restarting — including during a backoff
-delay or circuit-breaker cooldown — calls and submissions fail fast instead of
-silently parking the caller:
+delay, a circuit-breaker cooldown, or an `#[on(crash)]` hook that has yet to answer
+for a child its policy and restart budget would bring back — calls and submissions
+fail fast instead of silently parking the caller:
 
 - A bare completion call (or `policy(role, on_full: .Wait)`) reports `ActorError.Restarting`.
-  Nothing was accepted; the caller may await `restarted(role)` and repeat the call.
+  The handler did not run; the caller may await `restarted(role)` and repeat the call.
 - A `policy(role, on_full: .Reject)` completion call reports
   `ActorError.Rejected(SendFailure { reason: SendError.Restarting, message })`,
   retaining the sealed request so the caller may await `restarted(role)` and call
   `failure.message.retry()`.
 - A `mailbox(role, ...)` one-way submission reports
   `ActorError.Rejected(SendFailure { reason: SendError.Restarting, message })`.
+
+A completion call already queued on an incarnation that crashes or is
+terminated is discarded unrun. It reports `ActorError.Restarting` on either view
+when the role will come back, as it does after a `permanent` or `transient`
+child's crash or termination while the budget allows: its handler did not run,
+but its request was admitted and is not returned, so a `.Reject` caller repeats
+the call rather than retrying a sealed request.
 
 Once the role is permanently unavailable, such as when its restart budget is spent
 or its supervisor has stopped, a completion call reports `ActorError.Dead`.
@@ -7065,8 +7091,21 @@ The `panic()` builtin triggers the recoverable language-panic path for testing.
 actor's exit, for local and remote pids alike. Both share one error type with
 one inhabitant, `NoContext`. A dead, retired or unreachable target is not a
 failure: `monitor` delivers its `DOWN` at once, and `link` delivers the
-target's exit at once (for a remote pid, its `PartitionPolicy` fires), exactly
-as if the target had exited or the route had dropped after the call.
+target's crash at once (for a remote pid, its `PartitionPolicy` fires), exactly
+as if the target had ended or the route had dropped after the call.
+
+A `DOWN` reports every end. A local link reports only a crash: a target that
+stops or is terminated, before or after the `link`, sends its linked actors
+nothing. A supervised role with no current child answers for the child that
+last held it.
+
+Their operand, and `unlink`'s, is an actor. A supervisor handle, a tree or a
+nested supervisor role, is refused at compile time, directly, through a
+function value or through a closure: link to or monitor one of its actor child
+roles, or wait for the tree with `stopped`. A closure whose parameter reaches
+`link`, `unlink` or `monitor` stays generic, so one closure can observe actors
+of different types; each call of it is judged with the value it passes, and a
+call that passes a supervisor or a non-actor is refused at that call.
 
 Both are actor-context operations, because only an actor can receive the `DOWN`
 record or the linked exit the call subscribes to. A `link` or `monitor` written

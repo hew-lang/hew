@@ -1,0 +1,13 @@
+[[case]]
+id = "observe-hot-tier-without-actors"
+intent = "With HEW_OBSERVE=hot, a program that starts no actor reads the hot tier as enabled from its first statement and its heap allocations are counted."
+source = "cases/observe-hot-tier-without-actors.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "hot_enabled=Some(1)\nheap.allocated_total: counted\nactors.turns_total=Some(0)\nkept 100\n"
+exit = 0

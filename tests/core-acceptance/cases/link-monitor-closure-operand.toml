@@ -1,0 +1,10 @@
+[[case]]
+id = "link-monitor-closure-operand"
+intent = "A closure that passes its parameter to monitor, link, unlink or stop stays generic: one closure observes, links and stops actors of different types, called where it is bound, passed inline to a generic function, or bound inside a generic function called with actor roles."
+source = "cases/link-monitor-closure-operand.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "five monitors heard the stops, and the links stayed quiet\n"
+exit = 0

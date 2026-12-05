@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-crash-answer-workers"
+intent = "On four workers, a call made right after a crash to the role of a temporary child reports Dead, never Restarting, while the supervisor handles the crash."
+source = "cases/supervisor-crash-answer-workers.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "4"
+
+[case.expected]
+stdout = "after the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\n"
+exit = 1

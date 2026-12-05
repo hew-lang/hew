@@ -47,11 +47,54 @@ struct MonitorShard {
     terminal_reasons: HashMap<u64, TerminalMonitorReason>,
 }
 
+/// How one local actor ended: the record a late monitor answers with, and the
+/// crash a late link reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TerminalMonitorReason {
     pub(crate) state: i32,
     pub(crate) crash_kind: u32,
     pub(crate) end: crate::internal::types::ActorEndReason,
+    /// The crash code a linked actor fails with; zero for a clean end.
+    pub(crate) code: i32,
+}
+
+impl TerminalMonitorReason {
+    /// Record an end. Only a crash carries a code and the kind it projects to.
+    pub(crate) fn new(end: crate::internal::types::ActorEndReason, code: i32) -> Self {
+        if end == crate::internal::types::ActorEndReason::Crashed {
+            Self {
+                state: HewActorState::Crashed as i32,
+                crash_kind: crate::internal::types::CrashKind::tag_from_error_code(code)
+                    .cast_unsigned(),
+                end,
+                code,
+            }
+        } else {
+            Self {
+                state: HewActorState::Stopped as i32,
+                crash_kind: 0,
+                end,
+                code: 0,
+            }
+        }
+    }
+
+    /// The end of an actor that stopped without a recorded cause.
+    pub(crate) fn stopped() -> Self {
+        Self::new(crate::internal::types::ActorEndReason::Stopped, 0)
+    }
+
+    /// The code a link reports for this end, or `None` for a clean end, which
+    /// links do not report (spec 5.7.1).
+    pub(crate) fn link_crash(self) -> Option<i32> {
+        (self.end == crate::internal::types::ActorEndReason::Crashed).then_some(self.code)
+    }
+}
+
+/// The recorded end of `actor_id` while its identity can still be named.
+pub(crate) fn recorded_end(actor_id: u64) -> Option<TerminalMonitorReason> {
+    monitor_state_opt()?.table[get_shard_index(actor_id)]
+        .access(|shard| shard.terminal_reasons.get(&actor_id).copied())
 }
 
 /// Terminal causes have the same lifetime as their actor identities: drop the
@@ -824,21 +867,19 @@ mod remote {
                                 && actor
                                     .native_completion()
                                     .is_none_or(|completion| completion.is_finished()))
-                            .then(|| TerminalMonitorReason {
-                                state,
-                                crash_kind: crate::internal::types::CrashKind::tag_from_error_code(
+                            .then(|| {
+                                // SAFETY: the send pin retains this actor and mailbox.
+                                let terminated = unsafe {
+                                    crate::mailbox::mailbox_terminate_requested(
+                                        actor.mailbox.cast(),
+                                    )
+                                };
+                                TerminalMonitorReason::new(
+                                    crate::internal::types::ActorEndReason::from_terminal(
+                                        state, terminated,
+                                    ),
                                     actor.error_code.load(Ordering::Acquire),
                                 )
-                                .cast_unsigned(),
-                                // SAFETY: the send pin retains this actor and mailbox.
-                                end: crate::internal::types::ActorEndReason::from_terminal(
-                                    state,
-                                    unsafe {
-                                        crate::mailbox::mailbox_terminate_requested(
-                                            actor.mailbox.cast(),
-                                        )
-                                    },
-                                ),
                             })
                         });
                     if let Some(reason) = terminal {
@@ -1277,36 +1318,31 @@ pub struct HewDownMessage {
 }
 
 impl HewDownMessage {
-    fn local(
-        monitor_id: u64,
-        actor_id: u64,
-        end: crate::internal::types::ActorEndReason,
-        crash_kind: u32,
-    ) -> Self {
-        let reason_kind = match end {
+    fn new(monitor_id: u64, target: HewNotificationTarget, reason: TerminalMonitorReason) -> Self {
+        let reason_kind = match reason.end {
             crate::internal::types::ActorEndReason::Stopped => DOWN_REASON_STOPPED,
             crate::internal::types::ActorEndReason::Terminated => DOWN_REASON_TERMINATED,
             crate::internal::types::ActorEndReason::Crashed => DOWN_REASON_CRASHED,
         };
         Self {
             monitor_id,
-            target: HewNotificationTarget::local(actor_id),
+            target,
             reason_kind,
-            crash_kind: if reason_kind == DOWN_REASON_CRASHED {
-                crash_kind
-            } else {
-                0
-            },
+            crash_kind: reason.crash_kind,
         }
     }
 
-    pub(crate) fn role_stopped(monitor_id: u64, token: HewLocalPidId) -> Self {
-        Self {
-            monitor_id,
-            target: HewNotificationTarget::role(token),
-            reason_kind: DOWN_REASON_STOPPED,
-            crash_kind: 0,
-        }
+    fn local(monitor_id: u64, actor_id: u64, reason: TerminalMonitorReason) -> Self {
+        Self::new(monitor_id, HewNotificationTarget::local(actor_id), reason)
+    }
+
+    /// A vacant role answers with how its last occupant ended.
+    pub(crate) fn role(
+        monitor_id: u64,
+        token: HewLocalPidId,
+        reason: TerminalMonitorReason,
+    ) -> Self {
+        Self::new(monitor_id, HewNotificationTarget::role(token), reason)
     }
 }
 
@@ -1453,32 +1489,20 @@ unsafe fn register_local_monitor(
             terminal_monitor_reason(target.actor_state.load(Ordering::Acquire))
                 .map(|reason| (target, reason))
         }) {
-            Some(TerminalMonitorReason {
-                state: reason,
-                end: crate::internal::types::ActorEndReason::from_terminal(
+            Some(TerminalMonitorReason::new(
+                crate::internal::types::ActorEndReason::from_terminal(
                     reason,
                     // SAFETY: target_ref is live for this access and its mailbox is null or live.
                     unsafe {
                         crate::mailbox::mailbox_terminate_requested(target_ref.mailbox.cast())
                     },
                 ),
-                crash_kind: if reason == HewActorState::Crashed as i32 {
-                    crate::internal::types::CrashKind::tag_from_error_code(
-                        target_ref.error_code.load(Ordering::Acquire),
-                    )
-                    .cast_unsigned()
-                } else {
-                    0
-                },
-            })
+                target_ref.error_code.load(Ordering::Acquire),
+            ))
         } else if target.is_none() {
             // A clean free can retire an incarnation without an earlier terminal
             // sweep. Its identity still produces an immediate normal exit.
-            Some(TerminalMonitorReason {
-                state: HewActorState::Stopped as i32,
-                crash_kind: 0,
-                end: crate::internal::types::ActorEndReason::Stopped,
-            })
+            Some(TerminalMonitorReason::stopped())
         } else {
             shard
                 .monitors
@@ -1499,7 +1523,7 @@ unsafe fn register_local_monitor(
     crate::tracing::record_substrate_event(target_id, crate::tracing::SPAN_MONITOR_CREATED, 0);
 
     if let Some(reason) = terminal_reason {
-        let down = HewDownMessage::local(ref_id, target_id, reason.end, reason.crash_kind);
+        let down = HewDownMessage::local(ref_id, target_id, reason);
         deliver_down_message(watcher_id, down);
     }
 
@@ -1556,19 +1580,22 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
             for _ in 0..2 {
-                let Some(target) = crate::supervisor::current_actor_role_identity(token) else {
-                    let state = monitor_state();
-                    let ref_id = state
-                        .next_observation_id()
-                        .unwrap_or_else(|| observation_ids_exhausted());
-                    // This role has no current incarnation. Report the stable
-                    // role identity once with a normal terminal reason; a
-                    // later replacement is a separate observation.
-                    deliver_down_message(watcher_id, HewDownMessage::role_stopped(ref_id, token));
-                    // SAFETY: inherited from this function's writable output
-                    // pointer contract.
-                    unsafe { *out_monitor_id = ref_id };
-                    return 0;
+                let target = match crate::supervisor::current_actor_role(token) {
+                    crate::supervisor::RoleOccupant::Occupied(target) => target,
+                    crate::supervisor::RoleOccupant::Vacant(last) => {
+                        let state = monitor_state();
+                        let ref_id = state
+                            .next_observation_id()
+                            .unwrap_or_else(|| observation_ids_exhausted());
+                        // This role has no current incarnation. Report the
+                        // stable role identity once with how its last occupant
+                        // ended; a later replacement is a separate observation.
+                        deliver_down_message(watcher_id, HewDownMessage::role(ref_id, token, last));
+                        // SAFETY: inherited from this function's writable
+                        // output pointer contract.
+                        unsafe { *out_monitor_id = ref_id };
+                        return 0;
+                    }
                 };
                 // Pin the exact incarnation selected under the supervisor's
                 // roster lock; a replacement carries a different id.
@@ -1765,9 +1792,7 @@ pub extern "C" fn hew_actor_demonitor(ref_id: u64) {
 /// dead actor and sends DOWN messages to all monitoring actors.
 pub(crate) fn notify_monitors_on_end(
     target: ActorIncarnation,
-    reason: i32,
-    crash_kind: u32,
-    end: crate::internal::types::ActorEndReason,
+    reason: TerminalMonitorReason,
     close_fault: Option<&(i32, String)>,
 ) {
     let actor_id = target.actor_id();
@@ -1784,14 +1809,7 @@ pub(crate) fn notify_monitors_on_end(
     let (monitors, remote_watchers) = state.table[shard_index].access(|shard| {
         let monitors = shard.monitors.remove(&actor_id).unwrap_or_default();
         if crate::lifetime::live_actors::has_identity(target) {
-            shard.terminal_reasons.insert(
-                actor_id,
-                TerminalMonitorReason {
-                    state: reason,
-                    crash_kind,
-                    end,
-                },
-            );
+            shard.terminal_reasons.insert(actor_id, reason);
         }
 
         // Also remove from ref_to_monitor mapping
@@ -1827,7 +1845,7 @@ pub(crate) fn notify_monitors_on_end(
     for (monitor_id, watcher_actor_id) in claimed {
         deliver_down_message(
             watcher_actor_id,
-            HewDownMessage::local(monitor_id, actor_id, end, crash_kind),
+            HewDownMessage::local(monitor_id, actor_id, reason),
         );
     }
 
@@ -1838,23 +1856,24 @@ pub(crate) fn notify_monitors_on_end(
     // node/conn-mgr is installed (R7), so the local sweep above is unaffected.
     crate::platform::host_io::fan_out_remote_monitor_down(
         remote_watchers,
-        reason,
-        crash_kind,
-        end,
+        reason.state,
+        reason.crash_kind,
+        reason.end,
         close_fault,
     );
 }
 
 #[cfg(test)]
-pub(crate) fn notify_monitors_on_death(actor_id: u64, reason: i32, crash_kind: u32) {
+pub(crate) fn notify_monitors_on_death(actor_id: u64, state: i32, code: i32) {
     let target =
         crate::lifetime::live_actors::identity_of_serial(crate::pid::hew_pid_serial(actor_id))
             .unwrap_or_else(|| ActorIncarnation::from_parts(actor_id, HewLocalPidId::INVALID));
     notify_monitors_on_end(
         target,
-        reason,
-        crash_kind,
-        crate::internal::types::ActorEndReason::from_terminal(reason, false),
+        TerminalMonitorReason::new(
+            crate::internal::types::ActorEndReason::from_terminal(state, false),
+            code,
+        ),
         None,
     );
 }
@@ -2158,13 +2177,12 @@ mod tests {
             crate::link::hew_native_actor_unlink(token);
 
             let crash = crate::internal::types::HEW_TRAP_DIVIDE_BY_ZERO;
-            let crash_kind =
-                crate::internal::types::CrashKind::tag_from_error_code(crash).cast_unsigned();
+            let crash_kind = crate::internal::types::CrashKind::tag_from_error_code(crash);
             (*target)
                 .actor_state
                 .store(HewActorState::Crashed as i32, Ordering::Release);
             (*target).error_code.store(crash, Ordering::Release);
-            notify_monitors_on_death(target_id, HewActorState::Crashed as i32, crash_kind);
+            notify_monitors_on_death(target_id, HewActorState::Crashed as i32, crash);
             assert_eq!(crate::actor::hew_actor_free(target), 0);
             assert!(pin_actor_by_id(target_id).is_none());
             (*watcher)
@@ -2174,8 +2192,11 @@ mod tests {
             assert_eq!(crate::link::hew_native_actor_link(token), 0);
             let mailbox = (*watcher).mailbox.cast::<mailbox::HewMailbox>();
             let exit = mailbox::hew_mailbox_try_recv_sys(mailbox);
-            assert!(!exit.is_null(), "retired link target must deliver its exit");
+            assert!(!exit.is_null(), "retired link target must deliver a crash");
             assert_eq!((*exit).msg_type, HewSysMsg::Exit.as_i32());
+            let payload = *((*exit).data.cast::<crate::link::ExitMessage>());
+            assert_eq!(payload.reason, crash);
+            assert_eq!(payload.crash_kind, crash_kind);
             mailbox::hew_msg_node_free(exit);
             for _ in 0..2 {
                 let previous_id = id;
@@ -2192,7 +2213,7 @@ mod tests {
                 assert_eq!(down.target.kind, DOWN_TARGET_LOCAL);
                 assert_eq!(down.target.slot, crate::pid::hew_pid_serial(target_id));
                 assert_eq!(down.reason_kind, DOWN_REASON_CRASHED);
-                assert_eq!(down.crash_kind, crash_kind);
+                assert_eq!(down.crash_kind, crash_kind.cast_unsigned());
                 mailbox::hew_msg_node_free(node);
                 hew_actor_demonitor(id);
                 assert!(!has_monitor_ref_in_any_index(id));
@@ -2901,15 +2922,19 @@ mod tests {
         let _enter = unsafe { crate::runtime::enter(&rt) };
         let token = rt.live_actors.register_exact_for_test(71_200);
 
-        notify_monitors_on_death(71_200, HewActorState::Crashed as i32, 0);
+        let crash = crate::internal::types::HEW_TRAP_HEAP_EXCEEDED;
+        notify_monitors_on_death(71_200, HewActorState::Crashed as i32, crash);
 
         monitor_shard_for_runtime_test(&rt, 71_200).read_access(|shard| {
             assert_eq!(
                 shard.terminal_reasons.get(&71_200).copied(),
                 Some(TerminalMonitorReason {
                     state: HewActorState::Crashed as i32,
-                    crash_kind: 0,
+                    crash_kind: crate::internal::types::CrashKind::HeapExceeded
+                        .tag()
+                        .cast_unsigned(),
                     end: crate::internal::types::ActorEndReason::Crashed,
+                    code: crash,
                 }),
                 "the installed runtime's monitor table must record the terminal sweep"
             );
@@ -3364,6 +3389,7 @@ mod tests {
                     state: HewActorState::Stopped as i32,
                     crash_kind: 0,
                     end: crate::internal::types::ActorEndReason::Stopped,
+                    code: 0,
                 },
                 close_fault: Some((212, "late cleanup failure".into())),
             };
@@ -3381,9 +3407,7 @@ mod tests {
             );
             notify_monitors_on_end(
                 ActorIncarnation::of(actor),
-                expected.reason.state,
-                expected.reason.crash_kind,
-                expected.reason.end,
+                expected.reason,
                 expected.close_fault.as_ref(),
             );
             assert_eq!(

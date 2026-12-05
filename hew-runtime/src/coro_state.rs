@@ -18,29 +18,8 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 /// actor stream. The source-facing failure remains `HEW_FAULT_CANCELLED`.
 const ACTOR_STREAM_READER_CLOSED_REASON: i32 = i32::MIN + 1;
 
-/// ABI-visible coroutine outcome. A yielded value is available until the
-/// generator's next resume; every terminal outcome requires frame destruction.
-#[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoroStatus {
-    Pending = 0,
-    Complete = 1,
-    Fault = 2,
-    Cancelled = 3,
-    Yielded = 4,
-}
-
-impl CoroStatus {
-    pub(crate) fn from_private_status(status: i32) -> Self {
-        if status == 0 {
-            Self::Complete
-        } else if status == crate::fault::HEW_FAULT_CANCELLED {
-            Self::Cancelled
-        } else {
-            Self::Fault
-        }
-    }
-}
+mod status;
+pub use status::CoroStatus;
 
 /// One local completion record, with the exact compiler-private C ABI.
 #[repr(transparent)]

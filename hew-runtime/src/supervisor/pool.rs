@@ -480,10 +480,7 @@ fn register_native_child(
     let invalid = crate::lifetime::local_handles::HewLocalPidId::INVALID;
     let next_identity = s.next_child_spec_identity.checked_add(1)?;
     let index = if child.role_kind == ROLE_KIND_SUPERVISOR {
-        let index = s.child_supervisors.len();
-        s.child_supervisors.push(ptr::null_mut());
-        s.child_supervisor_tokens.push(invalid);
-        s.child_supervisor_specs.push(Some(SupervisorChildSpec {
+        let spec = SupervisorChildSpec {
             spawn: SupervisorChildSpawn::Native {
                 spawn: child.spawn,
                 config: s.config_buf.cast_const(),
@@ -493,8 +490,9 @@ fn register_native_child(
             stop_ns: child.stop_ns,
             spent: false,
             backoff: child.backoff(),
-        }));
-        index
+        };
+        // SAFETY: a reserved role starts vacant; construction publishes it.
+        unsafe { s.push_nested(ptr::null_mut(), invalid, Some(spec)) }
     } else {
         let index = s.children.len();
         let mut spec = InternalChildSpec::default();
@@ -596,8 +594,8 @@ pub(super) unsafe fn adopt_native_child(
             (*nested).index_in_parent = index;
             roots::hew_shutdown_unregister_supervisor(nested);
         }
-        roster.child_supervisors[index] = nested;
-        roster.child_supervisor_tokens[index] = token;
+        // SAFETY: the pin retains this fresh subtree.
+        unsafe { roster.publish_nested(index, nested, token) };
         return true;
     }
     if role_kind != ROLE_KIND_ACTOR {
@@ -636,7 +634,14 @@ pub(super) unsafe fn adopt_native_child(
     true
 }
 
-/// Read the immutable extent of a native pool from its owning roster.
+/// The extent of a pool supervisor's roster; none for any other strategy.
+pub(super) fn pool_extent(supervisor: &HewSupervisor, roster: &SupervisorRoster) -> Option<usize> {
+    (supervisor.strategy == STRATEGY_SIMPLE_ONE_FOR_ONE).then_some(roster.child_count)
+}
+
+/// Read the immutable extent of a native pool: from its live roster, or from
+/// the ends its last incarnation recorded once its tree has ended, so its
+/// member roles still answer.
 ///
 /// The view under construction holds `token`, the supervisor value its
 /// projection consumed. A refusal produces no view, so it releases that value.
@@ -648,16 +653,12 @@ pub unsafe extern "C" fn hew_supervisor_native_pool_count(
     token: crate::lifetime::local_handles::HewLocalPidId,
     fault: *mut *mut crate::fault::HewFault,
 ) -> i64 {
-    if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) {
-        // SAFETY: the pin retains this supervisor throughout the roster read.
-        let supervisor = unsafe { &*pin.supervisor() };
-        if supervisor.strategy == STRATEGY_SIMPLE_ONE_FOR_ONE {
-            #[expect(
-                clippy::cast_possible_wrap,
-                reason = "native pool construction bounds the roster count by i32::MAX"
-            )]
-            return supervisor.roster.lock_or_recover().child_count as i64;
-        }
+    if let Some(count) = crate::supervisor::last_pool_extent(token) {
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "native pool construction bounds the roster count by i32::MAX"
+        )]
+        return count as i64;
     }
     crate::lifetime::local_handles::hew_actor_handle_release(token);
     if !fault.is_null() {
@@ -717,18 +718,26 @@ pub extern "C" fn hew_supervisor_native_role_owner(
     )
 }
 
-/// Freeze exact child completions before closing the owner's direct route.
+/// Freeze exact child completions before closing the owner's direct route,
+/// and record its role ends: the child each actor role holds or last held,
+/// the last incarnation of each nested role, and a pool's extent.
 ///
 /// # Safety
 /// `supervisor` is pinned or exclusively owned until this snapshot returns.
-pub(crate) unsafe fn snapshot_role_wait_targets(
+pub(crate) unsafe fn snapshot_final_roster(
     supervisor: *mut HewSupervisor,
-) -> (
-    Vec<Option<crate::actor_native::NativeWaitTarget>>,
-    Vec<Option<crate::actor_native::NativeWaitTarget>>,
-) {
+) -> crate::lifetime::local_handles::FinalRoster {
     // SAFETY: the caller's pin or teardown claim retains this supervisor.
     let roster = unsafe { &(*supervisor).roster }.lock_or_recover();
+    // SAFETY: the same pin or claim retains the allocation's role ends.
+    unsafe { &(*supervisor).role_ends }.set(crate::lifetime::local_handles::FinalEnds {
+        actors: (0..roster.children.len())
+            .map(|index| roster.last_occupant(index))
+            .collect(),
+        nested: roster.child_supervisor_last.clone(),
+        // SAFETY: the same pin or claim retains the allocation.
+        pool: unsafe { pool_extent(&*supervisor, &roster) },
+    });
     let actors = roster
         .children
         .iter()
@@ -771,7 +780,7 @@ pub(crate) unsafe fn snapshot_role_wait_targets(
                 })
         })
         .collect();
-    (actors, nested)
+    crate::lifetime::local_handles::FinalRoster { actors, nested }
 }
 
 /// Request a transition for the nested supervisor selected by a stable role.

@@ -161,45 +161,86 @@ fn fault_publication_guard_survives_reset_and_nested_completion() {
 }
 
 #[cfg(hew_fault_loom)]
-pub(crate) fn verify() {
+pub(crate) fn verify(selection: Option<&str>) {
     use loom::{sync::Arc, thread};
-    for shutdown in [false, true] {
-        let mut model = loom::model::Builder::new();
-        model.preemption_bound = None;
-        model.max_permutations = None;
-        model.max_duration = None;
-        model.checkpoint_file = None;
-        model.expect_explicit_explore = false;
-        model.check(move || {
+    let mut models = Vec::new();
+    for (name, shutdown) in [("publication_exit", false), ("publication_shutdown", true)] {
+        models.push(crate::models::model(name, move || {
+            let mut builder = loom::model::Builder::new();
+            builder.preemption_bound = None;
+            builder.max_permutations = None;
+            builder.max_duration = None;
+            builder.checkpoint_file = None;
+            builder.expect_explicit_explore = false;
+            builder.check(move || {
+                let authority = Arc::new(ExitStatusAuthority::new());
+                authority.begin_publication();
+                let source = authority.clone();
+                let publisher = thread::spawn(move || {
+                    let record = source.open_record();
+                    source.end_publication();
+                    record
+                });
+                assert!(
+                    if shutdown {
+                        authority.unsettled()
+                    } else {
+                        authority.faulted()
+                    },
+                    "fault: crash publication briefly reported successful process status"
+                );
+                let record = publisher.join().unwrap();
+                assert!(
+                    authority.faulted() && authority.unsettled(),
+                    "fault: published crash disappeared"
+                );
+                assert!(authority.settle(record, FaultRuling::Handled));
+                assert!(
+                    !authority.faulted() && !authority.unsettled(),
+                    "fault: actual recovery failed to clear its record"
+                );
+            });
+        }));
+    }
+    models.push(crate::models::model("two_crashes", || {
+        let mut builder = loom::model::Builder::new();
+        builder.preemption_bound = None;
+        builder.max_permutations = None;
+        builder.max_duration = None;
+        builder.checkpoint_file = None;
+        builder.expect_explicit_explore = false;
+        builder.check(|| {
             let authority = Arc::new(ExitStatusAuthority::new());
             authority.begin_publication();
-            let source = authority.clone();
+            authority.begin_publication();
+            let other = authority.clone();
             let publisher = thread::spawn(move || {
-                let record = source.open_record();
-                source.end_publication();
+                let record = other.open_record();
+                other.end_publication();
                 record
             });
-            assert!(
-                if shutdown {
-                    authority.unsettled()
-                } else {
-                    authority.faulted()
-                },
-                "fault: crash publication briefly reported successful process status"
-            );
-            let record = publisher.join().unwrap();
-            assert!(authority.faulted(), "fault: published crash disappeared");
-            assert!(authority.settle(record, FaultRuling::Handled));
+            let first = authority.open_record();
+            authority.end_publication();
+            let second = publisher.join().unwrap();
+            assert_ne!(first, second, "fault: two crashes at once share one record");
+            for (open, record) in [(2, first), (1, second)] {
+                assert_eq!(
+                    authority.open_count(),
+                    open,
+                    "fault: one crash overwrote another's record"
+                );
+                assert!(authority.faulted(), "fault: an unsettled crash disappeared");
+                assert!(
+                    authority.settle(record, FaultRuling::Handled),
+                    "fault: a crash lost its record"
+                );
+            }
             assert!(
                 !authority.faulted(),
-                "fault: actual recovery failed to clear its record"
+                "fault: settled crashes stayed failing"
             );
         });
-        println!(
-            "Verified fault publication_{} (all interleavings)",
-            if shutdown { "shutdown" } else { "exit" }
-        );
-    }
+    }));
     for (name, first, second) in [
         ("single_ruling", FaultRuling::Handled, FaultRuling::Handled),
         (
@@ -218,34 +259,37 @@ pub(crate) fn verify() {
             FaultRuling::ArmedForRestart,
         ),
     ] {
-        let mut model = loom::model::Builder::new();
-        model.preemption_bound = None;
-        model.max_permutations = None;
-        model.max_duration = None;
-        model.checkpoint_file = None;
-        model.expect_explicit_explore = false;
-        model.check(move || {
-            let authority = Arc::new(ExitStatusAuthority::new());
-            let record = authority.open_record();
-            let a = authority.clone();
-            let one = thread::spawn(move || a.settle(record, first));
-            let a = authority.clone();
-            let two = thread::spawn(move || a.settle(record, second));
-            let settled = usize::from(one.join().unwrap()) + usize::from(two.join().unwrap());
-            let final_ruling = matches!(first, FaultRuling::Handled | FaultRuling::Unrecovered)
-                || matches!(second, FaultRuling::Handled | FaultRuling::Unrecovered);
-            assert_eq!(
-                settled,
-                usize::from(final_ruling),
-                "fault: racing rulings lost or duplicated settlement authority"
-            );
-            let terminal = first == FaultRuling::Unrecovered || second == FaultRuling::Unrecovered;
-            assert_eq!(
-                authority.faulted(),
-                terminal || !final_ruling,
-                "fault: provisional plans or unrelated recovery masked failure"
-            );
-        });
-        println!("Verified fault {name} (all interleavings)");
+        models.push(crate::models::model(name, move || {
+            let mut builder = loom::model::Builder::new();
+            builder.preemption_bound = None;
+            builder.max_permutations = None;
+            builder.max_duration = None;
+            builder.checkpoint_file = None;
+            builder.expect_explicit_explore = false;
+            builder.check(move || {
+                let authority = Arc::new(ExitStatusAuthority::new());
+                let record = authority.open_record();
+                let a = authority.clone();
+                let one = thread::spawn(move || a.settle(record, first));
+                let a = authority.clone();
+                let two = thread::spawn(move || a.settle(record, second));
+                let settled = usize::from(one.join().unwrap()) + usize::from(two.join().unwrap());
+                let final_ruling = matches!(first, FaultRuling::Handled | FaultRuling::Unrecovered)
+                    || matches!(second, FaultRuling::Handled | FaultRuling::Unrecovered);
+                assert_eq!(
+                    settled,
+                    usize::from(final_ruling),
+                    "fault: racing rulings lost or duplicated settlement authority"
+                );
+                let terminal =
+                    first == FaultRuling::Unrecovered || second == FaultRuling::Unrecovered;
+                assert_eq!(
+                    authority.faulted(),
+                    terminal || !final_ruling,
+                    "fault: provisional plans or unrelated recovery masked failure"
+                );
+            });
+        }));
     }
+    crate::models::run("fault", selection, models);
 }

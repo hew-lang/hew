@@ -1,0 +1,13 @@
+[[case]]
+id = "sched-fair-bystander-driver"
+intent = "On the deterministic driver, a bystander asked from main beside eight endless relay pairs answers at least 500 calls, and every relay makes at least 100 passes and a sixteenth of the fastest's."
+source = "cases/sched-fair-bystander.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "bystander served; every relay kept its share\n"
+exit = 0

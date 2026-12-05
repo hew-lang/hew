@@ -22,7 +22,7 @@ macro_rules! cabi_guard {
 #[cfg(any(feature = "await_race", feature = "read_slot"))]
 #[path = "../../../hew-runtime/src/await_cancel.rs"]
 mod await_cancel;
-#[cfg(all(kani, feature = "await"))]
+#[cfg(all(kani, any(feature = "await", feature = "read_slot")))]
 #[path = "../../../hew-runtime/src/await_state.rs"]
 mod await_state;
 #[cfg(feature = "managed_budget")]
@@ -44,10 +44,17 @@ mod cancel_token;
 #[cfg(feature = "sleep_teardown")]
 #[path = "../../../hew-runtime/src/coro_sleep.rs"]
 mod coro_sleep;
+#[path = "../../../hew-runtime/src/coro_state/status.rs"]
+mod coro_status;
 #[cfg(all(test, feature = "failure_properties"))]
 #[path = "timer_deadline_properties.rs"]
 mod deadline_failure_properties;
 mod environment;
+#[cfg(any(feature = "semaphore", feature = "vector"))]
+#[path = "../../../hew-runtime/src/failure_kinds.rs"]
+mod failure_kinds;
+#[path = "../../../hew-runtime/src/fault/codes.rs"]
+mod fault_codes;
 #[cfg(all(kani, feature = "deadline"))]
 #[path = "timer_deadline.rs"]
 mod formal_deadline;
@@ -57,6 +64,16 @@ mod managed_budget;
 #[cfg(any(feature = "heap", feature = "vector"))]
 #[path = "../../../hew-runtime/src/mem.rs"]
 mod mem;
+#[cfg(any(
+    feature = "loom",
+    feature = "executor_loom",
+    feature = "channel_loom",
+    feature = "fault_loom",
+    feature = "reactor_loom",
+    feature = "periodic_loom",
+    feature = "worker_wake_loom"
+))]
+mod models;
 #[cfg(feature = "supervisor")]
 #[path = "../../../hew-runtime/src/lifetime/pin_state.rs"]
 mod pin_state;
@@ -109,6 +126,8 @@ use environment::bytes;
     not(feature = "executor")
 ))]
 use environment::internal;
+#[cfg(feature = "runtime_loom")]
+use environment::observe;
 #[cfg(feature = "channel")]
 use environment::pid;
 #[cfg(any(
@@ -142,9 +161,9 @@ pub use executor::verify as verify_executor;
 fn set_last_error(_: impl AsRef<str>) {}
 #[cfg(kani)]
 mod checks;
-#[cfg(all(kani, feature = "root_driver"))]
+#[cfg(feature = "root_driver")]
 mod root_driver;
-#[cfg(all(kani, feature = "root_driver"))]
+#[cfg(feature = "root_driver")]
 use root_driver::cont;
 #[cfg(any(feature = "loom", feature = "channel_loom", feature = "executor_loom"))]
 fn loom_model(bound: Option<usize>) -> loom::model::Builder {
@@ -177,28 +196,17 @@ pub use debugger_publication::debugger_pointer_during_publication;
 mod runtime_handle_loom;
 #[cfg(feature = "runtime_loom")]
 pub use runtime_handle_loom::runtime_handle_revive_release;
-#[cfg(all(kani, feature = "root_driver"))]
+#[cfg(feature = "root_driver")]
 #[path = "../../../hew-runtime/src/coro_root/poll.rs"]
 mod root_poll;
 #[cfg(feature = "loom")]
 pub fn verify_concurrent_compositions(selection: Option<&str>) {
-    if matches!(
-        selection,
-        Some("semaphore" | "supervisor" | "managed_budget" | "read_slot")
-    ) {
-        lifecycle::verify(selection.unwrap());
-    } else {
-        concurrent::verify(selection);
-        if selection.is_none() {
-            for name in ["semaphore", "supervisor", "managed_budget", "read_slot"] {
-                lifecycle::verify(name);
-            }
-        }
-    }
+    let models = concurrent::models().into_iter().chain(lifecycle::models());
+    models::run("composition", selection, models.collect());
 }
 
 #[cfg(feature = "vector")]
-mod vector_host;
+pub mod vector_host;
 #[cfg(feature = "vector")]
 use vector_host::{code_owner, owned_value_budget, release_walker, string, trait_object};
 #[cfg(feature = "vector")]
@@ -227,8 +235,8 @@ pub use channels::verify;
 mod fault_records;
 
 #[cfg(feature = "fault_loom")]
-pub fn verify_faults() {
-    fault_records::formal::verify();
+pub fn verify_faults(selection: Option<&str>) {
+    fault_records::formal::verify(selection);
 }
 
 #[cfg(feature = "restart")]
@@ -256,6 +264,13 @@ mod scheduler_wake;
 mod worker_wake;
 #[cfg(feature = "worker_wake_loom")]
 pub use worker_wake::verify as verify_worker_wake;
+
+// The wait slot's own Loom models, run against the production slot.
+#[cfg(all(test, feature = "wait_slot_loom"))]
+mod wait_slot;
+#[cfg(all(test, feature = "wait_slot_loom"))]
+#[path = "../../../hew-runtime/src/actor_native_wait_graph_loom.rs"]
+mod wait_slot_models;
 
 #[cfg(feature = "periodic_loom")]
 mod periodic;

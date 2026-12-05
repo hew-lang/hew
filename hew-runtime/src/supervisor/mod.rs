@@ -40,6 +40,7 @@ fn supervisor_strategy_name(strategy: c_int) -> &'static str {
         STRATEGY_ONE_FOR_ONE => "one_for_one",
         STRATEGY_ONE_FOR_ALL => "one_for_all",
         STRATEGY_REST_FOR_ONE => "rest_for_one",
+        STRATEGY_SIMPLE_ONE_FOR_ONE => "simple_one_for_one",
         _ => "unknown",
     }
 }
@@ -487,6 +488,61 @@ pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
 pub const RESTART_TEMPORARY: c_int = 2;
 
+/// The child an actor role last held, which an observation of the vacant role
+/// answers for (spec 5.7.1).
+#[derive(Clone, Debug)]
+pub(crate) enum LastOccupant {
+    /// It ended as its end event reported, with the code it crashed with.
+    Ended(crate::monitor::TerminalMonitorReason),
+    /// The child itself, still in the role or taken out of it by the
+    /// supervisor, so no end event reports it. Its completion records its end
+    /// once it finishes; until then an observation follows the child.
+    Child {
+        actor: crate::lifetime::live_actors::ActorIncarnation,
+        completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
+    },
+}
+
+impl LastOccupant {
+    /// # Safety
+    ///
+    /// The caller's roster guard keeps `child` live.
+    unsafe fn child(child: *mut HewActor) -> Self {
+        // SAFETY: forwarded from this function's contract.
+        let actor = unsafe { &*child };
+        Self::Child {
+            // SAFETY: forwarded from this function's contract.
+            actor: unsafe { crate::lifetime::live_actors::ActorIncarnation::of(child) },
+            completion: actor.native_completion().cloned(),
+        }
+    }
+}
+
+/// How a role's last occupant left it, recorded in the roster critical section
+/// that empties its slot.
+#[derive(Clone, Debug)]
+pub(crate) struct Vacancy {
+    pub(crate) last: LastOccupant,
+    /// Whether the supervisor brings the role back, decided from the same
+    /// facts an occupied slot's answer reads, so a call answers the same
+    /// before and after the slot empties while the ruling is pending.
+    returns: bool,
+}
+
+/// Whether a child declared with `policy` comes back after it ends with `end`
+/// (spec 5.2): a permanent child always, a transient one unless it stopped,
+/// and a temporary one never.
+pub(crate) fn restart_policy_restarts(
+    policy: c_int,
+    end: crate::internal::types::ActorEndReason,
+) -> bool {
+    match policy {
+        RESTART_PERMANENT => true,
+        RESTART_TRANSIENT => end != crate::internal::types::ActorEndReason::Stopped,
+        _ => false,
+    }
+}
+
 /// Read the declared child's stop bound while its incarnation remains owned:
 /// nanoseconds, or `-1` when it has none.
 /// # Safety
@@ -603,12 +659,43 @@ struct DelayedRestartEvent {
     fault_record: u64,
 }
 
+/// How a group restart is stopping one incarnation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SiblingStop {
+    /// Its running turn and queued requests may finish within its bound.
+    Graceful,
+    /// It was terminated.
+    Terminated,
+    /// A worker-less runtime stopped it synchronously.
+    Stopped,
+}
+
 /// One incarnation a group restart stopped and waits for.
 struct StoppedIncarnation {
     /// The stopped actor, freed once it finishes; null for a nested
     /// supervisor, whose own teardown frees it.
     actor: *mut HewActor,
     completion: Arc<crate::actor_native::NativeActorCompletion>,
+    stop: SiblingStop,
+    /// The child's `stop:` bound, armed against the group's waker; an actor
+    /// still stopping gracefully when it passes is terminated.
+    deadline: Option<Box<crate::coro_sleep::HewCoroSleep>>,
+}
+
+impl StoppedIncarnation {
+    /// An actor whose stop has not finished, so it can still be cut short.
+    fn unfinished_actor(&self) -> bool {
+        !self.actor.is_null() && !self.completion.is_finished()
+    }
+
+    /// Terminate this actor's graceful stop.
+    fn terminate(&mut self) {
+        self.stop = SiblingStop::Terminated;
+        self.deadline = None;
+        // SAFETY: the group owns this detached incarnation until it finishes,
+        // and an unfinished one has not been freed.
+        unsafe { actor::hew_actor_terminate(self.actor) };
+    }
 }
 
 /// A group restart waiting for the incarnations it stopped to finish their
@@ -623,6 +710,8 @@ struct PendingGroupRestart {
     /// Registered with every completion in `stopping`; the registrations are
     /// weak, so this is what keeps them live.
     waker: Arc<crate::wake::OwnedWaker>,
+    /// The roles this restart takes, shared with what it stops.
+    shared: Arc<GroupStop>,
 }
 
 impl PendingGroupRestart {
@@ -636,6 +725,10 @@ impl PendingGroupRestart {
             construction: None,
             waker: group_restart_waker(supervisor, Arc::clone(&readiness)),
             readiness,
+            shared: Arc::new(GroupStop {
+                supervisor,
+                roles: Mutex::new(Vec::new()),
+            }),
         }
     }
 
@@ -643,6 +736,21 @@ impl PendingGroupRestart {
         self.stopping
             .iter()
             .all(|stopped| stopped.completion.is_finished())
+    }
+
+    /// Terminate every stopped actor still stopping gracefully when its
+    /// `stop:` bound has passed.
+    fn terminate_overdue(&mut self) {
+        for stopped in &mut self.stopping {
+            let overdue = stopped.deadline.as_deref().is_some_and(|sleep| {
+                // SAFETY: the group owns this live sleep operation.
+                let status = unsafe { crate::coro_sleep::hew_coro_sleep_status(sleep) };
+                status != crate::coro_state::CoroStatus::Pending as i32
+            });
+            if overdue && stopped.stop == SiblingStop::Graceful && stopped.unfinished_actor() {
+                stopped.terminate();
+            }
+        }
     }
 
     /// Free every stopped actor that has finished and keep only the ones
@@ -660,21 +768,101 @@ impl PendingGroupRestart {
         });
     }
 
-    /// Give up on the restart: every record is unrecovered, and a stopped
-    /// actor that has not finished yet is freed off this thread.
+    /// Give up on the restart once nothing it stopped is still stopping:
+    /// every record is unrecovered and every stopped actor is freed.
     fn abandon(mut self) {
         for (_, record) in self.failures.drain(..) {
             crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
         }
         self.release_finished();
-        spawn_deferred_restart_free(
-            self.stopping
-                .drain(..)
-                .filter(|stopped| !stopped.actor.is_null())
-                .map(|stopped| DeferredFree(stopped.actor))
-                .collect(),
-        );
     }
+}
+
+/// The roles one group restart takes. Each incarnation it stops shares it, as
+/// does each nested supervisor it stops, for the actors that one stops in
+/// turn. None of those roles returns before every one of those stops
+/// finishes, so a stopping turn that waits for one of them waits on its own
+/// stop.
+#[derive(Debug)]
+pub(crate) struct GroupStop {
+    supervisor: crate::lifetime::local_handles::HewLocalPidId,
+    roles: Mutex<Vec<RestartChildRole>>,
+}
+
+impl GroupStop {
+    /// Whether this group restart takes the role at `slot` of `sup`.
+    fn takes(&self, sup: *mut HewSupervisor, slot: u32, nested: bool) -> bool {
+        // SAFETY: the caller's pin retains `sup`; its identity is immutable.
+        if unsafe { (*sup).local_pid_id } != self.supervisor {
+            return false;
+        }
+        // SAFETY: the caller's pin retains `sup` and its roster.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        restart::strategy_role_at(&roster, slot, nested)
+            .is_some_and(|role| self.roles.lock_or_recover().contains(&role))
+    }
+
+    /// Wake the restart waits on this group's supervisor, so a stopping turn
+    /// parked on one reads why it stops.
+    pub(crate) fn wake_waits(&self) {
+        if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(self.supervisor) {
+            wake_restart_waiters(pin.supervisor());
+        }
+    }
+}
+
+/// Why an actor is stopping, as a restart wait in its turn reads it: the
+/// group restart that stops it, or the supervisor whose stop takes it, with
+/// the group restarts that supervisor's stop belongs to.
+#[derive(Debug)]
+pub(crate) struct StopOrigin {
+    group: Option<Arc<GroupStop>>,
+    supervisor: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
+}
+
+impl StopOrigin {
+    /// Every group restart this stop belongs to.
+    fn groups(&self) -> Vec<Arc<GroupStop>> {
+        let mut groups: Vec<_> = self.group.iter().cloned().collect();
+        if let Some(control) = &self.supervisor {
+            control.group_stops(&mut groups);
+        }
+        groups
+    }
+}
+
+/// Record why `child` stops, before its stop request, and return the group
+/// restarts the stop belongs to, whose waits the caller wakes once the stop
+/// is requested.
+///
+/// # Safety
+/// The caller owns the live child it is about to stop.
+pub(crate) unsafe fn record_stop_origin(
+    child: *mut HewActor,
+    group: Option<Arc<GroupStop>>,
+    supervisor: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
+) -> Vec<Arc<GroupStop>> {
+    let origin = StopOrigin { group, supervisor };
+    let groups = origin.groups();
+    // SAFETY: the caller owns the live child.
+    if let Some(native) = unsafe { &*child }.native.as_ref() {
+        native.record_stop_origin(origin);
+    }
+    groups
+}
+
+/// The actor that owns the running work, a turn or a task one started, with
+/// the group restarts its stop belongs to, when it is stopping.
+pub(crate) fn current_stop_groups(
+) -> Option<(crate::lifetime::live_actors::ActorPin, Vec<Arc<GroupStop>>)> {
+    let owner = crate::lifetime::live_actors::pin_incarnation(crate::fault::owning_actor())?;
+    let groups = owner
+        .actor()
+        .native
+        .as_ref()
+        .and_then(crate::actor_native::NativeActor::stop_origin)
+        .map(StopOrigin::groups)?;
+    Some((owner, groups))
 }
 
 /// Readiness survives mailbox closure so the unique teardown owner can drain
@@ -1129,6 +1317,9 @@ pub(crate) struct SupervisorRoster {
     child_supervisors: Vec<*mut HewSupervisor>,
     child_supervisor_tokens: Vec<crate::lifetime::local_handles::HewLocalPidId>,
     child_supervisor_specs: Vec<Option<SupervisorChildSpec>>,
+    /// The incarnation last published into each nested role, kept after it
+    /// leaves the slot so a role path through the vacancy still reaches it.
+    child_supervisor_last: Vec<Option<crate::lifetime::local_handles::RoleOwner>>,
     retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
     pending_group_restart: Option<PendingGroupRestart>,
     restart_times: restart_history::RestartHistory,
@@ -1144,6 +1335,67 @@ pub(crate) struct SupervisorRoster {
 // borrows. Every access occurs while the owning supervisor's mutex is held;
 // destruction first closes external access and drains admitted operations.
 unsafe impl Send for SupervisorRoster {}
+
+impl SupervisorRoster {
+    /// Append a nested role held by `child`.
+    ///
+    /// # Safety
+    ///
+    /// `child` is null or a live supervisor allocation.
+    unsafe fn push_nested(
+        &mut self,
+        child: *mut HewSupervisor,
+        token: crate::lifetime::local_handles::HewLocalPidId,
+        spec: Option<SupervisorChildSpec>,
+    ) -> usize {
+        let index = self.child_supervisors.len();
+        self.child_supervisors.push(ptr::null_mut());
+        self.child_supervisor_tokens
+            .push(crate::lifetime::local_handles::HewLocalPidId::INVALID);
+        self.child_supervisor_specs.push(spec);
+        self.child_supervisor_last.push(None);
+        if !child.is_null() {
+            // SAFETY: forwarded from this function's contract.
+            unsafe { self.publish_nested(index, child, token) };
+        }
+        index
+    }
+
+    /// Publish `child` as the current incarnation of nested role `index`.
+    ///
+    /// # Safety
+    ///
+    /// `child` is a live supervisor allocation.
+    unsafe fn publish_nested(
+        &mut self,
+        index: usize,
+        child: *mut HewSupervisor,
+        token: crate::lifetime::local_handles::HewLocalPidId,
+    ) {
+        self.child_supervisors[index] = child;
+        self.child_supervisor_tokens[index] = token;
+        self.child_supervisor_last[index] = Some(crate::lifetime::local_handles::RoleOwner {
+            token,
+            // SAFETY: forwarded from this function's contract.
+            ends: Arc::clone(unsafe { &(*child).role_ends }),
+        });
+    }
+
+    /// The child actor role `index` holds, or the one that last held it.
+    fn last_occupant(&self, index: usize) -> Option<LastOccupant> {
+        let child = *self.children.get(index)?;
+        if child.is_null() {
+            return self
+                .child_specs
+                .get(index)?
+                .vacated
+                .as_ref()
+                .map(|vacancy| vacancy.last.clone());
+        }
+        // SAFETY: the roster keeps its non-null child live while borrowed.
+        Some(unsafe { LastOccupant::child(child) })
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Supervisor struct
@@ -1197,6 +1449,10 @@ pub struct HewSupervisor {
     /// Native coroutine observers retain their own wake targets and re-check
     /// the selected role after each restart or terminal ruling.
     native_restart_wakers: crate::wake::ReadinessRegistrations,
+
+    /// How this incarnation's roles stand when its direct route closes,
+    /// shared with its identity and with the parent role that holds it.
+    role_ends: Arc<crate::lifetime::local_handles::RoleEnds>,
 }
 
 #[cfg(test)]
@@ -1675,7 +1931,7 @@ unsafe fn begin_supervisor_access_close(
     // first. Later publishers refuse it, so this observer snapshot is final.
     request_supervisor_shutdown(sup);
     // SAFETY: this teardown owner keeps the raw allocation live until close.
-    control.retain_role_wait_targets(unsafe { snapshot_role_wait_targets(sup) });
+    control.retain_final_roster(unsafe { snapshot_final_roster(sup) });
     let won_close = control.begin_close();
     handles.retire_supervisor_route(&control);
     if won_close {
@@ -1842,6 +2098,11 @@ struct InternalChildSpec {
     /// nested roles, and makes an empty slot classify Dead instead of
     /// Transient. Set only by `mark_child_spec_spent`.
     spent: bool,
+    /// How the last occupant left the role, from the moment its slot empties
+    /// until a replacement is published. `None` while occupied, before the
+    /// role first empties, and once teardown takes the child, whose final
+    /// roster already names it.
+    vacated: Option<Vacancy>,
     name: *mut c_char,
     /// Immutable, reference-counted template generation. Restart clones this
     /// Arc under `roster`, then may call the user/codegen clone callback
@@ -1993,6 +2254,7 @@ impl Default for InternalChildSpec {
             identity: 0,
             revision: 1,
             spent: false,
+            vacated: None,
             name: ptr::null_mut(),
             state_template: Arc::new(ChildStateTemplate {
                 borrows_typed_fields: false,
@@ -2552,9 +2814,10 @@ fn take_child_slot(sup: *mut HewSupervisor, index: usize) -> *mut HewActor {
     child
 }
 
-/// Detach the current slot for one stable spec identity. The identity lookup
-/// and null publication are indivisible with dynamic swap-remove.
-fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> *mut HewActor {
+/// Detach the current slot for one stable spec identity, with the child's
+/// stop bound. The identity lookup and null publication are indivisible with
+/// dynamic swap-remove.
+fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> (*mut HewActor, i64) {
     // SAFETY: every caller keeps the supervisor live for this synchronous
     // operation; `roster` is the roster authority.
     let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -2563,32 +2826,60 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> *mut H
         .iter()
         .position(|candidate| candidate.identity == identity)
     else {
-        return ptr::null_mut();
+        return (ptr::null_mut(), 0);
     };
     let child = roster.children[index];
+    if !child.is_null() {
+        // The group restarts this role, and no end event reports the child it
+        // stops: observers follow the child itself until it finishes.
+        roster.child_specs[index].vacated = Some(Vacancy {
+            // SAFETY: the roster keeps the child live until it is detached here.
+            last: unsafe { LastOccupant::child(child) },
+            returns: true,
+        });
+    }
     roster.children[index] = ptr::null_mut();
-    child
+    (child, roster.child_specs[index].stop_ns)
 }
 
+/// Detach the incarnation an end event names, with the native hook's ruling,
+/// and record the role's vacancy in the same roster transaction.
 fn take_child_slot_for_event(
     sup: *mut HewSupervisor,
     index: usize,
     actor_id: u64,
-) -> Option<(*mut HewActor, u64)> {
+    end: crate::internal::types::ActorEndReason,
+    crash_code: c_int,
+) -> Option<(*mut HewActor, u64, Option<i32>)> {
     // SAFETY: dispatcher keeps `sup` live; the guard makes event validation,
     // stable-spec capture, and slot detachment one roster transaction.
-    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+    let mut guard = unsafe { &(*sup).roster }.lock_or_recover();
+    let roster = &mut *guard;
     let child = roster.children.get(index).copied()?;
     if child.is_null() {
         return None;
     }
     // SAFETY: the non-null roster slot owns the actor for this critical section.
-    if unsafe { (*child).id } != actor_id {
+    let child_ref = unsafe { &*child };
+    if child_ref.id != actor_id {
         return None;
     }
-    let identity = roster.child_specs.get(index)?.identity;
+    let native_action = child_ref
+        .native
+        .as_ref()
+        .and_then(crate::actor_native::NativeActor::crash_action);
+    let spec = roster.child_specs.get(index)?;
+    // SAFETY: the dispatcher keeps `sup` live for this roster transaction.
+    let returns = unsafe { role::role_returns(sup, roster, spec, end, native_action) };
+    let vacancy = Vacancy {
+        last: LastOccupant::Ended(crate::monitor::TerminalMonitorReason::new(end, crash_code)),
+        returns,
+    };
+    let spec = &mut roster.child_specs[index];
+    spec.vacated = Some(vacancy);
+    let identity = spec.identity;
     roster.children[index] = ptr::null_mut();
-    Some((child, identity))
+    Some((child, identity, native_action))
 }
 
 /// Stop this supervisor, notify waiters, and escalate `record` to the parent if

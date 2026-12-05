@@ -1,0 +1,13 @@
+[[case]]
+id = "driver-virtual-sleep-levels"
+intent = "On the deterministic driver, two sleeps whose timers lie in different wheel levels each return at their own instant, although the later one was set as the sooner one came near."
+source = "cases/driver-virtual-sleep-levels.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "300ms, 455ms\n20000ms, 25000ms\n"
+exit = 0

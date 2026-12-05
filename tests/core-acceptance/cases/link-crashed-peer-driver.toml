@@ -1,0 +1,13 @@
+[[case]]
+id = "link-crashed-peer-driver"
+intent = "On the deterministic driver, an actor that links to a peer which already crashed and was reclaimed fails with that crash."
+source = "cases/link-crashed-peer.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.env]
+HEW_DETERMINISTIC = "schedule=fifo"
+
+[case.expected]
+stdout = "linked after the peer crashed: survives=false\n"
+exit = 1

@@ -685,6 +685,15 @@ mod tests {
                 next_fire.load(Ordering::SeqCst) / 1_000_000,
                 first_fire + 40
             );
+            // Late by exactly one interval, the slot at the cursor is missed
+            // too.
+            let on_slot = first_fire + 50;
+            assert_eq!(crate::timer_wheel::timer_wheel_tick_to(wheel, on_slot), 1);
+            assert_eq!(
+                next_fire.load(Ordering::SeqCst) / 1_000_000,
+                first_fire + 60
+            );
+            assert_eq!(crate::timer_wheel::timer_wheel_tick_to(wheel, on_slot), 0);
             hew_actor_cancel_periodic(handle);
             hew_timer_wheel_free(wheel);
         }

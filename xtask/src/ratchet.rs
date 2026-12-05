@@ -1280,8 +1280,10 @@ mod tests {
 
     #[test]
     fn refuses_a_row_with_a_malformed_issue() {
-        let text = "corpus\t*\ta.hew\tcompile\tN123\tone\n";
-        let _ = parse_ledger(text).unwrap_err();
+        for issue in ["N123", "#", "#12x", "-"] {
+            let text = format!("corpus\t*\ta.hew\tcompile\t{issue}\tone\n");
+            let _ = parse_ledger(&text).unwrap_err();
+        }
     }
 
     #[test]

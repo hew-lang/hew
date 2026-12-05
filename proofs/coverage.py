@@ -94,7 +94,7 @@ def run(suite):
     output = TARGET / f"{suite}.json"
     output.write_text(json.dumps(record, indent=2) + "\n")
     command = (
-        ["make", "prove-runtime-checks"]
+        ["make", "--keep-going", "prove-runtime-checks"]
         if suite == "runtime"
         else [sys.executable, "proofs/llvm_frames/run.py"]
     )

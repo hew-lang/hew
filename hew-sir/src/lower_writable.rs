@@ -26,6 +26,15 @@ pub(super) struct Writeback {
     frames: Vec<(IndexedStep, ValueId, ValueId)>,
 }
 
+impl Writeback {
+    /// The collections and elements the path holds until it publishes.
+    pub(super) fn held(&self) -> impl Iterator<Item = ValueId> + '_ {
+        self.frames
+            .iter()
+            .flat_map(|(_, container, element)| [*container, *element])
+    }
+}
+
 /// Where a writable path publishes its updated leaf.
 pub(super) enum WritableRoot {
     /// A place of this body. `taken` marks a place the mutation took, which

@@ -1,0 +1,43 @@
+// A `var self` receiver's field may be empty on some paths inside the
+// method, as a local may; assigning it releases the old value only where one
+// is present, and the receiver is whole again before the method returns, for
+// a concrete receiver and in a generic instantiation.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+fn take(consume s: Seat) -> i64 { s.number }
+
+type Booth { seat: Seat; uses: i64; }
+impl Booth {
+    fn rotate(var self, retire: bool) -> i64 {
+        let spare: Option<Seat> = if retire { .Some(self.seat) } else { .None };
+        self.seat = Seat { number: 9 };
+        match spare { .Some(s) => take(s), .None => 0 }
+    }
+}
+
+type Holder<T> { item: T; }
+impl<T> Holder<T> {
+    fn swap(var self, c: bool, consume next: T) -> i64 {
+        var n = 0;
+        let spare: Option<T> = if c { .Some(self.item) } else { .None };
+        if c { n = 1; }
+        self.item = next;
+        if let .Some(t) = spare { drop_it(t); }
+        n
+    }
+}
+fn drop_it<T>(consume t: T) {}
+
+fn main() {
+    var b = Booth { seat: Seat { number: 1 }, uses: 0 };
+    println(b.rotate(true));
+    println(b.rotate(false));
+    var h = Holder { item: Seat { number: 20 } };
+    println(h.swap(true, Seat { number: 21 }));
+    println(h.swap(false, Seat { number: 22 }));
+    var g = Holder { item: 5 };
+    println(g.swap(true, 6));
+    println(g.item);
+    println("done");
+}

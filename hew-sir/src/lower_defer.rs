@@ -34,17 +34,28 @@ pub(super) struct BodyBoundary {
     fault_seats: Vec<SeatState>,
 }
 
-/// Which actor-state and receiver seats a path has taken, which locals it may
-/// have emptied, and which of either earlier paths left unsettled.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// Which places a path may have emptied, which of those it emptied on every
+/// path, and which a fault path left unsettled. Actor-state fields, `var
+/// self` receiver fields and locals are tracked alike: each one's storage
+/// records whether it holds a value, so paths join by union.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct SeatState {
-    pub(super) taken: BTreeSet<PlaceId>,
-    pub(super) locals: BTreeSet<PlaceId>,
+    /// Places a take may have emptied on some path here.
+    pub(super) maybe_empty: BTreeSet<PlaceId>,
+    /// The places in `maybe_empty` that every path here emptied. A store to
+    /// one has no previous value to release.
+    pub(super) empty: BTreeSet<PlaceId>,
+    /// Places that a fault path left empty where the checked source sees
+    /// them full, or full where it sees them empty: a step that can fail ran
+    /// inside a deferred action or a recovered scope while they differed.
+    /// Nothing may use them, since no single operation suits every path; a
+    /// store refills one. Each records what the drain's no-fault
+    /// alternative holds there, which its normal continuation resumes with.
     pub(super) unsettled: BTreeMap<PlaceId, CleanSeat>,
 }
 
-/// What an unsettled seat or local holds on a drain's no-fault alternative,
-/// where every deferred action ran to completion.
+/// What an unsettled place holds on a drain's no-fault alternative, where
+/// every deferred action ran to completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum CleanSeat {
     Taken,
@@ -53,109 +64,91 @@ pub(super) enum CleanSeat {
     Unknown,
 }
 
-/// How a refused step reaches an unsettled seat or local.
+/// How a refused step reaches an unsettled place.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum UnsettledUse {
     Use,
     Return,
 }
 
-/// What `place` holds on the no-fault alternative of a path that has taken
-/// the seats `taken`, may have emptied the locals `locals` and left
-/// `unsettled` unsettled.
-pub(super) fn holding(
-    taken: &BTreeSet<PlaceId>,
-    locals: &BTreeSet<PlaceId>,
-    unsettled: &BTreeMap<PlaceId, CleanSeat>,
-    place: PlaceId,
-) -> CleanSeat {
-    match unsettled.get(&place) {
-        Some(clean) => *clean,
-        None if taken.contains(&place) || locals.contains(&place) => CleanSeat::Taken,
-        None => CleanSeat::Full,
-    }
-}
-
 impl SeatState {
+    /// What `place` holds on this path's no-fault alternative.
     fn holding(&self, place: PlaceId) -> CleanSeat {
-        holding(&self.taken, &self.locals, &self.unsettled, place)
+        match self.unsettled.get(&place) {
+            Some(clean) => *clean,
+            None if self.maybe_empty.contains(&place) => CleanSeat::Taken,
+            None => CleanSeat::Full,
+        }
+    }
+
+    /// The places every one of `states` emptied, less those now unsettled.
+    fn common_empty(
+        states: &[SeatState],
+        unsettled: &BTreeMap<PlaceId, CleanSeat>,
+    ) -> BTreeSet<PlaceId> {
+        let mut empty = states
+            .first()
+            .map(|state| state.empty.clone())
+            .unwrap_or_default();
+        for state in &states[1..] {
+            empty.retain(|place| state.empty.contains(place));
+        }
+        empty.retain(|place| !unsettled.contains_key(place));
+        empty
     }
 
     /// The state where the paths in `states` meet at an ordinary join: a
-    /// local any path emptied may be empty, and a seat any path left
-    /// unsettled, or that some paths took and others did not, is unsettled.
-    /// What the no-fault alternative holds there is known only where every
-    /// path agrees. The checker refuses a join of source paths that disagree
-    /// on a seat; only a fault inside a deferred action reaches one.
+    /// place any path emptied may be empty, and one any path left unsettled
+    /// is unsettled. What the no-fault alternative holds there is known only
+    /// where every path agrees.
     pub(super) fn meet(states: &[SeatState]) -> Result<SeatState, SirLoweringError> {
-        let first = states.first().ok_or_else(|| {
-            SirLoweringError::from("control-flow join has no predecessor".to_string())
-        })?;
-        let mut unsettled = states
+        if states.is_empty() {
+            return Err("control-flow join has no predecessor".into());
+        }
+        let unsettled = states
             .iter()
             .flat_map(|state| state.unsettled.keys().copied())
-            .collect::<BTreeSet<_>>();
-        for state in &states[1..] {
-            unsettled.extend(first.taken.symmetric_difference(&state.taken).copied());
-        }
-        let unsettled = unsettled
+            .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|seat| {
-                let mut holdings = states.iter().map(|state| state.holding(seat));
+            .map(|place| {
+                let mut holdings = states.iter().map(|state| state.holding(place));
                 let first = holdings.next().unwrap_or(CleanSeat::Unknown);
                 let clean = if holdings.all(|clean| clean == first) {
                     first
                 } else {
                     CleanSeat::Unknown
                 };
-                (seat, clean)
+                (place, clean)
             })
             .collect::<BTreeMap<_, _>>();
         Ok(SeatState {
-            taken: first
-                .taken
+            maybe_empty: states
                 .iter()
-                .copied()
-                .filter(|seat| !unsettled.contains_key(seat))
+                .flat_map(|state| state.maybe_empty.iter().copied())
                 .collect(),
-            locals: states
-                .iter()
-                .flat_map(|state| state.locals.iter().copied())
-                .collect(),
+            empty: Self::common_empty(states, &unsettled),
             unsettled,
         })
     }
 
     /// The state after the paths in `states` meet at a deferred action's
     /// finish. `clean` indexes the path the no-fault alternative takes, if
-    /// any reaches the finish. A seat taken on some paths and present on
-    /// others is unsettled, as is a local that only another path emptied:
-    /// the checked source sees that local full.
+    /// any reaches the finish. A place that only a fault path emptied is
+    /// unsettled: the checked source sees it full.
     pub(super) fn join(states: &[SeatState], clean: Option<usize>) -> Option<SeatState> {
-        let first = states.first()?;
+        if states.is_empty() {
+            return None;
+        }
         let clean_path = clean.map(|index| &states[index]);
         let mut unsettled = states
             .iter()
             .flat_map(|state| state.unsettled.keys().copied())
             .collect::<BTreeSet<_>>();
-        let mut taken = first.taken.clone();
-        for state in &states[1..] {
-            unsettled.extend(taken.symmetric_difference(&state.taken).copied());
-            taken.retain(|place| state.taken.contains(place));
-        }
-        taken.retain(|place| !unsettled.contains(place));
-        let locals = states
-            .iter()
-            .flat_map(|state| state.locals.iter().copied())
-            .collect::<BTreeSet<_>>();
         for (index, state) in states.iter().enumerate() {
             if Some(index) != clean {
-                unsettled.extend(
-                    state
-                        .locals
-                        .iter()
-                        .filter(|local| clean_path.is_none_or(|path| !path.locals.contains(local))),
-                );
+                unsettled.extend(state.maybe_empty.iter().filter(|place| {
+                    clean_path.is_none_or(|path| !path.maybe_empty.contains(place))
+                }));
             }
         }
         let unsettled = unsettled
@@ -166,26 +159,29 @@ impl SeatState {
             })
             .collect();
         Some(SeatState {
-            taken,
-            locals,
+            maybe_empty: states
+                .iter()
+                .flat_map(|state| state.maybe_empty.iter().copied())
+                .collect(),
+            empty: Self::common_empty(states, &unsettled),
             unsettled,
         })
     }
 
-    /// The no-fault alternative's state: every seat and local whose holding
-    /// it knows is settled.
+    /// The no-fault alternative's state: every place whose holding it knows
+    /// is settled.
     pub(super) fn settle_clean(&mut self) {
         let unsettled = std::mem::take(&mut self.unsettled);
         for (place, clean) in unsettled {
-            let local = self.locals.contains(&place);
             match clean {
-                CleanSeat::Taken if !local => {
-                    self.taken.insert(place);
+                CleanSeat::Taken => {
+                    self.maybe_empty.insert(place);
+                    self.empty.insert(place);
                 }
-                CleanSeat::Full if local => {
-                    self.locals.remove(&place);
+                CleanSeat::Full => {
+                    self.maybe_empty.remove(&place);
+                    self.empty.remove(&place);
                 }
-                CleanSeat::Taken | CleanSeat::Full => {}
                 CleanSeat::Unknown => {
                     self.unsettled.insert(place, clean);
                 }
@@ -194,24 +190,30 @@ impl SeatState {
     }
 
     /// The state a recovered scope's handler starts from, entered from
-    /// `faults` where the scope began in `self`. A seat or local that some
-    /// fault path holds differently is unsettled: no single operation suits
+    /// `faults` where the scope began in `self`. A place some fault path
+    /// emptied or left unsettled is unsettled: no single operation suits
     /// every path into the handler.
     fn recovered(&mut self, faults: &[SeatState]) {
         for path in faults {
-            let mut changed = self
-                .taken
-                .symmetric_difference(&path.taken)
+            let mut changed = path
+                .maybe_empty
+                .difference(&self.maybe_empty)
                 .copied()
                 .collect::<Vec<_>>();
-            changed.extend(path.locals.difference(&self.locals).copied());
             changed.extend(path.unsettled.keys().copied());
-            self.locals.extend(path.locals.iter().copied());
+            self.maybe_empty.extend(path.maybe_empty.iter().copied());
+            self.empty.retain(|place| path.empty.contains(place));
             for place in changed {
-                self.taken.remove(&place);
+                self.empty.remove(&place);
                 self.unsettled.insert(place, CleanSeat::Unknown);
             }
         }
+    }
+
+    /// Follow a take of `place`: it is empty on this path.
+    fn note_take(&mut self, place: PlaceId) {
+        self.maybe_empty.insert(place);
+        self.empty.insert(place);
     }
 }
 
@@ -284,9 +286,10 @@ impl Builder<'_, '_> {
         // A seat the body owes back cannot be returned unsettled; a local's
         // storage has ended.
         if let Some(&seat) = self
-            .state_unsettled
+            .seats
+            .unsettled
             .keys()
-            .find(|&&place| self.tracked_local(place).is_none())
+            .find(|&&place| self.is_seat(place))
         {
             return Err(self.unsettled_error(seat, UnsettledUse::Return));
         }
@@ -390,34 +393,29 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn seat_state(&self) -> SeatState {
-        SeatState {
-            taken: self.state_taken.clone(),
-            locals: self.local_taken.clone(),
-            unsettled: self.state_unsettled.clone(),
-        }
+        self.seats.clone()
     }
 
     pub(super) fn set_seat_state(&mut self, seats: SeatState) {
-        self.state_taken = seats.taken;
-        self.local_taken = seats.locals;
-        self.state_unsettled = seats.unsettled;
+        self.seats = seats;
     }
 
-    /// The unsettled seat or local that `place` is, lies beneath, or
-    /// contains, if any.
+    /// The unsettled place that `place` is, lies beneath, or contains, if
+    /// any.
     fn unsettled_overlap(&self, place: PlaceId) -> Option<PlaceId> {
-        self.state_unsettled
+        self.seats
+            .unsettled
             .keys()
             .copied()
             .find(|&seat| self.place_within(place, seat) || self.place_within(seat, place))
     }
 
-    /// The emptied local or taken seat that `place` is, lies beneath, or
+    /// The place a take may have emptied that `place` is, lies beneath, or
     /// contains, if any.
     fn emptied_overlap(&self, place: PlaceId) -> Option<PlaceId> {
-        self.local_taken
+        self.seats
+            .maybe_empty
             .iter()
-            .chain(&self.state_taken)
             .copied()
             .find(|&emptied| self.place_within(place, emptied) || self.place_within(emptied, place))
     }
@@ -463,9 +461,9 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// The local binding storage `place` lies in, if it lies in one that is
-    /// not a seat the body owes back.
-    fn tracked_local(&self, place: PlaceId) -> Option<PlaceId> {
+    /// The storage `place` lies in, when that storage records whether it
+    /// holds a value: a local, a `var self` receiver or an actor state field.
+    fn tracked_root(&self, place: PlaceId) -> Option<PlaceId> {
         let mut root = place;
         loop {
             match self.places[root.0 as usize].origin {
@@ -473,15 +471,23 @@ impl Builder<'_, '_> {
                     base: crate::PlaceBase::Place(parent),
                     ..
                 } => root = parent,
-                PlaceOrigin::Local if !self.in_var_self_receiver(place) => return Some(root),
+                PlaceOrigin::Local | PlaceOrigin::ActorState { .. } => return Some(root),
                 _ => return None,
             }
         }
     }
 
-    /// Follow one place operation through the seats and locals a fault path
-    /// may have left unsettled, and through the locals a take may empty.
-    /// A use of an unsettled place is refused; a store refills a local.
+    /// Whether `place` lies in a seat the body owes back, an actor state
+    /// field or a `var self` receiver, rather than in a local whose storage
+    /// ends with its scope.
+    pub(super) fn is_seat(&self, place: PlaceId) -> bool {
+        self.in_var_self_receiver(place) || self.state_field(place).is_some()
+    }
+
+    /// Follow one place operation through the places a take may have
+    /// emptied and those a fault path left unsettled. A use of either is
+    /// refused; a store refills one, since its storage records whether it
+    /// holds a value.
     pub(super) fn track_place_operation(
         &mut self,
         kind: &SemOpKind,
@@ -495,17 +501,8 @@ impl Builder<'_, '_> {
         );
         let mut refused = None;
         kind.visit_places(|place| {
-            if refused.is_some() {
-                return;
-            }
-            let Some(unsettled) = self.unsettled_overlap(place) else {
-                return;
-            };
-            // A local's storage records whether it holds a value, so storing
-            // it whole, or into one of its parts, suits every path.
-            let local = self.tracked_local(unsettled).is_some();
-            if !(local && refills) {
-                refused = Some(unsettled);
+            if refused.is_none() && !refills {
+                refused = self.unsettled_overlap(place);
             }
         });
         if let Some(place) = refused {
@@ -527,22 +524,24 @@ impl Builder<'_, '_> {
             | SemOpKind::AllocPlace { place } => *place,
             _ => return Ok(()),
         };
-        if self.tracked_local(place).is_none() {
+        if self.tracked_root(place).is_none() {
             return Ok(());
         }
         let covered = self
-            .local_taken
+            .seats
+            .maybe_empty
             .iter()
-            .chain(self.state_unsettled.keys())
+            .chain(self.seats.unsettled.keys())
             .copied()
-            .filter(|&local| self.place_within(local, place))
+            .filter(|&emptied| self.place_within(emptied, place))
             .collect::<Vec<_>>();
-        for local in covered {
-            self.local_taken.remove(&local);
-            self.state_unsettled.remove(&local);
+        for emptied in covered {
+            self.seats.maybe_empty.remove(&emptied);
+            self.seats.empty.remove(&emptied);
+            self.seats.unsettled.remove(&emptied);
         }
         if matches!(kind, SemOpKind::LoadTake { .. }) {
-            self.local_taken.insert(place);
+            self.seats.note_take(place);
         }
         Ok(())
     }
@@ -551,10 +550,13 @@ impl Builder<'_, '_> {
     /// own storage has ended wherever control leaves it.
     fn retain_outer_locals(&self, seats: &mut SeatState, floor: usize) {
         let outer = |place: &PlaceId| {
-            self.tracked_local(*place)
-                .is_none_or(|root| (root.0 as usize) < floor)
+            self.is_seat(*place)
+                || self
+                    .tracked_root(*place)
+                    .is_none_or(|root| (root.0 as usize) < floor)
         };
-        seats.locals.retain(outer);
+        seats.maybe_empty.retain(outer);
+        seats.empty.retain(outer);
         seats.unsettled.retain(|place, _| outer(place));
     }
 
@@ -597,28 +599,20 @@ impl Builder<'_, '_> {
 
     /// Refuse a step that `use`s `place`, which a fault path left unsettled.
     pub(super) fn unsettled_error(&self, place: PlaceId, use_: UnsettledUse) -> SirLoweringError {
-        let local = self.tracked_local(place).is_some();
         let name = self
             .place_name(place)
             .map_or_else(|| "a value".to_string(), |name| format!("`{name}`"));
-        let (kind, what) = if local {
-            (crate::SirOwnershipError::UnsettledLocal, "local")
-        } else {
+        let (kind, what) = if self.is_seat(place) {
             (
                 crate::SirOwnershipError::UnsettledSeat,
                 "actor state or `var self` receiver field",
             )
+        } else {
+            (crate::SirOwnershipError::UnsettledLocal, "local")
         };
         let step = match use_ {
             UnsettledUse::Use => "a later step uses it",
             UnsettledUse::Return => "the body returns",
-        };
-        // A local's storage records whether it holds a value, so a handler
-        // can refill it; a seat cannot be stored while it is unsettled.
-        let handler = if local {
-            ", assign it again in the `handle` block"
-        } else {
-            ""
         };
         SirLoweringError::Ownership {
             kind,
@@ -626,8 +620,8 @@ impl Builder<'_, '_> {
             message: format!(
                 "the {what} {name} is empty on some paths and full on others where {step}: \
                  a step that can fail ran while it was empty, inside a deferred action or a \
-                 `scope` whose failure is handled; {}{handler}, or use {name} before that \
-                 action runs",
+                 `scope` whose failure is handled; {}, assign it again in the `handle` block, \
+                 or use {name} before that action runs",
                 refill_hint(self.place_name(place).as_deref())
             ),
         }
@@ -648,15 +642,18 @@ impl Builder<'_, '_> {
             return Ok(());
         };
         let names_field = |seat: PlaceId| {
-            self.tracked_local(seat).is_none()
-                && self
-                    .state_field(seat)
-                    .is_some_and(|field| fields.binary_search(&field).is_ok())
+            self.state_field(seat)
+                .is_some_and(|field| fields.binary_search(&field).is_ok())
         };
-        if let Some(&seat) = self.state_taken.iter().find(|&&seat| names_field(seat)) {
+        if let Some(&seat) = self
+            .seats
+            .maybe_empty
+            .iter()
+            .find(|&&seat| names_field(seat))
+        {
             return Err(self.moved_use_error(seat));
         }
-        if let Some(&seat) = self.state_unsettled.keys().find(|&&seat| names_field(seat)) {
+        if let Some(&seat) = self.seats.unsettled.keys().find(|&&seat| names_field(seat)) {
             return Err(self.unsettled_error(seat, UnsettledUse::Use));
         }
         Ok(())
@@ -837,14 +834,16 @@ impl Builder<'_, '_> {
         place: PlaceId,
     ) -> Result<(), SirLoweringError> {
         if let Some(&seat) = self
-            .state_unsettled
+            .seats
+            .unsettled
             .keys()
             .find(|&&seat| self.in_var_self_receiver(seat))
         {
             return Err(self.unsettled_error(seat, UnsettledUse::Return));
         }
         if self
-            .state_taken
+            .seats
+            .maybe_empty
             .iter()
             .any(|seat| self.in_var_self_receiver(*seat))
         {
@@ -1167,20 +1166,14 @@ impl Builder<'_, '_> {
         }
         // The handler starts from whichever fault path reached it.
         let mut caught = inherited.clone();
-        let mut seats = SeatState {
-            taken: inherited.state_taken.clone(),
-            locals: inherited.local_taken.clone(),
-            unsettled: inherited.state_unsettled.clone(),
-        };
+        let mut seats = inherited.seats.clone();
         // The scope's own locals ended on every fault path out of it.
         let mut faults = boundary.fault_seats;
         for path in &mut faults {
             self.retain_outer_locals(path, place_floor);
         }
         seats.recovered(&faults);
-        caught.state_taken = seats.taken;
-        caught.local_taken = seats.locals;
-        caught.state_unsettled = seats.unsettled;
+        caught.seats = seats;
         self.restore_control_state(&caught);
         self.current = catch;
         let failure_ty = self.ty(&error.ty);

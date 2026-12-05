@@ -1418,7 +1418,15 @@ pub(crate) fn apply_operation(
             destroy_old,
             ..
         } => {
-            partial::require_root(function, state, *dest, block, "assignment destination")?;
+            // An actor state seat a take emptied on some paths is assigned
+            // as it is: SIR certified which contents the release finds.
+            let seat = matches!(
+                storage(function, *dest)?.origin,
+                StorageOrigin::ActorState { .. }
+            );
+            if !seat {
+                partial::require_root(function, state, *dest, block, "assignment destination")?;
+            }
             initialized(function, state, *source, block, "assignment source")?;
             partial::require_droppable(
                 module,
@@ -1433,6 +1441,9 @@ pub(crate) fn apply_operation(
             arm_release_fault(module, function, state, None, *destroy_old);
             consume_if_owned(function, borrows, state, *source)?;
             partial::set_leaves(function, state, *dest, InitState::Initialized);
+            if seat {
+                state.slots[dest.0 as usize] = InitState::Initialized;
+            }
         }
         PhysicalOp::StorageDead {
             storage: id,

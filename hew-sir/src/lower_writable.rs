@@ -139,7 +139,6 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         let container =
             self.emit_typed(provenance.clone(), ty, SemOpKind::LoadTake { place: leaf })?;
-        self.note_taken_seat(leaf);
         self.fault_restores.push((container, leaf));
         Ok(container)
     }

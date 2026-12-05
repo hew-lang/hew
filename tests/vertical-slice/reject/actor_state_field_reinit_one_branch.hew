@@ -1,6 +1,6 @@
 // Re-initializing on SOME paths is not plugging the hole: the branch that
-// does not restore would leave the next message a consumed socket. The paths
-// meet after the `if` with the field full on one and empty on the other.
+// does not restore would leave the next message a consumed socket, so the
+// handler returns with the field empty on one path.
 #[resource]
 type Socket {
     fd: i64;

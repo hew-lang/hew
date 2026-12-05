@@ -1158,6 +1158,14 @@ fn deferred_ownership_matches_native() {
             source_rel: "tests/core-acceptance/cases/actor-field-moves-and-refills.hew",
         },
         ParityCase {
+            test_name: "actor-field-empty-on-some-paths",
+            source_rel: "tests/core-acceptance/cases/actor-field-empty-on-some-paths.hew",
+        },
+        ParityCase {
+            test_name: "var-self-field-empty-on-some-paths",
+            source_rel: "tests/core-acceptance/cases/var-self-field-empty-on-some-paths.hew",
+        },
+        ParityCase {
             test_name: "scope-temporaries-end-with-the-scope",
             source_rel: "tests/core-acceptance/cases/scope-temporaries-end-with-the-scope.hew",
         },

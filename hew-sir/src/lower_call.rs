@@ -647,18 +647,6 @@ impl Builder<'_, '_> {
         Ok(true)
     }
 
-    /// Remember a seat this body owes a value: an actor state field, or a
-    /// place a `var self` method hands back. The next store re-initializes it.
-    pub(super) fn note_taken_seat(&mut self, place: PlaceId) {
-        if matches!(
-            self.places[place.0 as usize].origin,
-            PlaceOrigin::ActorState { .. }
-        ) || self.in_var_self_receiver(place)
-        {
-            self.state_taken.insert(place);
-        }
-    }
-
     /// Whether a place is a `var self` method's receiver seat or lies beneath
     /// it. Its method hands that seat back when it fails, so the seat must be
     /// whole wherever the method can fail.
@@ -708,7 +696,6 @@ impl Builder<'_, '_> {
                     .map(Some);
             }
             let value = self.emit(expression, SemOpKind::LoadTake { place })?;
-            self.note_taken_seat(place);
             return Ok(Some(value));
         }
         let mut root = expression;
@@ -2646,15 +2633,11 @@ impl Builder<'_, '_> {
                     leaf: projected,
                     taken: true,
                 });
-                let taken = self.emit_typed(
+                self.emit_typed(
                     provenance.clone(),
                     &receiver_ty,
                     SemOpKind::LoadTake { place: projected },
-                )?;
-                if self.in_var_self_receiver(projected) {
-                    self.state_taken.insert(projected);
-                }
-                taken
+                )?
             };
             self.owned_live.remove(&source);
             let moved = self.emit_typed(

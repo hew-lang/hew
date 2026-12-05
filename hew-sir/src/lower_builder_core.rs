@@ -147,9 +147,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             drain: Drain::Idle,
             failure_exit: false,
             deferred_initialized: BTreeSet::new(),
-            state_taken: BTreeSet::new(),
-            local_taken: BTreeSet::new(),
-            state_unsettled: BTreeMap::new(),
+            seats: super::deferred::SeatState::default(),
             fault_restores: Vec::new(),
             stream_sink,
             receiver_seat: None,
@@ -641,9 +639,6 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                                 SemOpKind::LoadCopy { place }
                             },
                         )?;
-                        if take && self.in_var_self_receiver(place) {
-                            self.state_taken.insert(place);
-                        }
                         return Ok(value);
                     }
                     BindingTarget::Value(source) => {
@@ -769,7 +764,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                             }
                         }
                     }
-                    let value = self.emit_typed(
+                    self.emit_typed(
                         provenance,
                         &ty,
                         if take {
@@ -777,11 +772,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                         } else {
                             SemOpKind::LoadCopy { place }
                         },
-                    )?;
-                    if take {
-                        self.note_taken_seat(place);
-                    }
-                    value
+                    )?
                 }
                 BindingTarget::Value(source) => {
                     if take && self.value_own_kind(source) == Some(OwnKind::Owned) {
@@ -1092,9 +1083,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             cleanup_may_fail: self.cleanup_may_fail,
             drain: self.drain,
             deferred_initialized: self.deferred_initialized.clone(),
-            state_taken: self.state_taken.clone(),
-            local_taken: self.local_taken.clone(),
-            state_unsettled: self.state_unsettled.clone(),
+            seats: self.seats.clone(),
         }
     }
 
@@ -1117,9 +1106,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.drain = state.drain;
         self.deferred_initialized
             .clone_from(&state.deferred_initialized);
-        self.state_taken.clone_from(&state.state_taken);
-        self.local_taken.clone_from(&state.local_taken);
-        self.state_unsettled.clone_from(&state.state_unsettled);
+        self.seats.clone_from(&state.seats);
     }
 
     pub(super) fn retain_bindings(
@@ -1247,11 +1234,14 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         }
         Self::check_join_predecessors(&states)?;
         let seats = super::deferred::SeatState::meet(
-            &states.iter().map(ControlState::seats).collect::<Vec<_>>(),
+            &states
+                .iter()
+                .map(|state| state.seats.clone())
+                .collect::<Vec<_>>(),
         )?;
         let mut joined = first.clone();
         joined.cleanup_may_fail = states.iter().any(|state| state.cleanup_may_fail);
-        joined.set_seats(seats);
+        joined.seats = seats;
         self.binding_declarations
             .clone_from(&first.binding_declarations);
         self.bindings.clone_from(&first.bindings);

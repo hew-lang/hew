@@ -1,6 +1,6 @@
 // A deferred refill with checked arithmetic can fail while the actor state
 // field it refills is empty. A later deferred action that reads the field
-// through one of the actor's own methods could find it empty or full, so the
+// through one of the actor's own methods would then find it empty, so the
 // compiler refuses it, as it refuses a direct read.
 #[resource]
 type Seat { number: i64; }

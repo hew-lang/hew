@@ -1,7 +1,7 @@
 // A deferred action that can fail between consuming an actor field and
 // restoring it leaves the field empty on its fault path and full when it
-// completes. A later deferred action cannot tell whether its assignment
-// fills or replaces the field, so the compiler refuses it.
+// completes. A later deferred action may refill the field, but it cannot
+// read it, so the compiler refuses the read.
 #[resource]
 type Seat { number: i64; }
 impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
@@ -11,7 +11,7 @@ fn take(consume s: Seat) -> i64 { s.number }
 actor Booth {
     var seat: Seat;
     receive fn run(i: i64) -> i64 {
-        defer { seat = Seat { number: 9 }; }
+        defer { println(seat.number); }
         defer {
             let n = take(seat);
             let items: Vec<i64> = [n];

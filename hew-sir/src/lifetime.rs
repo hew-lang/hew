@@ -536,8 +536,9 @@ struct Flow<'a> {
     /// entry, live at every normal return and dead again at every unwind,
     /// because init releases what it initialized before the fault leaves.
     deferred_places: BTreeSet<crate::PlaceId>,
-    /// Every actor state seat. A seat a handler took is re-published with
-    /// `StoreInit`.
+    /// Every actor state seat. A seat a handler took on every path is
+    /// re-published with `StoreInit`; one it may have taken is assigned with
+    /// `StoreAssign`, which releases what the seat holds.
     state_places: BTreeMap<crate::PlaceId, u32>,
     actor: Option<&'a crate::SemActor>,
     actor_inputs: Option<&'a [u32]>,
@@ -1932,8 +1933,9 @@ impl<'a> Flow<'a> {
 
     /// The content partition a cleanup on this operation releases, addressed
     /// the way physical lowering addresses it: a root releases its whole
-    /// partition, a projected place releases the leaves under its path.
-    fn cleanup_leaves(&self, kind: &SemOpKind) -> Option<&'a [crate::PlaceId]> {
+    /// partition, a projected place releases the leaves under its path, and
+    /// an actor state seat is its own single leaf.
+    fn cleanup_leaves(&self, kind: &SemOpKind) -> Option<&[crate::PlaceId]> {
         let place = match kind {
             SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => *place,
             SemOpKind::DestroyValue { value } => {
@@ -1941,6 +1943,9 @@ impl<'a> Flow<'a> {
             }
             _ => return None,
         };
+        if let Some((seat, _)) = self.state_places.get_key_value(&place) {
+            return Some(std::slice::from_ref(seat));
+        }
         let projection = self.projections.projection(place)?;
         if projection.path.is_empty() {
             self.projections.leaves(projection.root)
@@ -2146,9 +2151,12 @@ impl<'a> Flow<'a> {
             unreachable!("only capture places have no local or aggregate selection")
         };
         // A deferred actor seat's first store, and the re-initialization of a
-        // taken seat or capture, need a dead seat; every other access needs a
-        // live one (D447).
+        // taken seat or capture, need a dead seat (D447). Assigning an actor
+        // state seat releases whatever it holds, so a seat taken on some
+        // paths only may be assigned; every other access needs a live one.
         let initializing = matches!(kind, SemOpKind::StoreInit { .. });
+        let assigns_seat =
+            matches!(kind, SemOpKind::StoreAssign { .. }) && self.state_places.contains_key(&place);
         // StoreInit addresses the exclusive state receiver without reading its
         // complete contents. Calling `access` here would require the very seat
         // this operation is restoring to already be live.
@@ -2156,7 +2164,7 @@ impl<'a> Flow<'a> {
             self.access(block, owner, false, state, emit);
         }
         let expected = if initializing { DEAD } else { LIVE };
-        if state.places[index] != expected {
+        if !assigns_seat && state.places[index] != expected {
             emit(Violation {
                 linear_obligation: false,
                 place: None,
@@ -2176,7 +2184,7 @@ impl<'a> Flow<'a> {
         if changes {
             self.require_no_live_borrows(block, PlaceBase::Place(place), state, emit);
         }
-        if initializing {
+        if initializing || assigns_seat {
             state.places[index] = LIVE;
         } else if matches!(kind, SemOpKind::LoadTake { .. }) {
             state.places[index] = DEAD;

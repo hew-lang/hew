@@ -52,11 +52,13 @@
   can fail, stays valid. The refusal points at the step that can fail. A
   deferred action that assigns an actor field restores it whether the exit
   came before or after the field moved.
-- An actor state field that is empty on some paths and full on others where
-  a branch, `match` or loop joins is refused at the join, instead of failing
-  inside the compiler, including a join inside a deferred action. A
-  `defer err` action no longer counts as restoring a field on an exit that
-  does not fail.
+- An actor state field may be empty on some paths inside a handler and full
+  on others, as a local may: `if retire { n = take(seat); } seat = fresh();`
+  compiles where it failed inside the compiler, and the assignment releases
+  the old value only where one is present. The field must still hold a value
+  wherever the handler ends, and a read while it may be empty is a use of a
+  moved value. A `defer err` action does not count as restoring a field on
+  an exit that does not fail.
 - Deferred actions that take and restore an actor field or a local run from
   the state the previous action left. When a step that can fail runs while
   the value is moved out, in a deferred action or in a `scope ... handle`

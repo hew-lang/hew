@@ -164,7 +164,7 @@ impl Builder<'_, '_> {
         let entry_seats = self.seat_state();
         let assumed = self.loop_header_seats(node, &entry_seats);
         let mut header = self.loop_join(&carried)?;
-        header.set_seats(assumed.clone());
+        header.seats = assumed.clone();
         let exit = self.loop_join(&carried)?;
         let scope = LoopScope {
             label: label.map(str::to_owned),
@@ -247,7 +247,7 @@ impl Builder<'_, '_> {
         let entry_seats = self.seat_state();
         let assumed = self.loop_header_seats(node, &entry_seats);
         let mut header = self.loop_join(&carried)?;
-        header.set_seats(assumed.clone());
+        header.seats = assumed.clone();
         let increment = self.loop_join(&carried)?;
         let exit = self.loop_join(&carried)?;
         let scope = LoopScope {

@@ -157,7 +157,6 @@ impl Builder<'_, '_> {
             &place.root_ty,
             SemOpKind::LoadTake { place: root },
         )?;
-        self.note_taken_seat(root);
         let mut levels = Vec::with_capacity(place.projections.len());
         for (ty, shape, index) in &place.projections {
             let fields = self.emit_destructure_value(value, ty, *shape, provenance.clone())?;
@@ -340,7 +339,6 @@ impl Builder<'_, '_> {
             provenance,
         )?;
         self.owned_live.remove(&value);
-        self.state_taken.remove(&place);
         Ok(())
     }
 
@@ -361,7 +359,6 @@ impl Builder<'_, '_> {
             provenance,
         )?;
         self.owned_live.remove(&value);
-        self.state_taken.remove(&place);
         if self.cleanup_may_fail && self.drain == super::Drain::Idle {
             self.dispatch_value_cleanup()?;
         }

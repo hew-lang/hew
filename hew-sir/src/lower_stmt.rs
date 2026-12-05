@@ -264,7 +264,10 @@ impl Builder<'_, '_> {
             lower_initial_value_transfer(self, value, "assignment value", OwnedBindingUse::Copy)?;
         let new = self.coerce_value(new, &ty, Provenance::Site(value.site))?;
         match target {
-            BindingTarget::Place(place) if first_store || self.state_taken.contains(&place) => {
+            // A seat every path emptied has no previous value to release.
+            BindingTarget::Place(place)
+                if first_store || (self.is_seat(place) && self.seats.empty.contains(&place)) =>
+            {
                 let initialized = match self.places[place.0 as usize].origin {
                     PlaceOrigin::ActorState { initialized, .. } => initialized,
                     PlaceOrigin::Local if first_store => true,
@@ -279,7 +282,6 @@ impl Builder<'_, '_> {
                     Provenance::Site(value.site),
                 )?;
                 self.owned_live.remove(&new);
-                self.state_taken.remove(&place);
                 if !initialized {
                     self.deferred_initialized.insert(place);
                 }

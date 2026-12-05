@@ -3395,9 +3395,8 @@ is refused, a read through one of the actor's own methods included. A
 `scope ... handle` that recovers a failure that struck while the value was
 moved out leaves it unsettled the same way for the code after the scope.
 Preparing the refill value before the move keeps each step between the move
-and the refill from failing. A store inside a deferred action that refills
-an actor state field on some paths and not on others is refused where those
-paths meet.
+and the refill from failing. Assigning an unsettled value refills it on
+every path.
 
 `defer err { body }` shares that LIFO stack but runs only when its scope exits
 through a declared `fails` edge, a fault or cancellation. Ordinary returned
@@ -3851,8 +3850,9 @@ explicit move semantics, including when the method reads the same field.
 A `Copy` field keeps its value in the actor. Moving an owned field requires
 the actor to re-initialize it on every exit, including a failure propagated
 by `?`. A later fallible argument can take that exit before the call begins.
-Where the paths of a branch, `match` or loop meet, the field holds a value on
-all of them or on none.
+Inside the handler the field may be empty on some paths and full on others,
+as a local may: reading it there is a use of a moved value, and assigning it
+releases the old value only where one is present.
 
 A lazy iterator adapter retains its callback until the iterator is driven.
 An inline chain or an iterator held in a local binding can call an actor

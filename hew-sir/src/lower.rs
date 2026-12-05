@@ -1805,25 +1805,7 @@ struct ControlState {
     cleanup_may_fail: bool,
     drain: Drain,
     deferred_initialized: BTreeSet<PlaceId>,
-    state_taken: BTreeSet<PlaceId>,
-    local_taken: BTreeSet<PlaceId>,
-    state_unsettled: BTreeMap<PlaceId, deferred::CleanSeat>,
-}
-
-impl ControlState {
-    fn seats(&self) -> deferred::SeatState {
-        deferred::SeatState {
-            taken: self.state_taken.clone(),
-            locals: self.local_taken.clone(),
-            unsettled: self.state_unsettled.clone(),
-        }
-    }
-
-    fn set_seats(&mut self, seats: deferred::SeatState) {
-        self.state_taken = seats.taken;
-        self.local_taken = seats.locals;
-        self.state_unsettled = seats.unsettled;
-    }
+    seats: deferred::SeatState,
 }
 
 /// Whether a scope drain is being emitted, and whether a fault may already be
@@ -2064,19 +2046,9 @@ struct Builder<'hir, 'service> {
     /// the current path. The checker rejects a join whose arms disagree, so
     /// the set is exact at every fault exit and names what init must release.
     deferred_initialized: BTreeSet<PlaceId>,
-    /// Mutable actor-state seats consumed on this path and awaiting `StoreInit`.
-    state_taken: BTreeSet<PlaceId>,
-    /// Local places a take may have emptied on some path here. Paths join
-    /// by union: a local's storage records whether it holds a value.
-    local_taken: BTreeSet<PlaceId>,
-    /// Seats and locals that a fault path left empty where the checked
-    /// source sees them full: a seat taken on some paths into a deferred
-    /// action's finish or a recovered scope's handler and present on others,
-    /// or a local only such a fault path emptied. Nothing may use them, since
-    /// no single operation suits both; a store refills a local. Each records
-    /// what the drain's no-fault alternative holds there, which the drain's
-    /// normal continuation resumes with.
-    state_unsettled: BTreeMap<PlaceId, deferred::CleanSeat>,
+    /// The actor-state fields, receiver fields and locals this path may
+    /// have emptied or a fault path left unsettled.
+    seats: deferred::SeatState,
     /// Collections an indexed write took from their place, with that place.
     /// A fault before the write publishes puts each one back unchanged.
     fault_restores: Vec<(ValueId, PlaceId)>,

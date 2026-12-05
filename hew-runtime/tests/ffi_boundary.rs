@@ -43,17 +43,11 @@ use hew_runtime::string::{
     hew_string_trim,
 };
 use hew_runtime::vec::{
-    hew_vec_clear, hew_vec_clone, hew_vec_contains_f64, hew_vec_contains_i32, hew_vec_contains_i64,
-    hew_vec_contains_str, hew_vec_contains_thunk, hew_vec_free, hew_vec_get_f64,
-    hew_vec_get_generic, hew_vec_get_i32, hew_vec_get_i64, hew_vec_get_layout, hew_vec_get_ptr,
-    hew_vec_get_str, hew_vec_is_empty, hew_vec_len, hew_vec_new, hew_vec_new_f64,
-    hew_vec_new_generic, hew_vec_new_i64, hew_vec_new_str, hew_vec_new_with_layout,
-    hew_vec_pop_f64, hew_vec_pop_generic, hew_vec_pop_i32, hew_vec_pop_i64, hew_vec_pop_layout,
-    hew_vec_push_f64, hew_vec_push_generic, hew_vec_push_i32, hew_vec_push_i64,
-    hew_vec_push_layout, hew_vec_push_str, hew_vec_reverse_i32, hew_vec_set_f64,
-    hew_vec_set_generic, hew_vec_set_i32, hew_vec_set_i64, hew_vec_set_layout, hew_vec_set_str,
-    hew_vec_sort_f64, hew_vec_sort_i32, hew_vec_sort_i64, hew_vec_swap, hew_vec_truncate, ElemKind,
-    HewTypeLayout, HewTypeOwnershipKind,
+    hew_vec_clone, hew_vec_contains_i32, hew_vec_contains_str, hew_vec_contains_thunk,
+    hew_vec_free, hew_vec_get_generic, hew_vec_get_ptr, hew_vec_get_str, hew_vec_len, hew_vec_new,
+    hew_vec_new_generic, hew_vec_new_str, hew_vec_new_with_layout, hew_vec_push_generic,
+    hew_vec_push_i32, hew_vec_push_layout, hew_vec_reverse_i32, hew_vec_sort_i32, hew_vec_swap,
+    hew_vec_truncate, ElemKind, HewTypeLayout, HewTypeOwnershipKind,
 };
 use hew_runtime::{hew_clear_error, hew_last_error};
 
@@ -120,161 +114,6 @@ unsafe fn read_str_and_drop(p: *const HewString) -> String {
     // SAFETY: `p` is a retained header-aware owner; release exactly once.
     unsafe { free_hew_string(p.cast_mut()) };
     owned
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Vec<i32> via C ABI
-// ═══════════════════════════════════════════════════════════════════════
-
-#[test]
-fn vec_i32_lifecycle() {
-    unsafe {
-        let v = hew_vec_new();
-        assert!(!v.is_null());
-        assert!(hew_vec_is_empty(v));
-        assert_eq!(hew_vec_len(v), 0);
-
-        // Push values.
-        hew_vec_push_i32(v, 10);
-        hew_vec_push_i32(v, 20);
-        hew_vec_push_i32(v, 30);
-        assert_eq!(hew_vec_len(v), 3);
-        assert!(!hew_vec_is_empty(v));
-
-        // Get values.
-        assert_eq!(hew_vec_get_i32(v, 0), 10);
-        assert_eq!(hew_vec_get_i32(v, 1), 20);
-        assert_eq!(hew_vec_get_i32(v, 2), 30);
-
-        // Set value.
-        hew_vec_set_i32(v, 1, 99);
-        assert_eq!(hew_vec_get_i32(v, 1), 99);
-
-        // Pop.
-        assert_eq!(hew_vec_pop_i32(v), 30);
-        assert_eq!(hew_vec_len(v), 2);
-
-        // Clear.
-        hew_vec_clear(v);
-        assert_eq!(hew_vec_len(v), 0);
-        assert!(hew_vec_is_empty(v));
-
-        hew_vec_free(v);
-    }
-}
-
-#[test]
-fn vec_i32_growth_past_initial_capacity() {
-    unsafe {
-        let v = hew_vec_new();
-        // Push more than the initial capacity (4) to trigger realloc.
-        for i in 0..100 {
-            hew_vec_push_i32(v, i);
-        }
-        assert_eq!(hew_vec_len(v), 100);
-        for i in 0..100 {
-            assert_eq!(hew_vec_get_i32(v, i), i as i32);
-        }
-        hew_vec_free(v);
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Vec<i64> via C ABI
-// ═══════════════════════════════════════════════════════════════════════
-
-#[test]
-fn vec_i64_lifecycle() {
-    unsafe {
-        let v = hew_vec_new_i64();
-        assert!(hew_vec_is_empty(v));
-
-        hew_vec_push_i64(v, i64::MAX);
-        hew_vec_push_i64(v, i64::MIN);
-        hew_vec_push_i64(v, 0);
-
-        assert_eq!(hew_vec_len(v), 3);
-        assert_eq!(hew_vec_get_i64(v, 0), i64::MAX);
-        assert_eq!(hew_vec_get_i64(v, 1), i64::MIN);
-        assert_eq!(hew_vec_get_i64(v, 2), 0);
-
-        hew_vec_set_i64(v, 2, 42);
-        assert_eq!(hew_vec_get_i64(v, 2), 42);
-
-        assert_eq!(hew_vec_pop_i64(v), 42);
-        assert_eq!(hew_vec_len(v), 2);
-
-        hew_vec_free(v);
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Vec<f64> via C ABI
-// ═══════════════════════════════════════════════════════════════════════
-
-#[test]
-fn vec_f64_lifecycle() {
-    unsafe {
-        let v = hew_vec_new_f64();
-        assert!(hew_vec_is_empty(v));
-
-        hew_vec_push_f64(v, 3.14);
-        hew_vec_push_f64(v, 2.718);
-        hew_vec_push_f64(v, -0.0);
-
-        assert_eq!(hew_vec_len(v), 3);
-        assert!((hew_vec_get_f64(v, 0) - 3.14).abs() < f64::EPSILON);
-        assert!((hew_vec_get_f64(v, 1) - 2.718).abs() < f64::EPSILON);
-
-        hew_vec_set_f64(v, 0, 1.0);
-        assert!((hew_vec_get_f64(v, 0) - 1.0).abs() < f64::EPSILON);
-
-        let popped = hew_vec_pop_f64(v);
-        assert!(popped.is_sign_negative() && popped == 0.0);
-
-        hew_vec_free(v);
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Vec<string> via C ABI
-// ═══════════════════════════════════════════════════════════════════════
-
-#[test]
-fn vec_str_lifecycle() {
-    unsafe {
-        let v = hew_vec_new_str();
-        assert!(hew_vec_is_empty(v));
-
-        // Producers may hand push_str a C string of any provenance (here plain
-        // headerless `CString`s); the vec stores an independent header-aware
-        // copy, so the caller keeps owning and dropping its own buffers.
-        let hello = cstr("hello");
-        let world = cstr("world");
-        let hew = cstr("hew");
-
-        hew_vec_push_str(v, hello.as_ptr());
-        hew_vec_push_str(v, world.as_ptr());
-        assert_eq!(hew_vec_len(v), 2);
-
-        // get_str returns a retained owner — read it, then release via the
-        // universal String consumer (header-aware free-at-zero / static skip).
-        let g0 = hew_vec_get_str(v, 0);
-        assert_eq!(read_cstr(g0), "hello");
-        free_hew_string(g0.cast_mut());
-        let g1 = hew_vec_get_str(v, 1);
-        assert_eq!(read_cstr(g1), "world");
-        free_hew_string(g1.cast_mut());
-
-        // Set replaces and releases the old element; the new value is copied in.
-        hew_vec_set_str(v, 0, hew.as_ptr());
-        let g0b = hew_vec_get_str(v, 0);
-        assert_eq!(read_cstr(g0b), "hew");
-        free_hew_string(g0b.cast_mut());
-
-        // Freeing the vec releases every stored element exactly once.
-        hew_vec_free(v);
-    }
 }
 
 #[test]
@@ -398,13 +237,7 @@ fn string_slice() {
 #[test]
 fn string_find() {
     unsafe {
-        let s = cstr("hello world");
         let sub = cstr("world");
-        assert_eq!(hew_string_find(s.as_ptr(), sub.as_ptr()), 6);
-
-        let missing = cstr("xyz");
-        assert_eq!(hew_string_find(s.as_ptr(), missing.as_ptr()), -1);
-
         assert_eq!(hew_string_find(ptr::null(), sub.as_ptr()), -1);
     }
 }
@@ -896,258 +729,569 @@ mod vec_extended {
 
     #[test]
     fn vec_sort_contracts() {
-        unsafe {
-            let v32 = hew_vec_new();
-            hew_vec_sort_i32(v32); // empty — no crash
-            hew_vec_push_i32(v32, 42);
-            hew_vec_sort_i32(v32); // single element
-            assert_eq!(hew_vec_get_i32(v32, 0), 42);
-            hew_vec_free(v32);
-
-            let v32m = hew_vec_new();
-            for x in [5, 1, 3, 2, 4] {
-                hew_vec_push_i32(v32m, x);
-            }
-            hew_vec_sort_i32(v32m);
-            for i in 0..5 {
-                assert_eq!(hew_vec_get_i32(v32m, i), (i as i32) + 1);
-            }
-            hew_vec_free(v32m);
-            hew_vec_sort_i32(ptr::null_mut());
-
-            let v64 = hew_vec_new_i64();
-            for x in [100, -50, 0] {
-                hew_vec_push_i64(v64, x);
-            }
-            hew_vec_sort_i64(v64);
-            assert_eq!(hew_vec_get_i64(v64, 0), -50);
-            assert_eq!(hew_vec_get_i64(v64, 1), 0);
-            assert_eq!(hew_vec_get_i64(v64, 2), 100);
-            hew_vec_free(v64);
-
-            let doubles = hew_vec_new_f64();
-            for x in [3.14, 1.0, 2.718] {
-                hew_vec_push_f64(doubles, x);
-            }
-            hew_vec_sort_f64(doubles);
-            assert!((hew_vec_get_f64(doubles, 0) - 1.0).abs() < f64::EPSILON);
-            assert!((hew_vec_get_f64(doubles, 1) - 2.718).abs() < f64::EPSILON);
-            assert!((hew_vec_get_f64(doubles, 2) - 3.14).abs() < f64::EPSILON);
-            hew_vec_free(doubles);
-        }
+        unsafe { hew_vec_sort_i32(ptr::null_mut()) };
     }
 
     #[test]
     fn vec_clone_contracts() {
-        unsafe {
-            assert!(hew_vec_clone(ptr::null()).is_null());
-
-            let empty = hew_vec_new();
-            let cloned_empty = hew_vec_clone(empty);
-            assert_eq!(hew_vec_len(cloned_empty), 0);
-            hew_vec_free(empty);
-            hew_vec_free(cloned_empty);
-
-            let v = hew_vec_new();
-            for x in [10, 20, 30] {
-                hew_vec_push_i32(v, x);
-            }
-            let c = hew_vec_clone(v);
-            assert_eq!(hew_vec_len(c), 3);
-            assert_eq!(
-                [
-                    hew_vec_get_i32(c, 0),
-                    hew_vec_get_i32(c, 1),
-                    hew_vec_get_i32(c, 2)
-                ],
-                [10, 20, 30]
-            );
-            hew_vec_set_i32(v, 0, 99);
-            assert_eq!(hew_vec_get_i32(c, 0), 10);
-            hew_vec_free(v);
-            hew_vec_free(c);
-
-            let vs = hew_vec_new_str();
-            let hello = cstr("hello");
-            let world = cstr("world");
-            hew_vec_push_str(vs, hello.as_ptr());
-            hew_vec_push_str(vs, world.as_ptr());
-            let cs = hew_vec_clone(vs);
-            assert_eq!(hew_vec_len(cs), 2);
-            assert_eq!(read_str_and_drop(hew_vec_get_str(cs, 0)), "hello");
-            assert_eq!(read_str_and_drop(hew_vec_get_str(cs, 1)), "world");
-            // Freeing original must not invalidate clone.
-            hew_vec_free(vs);
-            assert_eq!(read_str_and_drop(hew_vec_get_str(cs, 0)), "hello");
-            hew_vec_free(cs);
-        }
+        unsafe { assert!(hew_vec_clone(ptr::null()).is_null()) };
     }
 
     #[test]
     fn vec_contains_contracts() {
         unsafe {
             assert_eq!(hew_vec_contains_i32(ptr::null(), 0), 0);
-
-            let empty = hew_vec_new();
-            assert_eq!(hew_vec_contains_i32(empty, 0), 0);
-            hew_vec_free(empty);
-
-            let v32 = hew_vec_new();
-            for x in [10, 20, 30] {
-                hew_vec_push_i32(v32, x);
-            }
-            assert_eq!(hew_vec_contains_i32(v32, 20), 1);
-            assert_eq!(hew_vec_contains_i32(v32, 99), 0);
-            hew_vec_free(v32);
-
-            let v64 = hew_vec_new_i64();
-            hew_vec_push_i64(v64, i64::MAX);
-            hew_vec_push_i64(v64, i64::MIN);
-            assert_eq!(hew_vec_contains_i64(v64, i64::MAX), 1);
-            assert_eq!(hew_vec_contains_i64(v64, 0), 0);
-            hew_vec_free(v64);
-
-            let doubles = hew_vec_new_f64();
-            hew_vec_push_f64(doubles, 3.14);
-            hew_vec_push_f64(doubles, 2.718);
-            assert_eq!(hew_vec_contains_f64(doubles, 3.14), 1);
-            assert_eq!(hew_vec_contains_f64(doubles, 1.0), 0);
-            hew_vec_free(doubles);
-
-            let vs = hew_vec_new_str();
-            let a = cstr("alpha");
-            let b = cstr("beta");
-            let c = cstr("gamma");
-            hew_vec_push_str(vs, a.as_ptr());
-            hew_vec_push_str(vs, b.as_ptr());
-            assert_eq!(hew_vec_contains_str(vs, a.as_ptr()), 1);
-            assert_eq!(hew_vec_contains_str(vs, c.as_ptr()), 0);
-            assert_eq!(hew_vec_contains_str(vs, ptr::null()), 0);
-            hew_vec_free(vs);
+            let v = hew_vec_new_str();
+            assert_eq!(hew_vec_contains_str(v, ptr::null()), 0);
+            hew_vec_free(v);
         }
     }
 
     #[test]
     fn vec_swap_contracts() {
-        unsafe {
-            hew_vec_swap(ptr::null_mut(), 0, 1);
-
-            let v1 = hew_vec_new();
-            for x in [10, 20, 30] {
-                hew_vec_push_i32(v1, x);
-            }
-            hew_vec_swap(v1, 0, 2);
-            assert_eq!(
-                [
-                    hew_vec_get_i32(v1, 0),
-                    hew_vec_get_i32(v1, 1),
-                    hew_vec_get_i32(v1, 2)
-                ],
-                [30, 20, 10]
-            );
-            hew_vec_free(v1);
-
-            let v2 = hew_vec_new();
-            for x in [10, 20, 30] {
-                hew_vec_push_i32(v2, x);
-            }
-            hew_vec_swap(v2, 1, 1);
-            assert_eq!(
-                [
-                    hew_vec_get_i32(v2, 0),
-                    hew_vec_get_i32(v2, 1),
-                    hew_vec_get_i32(v2, 2)
-                ],
-                [10, 20, 30]
-            );
-            hew_vec_free(v2);
-        }
+        unsafe { hew_vec_swap(ptr::null_mut(), 0, 1) };
     }
 
     #[test]
     fn vec_truncate_contracts() {
-        unsafe {
-            hew_vec_truncate(ptr::null_mut(), 0);
-
-            let v_noop = hew_vec_new();
-            for i in 0..3 {
-                hew_vec_push_i32(v_noop, i);
-            }
-            hew_vec_truncate(v_noop, 10);
-            assert_eq!(hew_vec_len(v_noop), 3);
-            assert_eq!(
-                [
-                    hew_vec_get_i32(v_noop, 0),
-                    hew_vec_get_i32(v_noop, 1),
-                    hew_vec_get_i32(v_noop, 2),
-                ],
-                [0, 1, 2]
-            );
-            hew_vec_free(v_noop);
-
-            let v_shrink = hew_vec_new();
-            for i in 0..5 {
-                hew_vec_push_i32(v_shrink, i);
-            }
-            hew_vec_truncate(v_shrink, 3);
-            assert_eq!(hew_vec_len(v_shrink), 3);
-            assert_eq!(
-                [
-                    hew_vec_get_i32(v_shrink, 0),
-                    hew_vec_get_i32(v_shrink, 1),
-                    hew_vec_get_i32(v_shrink, 2),
-                ],
-                [0, 1, 2]
-            );
-            hew_vec_free(v_shrink);
-
-            let v_zero = hew_vec_new();
-            for i in 0..3 {
-                hew_vec_push_i32(v_zero, i);
-            }
-            hew_vec_truncate(v_zero, 0);
-            assert_eq!(hew_vec_len(v_zero), 0);
-            hew_vec_free(v_zero);
-
-            let vs = hew_vec_new_str();
-            for s in ["aaa", "bbb", "ccc"] {
-                let cs = cstr(s);
-                hew_vec_push_str(vs, cs.as_ptr());
-            }
-            hew_vec_truncate(vs, 1);
-            assert_eq!(hew_vec_len(vs), 1);
-            assert_eq!(read_str_and_drop(hew_vec_get_str(vs, 0)), "aaa");
-            hew_vec_free(vs);
-        }
+        unsafe { hew_vec_truncate(ptr::null_mut(), 0) };
     }
 
     #[test]
     fn vec_reverse_contracts() {
-        unsafe {
-            hew_vec_reverse_i32(ptr::null_mut());
+        unsafe { hew_vec_reverse_i32(ptr::null_mut()) };
+    }
+}
 
-            let single = hew_vec_new();
-            hew_vec_reverse_i32(single);
-            hew_vec_push_i32(single, 42);
-            hew_vec_reverse_i32(single);
-            assert_eq!(hew_vec_get_i32(single, 0), 42);
-            hew_vec_free(single);
+#[cfg(not(target_arch = "wasm32"))]
+mod vec_properties {
+    use super::{cstr, read_str_and_drop};
+    use hew_runtime::vec::*;
+    use proptest::prelude::*;
+    use std::{convert::identity, ffi::c_void, fmt::Debug};
 
-            let v = hew_vec_new();
-            for x in [1, 2, 3, 4] {
-                hew_vec_push_i32(v, x);
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Push,
+        Set,
+        Pop,
+        Clone,
+        Slice,
+        Swap,
+        Truncate,
+        Clear,
+        Remove,
+        Sort,
+        Reverse,
+        Contains,
+    }
+
+    fn operations() -> impl Strategy<Value = Vec<(bool, Op, u8, u8)>> {
+        use Op::*;
+        let op = prop_oneof![
+            3 => Just(Push), 2 => Just(Set), 1 => Just(Pop), 2 => Just(Clone),
+            1 => Just(Slice), 1 => Just(Swap), 1 => Just(Truncate), 1 => Just(Clear),
+            1 => Just(Remove), 1 => Just(Sort), 1 => Just(Reverse), 1 => Just(Contains),
+        ];
+        prop::collection::vec((any::<bool>(), op, any::<u8>(), any::<u8>()), 1..40)
+    }
+
+    struct Owner(*mut HewVec);
+
+    impl Owner {
+        fn new(raw: *mut HewVec) -> Self {
+            assert!(!raw.is_null());
+            Self(raw)
+        }
+    }
+
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            // SAFETY: each owner holds one independently releasable vector header.
+            unsafe { hew_vec_free(self.0) }
+        }
+    }
+
+    // Each family binds the model value to the entry points generated Hew calls.
+    struct Access<'a, T> {
+        width: fn(&T) -> usize,
+        new: &'a dyn Fn() -> *mut HewVec,
+        clone: &'a dyn Fn(*mut HewVec) -> *mut HewVec,
+        slice: &'a dyn Fn(*mut HewVec, i64, i64) -> *mut HewVec,
+        push: &'a dyn Fn(*mut HewVec, &T),
+        set: &'a dyn Fn(*mut HewVec, i64, &T),
+        get: &'a dyn Fn(*mut HewVec, i64) -> T,
+        pop: &'a dyn Fn(*mut HewVec, bool) -> Option<T>,
+    }
+
+    impl<T: Clone + Debug + Eq> Access<'_, T> {
+        fn check(&self, v: *mut HewVec, model: &[T]) {
+            unsafe {
+                assert_eq!(hew_vec_len(v), model.len() as i64);
+                assert_eq!(hew_vec_is_empty(v), model.is_empty());
             }
-            hew_vec_reverse_i32(v);
-            assert_eq!(
-                [
-                    hew_vec_get_i32(v, 0),
-                    hew_vec_get_i32(v, 1),
-                    hew_vec_get_i32(v, 2),
-                    hew_vec_get_i32(v, 3),
-                ],
-                [4, 3, 2, 1]
-            );
-            hew_vec_free(v);
+            for (i, value) in model.iter().enumerate() {
+                assert_eq!(&(self.get)(v, i as i64), value, "element {i}");
+            }
+        }
+
+        fn exercise(
+            &self,
+            values: &[T],
+            initial_len: usize,
+            steps: &[(bool, Op, u8, u8)],
+            special: impl Fn(Op, *mut HewVec, &mut Vec<T>, &T),
+        ) {
+            unsafe {
+                let original = Owner::new((self.new)());
+                assert_eq!((*original.0).elem_size, (self.width)(&values[0]));
+                self.check(original.0, &[]);
+                let empty_slice = Owner::new((self.slice)(original.0, 0, 0));
+                assert_eq!((*empty_slice.0).elem_size, (*original.0).elem_size);
+                self.check(empty_slice.0, &[]);
+                let initial: Vec<_> = values.iter().cycle().take(initial_len).cloned().collect();
+                for value in &initial {
+                    (self.push)(original.0, value);
+                }
+                let full_slice = Owner::new((self.slice)(original.0, 0, initial_len as i64));
+                assert_ne!(full_slice.0, original.0);
+                self.check(full_slice.0, &initial);
+                let copy = Owner::new((self.clone)(original.0));
+                let mut owners = [original, copy];
+                let mut models = [initial.clone(), initial];
+                // Always mutate the clone while the original is live, even in a one-step history.
+                (self.set)(owners[1].0, 0, &values[1]);
+                models[1][0] = values[1].clone();
+                self.check(owners[0].0, &models[0]);
+                self.check(owners[1].0, &models[1]);
+
+                for &(side, op, a, b) in steps {
+                    let side = usize::from(side);
+                    let other = 1 - side;
+                    let v = owners[side].0;
+                    let [first, second] = &mut models;
+                    let (model, peer) = if side == 0 {
+                        (first, second)
+                    } else {
+                        (second, first)
+                    };
+                    let len = model.len();
+                    let i = usize::from(a) % len.max(1);
+                    let value = &values[usize::from(b) % values.len()];
+                    match op {
+                        Op::Push => {
+                            (self.push)(v, value);
+                            model.push(value.clone());
+                        }
+                        Op::Set if len > 0 => {
+                            (self.set)(v, i as i64, value);
+                            model[i] = value.clone();
+                        }
+                        Op::Pop => assert_eq!((self.pop)(v, len > 0), model.pop()),
+                        Op::Clone => {
+                            owners[other] = Owner::new((self.clone)(v));
+                            peer.clone_from(model);
+                        }
+                        Op::Slice => {
+                            let x = usize::from(a) % (len + 1);
+                            let y = usize::from(b) % (len + 1);
+                            let range = x.min(y)..x.max(y);
+                            let slice =
+                                Owner::new((self.slice)(v, range.start as i64, range.end as i64));
+                            assert_ne!(slice.0, v);
+                            assert_eq!((*slice.0).elem_size, (*v).elem_size);
+                            owners[other] = slice;
+                            *peer = model[range].to_vec();
+                        }
+                        Op::Swap if len > 0 => {
+                            let j = usize::from(b) % len;
+                            hew_vec_swap(v, i as i64, j as i64);
+                            model.swap(i, j);
+                        }
+                        Op::Truncate => {
+                            let n = usize::from(a) % (len + 2);
+                            hew_vec_truncate(v, n as i64);
+                            model.truncate(n);
+                        }
+                        Op::Clear => {
+                            hew_vec_clear(v);
+                            model.clear();
+                        }
+                        _ => special(op, v, model, value),
+                    }
+                    for (owner, expected) in owners.iter().zip(&models) {
+                        self.check(owner.0, expected);
+                    }
+                }
+                let [source, survivor] = owners;
+                drop(source);
+                self.check(survivor.0, &models[1]);
+            }
+        }
+    }
+
+    macro_rules! scalar {
+        ($new:ident, $push:ident, $set:ident, $get:ident, $pop:ident, $slice:ident, $encode:expr, $decode:expr) => {
+            Access {
+                width: std::mem::size_of_val,
+                new: &|| unsafe { $new() },
+                clone: &|v| unsafe { hew_vec_clone(v) },
+                slice: &|v, a, b| unsafe { $slice(v, a, b) },
+                push: &|v, x| unsafe { $push(v, ($encode)(*x)) },
+                set: &|v, i, x| unsafe { $set(v, i, ($encode)(*x)) },
+                get: &|v, i| unsafe { ($decode)($get(v, i)) },
+                pop: &|v, nonempty| nonempty.then(|| unsafe { ($decode)($pop(v)) }),
+            }
+        };
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+        #[test]
+        fn typed_vec_histories_match_rust(
+            words in prop::collection::vec(any::<u64>(), 2..10),
+            initial_len in 1usize..110,
+            steps in operations(),
+        ) {
+            let mut words = words;
+            words.extend([0, u64::MAX, i64::MAX.cast_unsigned(), i64::MIN.cast_unsigned()]);
+            check_ordered(&words, initial_len, &steps);
+            check_narrow(&words, initial_len, &steps);
+            check_handles(&words, initial_len, &steps);
+        }
+    }
+
+    fn check_ordered(words: &[u64], initial_len: usize, steps: &[(bool, Op, u8, u8)]) {
+        let ints: Vec<i32> = words.iter().map(|&v| v as i32).collect();
+        scalar!(
+            hew_vec_new,
+            hew_vec_push_i32,
+            hew_vec_set_i32,
+            hew_vec_get_i32,
+            hew_vec_pop_i32,
+            hew_vec_slice_range_i32,
+            identity,
+            identity
+        )
+        .exercise(&ints, 100, steps, |op, v, model, x| unsafe {
+            match op {
+                Op::Sort => {
+                    hew_vec_sort_i32(v);
+                    model.sort_unstable();
+                }
+                Op::Reverse => {
+                    hew_vec_reverse_i32(v);
+                    model.reverse();
+                }
+                Op::Contains => {
+                    assert_eq!(hew_vec_contains_i32(v, *x), i32::from(model.contains(x)));
+                }
+                Op::Remove => {
+                    hew_vec_remove_i32(v, *x);
+                    if let Some(index) = model.iter().position(|n| n == x) {
+                        model.remove(index);
+                    }
+                }
+                _ => {}
+            }
+        });
+        let longs: Vec<_> = words.iter().map(|v| v.cast_signed()).collect();
+        scalar!(
+            hew_vec_new_i64,
+            hew_vec_push_i64,
+            hew_vec_set_i64,
+            hew_vec_get_i64,
+            hew_vec_pop_i64,
+            hew_vec_slice_range_i64,
+            identity,
+            identity
+        )
+        .exercise(&longs, initial_len, steps, |op, v, model, x| unsafe {
+            match op {
+                Op::Sort => {
+                    hew_vec_sort_i64(v);
+                    model.sort_unstable();
+                }
+                Op::Contains => {
+                    assert_eq!(hew_vec_contains_i64(v, *x), i32::from(model.contains(x)));
+                }
+                _ => {}
+            }
+        });
+        // Compare float representations, including signed zero and NaN payloads.
+        scalar!(
+            hew_vec_new_f64,
+            hew_vec_push_f64,
+            hew_vec_set_f64,
+            hew_vec_get_f64,
+            hew_vec_pop_f64,
+            hew_vec_slice_range_f64,
+            f64::from_bits,
+            f64::to_bits
+        )
+        .exercise(words, initial_len, steps, |op, v, model, x| unsafe {
+            match op {
+                Op::Sort => {
+                    hew_vec_sort_f64(v);
+                    model
+                        .sort_unstable_by(|a, b| f64::from_bits(*a).total_cmp(&f64::from_bits(*b)));
+                }
+                Op::Contains => {
+                    let x = f64::from_bits(*x);
+                    let found = model.iter().copied().map(f64::from_bits).any(|y| y.eq(&x));
+                    assert_eq!(hew_vec_contains_f64(v, x), i32::from(found));
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn check_narrow(words: &[u64], initial_len: usize, steps: &[(bool, Op, u8, u8)]) {
+        macro_rules! narrow {
+            ($ty:ty, $new:ident, $push:ident, $set:ident, $get:ident, $pop:ident) => {{
+                let values: Vec<_> = words.iter().map(|&v| v as $ty).collect();
+                scalar!(
+                    $new,
+                    $push,
+                    $set,
+                    $get,
+                    $pop,
+                    hew_vec_slice_range_bytesize,
+                    identity,
+                    identity
+                )
+                .exercise(&values, initial_len, steps, |_, _, _, _| {});
+            }};
+        }
+        narrow!(
+            i8,
+            hew_vec_new_i8,
+            hew_vec_push_i8,
+            hew_vec_set_i8,
+            hew_vec_get_i8,
+            hew_vec_pop_i8
+        );
+        narrow!(
+            u8,
+            hew_vec_new_u8,
+            hew_vec_push_u8,
+            hew_vec_set_u8,
+            hew_vec_get_u8,
+            hew_vec_pop_u8
+        );
+        narrow!(
+            i16,
+            hew_vec_new_i16,
+            hew_vec_push_i16,
+            hew_vec_set_i16,
+            hew_vec_get_i16,
+            hew_vec_pop_i16
+        );
+        narrow!(
+            u16,
+            hew_vec_new_u16,
+            hew_vec_push_u16,
+            hew_vec_set_u16,
+            hew_vec_get_u16,
+            hew_vec_pop_u16
+        );
+        let singles: Vec<_> = words.iter().map(|&v| v as u32).collect();
+        scalar!(
+            hew_vec_new_f32,
+            hew_vec_push_f32,
+            hew_vec_set_f32,
+            hew_vec_get_f32,
+            hew_vec_pop_f32,
+            hew_vec_slice_range_bytesize,
+            f32::from_bits,
+            f32::to_bits
+        )
+        .exercise(&singles, initial_len, steps, |_, _, _, _| {});
+        scalar!(
+            hew_vec_new_bool,
+            hew_vec_push_bool,
+            hew_vec_set_bool,
+            hew_vec_get_bool,
+            hew_vec_pop_bool,
+            hew_vec_slice_range_bytesize,
+            identity,
+            identity
+        )
+        .exercise(&[true, false], initial_len, steps, |_, _, _, _| {});
+    }
+
+    fn check_handles(words: &[u64], initial_len: usize, steps: &[(bool, Op, u8, u8)]) {
+        let pointers: Vec<_> = words
+            .iter()
+            .map(|&v| std::ptr::without_provenance_mut::<c_void>(v as usize))
+            .collect();
+        scalar!(
+            hew_vec_new_ptr,
+            hew_vec_push_ptr,
+            hew_vec_set_ptr,
+            hew_vec_get_ptr,
+            hew_vec_pop_ptr,
+            hew_vec_slice_range_ptr,
+            identity,
+            identity
+        )
+        .exercise(&pointers, initial_len, steps, |_, _, _, _| {});
+        let strings: Vec<_> = words.iter().map(|v| format!("é{v}")).collect();
+        Access {
+            width: |_| std::mem::size_of::<*mut c_void>(),
+            new: &|| unsafe { hew_vec_new_str() },
+            clone: &|v| unsafe { hew_vec_clone(v) },
+            slice: &|v, a, b| unsafe { hew_vec_slice_range_str(v, a, b) },
+            push: &|v, s: &String| unsafe { hew_vec_push_str(v, cstr(s).as_ptr()) },
+            set: &|v, i, s| unsafe { hew_vec_set_str(v, i, cstr(s).as_ptr()) },
+            get: &|v, i| unsafe { read_str_and_drop(hew_vec_get_str(v, i)) },
+            pop: &|v, nonempty| nonempty.then(|| unsafe { read_str_and_drop(hew_vec_pop_str(v)) }),
+        }
+        .exercise(&strings, initial_len.min(12), steps, |op, v, model, s| {
+            if let Op::Contains = op {
+                assert_eq!(
+                    unsafe { hew_vec_contains_str(v, cstr(s).as_ptr()) },
+                    i32::from(model.contains(s))
+                );
+            }
+        });
+    }
+
+    fn records() -> impl Strategy<Value = (usize, Vec<Vec<u8>>)> {
+        (0..=5u8, 1..=5usize).prop_flat_map(|(shift, fields)| {
+            let align = 1usize << shift;
+            let size = fields * align;
+            (
+                Just(align),
+                prop::collection::vec(prop::collection::vec(any::<u8>(), size), 2..8),
+            )
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn bitcopy_vec_histories_match_byte_records((align, values) in records(), steps in operations()) {
+            for described in [false, true] {
+                exercise_records(align, &values, described, &steps);
+            }
+        }
+    }
+
+    // The maximum generated record is five 32-byte fields. Keep ABI input and
+    // output scratch aligned even when the Rust Vec<u8> oracle has alignment one.
+    #[repr(align(32))]
+    struct Record([u8; 160]);
+
+    impl Record {
+        fn from_bytes(bytes: &[u8]) -> Self {
+            let mut out = Self([0; 160]);
+            out.0[..bytes.len()].copy_from_slice(bytes);
+            out
+        }
+    }
+
+    fn exercise_records(
+        align: usize,
+        values: &[Vec<u8>],
+        described: bool,
+        steps: &[(bool, Op, u8, u8)],
+    ) {
+        let size = values[0].len();
+        let layout = HewTypeLayout {
+            size,
+            align,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+        };
+        unsafe {
+            Access {
+                width: Vec::len,
+                new: &|| {
+                    let v = if described {
+                        hew_vec_new_with_layout(&raw const layout)
+                    } else {
+                        hew_vec_new_generic(size as i64, 0)
+                    };
+                    assert!(!v.is_null());
+                    assert_eq!((*v).layout.is_null(), !described);
+                    v
+                },
+                clone: &|v| {
+                    if described {
+                        hew_vec_clone_layout(v, &raw const layout)
+                    } else {
+                        hew_vec_clone(v)
+                    }
+                },
+                slice: &|v, a, b| {
+                    if described {
+                        hew_vec_slice_range_layout(v, a, b, &raw const layout)
+                    } else {
+                        hew_vec_slice_range_bytesize(v, a, b)
+                    }
+                },
+                push: &|v, value: &Vec<u8>| {
+                    let input = Record::from_bytes(value);
+                    let p = input.0.as_ptr().cast();
+                    if described {
+                        hew_vec_push_layout(v, p, &raw const layout);
+                    } else {
+                        hew_vec_push_generic(v, p);
+                    }
+                },
+                set: &|v, i, value| {
+                    let input = Record::from_bytes(value);
+                    let p = input.0.as_ptr().cast();
+                    if described {
+                        hew_vec_set_layout(v, i, p, &raw const layout);
+                    } else {
+                        hew_vec_set_generic(v, i, p);
+                    }
+                },
+                get: &|v, i| {
+                    let p = if described {
+                        hew_vec_get_layout(v, i, &raw const layout)
+                    } else {
+                        hew_vec_get_generic(v, i)
+                    };
+                    assert!(!p.is_null());
+                    if described {
+                        assert_eq!(p.addr() % align, 0);
+                    }
+                    std::slice::from_raw_parts(p.cast::<u8>(), size).to_vec()
+                },
+                pop: &|v, nonempty| {
+                    let mut out = Record([0; 160]);
+                    let p = out.0.as_mut_ptr().cast();
+                    let status = if described {
+                        hew_vec_pop_layout(v, p, &raw const layout)
+                    } else {
+                        hew_vec_pop_generic(v, p)
+                    };
+                    assert_eq!(status, i32::from(nonempty));
+                    nonempty.then(|| out.0[..size].to_vec())
+                },
+            }
+            .exercise(values, values.len(), steps, |op, v, model, needle| {
+                if matches!(op, Op::Remove) && described && !model.is_empty() {
+                    // A selected value may be absent after earlier removals.
+                    let i = model
+                        .iter()
+                        .position(|item| item == needle)
+                        .unwrap_or(model.len() - 1);
+                    let mut out = Record([0; 160]);
+                    assert_eq!(
+                        hew_vec_remove_at_layout(
+                            v,
+                            i as i64,
+                            out.0.as_mut_ptr().cast(),
+                            &raw const layout
+                        ),
+                        1
+                    );
+                    assert_eq!(&out.0[..size], model.remove(i));
+                }
+            });
         }
     }
 }
@@ -1334,53 +1478,6 @@ mod generic_vec_tests {
     }
 
     #[test]
-    fn layout_bitcopy_record_push_get_set_pop_copies_values() {
-        let layout = HewTypeLayout {
-            size: core::mem::size_of::<Point>(),
-            align: core::mem::align_of::<Point>(),
-            ownership_kind: HewTypeOwnershipKind::Plain,
-        };
-
-        unsafe {
-            let v = hew_vec_new_with_layout(&raw const layout);
-            let first = Point { x: 1, y: 2, z: 3 };
-            let second = Point { x: 4, y: 5, z: 6 };
-            hew_vec_push_layout(v, (&raw const first).cast(), &raw const layout);
-            hew_vec_push_layout(v, (&raw const second).cast(), &raw const layout);
-            assert_eq!(hew_vec_len(v), 2);
-
-            let got_first = &*hew_vec_get_layout(v, 0, &raw const layout).cast::<Point>();
-            assert_eq!(*got_first, first);
-
-            let replacement = Point {
-                x: 10,
-                y: 20,
-                z: 30,
-            };
-            hew_vec_set_layout(v, 0, (&raw const replacement).cast(), &raw const layout);
-            let got_replacement = &*hew_vec_get_layout(v, 0, &raw const layout).cast::<Point>();
-            assert_eq!(*got_replacement, replacement);
-
-            let mut out = core::mem::MaybeUninit::<Point>::uninit();
-            assert_eq!(
-                hew_vec_pop_layout(v, out.as_mut_ptr().cast(), &raw const layout),
-                1
-            );
-            assert_eq!(out.assume_init(), second);
-            assert_eq!(
-                hew_vec_pop_layout(v, out.as_mut_ptr().cast(), &raw const layout),
-                1
-            );
-            assert_eq!(out.assume_init(), replacement);
-            assert_eq!(
-                hew_vec_pop_layout(v, out.as_mut_ptr().cast(), &raw const layout),
-                0
-            );
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
     fn contains_thunk_layout_bitcopy_record_found_and_missing() {
         let layout = HewTypeLayout {
             size: core::mem::size_of::<Point>(),
@@ -1537,69 +1634,6 @@ mod generic_vec_tests {
             }
         }
     }
-
-    #[test]
-    fn layout_bitcopy_tuple_payload_preserves_byte_shape() {
-        #[repr(C)]
-        #[derive(Clone, Copy, Debug, PartialEq)]
-        struct TuplePayload(i32, f64);
-
-        let layout = HewTypeLayout {
-            size: core::mem::size_of::<TuplePayload>(),
-            align: core::mem::align_of::<TuplePayload>(),
-            ownership_kind: HewTypeOwnershipKind::Plain,
-        };
-
-        unsafe {
-            let v = hew_vec_new_with_layout(&raw const layout);
-            let payload = TuplePayload(7, 8.5);
-            hew_vec_push_layout(v, (&raw const payload).cast(), &raw const layout);
-            let raw = hew_vec_get_layout(v, 0, &raw const layout);
-
-            let expected = core::slice::from_raw_parts(
-                (&raw const payload).cast::<u8>(),
-                core::mem::size_of::<TuplePayload>(),
-            );
-            let got = core::slice::from_raw_parts(raw.cast::<u8>(), layout.size);
-            assert_eq!(got, expected);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn set_generic() {
-        unsafe {
-            let v = hew_vec_new_generic(core::mem::size_of::<Point>() as i64, 0);
-            let p1 = Point { x: 1, y: 2, z: 3 };
-            hew_vec_push_generic(v, (&raw const p1).cast());
-            let p2 = Point {
-                x: 10,
-                y: 20,
-                z: 30,
-            };
-            hew_vec_set_generic(v, 0, (&raw const p2).cast());
-            let got = &*hew_vec_get_generic(v, 0).cast::<Point>();
-            assert_eq!(*got, p2);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn pop_generic() {
-        unsafe {
-            let v = hew_vec_new_generic(core::mem::size_of::<Point>() as i64, 0);
-            let p = Point { x: 42, y: 99, z: 0 };
-            hew_vec_push_generic(v, (&raw const p).cast());
-            let mut out = core::mem::MaybeUninit::<Point>::uninit();
-            let ok = hew_vec_pop_generic(v, out.as_mut_ptr().cast());
-            assert_eq!(ok, 1);
-            assert_eq!(out.assume_init(), p);
-            // pop on empty returns 0
-            let empty = hew_vec_pop_generic(v, out.as_mut_ptr().cast());
-            assert_eq!(empty, 0);
-            hew_vec_free(v);
-        }
-    }
 }
 
 // ── Iterator tests ─────────────────────────────────────────────────────
@@ -1671,23 +1705,89 @@ mod iter_tests {
 mod utf8_string_tests {
     use super::*;
 
-    // --- hew_string_length ---
+    #[cfg(not(target_arch = "wasm32"))]
+    use hew_runtime::string::hew_string_index;
+    #[cfg(not(target_arch = "wasm32"))]
+    use proptest::prelude::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn find_in_chars(text: &[char], needle: &[char]) -> i64 {
+        if needle.is_empty() {
+            return 0;
+        }
+        text.windows(needle.len())
+            .position(|window| window == needle)
+            .map_or(-1, |index| index as i64)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn utf8_scalar_operations_match_chars(
+            text in prop_oneof![
+                1 => Just(String::new()),
+                1 => "[ -~]{1,96}",
+                1 => Just("aé\0🦀".repeat(24)),
+                6 => "(?s:.{1,128})",
+            ],
+            query in "(?s:.{1,4})",
+            first: prop::sample::Index,
+            second: prop::sample::Index,
+        ) {
+            let chars: Vec<_> = text.chars().collect();
+            let len = chars.len();
+            let a = first.index(len + 1);
+            let b = second.index(len + 1);
+            let input = cstr(&text);
+            let s = input.as_ptr();
+
+            // SAFETY: input lives through all reads. Slice bounds come from the
+            // scalar model. Each split element and each slice returns one owner.
+            unsafe {
+                assert_eq!(hew_string_length(s), len as i64);
+                assert_eq!(hew_string_byte_length(s), text.len() as i64);
+                let parts = hew_string_split(s, ptr::null());
+                assert!(!parts.is_null());
+                assert_eq!(hew_vec_len(parts), len as i64);
+                for (i, &ch) in chars.iter().enumerate() {
+                    let idx = i as i64;
+                    assert_eq!(hew_string_index(s, idx), ch as i32, "index {i}");
+                    assert_eq!(hew_string_get(s, idx), ch as i32, "get {i}");
+                    let part = ManagedString(hew_vec_get_str(parts, idx).cast_mut());
+                    let encoded = ManagedString(hew_char_to_string(ch as i32));
+                    let mut buf = [0; 4];
+                    let bytes = ch.encode_utf8(&mut buf).as_bytes();
+                    assert_eq!(hew_cabi::string::string_as_bytes(part.as_ptr()), bytes);
+                    assert_eq!(hew_cabi::string::string_as_bytes(encoded.as_ptr()), bytes);
+                }
+                hew_vec_free(parts);
+
+                for (start, end) in [(a.min(b), a.max(b)), (0, len), (a, a)] {
+                    let needle = &chars[start..end];
+                    let expected: String = needle.iter().collect();
+                    let slice = ManagedString(hew_string_slice_codepoints(
+                        s, start as i64, end as i64,
+                    ));
+                    assert_eq!(read_cstr(slice.as_ptr()), expected);
+
+                    assert_eq!(
+                        hew_string_find(s, cstr(&expected).as_ptr()),
+                        find_in_chars(&chars, needle),
+                    );
+                }
+                let expected = find_in_chars(&chars, &query.chars().collect::<Vec<_>>());
+                let query = cstr(&query);
+                assert_eq!(hew_string_find(s, query.as_ptr()), expected);
+                assert_eq!(hew_string_contains(s, query.as_ptr()), expected >= 0);
+            }
+        }
+    }
 
     #[test]
-    fn utf8_char_count_and_byte_length() {
-        let cases = [
-            ("hello", 5, 5),
-            ("héllo", 5, 6),
-            ("日本語", 3, 9),
-            ("🦀", 1, 4),
-            ("", 0, 0),
-        ];
+    fn utf8_null_lengths_are_zero() {
         unsafe {
-            for (text, chars, bytes) in cases {
-                let s = cstr(text);
-                assert_eq!(hew_string_length(s.as_ptr()), chars, "{text:?}");
-                assert_eq!(hew_string_byte_length(s.as_ptr()), bytes, "{text:?}");
-            }
             assert_eq!(hew_string_length(ptr::null()), 0);
             assert_eq!(hew_string_byte_length(ptr::null()), 0);
         }
@@ -1711,25 +1811,8 @@ mod utf8_string_tests {
     }
 
     #[test]
-    fn utf8_char_at_cases() {
+    fn utf8_char_at_refuses_invalid_indices() {
         unsafe {
-            let ascii = cstr("hello");
-            assert_eq!(hew_string_get(ascii.as_ptr(), 0), 'h' as i32);
-            assert_eq!(hew_string_get(ascii.as_ptr(), 4), 'o' as i32);
-
-            let multi = cstr("héllo");
-            assert_eq!(hew_string_get(multi.as_ptr(), 0), 'h' as i32);
-            assert_eq!(hew_string_get(multi.as_ptr(), 1), 'é' as i32);
-            assert_eq!(hew_string_get(multi.as_ptr(), 2), 'l' as i32);
-
-            let cjk = cstr("日本語");
-            assert_eq!(hew_string_get(cjk.as_ptr(), 0), '日' as i32);
-            assert_eq!(hew_string_get(cjk.as_ptr(), 1), '本' as i32);
-            assert_eq!(hew_string_get(cjk.as_ptr(), 2), '語' as i32);
-
-            let emoji = cstr("🦀");
-            assert_eq!(hew_string_get(emoji.as_ptr(), 0), '🦀' as i32);
-
             let hi = cstr("hi");
             assert_eq!(hew_string_get(hi.as_ptr(), 2), -1);
             assert_eq!(hew_string_get(hi.as_ptr(), -1), -1);

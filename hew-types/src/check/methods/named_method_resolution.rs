@@ -704,7 +704,7 @@ impl Checker {
     /// folding a single leading unary negation (`-2` parses as
     /// `Unary { Negate, Literal::Integer(2) }`).  Returns `None` for any
     /// non-literal expression — those are validated at runtime, never const.
-    pub(super) fn literal_integer_value(expr: &Expr) -> Option<i128> {
+    pub(in crate::check) fn literal_integer_value(expr: &Expr) -> Option<i128> {
         match expr {
             Expr::Literal(Literal::Integer { value, .. }) => Some(*value),
             Expr::Unary {

@@ -1,0 +1,30 @@
+// A qualified record pattern is held to the same rules as a bare one: a
+// literal field does not cover its type, a literal inside a payload
+// destructure is refused, and the written type must be the scrutinee's.
+import "record_pattern_module_support/geo.hew" as geo;
+
+type Point { x: i64; y: i64; }
+
+fn uncovered(p: geo.Point) -> i64 {
+    match p {
+        geo.Point { x: 0, y } => y,
+    }
+}
+
+fn literal_part(o: Option<geo.Point>) -> i64 {
+    match o {
+        .Some(geo.Point { x: 1, y }) => y,
+        _ => 0,
+    }
+}
+
+fn other_type(p: geo.Point) -> i64 {
+    match p {
+        Point { x, y } => x + y,
+    }
+}
+
+fn main() {
+    let p = geo.Point { x: 0, y: 1 };
+    println(f"{uncovered(p)} {literal_part(.None)} {other_type(p)}");
+}

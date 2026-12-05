@@ -1,0 +1,28 @@
+// Comparing the maps looks `a`'s key up in `b`; the key's equality divides by
+// `b`'s divisor and faults, which ends the comparison.
+type Key {
+    label: string;
+    divisor: i64;
+}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        self.label.len()
+    }
+}
+
+impl Eq for Key {
+    fn eq(self, other: Key) -> bool {
+        self.label.len() / other.divisor == self.label.len() / self.divisor
+    }
+}
+
+fn main() {
+    var a: HashMap<Key, string> = HashMap.new();
+    var b: HashMap<Key, string> = HashMap.new();
+    a.insert(Key { label: "x", divisor: 1 }, "one".to_upper());
+    b.insert(Key { label: "y", divisor: 0 }, "two".to_upper());
+    println("before");
+    println(a == b);
+    println("after");
+}

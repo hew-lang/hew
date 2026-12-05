@@ -134,8 +134,14 @@ impl Parser<'_> {
                     TypeExpr::Tuple(Vec::new())
                 } else {
                     let mut types = vec![self.parse_type_with_context(context)?];
-                    while self.eat(&Token::Comma) {
+                    let mut trailing_comma = None;
+                    loop {
+                        let comma = self.peek_span();
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
                         if self.peek() == Some(&Token::RightParen) {
+                            trailing_comma = Some(comma);
                             break;
                         }
                         types.push(self.parse_type_with_context(context)?);
@@ -143,6 +149,7 @@ impl Parser<'_> {
                     self.expect(&Token::RightParen)?;
 
                     if types.len() == 1 {
+                        self.refuse_one_element_tuple(trailing_comma, "type");
                         // Safe: len == 1 guarantees next() yields one element.
                         return Some(types.into_iter().next().unwrap());
                     }
@@ -948,11 +955,18 @@ impl Parser<'_> {
         if !retired_spelling && !self.peek_is_consume_param_modifier() {
             return false;
         }
-        let next_is_self = matches!(
-            self.tokens.get(self.pos + 1),
-            Some((Token::Identifier(s), _)) if *s == "self"
-        );
-        if !next_is_self {
+        let self_at = |offset: usize| {
+            matches!(
+                self.tokens.get(self.pos + offset),
+                Some((Token::Identifier(s), _)) if *s == "self"
+            )
+        };
+        // The receiver set is `self`, `var self` and `consume self`; a
+        // consumed receiver changes through a local it moves into, so
+        // `consume var self` is refused here and read as `consume self`.
+        let var_before_self =
+            matches!(self.tokens.get(self.pos + 1), Some((Token::Var, _))) && self_at(2);
+        if !var_before_self && !self_at(1) {
             return false;
         }
         if retired_spelling {
@@ -964,6 +978,16 @@ impl Parser<'_> {
             );
         }
         self.advance(); // consume
+        if var_before_self {
+            let span = self.peek_span();
+            self.error_at_with_hint(
+                "a consuming receiver is written `consume self`; it has no `var` form".to_string(),
+                span,
+                "write `consume self` and move it into a local to change it: \
+                 `var owned = self;`",
+            );
+            self.advance(); // var
+        }
         self.advance(); // self
         self.eat(&Token::Comma); // optional trailing comma before further params
         true

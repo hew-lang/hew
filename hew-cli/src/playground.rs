@@ -260,11 +260,9 @@ fn verify_entry(entry: &ManifestEntry, manifest_dir: &Path, timeout: Duration) -
         }
     };
 
-    // Normalize trailing whitespace for comparison.
-    let actual_trimmed = actual.trim_end_matches('\n');
-    let expected_trimmed = expected.trim_end_matches('\n');
-
-    if actual_trimmed == expected_trimmed {
+    // Stdout must match the `.expected` file byte for byte, as it does for
+    // the core-acceptance and sandbox runs of the same pair.
+    if actual == expected {
         EntryOutcome::Verified(VerifyOutcome::Pass)
     } else {
         EntryOutcome::Verified(VerifyOutcome::Fail {
@@ -608,6 +606,35 @@ mod tests {
         assert!(
             matches!(outcome, EntryOutcome::Verified(VerifyOutcome::Pass)),
             "expected Pass for a file defining its own main, got: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn verify_entry_compares_stdout_byte_for_byte() {
+        if !require_toolchain() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("test.hew"),
+            "fn main() { println(\"hi\"); }\n",
+        )
+        .unwrap();
+        // The program prints a trailing newline that this file lacks.
+        std::fs::write(dir.path().join("test.expected"), "hi").unwrap();
+
+        let entry = ManifestEntry {
+            id: "test/exact".to_string(),
+            source_path: "test.hew".to_string(),
+            expected_path: "test.expected".to_string(),
+            capabilities: Capabilities {
+                wasi: "runnable".to_string(),
+            },
+        };
+        let outcome = verify_entry(&entry, dir.path(), Duration::from_secs(30));
+        assert!(
+            matches!(outcome, EntryOutcome::Verified(VerifyOutcome::Fail { .. })),
+            "a missing trailing newline must fail, got: {outcome:?}"
         );
     }
 

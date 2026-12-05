@@ -1,0 +1,12 @@
+[[case]]
+id = "import-path-separator"
+intent = "A file import separates directories with `/` on every platform; a `\\` separator is refused at resolution."
+source = "cases/import-path-separator.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_IMPORT_PATH_SEPARATOR"
+line = 1
+column = 1

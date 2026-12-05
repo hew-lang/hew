@@ -58,11 +58,23 @@ pub mod actor {
     pub struct HewPanic {
         pub code: i32,
     }
-    pub fn hew_actor_current_id_silent() -> i64 { -1 }
+    pub fn hew_actor_current_id_silent() -> i64 {
+        -1
+    }
     pub struct HewActor {
         pub id: usize,
         #[cfg(feature = "vector")]
         pub native: Option<crate::vector_host::NativeActor>,
+    }
+    #[cfg(feature = "channel")]
+    impl HewActor {
+        pub fn new() -> Self {
+            Self {
+                id: 1,
+                #[cfg(feature = "vector")]
+                native: None,
+            }
+        }
     }
     // No proof installs an actor dispatch context.
     #[cfg(feature = "vector")]

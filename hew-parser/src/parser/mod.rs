@@ -21,7 +21,7 @@ pub(crate) use crate::ast::{
     VariantKind, Visibility, WhereClause, WherePredicate, WireFieldMeta, WireMetadata,
     WireReserved,
 };
-pub(crate) use hew_lexer::{sym, Token};
+pub(crate) use hew_lexer::{sym, LexError, Token};
 use serde::Serialize;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -71,7 +71,7 @@ pub(crate) use attributes::AttrPosition;
 /// can be imported.
 #[must_use]
 pub fn is_import_path_segment(text: &str) -> bool {
-    match hew_lexer::lex(text).as_slice() {
+    match hew_lexer::lex_fragment(text).as_slice() {
         [(token, span)] => {
             span.start == 0 && span.end == text.len() && Parser::is_import_path_segment_token(token)
         }
@@ -257,112 +257,324 @@ pub(crate) fn is_lifecycle_hook_attr(name: &str) -> bool {
     name == "on"
 }
 
-fn push_unescaped_sequence(
-    chars: &[(usize, char)],
-    idx: usize,
-    out: &mut String,
-    extra_escapes: &[char],
-) -> (usize, Option<&'static str>) {
-    debug_assert_eq!(chars[idx].1, '\\');
+/// The literal an escape sequence appears in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EscapeContext {
+    /// A string or character literal.
+    Text,
+    /// An `f"..."` string, which also escapes `{` and `}`.
+    Interpolated,
+    /// A `b"..."` literal, where `\xHH` is one byte.
+    Bytes,
+}
 
-    let Some((_, next)) = chars.get(idx + 1).copied() else {
-        out.push('\\');
-        return (1, None);
-    };
+/// What one character or escape sequence of a literal body decodes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decoded {
+    Scalar(char),
+    Byte(u8),
+}
 
-    match next {
-        'n' => out.push('\n'),
-        't' => out.push('\t'),
-        'r' => out.push('\r'),
-        '"' => out.push('"'),
-        '0' => out.push('\0'),
-        'x' if idx + 3 < chars.len() => {
-            let (_, hi) = chars[idx + 2];
-            let (_, lo) = chars[idx + 3];
-            if let Ok(byte) = u8::from_str_radix(&format!("{hi}{lo}"), 16) {
-                out.push(byte as char);
-            } else {
-                out.push('\\');
-                out.push('x');
-                out.push(hi);
-                out.push(lo);
-            }
-            return (4, None);
-        }
-        'x' => {
-            out.push('\\');
-            out.push('x');
-        }
-        '\\' => out.push('\\'),
-        'u' if chars.get(idx + 2).map(|c| c.1) == Some('{') => {
-            // \u{H...} — 1–6 hex digits forming a Unicode scalar value.
-            let mut consumed = 3; // backslash, u, {
-            let mut hex = String::new();
-            let mut found_close = false;
-            let mut non_hex = false;
-            while let Some(&(_, ch)) = chars.get(idx + consumed) {
-                if ch == '}' {
-                    consumed += 1;
-                    found_close = true;
-                    break;
-                } else if ch.is_ascii_hexdigit() && !non_hex {
-                    hex.push(ch);
-                    consumed += 1;
-                } else {
-                    non_hex = true;
-                    consumed += 1;
-                }
-            }
-            if !found_close {
-                return (
-                    consumed,
-                    Some("invalid Unicode escape: missing `}` in \\u{...}"),
-                );
-            }
-            if non_hex {
-                return (
-                    consumed,
-                    Some("invalid Unicode escape: non-hex digit in \\u{...}"),
-                );
-            }
-            if hex.is_empty() {
-                return (
-                    consumed,
-                    Some("invalid Unicode escape: \\u{} must contain 1–6 hex digits"),
-                );
-            }
-            if hex.len() > 6 {
-                return (
-                    consumed,
-                    Some("invalid Unicode escape: \\u{...} must have at most 6 hex digits"),
-                );
-            }
-            let codepoint = u32::from_str_radix(&hex, 16).unwrap();
-            if (0xD800..=0xDFFF).contains(&codepoint) {
-                return (
-                    consumed,
-                    Some(
-                        "invalid Unicode escape: surrogate codepoints (U+D800–U+DFFF) are not valid Unicode scalars",
-                    ),
-                );
-            }
-            if codepoint > 0x0010_FFFF {
-                return (
-                    consumed,
-                    Some("invalid Unicode escape: codepoint exceeds U+10FFFF"),
-                );
-            }
-            out.push(char::from_u32(codepoint).unwrap());
-            return (consumed, None);
-        }
-        other if extra_escapes.contains(&other) => out.push(other),
-        other => {
-            out.push('\\');
-            out.push(other);
+const TEXT_ESCAPES: &str =
+    "escapes are `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, `\\xHH` and `\\u{...}`";
+const INTERPOLATED_ESCAPES: &str =
+    "escapes are `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, \
+     `\\{`, `\\}`, `\\xHH` and `\\u{...}`";
+
+/// One escape sequence the decoder refuses.
+struct EscapeError {
+    message: String,
+    hint: String,
+}
+
+impl EscapeError {
+    fn new(message: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            hint: hint.into(),
         }
     }
+}
 
-    (2, None)
+/// Decode the escape sequence that starts with the backslash at `chars[idx]`.
+///
+/// Every quoted literal shares this one escape table: `\n`, `\t`, `\r`, `\0`,
+/// `\\`, `\"`, `\'`, `\xHH` and `\u{H...}`, with `\{` and `\}` in f-strings.
+/// Anything else is refused rather than kept as written. Returns the number of
+/// chars the sequence spans together with its value.
+fn decode_escape(
+    chars: &[(usize, char)],
+    idx: usize,
+    context: EscapeContext,
+) -> (usize, Result<Decoded, EscapeError>) {
+    debug_assert_eq!(chars[idx].1, '\\');
+    let escapes = if context == EscapeContext::Interpolated {
+        INTERPOLATED_ESCAPES
+    } else {
+        TEXT_ESCAPES
+    };
+    let Some((_, next)) = chars.get(idx + 1).copied() else {
+        return (
+            1,
+            Err(EscapeError::new(
+                "a backslash must start an escape sequence",
+                escapes,
+            )),
+        );
+    };
+    let scalar = match next {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        '0' => '\0',
+        '\\' => '\\',
+        '"' => '"',
+        '\'' => '\'',
+        '{' | '}' if context == EscapeContext::Interpolated => next,
+        '{' | '}' => {
+            return (
+                2,
+                Err(EscapeError::new(
+                    format!("unknown escape `\\{next}`"),
+                    "braces need no escape outside an `f\"...\"` string",
+                )),
+            );
+        }
+        'x' => {
+            let digits: Vec<u32> = chars[idx + 2..]
+                .iter()
+                .take(2)
+                .map_while(|&(_, ch)| ch.to_digit(16))
+                .collect();
+            if let [hi, lo] = digits[..] {
+                let value = u8::try_from(hi * 16 + lo).expect("two hex digits fit in a byte");
+                if context == EscapeContext::Bytes {
+                    return (4, Ok(Decoded::Byte(value)));
+                }
+                // Outside `b"..."` a `\xHH` is a character, and only ASCII
+                // reads the same as a byte and as a scalar.
+                if value >= 0x80 {
+                    return (
+                        4,
+                        Err(EscapeError::new(
+                            format!("`\\x{value:02X}` is not ASCII; outside `b\"...\"` `\\x` takes 00 to 7F"),
+                            format!(
+                                "write the character U+{value:04X} as `\\u{{{value:X}}}`, or the byte in a `b\"...\"` literal"
+                            ),
+                        )),
+                    );
+                }
+                return (4, Ok(Decoded::Scalar(char::from(value))));
+            }
+            return (
+                2 + digits.len(),
+                Err(EscapeError::new(
+                    "`\\x` takes exactly two hex digits",
+                    "write a byte as `\\x41`, or any Unicode scalar as `\\u{...}`",
+                )),
+            );
+        }
+        'u' => return decode_unicode_escape(chars, idx),
+        '\n' | '\r' => {
+            return (
+                2,
+                Err(EscapeError::new(
+                    "a backslash cannot continue a line",
+                    "a string literal may span lines as written; to split a long line \
+                     without a newline, join two literals with `+`",
+                )),
+            );
+        }
+        other => {
+            return (
+                2,
+                Err(EscapeError::new(
+                    format!("unknown escape `\\{other}`"),
+                    escapes,
+                )),
+            );
+        }
+    };
+    (2, Ok(Decoded::Scalar(scalar)))
+}
+
+/// Decode `\u{H...}`: one to six hex digits naming a Unicode scalar value.
+fn decode_unicode_escape(
+    chars: &[(usize, char)],
+    idx: usize,
+) -> (usize, Result<Decoded, EscapeError>) {
+    const FORM: &str = "write a Unicode escape as `\\u{...}` with one to six hex digits";
+    if chars.get(idx + 2).map(|c| c.1) != Some('{') {
+        return (
+            2,
+            Err(EscapeError::new("a Unicode escape needs braces", FORM)),
+        );
+    }
+    let mut consumed = 3; // backslash, u, {
+    let mut hex = String::new();
+    let mut found_close = false;
+    let mut non_hex = false;
+    while let Some(&(_, ch)) = chars.get(idx + consumed) {
+        if ch == '}' {
+            consumed += 1;
+            found_close = true;
+            break;
+        } else if ch == '"' || ch == '\n' {
+            break;
+        } else if ch.is_ascii_hexdigit() && !non_hex {
+            hex.push(ch);
+        } else {
+            non_hex = true;
+        }
+        consumed += 1;
+    }
+    let refused = |message: &str| (consumed, Err(EscapeError::new(message, FORM)));
+    if !found_close {
+        return refused("invalid Unicode escape: missing `}` in \\u{...}");
+    }
+    if non_hex {
+        return refused("invalid Unicode escape: non-hex digit in \\u{...}");
+    }
+    if hex.is_empty() {
+        return refused("invalid Unicode escape: \\u{} must contain 1–6 hex digits");
+    }
+    if hex.len() > 6 {
+        return refused("invalid Unicode escape: \\u{...} must have at most 6 hex digits");
+    }
+    let codepoint = u32::from_str_radix(&hex, 16).expect("checked hex digits");
+    if (0xD800..=0xDFFF).contains(&codepoint) {
+        return refused(
+            "invalid Unicode escape: surrogate codepoints (U+D800–U+DFFF) are not valid Unicode scalars",
+        );
+    }
+    match char::from_u32(codepoint) {
+        Some(scalar) => (consumed, Ok(Decoded::Scalar(scalar))),
+        None => refused("invalid Unicode escape: codepoint exceeds U+10FFFF"),
+    }
+}
+
+/// Decode a literal body, passing each character or escape to `push` and
+/// reporting every refused escape against its own source span. `body_start`
+/// is the body's offset in the source.
+fn decode_body(
+    body: &str,
+    body_start: usize,
+    context: EscapeContext,
+    errors: &mut Vec<ParseError>,
+    mut push: impl FnMut(Decoded),
+) {
+    let chars: Vec<_> = body.char_indices().collect();
+    let mut idx = 0;
+    while idx < chars.len() {
+        if chars[idx].1 != '\\' {
+            push(Decoded::Scalar(chars[idx].1));
+            idx += 1;
+            continue;
+        }
+        let (consumed, decoded) = decode_escape(&chars, idx, context);
+        match decoded {
+            Ok(value) => push(value),
+            Err(error) => errors.push(escape_error(&chars, idx, consumed, body, body_start, error)),
+        }
+        idx += consumed;
+    }
+}
+
+fn escape_error(
+    chars: &[(usize, char)],
+    idx: usize,
+    consumed: usize,
+    body: &str,
+    body_start: usize,
+    error: EscapeError,
+) -> ParseError {
+    let start = body_start + chars[idx].0;
+    let end = body_start + chars.get(idx + consumed).map_or(body.len(), |&(at, _)| at);
+    ParseError {
+        fixes: Vec::new(),
+        message: error.message,
+        span: start..end,
+        hint: Some(error.hint),
+        severity: Severity::Error,
+        kind: ParseDiagnosticKind::InvalidLiteral,
+    }
+}
+
+/// Decode the body of a string literal.
+pub(crate) fn decode_text(body: &str, body_start: usize, errors: &mut Vec<ParseError>) -> String {
+    let mut out = String::with_capacity(body.len());
+    decode_body(body, body_start, EscapeContext::Text, errors, |decoded| {
+        if let Decoded::Scalar(scalar) = decoded {
+            out.push(scalar);
+        }
+    });
+    out
+}
+
+/// Decode the body of a byte string literal: `\xHH` is one byte, and every
+/// other character or escape contributes its UTF-8 encoding.
+pub(crate) fn decode_bytes(body: &str, body_start: usize, errors: &mut Vec<ParseError>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len());
+    decode_body(
+        body,
+        body_start,
+        EscapeContext::Bytes,
+        errors,
+        |decoded| match decoded {
+            Decoded::Scalar(scalar) => {
+                let mut buffer = [0; 4];
+                out.extend_from_slice(scalar.encode_utf8(&mut buffer).as_bytes());
+            }
+            Decoded::Byte(byte) => out.push(byte),
+        },
+    );
+    out
+}
+
+/// Decode the body of a character literal, which holds exactly one character
+/// or escape. `literal` is the whole token, quotes included.
+pub(crate) fn decode_char(
+    literal: &str,
+    literal_start: usize,
+    errors: &mut Vec<ParseError>,
+) -> Option<char> {
+    let body = literal
+        .strip_prefix('\'')
+        .and_then(|body| body.strip_suffix('\''))
+        .unwrap_or(literal);
+    let refused_before = errors.len();
+    let mut scalars = Vec::new();
+    decode_body(
+        body,
+        literal_start + 1,
+        EscapeContext::Text,
+        errors,
+        |decoded| {
+            if let Decoded::Scalar(scalar) = decoded {
+                scalars.push(scalar);
+            }
+        },
+    );
+    if errors.len() > refused_before {
+        return None;
+    }
+    if let [scalar] = scalars[..] {
+        return Some(scalar);
+    }
+    let message = if scalars.is_empty() {
+        "empty character literal"
+    } else {
+        "a character literal holds exactly one character"
+    };
+    errors.push(ParseError {
+        fixes: Vec::new(),
+        message: message.to_string(),
+        span: literal_start..literal_start + literal.len(),
+        hint: Some("write text as a string literal, such as \"ab\"".to_string()),
+        severity: Severity::Error,
+        kind: ParseDiagnosticKind::InvalidLiteral,
+    });
+    None
 }
 
 /// Normalise a `re"..."` token into the regex pattern string.
@@ -403,67 +615,8 @@ pub(crate) fn normalize_regex_literal(raw: &str) -> String {
     out
 }
 
-/// Process escape sequences in a string literal, converting `\n`, `\t`, `\r`,
-/// `\\`, `\"`, `\0`, `\xHH`, and `\u{HHHHHH}` to their corresponding characters.
-///
-/// Returns the decoded string together with a list of `(byte_offset, message)` pairs for
-/// any malformed escape sequences, where `byte_offset` is relative to the start of `s`.
-pub(crate) fn unescape_string(s: &str) -> (String, Vec<(usize, &'static str)>) {
-    let mut out = String::with_capacity(s.len());
-    let mut errors: Vec<(usize, &'static str)> = Vec::new();
-    let chars: Vec<_> = s.char_indices().collect();
-    let mut idx = 0;
-    while idx < chars.len() {
-        if chars[idx].1 == '\\' {
-            let byte_off = chars[idx].0;
-            let (consumed, err) = push_unescaped_sequence(&chars, idx, &mut out, &[]);
-            if let Some(msg) = err {
-                errors.push((byte_off, msg));
-            }
-            idx += consumed;
-        } else {
-            out.push(chars[idx].1);
-            idx += 1;
-        }
-    }
-    (out, errors)
-}
-
-/// Decode byte literals without UTF-8 re-encoding `\xHH` byte escapes.
-/// Ordinary text and Unicode escapes retain their UTF-8 encoding.
-pub(crate) fn unescape_bytes(s: &str) -> (Vec<u8>, Vec<(usize, &'static str)>) {
-    let mut out = Vec::with_capacity(s.len());
-    let mut errors = Vec::new();
-    let chars: Vec<_> = s.char_indices().collect();
-    let mut escaped = String::new();
-    let mut idx = 0;
-    while idx < chars.len() {
-        if chars[idx].1 == '\\' {
-            if let Some([(_, 'x'), (_, hi), (_, lo)]) = chars.get(idx + 1..idx + 4) {
-                if let (Some(hi), Some(lo)) = (hi.to_digit(16), lo.to_digit(16)) {
-                    out.push(u8::try_from(hi * 16 + lo).expect("two hex digits fit in a byte"));
-                    idx += 4;
-                    continue;
-                }
-            }
-            escaped.clear();
-            let (consumed, error) = push_unescaped_sequence(&chars, idx, &mut escaped, &[]);
-            if let Some(message) = error {
-                errors.push((chars[idx].0, message));
-            }
-            out.extend_from_slice(escaped.as_bytes());
-            idx += consumed;
-        } else {
-            let mut bytes = [0; 4];
-            out.extend_from_slice(chars[idx].1.encode_utf8(&mut bytes).as_bytes());
-            idx += 1;
-        }
-    }
-    (out, errors)
-}
-
-/// Split an interpolated string (f-string or template literal) into literal
-/// segments and parsed expression segments.
+/// Split an interpolated string into literal segments and parsed expression
+/// segments.
 ///
 /// * `raw` — the full token text including delimiters (e.g. `f"hello {x}"`)
 /// * `prefix_len` — bytes to strip from the front (2 for `f"`, 1 for `` ` ``)
@@ -493,20 +646,22 @@ fn split_string_parts(
     while idx < chars.len() {
         let (byte_pos, c) = chars[idx];
 
-        // Handle escape sequences — prevents `\{` or `\$` from opening an expr
+        // Handle escape sequences — prevents `\{` from opening an expression
         if c == '\\' {
-            let (consumed, unescape_err) =
-                push_unescaped_sequence(&chars, idx, &mut literal_buf, &['{', '}', '$', '`']);
-            if let Some(msg) = unescape_err {
-                let abs_off = inner_offset + chars[idx].0;
-                errors.push(ParseError {
-                    fixes: Vec::new(),
-                    message: msg.to_string(),
-                    span: abs_off..abs_off + consumed,
-                    hint: None,
-                    severity: Severity::Error,
-                    kind: ParseDiagnosticKind::InvalidLiteral,
-                });
+            let (consumed, decoded) = decode_escape(&chars, idx, EscapeContext::Interpolated);
+            match decoded {
+                Ok(Decoded::Scalar(scalar)) => literal_buf.push(scalar),
+                Ok(Decoded::Byte(_)) => unreachable!("only a byte string decodes to bytes"),
+                Err(error) => {
+                    errors.push(escape_error(
+                        &chars,
+                        idx,
+                        consumed,
+                        inner,
+                        inner_offset,
+                        error,
+                    ));
+                }
             }
             idx += consumed;
             continue;
@@ -551,20 +706,8 @@ fn split_string_parts(
                         kind: ParseDiagnosticKind::InvalidLiteral,
                     });
                     // Skip from the second `{` through the matching closing `}`.
-                    let mut depth: u32 = 1;
-                    while idx < chars.len() {
-                        match chars[idx].1 {
-                            '{' => depth += 1,
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        idx += 1;
-                    }
+                    let end = hew_lexer::interpolation_end(inner.as_bytes(), expr_start_byte);
+                    idx = chars.partition_point(|&(byte, _)| byte < end);
                     // Advance past the closing `}`.
                     if idx < chars.len() {
                         idx += 1;
@@ -573,38 +716,10 @@ fn split_string_parts(
                 }
             }
 
-            // Scan for matching `}`, respecting nested braces and string literals
-            let mut depth: u32 = 1;
-            while idx < chars.len() {
-                let ch = chars[idx].1;
-                match ch {
-                    '{' => depth += 1,
-                    '}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    '"' => {
-                        // Skip over string literals inside the expression
-                        idx += 1;
-                        while idx < chars.len() && chars[idx].1 != '"' {
-                            if chars[idx].1 == '\\' {
-                                idx += 1;
-                            }
-                            idx += 1;
-                        }
-                    }
-                    _ => {}
-                }
-                idx += 1;
-            }
-
-            let expr_end_byte = if idx < chars.len() {
-                chars[idx].0
-            } else {
-                inner.len()
-            };
+            // The lexer's scan finds the matching `}`, so both read the same
+            // expression, quoted literals and all.
+            let expr_end_byte = hew_lexer::interpolation_end(inner.as_bytes(), expr_start_byte);
+            idx = chars.partition_point(|&(byte, _)| byte < expr_end_byte);
 
             // Skip the closing `}`
             if idx < chars.len() {
@@ -669,9 +784,9 @@ fn split_string_parts(
 
 /// Expression ranges inside an interpolated string, using its ordinary scanner.
 #[must_use]
-pub fn interpolation_spans(raw: &str, offset: usize) -> Vec<Span> {
+pub fn interpolation_spans(raw: &str, offset: usize, errors: &mut Vec<ParseError>) -> Vec<Span> {
     let mut spans = Vec::new();
-    split_string_parts(raw, 2, 1, "{", offset, &mut Vec::new(), |text, base| {
+    split_string_parts(raw, 2, 1, "{", offset, errors, |text, base| {
         let span = base..base + text.len();
         spans.push(span.clone());
         (
@@ -758,8 +873,8 @@ impl Drop for RecursionGuard {
 pub(crate) enum StructLiteralRule {
     /// Every record literal form, shorthand fields included.
     Allowed,
-    /// A record literal, except one whose body is a single shorthand field
-    /// (`{ name }`), which reads as the following block.
+    /// A record literal, except one whose body is empty (`{}`) or a single
+    /// shorthand field (`{ name }`), which reads as the following block.
     ExplicitFieldsOnly,
     /// No bare record literal: the `{` opens the following block.
     Forbidden,
@@ -814,6 +929,10 @@ pub struct Parser<'src> {
     // promotion — the fields stay crate-internal and behaviour is unchanged.
     pub(crate) tokens: Vec<(Token<'src>, Span)>,
     pub(crate) pos: usize,
+    /// Token index of the closing `}` of the outermost block whose `///`
+    /// lines have already become plain comments. Blocks nested inside it
+    /// need no second pass.
+    pub(crate) plain_doc_until: usize,
     pub(crate) errors: Vec<ParseError>,
     pub(crate) contextual_keyword_starts: Vec<usize>,
     pub(crate) depth: Rc<Cell<usize>>,
@@ -944,6 +1063,9 @@ pub enum ParseDiagnosticKind {
     UnexpectedEof,
     /// A literal value (integer, float, character, byte, string interpolation) was malformed.
     InvalidLiteral,
+    /// Source text that forms no token: a character outside the language or
+    /// a block comment that never closes.
+    InvalidToken,
     /// An expression was required but the current token cannot start one.
     MissingExpression {
         /// The token (or `"end of file"`) that was encountered.
@@ -998,6 +1120,7 @@ impl ParseDiagnosticKind {
             Self::UnexpectedToken { .. } => "UnexpectedToken",
             Self::UnexpectedEof => "UnexpectedEof",
             Self::InvalidLiteral => "InvalidLiteral",
+            Self::InvalidToken => "InvalidToken",
             Self::MissingExpression { .. } => "MissingExpression",
             Self::InvalidPattern { .. } => "InvalidPattern",
             Self::LegacyPrivateCapture => "E_CAPTURE_INFERRED",

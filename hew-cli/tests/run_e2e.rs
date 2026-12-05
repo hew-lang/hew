@@ -1157,28 +1157,6 @@ fn main() {
 }
 
 #[test]
-fn run_string_methods_smoke_matches_expected() {
-    require_codegen();
-
-    let source = repo_root().join("examples/string_methods_smoke.hew");
-    let expected =
-        std::fs::read_to_string(repo_root().join("examples/string_methods_smoke.expected"))
-            .expect("read string_methods_smoke.expected");
-
-    let output = run_bounded_hew_run(&source, repo_root());
-
-    assert!(
-        output.status.success(),
-        "hew run should succeed; stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-
-    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
-    assert_eq!(actual, expected, "stdout mismatch for {}", source.display());
-}
-
-#[test]
 fn run_tuple_numeric_field_access_reads_distinct_mixed_type_elements() {
     require_codegen();
 

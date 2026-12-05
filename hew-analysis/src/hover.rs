@@ -1073,7 +1073,7 @@ fn find_pattern_binding_type(
                 })
             }
         },
-        Pattern::Wildcard | Pattern::Literal(_) => None,
+        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => None,
     }
 }
 
@@ -1127,7 +1127,7 @@ fn find_binding_name(pattern: &(Pattern, Span), word: &str, offset: usize) -> Op
                 })
             }
         },
-        Pattern::Wildcard | Pattern::Literal(_) => None,
+        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => None,
     }
 }
 

@@ -22,7 +22,7 @@ macro_rules! cabi_guard {
 #[cfg(any(feature = "await_race", feature = "read_slot"))]
 #[path = "../../../hew-runtime/src/await_cancel.rs"]
 mod await_cancel;
-#[cfg(any(feature = "await", feature = "read_slot"))]
+#[cfg(all(kani, feature = "await"))]
 #[path = "../../../hew-runtime/src/await_state.rs"]
 mod await_state;
 #[cfg(feature = "managed_budget")]
@@ -104,7 +104,10 @@ mod wake;
 use environment::actor;
 #[cfg(feature = "read_slot")]
 use environment::bytes;
-#[cfg(any(feature = "semaphore", feature = "vector"))]
+#[cfg(all(
+    any(feature = "semaphore", feature = "vector"),
+    not(feature = "executor")
+))]
 use environment::internal;
 #[cfg(feature = "channel")]
 use environment::pid;
@@ -132,6 +135,8 @@ mod cont_tag;
 mod coro_exec;
 #[cfg(feature = "executor")]
 mod executor;
+#[cfg(feature = "runtime_loom")]
+pub use executor::park_wake;
 #[cfg(feature = "executor_loom")]
 pub use executor::verify as verify_executor;
 fn set_last_error(_: impl AsRef<str>) {}
@@ -141,10 +146,37 @@ mod checks;
 mod root_driver;
 #[cfg(all(kani, feature = "root_driver"))]
 use root_driver::cont;
+#[cfg(any(feature = "loom", feature = "channel_loom", feature = "executor_loom"))]
+fn loom_model(bound: Option<usize>) -> loom::model::Builder {
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = bound;
+    // Environment settings must not silently turn a complete bounded run
+    // into a sample, an elapsed-time cutoff, or a resumed checkpoint.
+    model.max_permutations = None;
+    model.max_duration = None;
+    model.checkpoint_file = None;
+    model.expect_explicit_explore = false;
+    model
+}
+
 #[cfg(feature = "loom")]
 mod concurrent;
-#[cfg(feature = "loom")]
+#[cfg(any(feature = "loom", feature = "runtime_loom"))]
 mod lifecycle;
+#[cfg(feature = "runtime_loom")]
+pub use lifecycle::{semaphore_abandonment, semaphore_blocking_acquire_release_cancel};
+#[cfg(feature = "runtime_loom")]
+mod mpsc_loom;
+#[cfg(feature = "runtime_loom")]
+pub use mpsc_loom::mpsc_concurrent_producers;
+#[cfg(feature = "runtime_loom")]
+mod debugger_publication;
+#[cfg(feature = "runtime_loom")]
+pub use debugger_publication::debugger_pointer_during_publication;
+#[cfg(feature = "runtime_loom")]
+mod runtime_handle_loom;
+#[cfg(feature = "runtime_loom")]
+pub use runtime_handle_loom::runtime_handle_revive_release;
 #[cfg(all(kani, feature = "root_driver"))]
 #[path = "../../../hew-runtime/src/coro_root/poll.rs"]
 mod root_poll;
@@ -185,6 +217,8 @@ mod channel_core;
 mod channel_envelope;
 #[cfg(feature = "channel")]
 mod channels;
+#[cfg(feature = "runtime_loom")]
+pub use channels::channel_send_close_recv;
 #[cfg(feature = "channel_loom")]
 pub use channels::verify;
 

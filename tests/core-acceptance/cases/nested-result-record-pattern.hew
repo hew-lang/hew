@@ -43,7 +43,7 @@ fn detail(value: Result<i64, Fault<Detail>>) -> string {
 fn omitted(value: Result<string, Fault<string>>) -> string {
     match value {
         .Ok(_) => "ok",
-        .Err(.Io { path }) => path,
+        .Err(.Io { path, .. }) => path,
         .Err(.Offline { .. }) => "offline",
     }
 }

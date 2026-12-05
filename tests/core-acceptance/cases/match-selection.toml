@@ -1,0 +1,10 @@
+[[case]]
+id = "match-selection"
+intent = "A match evaluates its scrutinee once and runs the first arm whose pattern matches and whose guard holds, over integer, string, char, float, tuple, enum, Option, Result and nested payload patterns."
+source = "cases/match-selection.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "scrutinee\nguard first\nguard second\ntwo, second guard\n0 low\n5 low\n10 middle\n15 high\nwildcard first\nnegative one\nzero\npositive\na 1\nb 2\nzz 0\nletter a\nnewline\nother char\ntwo and a half\nboth\nfirst only\nnot first\nsmall 1\nsmall 2\nodd 3\neven 4\nblue\nsome 3\nerr bad\nred move to 1,2\nmove to 3,4\npair sum 7\npair difference 3\nquit\none and true\nsome 1\nnone\n"
+exit = 0

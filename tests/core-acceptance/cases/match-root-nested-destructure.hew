@@ -1,0 +1,35 @@
+// At the top of a match arm, `if let` or `let ... else` pattern, a tuple or
+// record cannot yet hold another tuple or record, even one that only binds.
+
+type Inner { y: i64; }
+
+type Outer { x: i64; inner: Inner; }
+
+fn tuple_arm(t: (i64, (i64, i64))) -> i64 {
+    match t {
+        (a, (b, c)) => a + b + c,
+    }
+}
+
+fn record_arm(o: Outer) -> i64 {
+    match o {
+        Outer { x, inner: Inner { y } } => x + y,
+    }
+}
+
+fn in_if_let(t: (i64, (i64, i64))) -> i64 {
+    if let (a, (b, c)) = t { a + b + c } else { 0 }
+}
+
+fn in_let_else(t: (i64, (i64, i64))) -> i64 {
+    let (1, (b, c)) = t else {
+        return 0;
+    };
+    b + c
+}
+
+fn main() {
+    let t = (1, (2, 3));
+    let o = Outer { x: 1, inner: Inner { y: 2 } };
+    println(tuple_arm(t) + record_arm(o) + in_if_let(t) + in_let_else(t));
+}

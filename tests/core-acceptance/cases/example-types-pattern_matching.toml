@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "Circle area: 75\nRectangle area: 24\nTriangle area: 12\n"
+stdout_file = "../../examples/playground/types/pattern_matching.expected"
 exit = 0

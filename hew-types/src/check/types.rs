@@ -1556,12 +1556,62 @@ pub enum PatternKind {
     Regex,
 }
 
+/// What a literal subpattern tests its slot for: one value, or an integer or
+/// `char` range.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiteralTest {
+    Equal(Literal),
+    Range {
+        start: Literal,
+        end: Literal,
+        inclusive: bool,
+    },
+}
+
+impl LiteralTest {
+    /// The test a literal or range subpattern makes, or `None` for any other
+    /// pattern.
+    #[must_use]
+    pub fn of_pattern(pattern: &hew_parser::ast::Pattern) -> Option<Self> {
+        match pattern {
+            hew_parser::ast::Pattern::Literal(literal) => Some(Self::Equal(literal.clone())),
+            hew_parser::ast::Pattern::Range {
+                start,
+                end,
+                inclusive,
+            } => Some(Self::Range {
+                start: start.0.clone(),
+                end: end.0.clone(),
+                inclusive: *inclusive,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The subpattern this test was written as, spanned at `span`.
+    #[must_use]
+    pub fn to_pattern(&self, span: &Span) -> hew_parser::ast::Pattern {
+        match self {
+            Self::Equal(literal) => hew_parser::ast::Pattern::Literal(literal.clone()),
+            Self::Range {
+                start,
+                end,
+                inclusive,
+            } => hew_parser::ast::Pattern::Range {
+                start: (start.clone(), span.clone()),
+                end: (end.clone(), span.clone()),
+                inclusive: *inclusive,
+            },
+        }
+    }
+}
+
 /// Canonical checker classification of one record-pattern field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlanSub {
     Binding(Ident),
     Wildcard,
-    Literal(Literal),
+    Literal(LiteralTest),
     Nested(SpanKey),
 }
 
@@ -1645,7 +1695,7 @@ pub struct PayloadBinding {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PayloadLiteralPattern {
     pub field_idx: usize,
-    pub literal: Literal,
+    pub literal: LiteralTest,
     pub ty: Ty,
 }
 
@@ -3469,6 +3519,16 @@ pub(super) struct DeferredNegateCheck {
     pub(super) source_module: Option<String>,
 }
 
+/// A range whose bound types were still inference variables when the range
+/// was checked; the first bound to settle on a non-integer is refused after
+/// inference.
+#[derive(Debug, Clone)]
+pub(super) struct DeferredRangeBoundCheck {
+    pub(super) bounds: Vec<(Ty, Span)>,
+    /// Diagnostic routing token captured while the source item was active.
+    pub(super) source_module: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct DeferredCastCheck {
     pub(super) span: Span,
@@ -3866,6 +3926,7 @@ pub struct Checker {
     pub(super) deferred_call_returns: Vec<super::return_inference::CallReturn>,
     pub(super) deferred_cast_checks: Vec<DeferredCastCheck>,
     pub(super) deferred_negate_checks: Vec<DeferredNegateCheck>,
+    pub(super) deferred_range_bound_checks: Vec<DeferredRangeBoundCheck>,
     /// `is` obligations recorded while an operand type was still an
     /// inference variable, keyed by the `is` expression so a body checked more
     /// than once records one obligation.
@@ -4669,6 +4730,13 @@ impl Checker {
             .allocate_embedded_module_index(dotted_module)
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "test")),
+        expect(
+            clippy::unused_self,
+            reason = "only test builds can override this per checker"
+        )
+    )]
     pub(super) fn allows_prelude_redeclaration(&self) -> bool {
         self.allow_prelude_redeclaration
     }
@@ -4816,6 +4884,7 @@ impl Checker {
             deferred_call_returns: Vec::new(),
             deferred_cast_checks: Vec::new(),
             deferred_negate_checks: Vec::new(),
+            deferred_range_bound_checks: Vec::new(),
             deferred_is_checks: BTreeMap::new(),
             deferred_monomorphic_sites: Vec::new(),
             fn_def_spans: HashMap::new(),

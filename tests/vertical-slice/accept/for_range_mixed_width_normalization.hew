@@ -20,27 +20,28 @@ fn main() {
     for value in unsigned_lo .. unsigned_hi {
         println(value);
     }
+    // Branch values do not widen; each converts to the joined type.
     let signed_branch = if true {
-        narrow_lo
+        narrow_lo as i64
     } else {
         wide_hi
     };
     println(signed_branch);
     let unsigned_branch = if true {
-        unsigned_lo
+        unsigned_lo as u64
     } else {
         unsigned_hi
     };
     println(unsigned_branch);
     let float_branch = if true {
-        narrow_lo
+        narrow_lo as f64
     } else {
         4.5
     };
     println(float_branch);
     let present: Option<i64> = .Some(1);
     let signed_if_let = if let .Some(_) = present {
-        narrow_lo
+        narrow_lo as i64
     } else {
         wide_hi
     };

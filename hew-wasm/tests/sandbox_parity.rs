@@ -421,21 +421,20 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "examples/playground/language/compound_assign.hew",
     },
     ParityCase {
-        // Non-finite f64 values (inf, -inf, nan) render identically to native.
-        // Native uses printf("%g") which produces lowercase `inf`, `-inf`, `nan`;
-        // the sandbox VM's renderF64 must match exactly — not JavaScript's
-        // `String(Infinity)` which produces `Infinity` / `NaN` (capitalised).
+        // Non-finite f64 values render as the spec's float display rule
+        // spells them, lowercase `inf`, `-inf` and `nan`, on both engines:
+        // not JavaScript's `String(Infinity)`, which gives `Infinity` and
+        // `NaN`.
         test_name: "f64_nonfinite_render",
         source_rel: "examples/playground/language/f64_nonfinite_render.hew",
     },
     ParityCase {
-        // Finite f64 values render identically to native printf("%g"): negative
-        // zero prints as `-0`, large/small values use scientific notation at the
-        // %g thresholds (exp < -4 or >= 6), and 6 significant digits are used
-        // with trailing zeros removed. JavaScript's `String()` uses Ryu
-        // shortest-round-trip digits and different notation thresholds, so the
-        // sandbox VM's renderF64 must implement %g-equivalent logic rather than
-        // delegating to `String()` for finite values.
+        // Finite f64 values follow the spec's float display rule on both
+        // engines: six significant digits rounded with ties to even, trailing
+        // zeros dropped, `-0` for negative zero, and exponent form when the
+        // rounded exponent is below -4 or at least 6. JavaScript's `String()`
+        // gives shortest round-trip digits with other thresholds, so the
+        // sandbox VM's `renderF64` implements the rule rather than calling it.
         test_name: "f64_finite_render",
         source_rel: "examples/playground/language/f64_finite_render.hew",
     },
@@ -464,7 +463,7 @@ const PARITY_CASES: &[ParityCase] = &[
         // f-string interpolation (`{x}`) for integer and char types that gained
         // Display impls: i8/i16/i32, u8/u16/u32, u64, isize, usize, char. The
         // VM stores all integers as i64/u64 BigInt and renders them via
-        // renderStdout, so the interpolated output matches native printf output.
+        // renderStdout, so the interpolated output matches native output.
         test_name: "display_scalars",
         source_rel: "examples/playground/basics/display_scalars.hew",
     },
@@ -709,6 +708,132 @@ const PARITY_CASES: &[ParityCase] = &[
         // fault, once every remaining owner has been released.
         test_name: "cleanup_ladder_fault_combine",
         source_rel: "tests/core-acceptance/cases/cleanup-ladder-fault-combine.hew",
+    },
+    ParityCase {
+        // Range bounds once, snapshot iteration, fresh bindings and labelled
+        // exits run the same loop semantics in both engines.
+        test_name: "loop_evaluation_order",
+        source_rel: "tests/core-acceptance/cases/loop-evaluation-order.hew",
+    },
+    ParityCase {
+        test_name: "evaluation_order",
+        source_rel: "tests/core-acceptance/cases/evaluation-order.hew",
+    },
+    ParityCase {
+        test_name: "evaluation_order_fault_store",
+        source_rel: "tests/core-acceptance/cases/evaluation-order-fault-store.hew",
+    },
+    ParityCase {
+        test_name: "evaluation_order_fault_compound",
+        source_rel: "tests/core-acceptance/cases/evaluation-order-fault-compound.hew",
+    },
+    ParityCase {
+        test_name: "evaluation_order_fault_argument",
+        source_rel: "tests/core-acceptance/cases/evaluation-order-fault-argument.hew",
+    },
+    ParityCase {
+        test_name: "match_selection",
+        source_rel: "tests/core-acceptance/cases/match-selection.hew",
+    },
+    ParityCase {
+        test_name: "literal_lexical_forms",
+        source_rel: "tests/core-acceptance/cases/literal-lexical-forms.hew",
+    },
+    ParityCase {
+        test_name: "consume_copyable_parameters",
+        source_rel: "tests/core-acceptance/cases/consume-copyable-parameters.hew",
+    },
+    ParityCase {
+        test_name: "destructure_nesting",
+        source_rel: "tests/core-acceptance/cases/destructure-nesting.hew",
+    },
+    ParityCase {
+        // A copied record or tuple owns its value in the VM as natively: a
+        // projected store into one copy never reaches another.
+        test_name: "value_copy_independence",
+        source_rel: "tests/core-acceptance/cases/value-copy-independence.hew",
+    },
+    ParityCase {
+        test_name: "interpolation_quoted_literals",
+        source_rel: "tests/core-acceptance/cases/interpolation-quoted-literals.hew",
+    },
+    ParityCase {
+        test_name: "interpolation_comments",
+        source_rel: "tests/core-acceptance/cases/interpolation-comments.hew",
+    },
+    ParityCase {
+        // Both engines round a float's exact value to six digits with an
+        // exact tie going to the even digit.
+        test_name: "float_display_ties",
+        source_rel: "tests/core-acceptance/cases/float-display-ties.hew",
+    },
+    ParityCase {
+        test_name: "struct_variant_field_constructors",
+        source_rel: "tests/core-acceptance/cases/struct-variant-field-constructors.hew",
+    },
+    ParityCase {
+        test_name: "if_value_loop_exit",
+        source_rel: "tests/core-acceptance/cases/if-value-loop-exit.hew",
+    },
+    ParityCase {
+        test_name: "let_else_irrefutable_destructure",
+        source_rel: "tests/core-acceptance/cases/let-else-irrefutable-destructure.hew",
+    },
+    ParityCase {
+        test_name: "variant_pattern_payload_forms",
+        source_rel: "tests/core-acceptance/cases/variant-pattern-payload-forms.hew",
+    },
+    ParityCase {
+        test_name: "let_annotated_diverging_initializer",
+        source_rel: "tests/core-acceptance/cases/let-annotated-diverging-initializer.hew",
+    },
+    ParityCase {
+        test_name: "record_shorthand_binding_positions",
+        source_rel: "tests/core-acceptance/cases/record-shorthand-binding-positions.hew",
+    },
+    ParityCase {
+        test_name: "duration_literal_patterns",
+        source_rel: "tests/core-acceptance/cases/duration-literal-patterns.hew",
+    },
+    ParityCase {
+        test_name: "negated_literal_least_i64",
+        source_rel: "tests/core-acceptance/cases/negated-literal-least-i64.hew",
+    },
+    ParityCase {
+        test_name: "match_whole_collection",
+        source_rel: "tests/core-acceptance/cases/match-whole-collection.hew",
+    },
+    ParityCase {
+        test_name: "range_patterns",
+        source_rel: "tests/core-acceptance/cases/range-patterns.hew",
+    },
+    ParityCase {
+        test_name: "primitive_conversions",
+        source_rel: "tests/core-acceptance/cases/primitive-conversions.hew",
+    },
+    ParityCase {
+        test_name: "tuples_and_fixed_arrays",
+        source_rel: "tests/core-acceptance/cases/tuples-and-fixed-arrays.hew",
+    },
+    ParityCase {
+        test_name: "pattern_flow",
+        source_rel: "tests/core-acceptance/cases/pattern-flow.hew",
+    },
+    ParityCase {
+        test_name: "collection_value_semantics",
+        source_rel: "tests/core-acceptance/cases/collection-value-semantics.hew",
+    },
+    ParityCase {
+        test_name: "time_compound_assignment",
+        source_rel: "tests/core-acceptance/cases/time-compound-assignment.hew",
+    },
+    ParityCase {
+        test_name: "map_set_equality",
+        source_rel: "tests/core-acceptance/cases/map-set-equality.hew",
+    },
+    ParityCase {
+        test_name: "map_equality_callback_fault",
+        source_rel: "tests/core-acceptance/cases/map-equality-callback-fault.hew",
     },
 ];
 
@@ -3230,4 +3355,53 @@ fn main() {
 }
 "#,
     );
+}
+
+/// The sandbox refuses the programs native refuses in the reject cases for
+/// late-settled range bounds, lexical refusals and operator refusals, with the
+/// same number of errors and no bytecode, rather than reaching SIR
+/// verification or printing a wrong answer.
+#[test]
+fn sandbox_refuses_late_range_bounds_lexical_mistakes_and_operators() {
+    for (source, source_text, kind, count) in [
+        (
+            "range-bound-settled-late.hew",
+            include_str!("../../tests/core-acceptance/cases/range-bound-settled-late.hew"),
+            "E_RANGE_BOUND_TYPES",
+            4,
+        ),
+        (
+            "lexical-refusals.hew",
+            include_str!("../../tests/core-acceptance/cases/lexical-refusals.hew"),
+            "",
+            3,
+        ),
+        (
+            "operator-refusals.hew",
+            include_str!("../../tests/core-acceptance/cases/operator-refusals.hew"),
+            "",
+            11,
+        ),
+    ] {
+        let refused = compile_to_sandbox_bytecode_with_inputs(
+            source_text,
+            Some(SANDBOX_PROFILE),
+            hew_compile::SourceSet::in_memory(),
+        )
+        .expect("frontend diagnostic output");
+        let errors: Vec<&Diagnostic> = refused
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == "error")
+            .collect();
+        assert_eq!(errors.len(), count, "{source}: {errors:?}");
+        assert!(
+            kind.is_empty() || errors.iter().all(|diagnostic| diagnostic.kind == kind),
+            "{source}: {errors:?}"
+        );
+        assert!(
+            refused.bytecode.is_none(),
+            "{source}: a refused program must not produce bytecode"
+        );
+    }
 }

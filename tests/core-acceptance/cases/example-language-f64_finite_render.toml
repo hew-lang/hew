@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "-0\n1.23457e+20\n1.23457e-06\n999999\n1e+06\n0.0001\n1e-05\n0.333333\n1e+06\n0.0001\n"
+stdout_file = "../../examples/playground/language/f64_finite_render.expected"
 exit = 0

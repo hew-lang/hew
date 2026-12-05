@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "sum 4\ndifference 1\nproduct 3.75\nnegated -2.5\nrunning total 8\n"
+stdout_file = "../../examples/playground/basics/float_arithmetic.expected"
 exit = 0

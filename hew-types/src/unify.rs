@@ -613,49 +613,13 @@ fn relate_types(
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "type_properties.rs"]
+mod properties;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_unify_same_type() {
-        let mut subst = Substitution::new();
-        assert!(unify(&mut subst, &Ty::I32, &Ty::I32).is_ok());
-    }
-
-    #[test]
-    fn test_unify_type_var_left() {
-        let mut subst = Substitution::new();
-        let v = TypeVar::fresh();
-        assert!(unify(&mut subst, &Ty::Var(v), &Ty::I32).is_ok());
-        assert_eq!(subst.resolve(&Ty::Var(v)), Ty::I32);
-    }
-
-    #[test]
-    fn test_unify_type_var_right() {
-        let mut subst = Substitution::new();
-        let v = TypeVar::fresh();
-        assert!(unify(&mut subst, &Ty::Bool, &Ty::Var(v)).is_ok());
-        assert_eq!(subst.resolve(&Ty::Var(v)), Ty::Bool);
-    }
-
-    #[test]
-    fn test_unify_tuples() {
-        let mut subst = Substitution::new();
-        let a = Ty::Tuple(vec![Ty::I32, Ty::Bool]);
-        let b = Ty::Tuple(vec![Ty::I32, Ty::Bool]);
-        assert!(unify(&mut subst, &a, &b).is_ok());
-    }
-
-    #[test]
-    fn test_unify_tuples_with_var() {
-        let mut subst = Substitution::new();
-        let v = TypeVar::fresh();
-        let a = Ty::Tuple(vec![Ty::Var(v), Ty::Bool]);
-        let b = Ty::Tuple(vec![Ty::I32, Ty::Bool]);
-        assert!(unify(&mut subst, &a, &b).is_ok());
-        assert_eq!(subst.resolve(&Ty::Var(v)), Ty::I32);
-    }
 
     #[test]
     fn test_unify_mismatch() {
@@ -687,52 +651,6 @@ mod tests {
         let ty = Ty::Tuple(vec![Ty::Var(v), Ty::I32]);
         let result = unify(&mut subst, &Ty::Var(v), &ty);
         assert!(matches!(result, Err(UnifyError::OccursCheck { .. })));
-    }
-
-    #[test]
-    fn test_unify_functions() {
-        let mut subst = Substitution::new();
-        let v = TypeVar::fresh();
-        let a = Ty::Function {
-            capabilities: crate::CallableCapabilities::default(),
-            params: vec![
-                crate::CallableParameter::borrowed(Ty::I32),
-                crate::CallableParameter::borrowed(Ty::Var(v)),
-            ],
-            ret: Box::new(Ty::Bool),
-        };
-        let b = Ty::Function {
-            capabilities: crate::CallableCapabilities::default(),
-            params: vec![
-                crate::CallableParameter::borrowed(Ty::I32),
-                crate::CallableParameter::borrowed(Ty::String),
-            ],
-            ret: Box::new(Ty::Bool),
-        };
-        assert!(unify(&mut subst, &a, &b).is_ok());
-        assert_eq!(subst.resolve(&Ty::Var(v)), Ty::String);
-    }
-
-    #[test]
-    fn test_unify_named_types() {
-        let mut subst = Substitution::new();
-        let v = TypeVar::fresh();
-        let a = Ty::named_for_test("Vec", vec![Ty::Var(v)]);
-        let b = Ty::named_for_test("Vec", vec![Ty::I32]);
-        assert!(unify(&mut subst, &a, &b).is_ok());
-        assert_eq!(subst.resolve(&Ty::Var(v)), Ty::I32);
-    }
-
-    #[test]
-    fn exact_unification_commits_inferred_arguments() {
-        let mut subst = Substitution::new();
-        let element = TypeVar::fresh();
-        let pattern = Ty::named_for_test("owner.Wrapper", vec![Ty::Var(element)]);
-        let receiver = Ty::named_for_test("owner.Wrapper", vec![Ty::String]);
-
-        unify_exact(&mut subst, &pattern, &receiver).unwrap();
-
-        assert_eq!(subst.resolve(&Ty::Var(element)), Ty::String);
     }
 
     #[test]
@@ -772,20 +690,6 @@ mod tests {
             Ty::Var(speculative),
             "a later structural mismatch must roll back earlier element inference"
         );
-    }
-
-    #[test]
-    fn test_unify_never_coerces() {
-        let mut subst = Substitution::new();
-        assert!(unify(&mut subst, &Ty::Never, &Ty::I32).is_ok());
-        assert!(unify(&mut subst, &Ty::Never, &Ty::String).is_ok());
-    }
-
-    #[test]
-    fn test_unify_error_coerces() {
-        let mut subst = Substitution::new();
-        assert!(unify(&mut subst, &Ty::Error, &Ty::I32).is_ok());
-        assert!(unify(&mut subst, &Ty::Bool, &Ty::Error).is_ok());
     }
 
     #[test]
@@ -907,27 +811,11 @@ mod tests {
     }
 
     #[test]
-    fn test_unify_option_types() {
-        let mut subst = Substitution::new();
-        let a = Ty::option(Ty::I32);
-        let b = Ty::option(Ty::I32);
-        assert!(unify(&mut subst, &a, &b).is_ok());
-    }
-
-    #[test]
     fn test_unify_option_mismatch() {
         let mut subst = Substitution::new();
         let a = Ty::option(Ty::I32);
         let b = Ty::option(Ty::String);
         assert!(unify(&mut subst, &a, &b).is_err());
-    }
-
-    #[test]
-    fn test_unify_result_types() {
-        let mut subst = Substitution::new();
-        let a = Ty::result(Ty::I32, Ty::String);
-        let b = Ty::result(Ty::I32, Ty::String);
-        assert!(unify(&mut subst, &a, &b).is_ok());
     }
 
     #[test]
@@ -1043,14 +931,6 @@ mod tests {
     }
 
     #[test]
-    fn test_unify_array_types() {
-        let mut subst = Substitution::new();
-        let a = Ty::Array(Box::new(Ty::I32), 5);
-        let b = Ty::Array(Box::new(Ty::I32), 5);
-        assert!(unify(&mut subst, &a, &b).is_ok());
-    }
-
-    #[test]
     fn test_unify_array_size_mismatch() {
         let mut subst = Substitution::new();
         let a = Ty::Array(Box::new(Ty::I32), 5);
@@ -1058,40 +938,7 @@ mod tests {
         assert!(unify(&mut subst, &a, &b).is_err());
     }
 
-    #[test]
-    fn test_resolve_deeply_nested() {
-        let mut subst = Substitution::new();
-        let v = TypeVar::fresh();
-        let ty = Ty::named_for_test("Vec", vec![Ty::Tuple(vec![Ty::Var(v), Ty::Bool])]);
-        assert!(unify(
-            &mut subst,
-            &ty,
-            &Ty::named_for_test("Vec", vec![Ty::Tuple(vec![Ty::String, Ty::Bool])])
-        )
-        .is_ok());
-        assert_eq!(subst.resolve(&Ty::Var(v)), Ty::String);
-    }
-
     // --- Task<T> unification tests ---
-
-    #[test]
-    fn task_unifies_with_same_inner_type() {
-        let mut subst = Substitution::new();
-        let a = Ty::Task(Box::new(Ty::I64));
-        let b = Ty::Task(Box::new(Ty::I64));
-        assert!(unify(&mut subst, &a, &b).is_ok());
-    }
-
-    #[test]
-    fn task_unifies_inner_var() {
-        let mut subst = Substitution::new();
-        let v = TypeVar::fresh();
-        let a = Ty::Task(Box::new(Ty::Var(v)));
-        let b = Ty::Task(Box::new(Ty::I64));
-        assert!(unify(&mut subst, &a, &b).is_ok());
-        // The inner var should resolve to I64.
-        assert_eq!(subst.resolve(&Ty::Var(v)), Ty::I64);
-    }
 
     #[test]
     fn task_does_not_unify_with_non_task() {

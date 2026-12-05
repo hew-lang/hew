@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "15\n12\n24\n8\n2\n1.5\n1.25\n5\n2.5\n"
+stdout_file = "../../examples/playground/language/compound_assign.expected"
 exit = 0

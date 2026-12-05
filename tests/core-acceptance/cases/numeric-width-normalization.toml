@@ -1,6 +1,6 @@
 [[case]]
 id = "numeric-width-normalization"
-intent = "Normalize mixed-width range bounds and branch values to the checker-selected common numeric type."
+intent = "Mixed-width range bounds meet at the wider type, and branch values converted with `as` join at that type."
 source = "../vertical-slice/accept/for_range_mixed_width_normalization.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

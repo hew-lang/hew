@@ -125,6 +125,7 @@ impl Parser<'_> {
             return None;
         }
         self.expect(&Token::LeftBrace)?;
+        self.plain_doc_comments_in_block();
 
         let mut stmts = Vec::new();
         let mut trailing_expr = None;
@@ -626,16 +627,17 @@ impl Parser<'_> {
         let pattern = self.parse_pattern()?;
         self.expect(&Token::Equal)?;
         // The scrutinee admits a struct literal (`if let P = Point { x: 1, y: 2 }
-        // { … }`) except a lone shorthand field: in `if let .Some(v) = opt { v }`
-        // the braces are the body. The joiner precedence is capped so the
+        // { … }`) except an empty one or a lone shorthand field: in
+        // `if let .Some(v) = opt { v }` the braces are the body. The joiner precedence is capped so the
         // operand ends at `&&`.
         let _guard = self.set_struct_literal_rule(StructLiteralRule::ExplicitFieldsOnly);
         let expr = self.parse_expr_bp(CONDITION_OPERAND_BP)?;
         Some(ConditionItem::Let { pattern, expr })
     }
 
-    /// Parse a `for` loop's iterable. A struct literal reads as one, except a
-    /// lone shorthand field: in `for i in 0..n { i }` the braces are the body.
+    /// Parse a `for` loop's iterable. A struct literal reads as one, except an
+    /// empty one or a lone shorthand field: in `for i in 0..n { i }` and
+    /// `for x in xs {}` the braces are the body.
     fn parse_for_iterable(&mut self) -> Option<Spanned<Expr>> {
         let _guard = self.set_struct_literal_rule(StructLiteralRule::ExplicitFieldsOnly);
         self.parse_expr()

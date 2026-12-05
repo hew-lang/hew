@@ -1657,13 +1657,10 @@ o2-differential-selftest:
 stdlib-user-build-clean: hew-native
 	HEW_BIN="$(DEBUG_DIR)/hew" scripts/stdlib-user-build-clean.py
 
-# examples/ux, examples/progressive, examples/v05/surfaces, examples/algos,
-# examples/datastruct and examples/net/http_await_service.hew are gated as
-# `example-ux-*`/`example-progressive-*`/`example-surface-*`/`example-algo-*`/
-# `example-datastruct-*` core-acceptance cases: each case's
-# `expected.stdout_file` points at the example's own paired `.expected`,
-# which stays the one authority for what the example prints. See
-# tests/core-acceptance/cases/example-*.toml.
+# Every example with a paired `.expected` file is an `example-*`
+# core-acceptance case whose `expected.stdout_file` points at that file, which
+# stays the one authority for what the example prints. See
+# tests/core-acceptance/cases/example-*.toml and examples/README.md.
 #
 # The TLS client (examples/net/tls_client.hew) is intentionally NOT gated: it
 # dials a real public host (example.com:443), a genuine outbound network

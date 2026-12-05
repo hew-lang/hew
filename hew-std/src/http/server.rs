@@ -108,7 +108,7 @@ impl Drop for HewHttpServer {
     fn drop(&mut self) {
         self.queue.close();
         drop(self.open.take());
-        // The address is free again once the event loop has seen that.
+        // The address is free again once the listener has seen that.
         let _ = self.listener.recv();
     }
 }
@@ -319,12 +319,23 @@ impl Drop for Accepted {
     }
 }
 
-/// Admit clients until the server closes. `_closed` goes last, after the
-/// listener.
+/// Admit clients until the server closes, then give the address back and
+/// tell the server's close.
 async fn listen(
-    _closed: mpsc::Sender<()>,
+    closed: mpsc::Sender<()>,
     listener: tokio::net::TcpListener,
     queue: Arc<Queue>,
+    open: watch::Receiver<()>,
+) {
+    admit(&listener, &queue, open).await;
+    library::stop_listening(&listener);
+    drop(listener);
+    drop(closed);
+}
+
+async fn admit(
+    listener: &tokio::net::TcpListener,
+    queue: &Arc<Queue>,
     mut open: watch::Receiver<()>,
 ) {
     loop {
@@ -335,7 +346,7 @@ async fn listen(
         };
         match accepted {
             Ok((stream, _)) => {
-                tokio::spawn(connection::serve(stream, Arc::clone(&queue), open.clone()));
+                tokio::spawn(connection::serve(stream, Arc::clone(queue), open.clone()));
             }
             // The client left before it was admitted.
             Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}

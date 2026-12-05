@@ -350,7 +350,7 @@ impl Checker {
             };
             if let Some((start, end)) = bounds {
                 for bound in [start, end].into_iter().flatten() {
-                    self.check_against(&bound.0, &bound.1, &Ty::I64);
+                    self.check_numeric_index(&bound.0, &bound.1);
                 }
                 self.record_runtime_method_family_rewrite(
                     span,
@@ -906,15 +906,6 @@ impl Checker {
         true
     }
 
-    /// Returns `true` when `ty` is a concrete signed integer type strictly
-    /// narrower than `i64` (i.e. `i8`, `i16`, or `i32`).  Used as the guard
-    /// for implicit index-site widening — we do NOT widen unsigned types,
-    /// float literals, or open integer literals (they are already accepted
-    /// by the `check_against` literal-coercion arm).
-    pub(in crate::check) fn is_narrower_signed_int(ty: &Ty) -> bool {
-        matches!(ty, Ty::I8 | Ty::I16 | Ty::I32)
-    }
-
     /// Construct a collection method's return type from its [`RetTemplate`].
     ///
     /// `VecOfKey`/`VecOfVal` route through `make_vec_type`, which itself
@@ -1341,16 +1332,9 @@ impl Checker {
                 continue;
             };
             let (expr, arg_span) = arg.expr();
-            if matches!(method, "set" | "remove") && index == 0 || method == "swap" {
-                let actual = self.synthesize(expr, arg_span);
-                let resolved = self.subst.resolve(&actual);
-                if Self::is_narrower_signed_int(&resolved) {
-                    self.numeric_operand_coercions.insert(
-                        SpanKey::in_module(arg_span, self.current_module_idx),
-                        Ty::I64,
-                    );
-                    continue;
-                }
+            if Self::is_index_parameter(&sig, index) || method == "swap" {
+                self.check_numeric_index(expr, arg_span);
+                continue;
             }
             self.check_against(expr, arg_span, &expected.ty);
             // A value with no copy operation enters the collection by
@@ -1425,17 +1409,7 @@ impl Checker {
                 self.check_arity(args, 1, "`Vec.get`", span);
                 if let Some(arg) = args.first() {
                     let (expr, sp) = arg.expr();
-                    let actual = self.synthesize(expr, sp);
-                    let resolved_idx = self.subst.resolve(&actual);
-                    // Accept i64 or any narrower signed int (widened at the
-                    // index site, identical to `[]`/`set`/`remove`); otherwise
-                    // run the normal i64 coercion (literals, error wording).
-                    if Self::is_narrower_signed_int(&resolved_idx) {
-                        self.numeric_operand_coercions
-                            .insert(SpanKey::in_module(sp, self.current_module_idx), Ty::I64);
-                    } else {
-                        self.check_against(expr, sp, &Ty::I64);
-                    }
+                    self.check_numeric_index(expr, sp);
                 }
                 let resolved_elem = self.subst.resolve(&elem_ty);
                 // Trait objects use owning removal or consuming iteration;

@@ -1,0 +1,121 @@
+// A variant or record pattern that disagrees with the declaration it names is
+// one error at the pattern, in every position and binding form, and no
+// coverage error follows it.
+
+enum Move {
+    Hop(i64, i64);
+    Slide { dx: i64; dy: i64; }
+    Stay;
+}
+
+enum Colour {
+    Red;
+    Green;
+}
+
+enum Shade {
+    Dark;
+    Light;
+}
+
+enum Paint {
+    Coat { tint: Colour; }
+    Bare;
+}
+
+fn short_payload(m: Move) -> i64 {
+    match m {
+        .Hop(a) => a,
+        _ => 0,
+    }
+}
+
+fn long_payload(m: Move) -> i64 {
+    if let Move.Hop(a, b, c) = m {
+        a + b + c
+    } else {
+        0
+    }
+}
+
+fn unit_with_payload(m: Move) -> i64 {
+    match m {
+        .Stay(_) => 1,
+        .Hop(_, _) => 2,
+        .Slide { .. } => 3,
+    }
+}
+
+fn empty_payload(o: Option<(i64, bool)>) -> i64 {
+    let .Some() = o else {
+        return 0;
+    };
+    1
+}
+
+fn braces_on_tuple_variant(m: Move) -> i64 {
+    match m {
+        .Hop {} => 1,
+        _ => 0,
+    }
+}
+
+fn braces_on_unit_variant(o: Option<i64>) -> i64 {
+    match o {
+        .None {} => 0,
+        .Some(n) => n,
+    }
+}
+
+fn parens_on_struct_variant(m: Move) -> i64 {
+    match m {
+        .Slide(x, y) => x + y,
+        _ => 0,
+    }
+}
+
+fn enum_as_record(m: Move) -> i64 {
+    match m {
+        Move { .. } => 1,
+        _ => 0,
+    }
+}
+
+fn shorthand_on_enum(m: Move) -> i64 {
+    let { dx } = m;
+    dx
+}
+
+fn nested_payload(o: Option<Move>) -> i64 {
+    while let .Some(.Hop(a)) = o {
+        return a;
+    }
+    0
+}
+
+fn or_branches(m: Move) -> i64 {
+    match m {
+        .Hop(a) | .Slide { dx: a, .. } => a,
+        .Stay => 0,
+    }
+}
+
+fn wrong_enum_in_field(p: Paint) -> i64 {
+    match p {
+        .Coat { tint: Shade.Dark } => 1,
+        _ => 0,
+    }
+}
+
+fn wrong_enum_in_payload(o: Option<Colour>) -> i64 {
+    match o {
+        .Some(Shade.Dark) => 1,
+        .None => 0,
+    }
+}
+
+fn main() {
+    let m = Move.Stay;
+    let total = short_payload(m) + long_payload(m) + unit_with_payload(m) + empty_payload(.None) + braces_on_tuple_variant(m) + braces_on_unit_variant(.None) + parens_on_struct_variant(m) + enum_as_record(m) + shorthand_on_enum(m) + nested_payload(.None) + or_branches(m) + wrong_enum_in_field(Paint.Bare) + wrong_enum_in_payload(.None);
+    println(total);
+}

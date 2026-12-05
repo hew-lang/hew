@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "inf\n-inf\nnan\ninf\n-inf\n"
+stdout_file = "../../examples/playground/language/f64_nonfinite_render.expected"
 exit = 0

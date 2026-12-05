@@ -690,8 +690,14 @@ impl TraitRegistry {
             // Tuple: marker holds if ALL elements have it
             Ty::Tuple(elems) => elems.iter().all(|e| visiting.query(e, marker)),
 
-            // Array: marker holds if element has it
-            Ty::Array(inner, _) => visiting.query(inner, marker),
+            // Array: marker holds if element has it. A fixed array has no
+            // `==` and no ordering; its elements are compared one by one.
+            Ty::Array(inner, _) => {
+                !matches!(
+                    marker,
+                    MarkerTrait::Eq | MarkerTrait::Ord | MarkerTrait::PartialOrd
+                ) && visiting.query(inner, marker)
+            }
 
             // Slice: like array but NOT Copy (unsized)
             Ty::Slice(elem) => {

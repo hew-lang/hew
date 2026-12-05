@@ -457,20 +457,31 @@ impl Checker {
                 }
             }
             Ty::Tuple(elems) => {
-                // Tuple field access by index: t.0, t.1
-                if let Ok(idx) = field.parse::<usize>() {
-                    if idx < elems.len() {
-                        elems[idx].clone()
-                    } else {
+                // Tuple field access by index: t.0, t.1. The parser admits an
+                // index only as plain decimal digits, so a field that is all
+                // digits and does not fit a `usize` is out of range too.
+                match field.parse::<usize>() {
+                    Ok(idx) if idx < elems.len() => elems[idx].clone(),
+                    _ if field.bytes().all(|b| b.is_ascii_digit()) => {
                         self.report_error(
                             TypeErrorKind::UndefinedField,
                             span,
-                            format!("tuple index {idx} out of range (len {})", elems.len()),
+                            format!("tuple index {field} out of range (len {})", elems.len()),
                         );
                         Ty::Error
                     }
-                } else {
-                    Ty::Error
+                    _ => {
+                        self.report_error(
+                            TypeErrorKind::UndefinedField,
+                            span,
+                            format!(
+                                "no field `{field}` on tuple `{}`; a tuple's elements are \
+                                 read by position, such as `.0`",
+                                resolved.user_facing()
+                            ),
+                        );
+                        Ty::Error
+                    }
                 }
             }
             _ => {
@@ -595,7 +606,7 @@ impl Checker {
                 }
             }
 
-            if result_ty.is_none() && super::super::branch_join::expr_needs_context(&arm.body.0) {
+            if result_ty.is_none() && self.expr_needs_context(&arm.body) {
                 let start = self.env.ownership_snapshot();
                 waiting.push((arm, self.env.suspend_scope(), start, guard_diverges));
                 continue;
@@ -627,11 +638,13 @@ impl Checker {
         // Exhaustiveness check for enums/Option/Result
         self.check_exhaustiveness(scrutinee_ty, arms, span);
 
-        // If all arms diverge (Never/Error), the match itself diverges
+        // If every arm diverges, the match itself diverges. An arm that
+        // reaches the join with no type had its error reported already, so a
+        // join with no typed arm is an error too, and later checks stay quiet.
         if arm_exits.iter().all(|arm| arm.diverges) {
             Ty::Never
         } else {
-            result_ty.unwrap_or(Ty::Never)
+            result_ty.unwrap_or(Ty::Error)
         }
     }
 
@@ -760,7 +773,7 @@ impl Checker {
             }
             self.bind_pattern(&arm.binding.0, source_ty, false, &arm.binding.1);
             self.require_irrefutable_binding(&arm.binding, source_ty, "select");
-            if result_ty.is_none() && super::super::branch_join::expr_needs_context(&arm.body.0) {
+            if result_ty.is_none() && self.expr_needs_context(&arm.body) {
                 let start = self.env.ownership_snapshot();
                 waiting.push((arm, self.env.suspend_scope(), start));
                 continue;
@@ -1022,6 +1035,10 @@ impl Checker {
         // not the outer function's.
         let prev_return_type = self.current_return_type.take();
         let previous_defer = self.deferred_body.take();
+        // A closure body is its own function: `break` and `continue` inside it
+        // cannot reach a loop that encloses the closure literal.
+        let previous_loop_depth = std::mem::take(&mut self.loop_depth);
+        let previous_loop_labels = std::mem::take(&mut self.loop_labels);
         let prev_failure_edge = self.current_failure_edge.take();
 
         let previous_inferred = self.inferred_lambda.take();
@@ -1080,6 +1097,8 @@ impl Checker {
 
         self.current_return_type = prev_return_type;
         self.deferred_body = previous_defer;
+        self.loop_depth = previous_loop_depth;
+        self.loop_labels = previous_loop_labels;
         self.current_failure_edge = prev_failure_edge;
         self.failure_edge_inferred = prev_failure_edge_inferred;
         self.in_actor_handler_context = prev_actor_handler_context;

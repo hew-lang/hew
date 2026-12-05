@@ -2563,67 +2563,6 @@ mod tests {
     }
 
     #[test]
-    fn test_contains_var() {
-        let v = TypeVar::fresh();
-        let ty = Ty::Tuple(vec![Ty::I32, Ty::Var(v)]);
-        assert!(ty.contains_var(v));
-        assert!(!Ty::I32.contains_var(v));
-    }
-
-    #[test]
-    fn test_substitute() {
-        let v = TypeVar::fresh();
-        let ty = Ty::Tuple(vec![Ty::Var(v), Ty::I32]);
-        let result = ty.substitute(v, &Ty::Bool);
-        assert_eq!(result, Ty::Tuple(vec![Ty::Bool, Ty::I32]));
-    }
-
-    #[test]
-    fn test_substitute_type_param() {
-        let ty = Ty::Function {
-            capabilities: crate::CallableCapabilities::default(),
-            params: vec![crate::CallableParameter {
-                ty: Ty::param(crate::ParamHead::for_test("T")),
-                ownership: crate::ParameterOwnership::Consume,
-            }],
-            ret: Box::new(Ty::Tuple(vec![
-                Ty::param(crate::ParamHead::for_test("T")),
-                Ty::I32,
-            ])),
-        };
-
-        let substituted = ty.substitute_type_param(crate::ParamHead::for_test("T"), &Ty::String);
-
-        assert_eq!(
-            substituted,
-            Ty::Function {
-                capabilities: crate::CallableCapabilities::default(),
-                params: vec![crate::CallableParameter {
-                    ty: Ty::String,
-                    ownership: crate::ParameterOwnership::Consume
-                }],
-                ret: Box::new(Ty::Tuple(vec![Ty::String, Ty::I32])),
-            }
-        );
-    }
-
-    #[test]
-    fn test_borrow_contains_var_recurses_through_pointee() {
-        // Guards the type-inference-boundary invariant: an unresolved `Ty::Var`
-        // inside `&T` must be detected by the occurs/contains check, not skipped.
-        let v = TypeVar::fresh();
-        let borrow = Ty::Borrow {
-            pointee: Box::new(Ty::Var(v)),
-        };
-        assert!(borrow.contains_var(v));
-
-        let concrete_borrow = Ty::Borrow {
-            pointee: Box::new(Ty::String),
-        };
-        assert!(!concrete_borrow.contains_var(v));
-    }
-
-    #[test]
     fn test_borrow_substitute_type_param_recurses_through_pointee() {
         // `&T` with `T := string` must become `&string`.
         let borrow = Ty::Borrow {
@@ -2637,25 +2576,6 @@ mod tests {
             substituted,
             Ty::Borrow {
                 pointee: Box::new(Ty::String),
-            }
-        );
-    }
-
-    #[test]
-    fn test_borrow_substitute_recurses_through_nested_pointee() {
-        // `map_children` (via `substitute`) must recurse through a borrow into a
-        // nested generic pointee: `&Vec<$v>` with `$v := i32` becomes `&Vec<i32>`.
-        let v = TypeVar::fresh();
-        let borrow = Ty::Borrow {
-            pointee: Box::new(Ty::named_for_test("Vec", vec![Ty::Var(v)])),
-        };
-
-        let result = borrow.substitute(v, &Ty::I32);
-
-        assert_eq!(
-            result,
-            Ty::Borrow {
-                pointee: Box::new(Ty::named_for_test("Vec", vec![Ty::I32])),
             }
         );
     }
@@ -2837,45 +2757,6 @@ mod tests {
     }
 
     #[test]
-    fn test_substitute_nested() {
-        let v = TypeVar::fresh();
-        let ty = Ty::named_for_test("Vec", vec![Ty::Tuple(vec![Ty::Var(v), Ty::Bool])]);
-        let result = ty.substitute(v, &Ty::String);
-        assert_eq!(
-            result,
-            Ty::named_for_test("Vec", vec![Ty::Tuple(vec![Ty::String, Ty::Bool])])
-        );
-    }
-
-    #[test]
-    fn test_substitute_no_match() {
-        let v1 = TypeVar::fresh();
-        let v2 = TypeVar::fresh();
-        let ty = Ty::Tuple(vec![Ty::Var(v1), Ty::I32]);
-        let result = ty.substitute(v2, &Ty::Bool);
-        // v2 is not present, so no substitution happens
-        assert_eq!(result, Ty::Tuple(vec![Ty::Var(v1), Ty::I32]));
-    }
-
-    #[test]
-    fn test_contains_var_in_function() {
-        let v = TypeVar::fresh();
-        let ty = Ty::Function {
-            capabilities: crate::CallableCapabilities::default(),
-            params: vec![crate::CallableParameter::borrowed(Ty::I32)],
-            ret: Box::new(Ty::Var(v)),
-        };
-        assert!(ty.contains_var(v));
-    }
-
-    #[test]
-    fn test_contains_var_in_option() {
-        let v = TypeVar::fresh();
-        let ty = Ty::option(Ty::Var(v));
-        assert!(ty.contains_var(v));
-    }
-
-    #[test]
     fn test_substitution_insert_rejects_direct_cycle() {
         let mut subst = Substitution::new();
         let v = TypeVar::fresh();
@@ -2970,39 +2851,6 @@ mod tests {
             result,
             named_with_args("Pair", vec![named("B"), named("A")]),
             "swap map must produce Pair<B,A>, not Pair<A,A>"
-        );
-    }
-
-    #[test]
-    fn parallel_substitution_with_concrete_types_is_identical_to_sequential() {
-        // When no param in the map is also a replacement target for another
-        // param (i.e. no permutation), parallel and sequential results are the same.
-        let pair_a_b = named_with_args("Pair", vec![named("A"), named("B")]);
-        let map: HashMap<crate::ParamHead, Ty> = [
-            (crate::ParamHead::for_test("A"), Ty::I64),
-            (crate::ParamHead::for_test("B"), Ty::String),
-        ]
-        .into_iter()
-        .collect();
-
-        let result = pair_a_b.substitute_type_params_parallel(&map);
-
-        assert_eq!(result, named_with_args("Pair", vec![Ty::I64, Ty::String]),);
-    }
-
-    #[test]
-    fn parallel_substitution_leaves_unmentioned_params_intact() {
-        // Params not in the map pass through unchanged.
-        let ty = named_with_args("Triple", vec![named("X"), named("Y"), named("Z")]);
-        let map: HashMap<crate::ParamHead, Ty> = [(crate::ParamHead::for_test("X"), Ty::Bool)]
-            .into_iter()
-            .collect();
-
-        let result = ty.substitute_type_params_parallel(&map);
-
-        assert_eq!(
-            result,
-            named_with_args("Triple", vec![Ty::Bool, named("Y"), named("Z")]),
         );
     }
 

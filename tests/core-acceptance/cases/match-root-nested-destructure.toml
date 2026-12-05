@@ -1,0 +1,27 @@
+[[case]]
+id = "match-root-nested-destructure"
+intent = "At the top of a match arm, if let or let-else pattern, a tuple or record holding another tuple or record is refused at compile time rather than lowered."
+source = "cases/match-root-nested-destructure.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 10
+column = 13
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 16
+column = 27
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 21
+column = 16
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 25
+column = 13

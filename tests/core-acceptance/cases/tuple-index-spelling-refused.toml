@@ -1,0 +1,31 @@
+[[case]]
+id = "tuple-index-spelling-refused"
+intent = "A tuple index spelled with a leading zero, a radix prefix or a separator is refused where it is written instead of naming a position by another numeral."
+source = "../vertical-slice/reject/tuple_index_spelling_refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidLiteral"
+line = 4
+column = 15
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidLiteral"
+line = 5
+column = 15
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidLiteral"
+line = 6
+column = 15
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidLiteral"
+line = 7
+column = 17

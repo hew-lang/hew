@@ -1,0 +1,13 @@
+// A compound assignment reads its target, with the bounds check, before it
+// evaluates the right-hand side.
+
+fn note(label: string, value: i64) -> i64 {
+    println(f"eval {label}");
+    value
+}
+
+fn main() {
+    var slots = [0, 0];
+    slots[note("index", 10)] += note("value", 1);
+    println("not reached");
+}

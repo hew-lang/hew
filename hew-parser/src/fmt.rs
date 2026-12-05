@@ -401,18 +401,24 @@ impl<'a> Formatter<'a> {
         self.tokens.partition_point(|(_, span)| span.start < pos)
     }
 
-    /// The first source token of a method: its first attribute, or the
-    /// `pub`/`package` visibility in front of `fn`, which `fn_span` does not
-    /// cover.
-    fn method_start(&self, method: &FnDecl) -> usize {
-        let before_fn = self
-            .token_at_or_after(method.fn_span.start)
+    /// Include a leading modifier when the AST span starts at the declaration keyword.
+    fn start_with_modifier(&self, start: usize, modifiers: &[hew_lexer::Token<'_>]) -> usize {
+        let preceding = self
+            .token_at_or_after(start)
             .checked_sub(1)
             .and_then(|index| self.tokens.get(index));
-        let start = match before_fn {
-            Some((hew_lexer::Token::Pub | hew_lexer::Token::Package, span)) => span.start,
-            _ => method.fn_span.start,
-        };
+        match preceding {
+            Some((token, span)) if modifiers.contains(token) => span.start,
+            _ => start,
+        }
+    }
+
+    /// The first source token of a method, including attributes and visibility.
+    fn method_start(&self, method: &FnDecl) -> usize {
+        let start = self.start_with_modifier(
+            method.fn_span.start,
+            &[hew_lexer::Token::Pub, hew_lexer::Token::Package],
+        );
         member_start(&method.attributes, start)
     }
 
@@ -657,7 +663,9 @@ impl<'a> Formatter<'a> {
             (multiline && starts.len() == items.len()).then_some((starts, open_token, close_token))
         });
         let Some((starts, open_token, close_token)) = layout else {
-            self.write(open);
+            // An empty list closes against its opener, as in `Empty {}`.
+            let empty = items.is_empty();
+            self.write(if empty { open.trim_end() } else { open });
             self.comma_sep(items, fmt_item);
             if let Some((_, close_token)) = bounds {
                 // The cursor stops at the closer; writing it moves past.
@@ -665,7 +673,12 @@ impl<'a> Formatter<'a> {
                 self.flush_inline_comments(close_pos);
                 self.prev_source_pos = self.prev_source_pos.max(close_pos);
             }
-            self.write(close);
+            // A comment before the closer already ends with its space.
+            if empty || self.output.ends_with(' ') {
+                self.write(close.trim_start());
+            } else {
+                self.write(close);
+            }
             return;
         };
         self.write(open.trim_end());
@@ -1888,7 +1901,8 @@ impl<'a> Formatter<'a> {
         }
         let explicit_tag = v.tag.filter(|_| v.tag_explicit);
         if let Some(tag) = explicit_tag {
-            write!(self.output, " @{tag}").unwrap();
+            self.write(" @");
+            self.write(&tag.to_string());
         }
         if !matches!(v.kind, VariantKind::Struct(_)) || explicit_tag.is_some() {
             self.write(";");
@@ -2309,11 +2323,13 @@ impl<'a> Formatter<'a> {
         let mut members: Vec<(usize, MachineMember<'_>)> = Vec::new();
         // A section written empty (`events {}`) still prints: dropping it
         // would change the source's tokens.
-        let events_at = self.machine_section(span_start, span_end, "events");
+        let events_at =
+            self.body_section(span_start, span_end, "events", &hew_lexer::Token::LeftBrace);
         if !decl.events.is_empty() || events_at > 0 {
             members.push((events_at, MachineMember::Events));
         }
-        let emits_at = self.machine_section(span_start, span_end, "emits");
+        let emits_at =
+            self.body_section(span_start, span_end, "emits", &hew_lexer::Token::LeftBrace);
         if !decl.emits.is_empty() || emits_at > 0 {
             members.push((emits_at, MachineMember::Emits));
         }
@@ -2335,7 +2351,12 @@ impl<'a> Formatter<'a> {
                 .map(|t| (t.span.start, MachineMember::Transition(t))),
         );
         if decl.has_default {
-            let at = self.machine_section(span_start, span_end, "default");
+            let at = self.body_section(
+                span_start,
+                span_end,
+                "default",
+                &hew_lexer::Token::LeftBrace,
+            );
             members.push((at, MachineMember::Default));
         }
         // Without source the section keywords have no position, so keep the
@@ -2387,10 +2408,18 @@ impl<'a> Formatter<'a> {
         self.writeln("}");
     }
 
-    /// Start of the machine-body section keyword `word` (`events`, `emits`,
-    /// `default`) directly inside the machine's braces and opening a `{`
-    /// body, so a state of that name is not taken for it; 0 without source.
-    fn machine_section(&self, start: usize, end: usize, word: &str) -> usize {
+    /// Start of the body section keyword `word` directly inside the
+    /// declaration's braces: a machine's `events`, `emits` and `default`
+    /// open a `{` body, so a state of that name is not taken for one; a
+    /// supervisor's `strategy` and `intensity` are followed by `:`. 0 without
+    /// source.
+    fn body_section(
+        &self,
+        start: usize,
+        end: usize,
+        word: &str,
+        follower: &hew_lexer::Token<'_>,
+    ) -> usize {
         let mut depth = 0usize;
         let first = self.token_at_or_after(start);
         for (index, (token, span)) in self.tokens.iter().enumerate().skip(first) {
@@ -2402,10 +2431,10 @@ impl<'a> Formatter<'a> {
                 hew_lexer::Token::RightBrace => depth = depth.saturating_sub(1),
                 _ if depth == 1
                     && self.source[span.clone()] == *word
-                    && matches!(
-                        self.tokens.get(index + 1),
-                        Some((hew_lexer::Token::LeftBrace, _))
-                    ) =>
+                    && self
+                        .tokens
+                        .get(index + 1)
+                        .is_some_and(|(next, _)| next == follower) =>
                 {
                     return span.start;
                 }
@@ -2693,6 +2722,7 @@ impl<'a> Formatter<'a> {
             .collect();
         inner.sort_by_key(|(start, _)| *start);
         for (start, item) in inner {
+            let start = self.start_with_modifier(start, &[hew_lexer::Token::Identifier("initial")]);
             self.begin_member(start, false);
             match item {
                 MachineMember::State(state) => {
@@ -2974,13 +3004,13 @@ impl<'a> Formatter<'a> {
         let mut clauses: Vec<(usize, Member<'_>)> = Vec::new();
         if decl.strategy.is_some() {
             clauses.push((
-                self.machine_section(span_start, span_end, "strategy"),
+                self.body_section(span_start, span_end, "strategy", &hew_lexer::Token::Colon),
                 Member::Strategy,
             ));
         }
         if decl.intensity.is_some() {
             clauses.push((
-                self.machine_section(span_start, span_end, "intensity"),
+                self.body_section(span_start, span_end, "intensity", &hew_lexer::Token::Colon),
                 Member::Intensity,
             ));
         }
@@ -5504,6 +5534,15 @@ impl<'a> Formatter<'a> {
                 self.write(&escape_regex_pattern(pattern));
                 self.write("\"");
             }
+            Pattern::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                self.format_literal(&start.0, &start.1);
+                self.write(if *inclusive { "..=" } else { ".." });
+                self.format_literal(&end.0, &end.1);
+            }
         }
     }
 
@@ -5535,6 +5574,10 @@ impl<'a> Formatter<'a> {
         fields: &[PatternField],
         rest: Option<&Range<usize>>,
     ) {
+        if fields.is_empty() && rest.is_none() {
+            self.write("{}");
+            return;
+        }
         self.write("{ ");
         self.comma_sep(fields, Self::format_pattern_field);
         if rest.is_some() {
@@ -6050,7 +6093,10 @@ fn is_trailing_comment(source: &str, comment_start: usize) -> bool {
     while i > 0 && bytes[i - 1] != b'\n' {
         i -= 1;
     }
-    source[i..comment_start].chars().any(|c| !c.is_whitespace())
+    // A leading byte-order mark is not code; the formatted file drops it.
+    source[i..comment_start]
+        .chars()
+        .any(|c| !(c.is_whitespace() || (i == 0 && c == '\u{FEFF}')))
 }
 
 /// Source column (0-based) of `pos` within its line. Used by the block-end

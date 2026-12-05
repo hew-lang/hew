@@ -1,0 +1,10 @@
+[[case]]
+id = "evaluation-order-fault-argument"
+intent = "A trap in one argument stops the call after the earlier arguments and before the later ones."
+source = "cases/evaluation-order-fault-argument.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "eval a\neval b\n"
+exit = 1

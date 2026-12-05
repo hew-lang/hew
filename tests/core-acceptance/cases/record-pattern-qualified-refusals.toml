@@ -1,0 +1,22 @@
+[[case]]
+id = "record-pattern-qualified-refusals"
+intent = "A qualified record pattern with a literal field does not cover its type, a literal inside a qualified payload destructure is refused, and a record pattern naming a same-leaf type from another module is a mismatch."
+source = "cases/record-pattern-qualified-refusals.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "NonExhaustiveMatch"
+line = 9
+column = 5
+
+[[case.expected.diagnostics]]
+code = "UnsupportedPayloadSubpattern"
+line = 16
+column = 15
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 23
+column = 9

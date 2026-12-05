@@ -1,5 +1,6 @@
 //! Granted actor calls and authenticated admission over real transports.
 
+use super::inbound::{connect_started_nodes, SimulatedNodeClock};
 use super::*;
 
 #[test]
@@ -23,10 +24,7 @@ fn two_node_remote_ask_reply_records_remote_attribution() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 304);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this call.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both nodes remain live through the handshake and ask.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let send_value: u32 = 21;
     let target = granted_target_for_node(&node1, &node2, actor_id, test_dispatch(), 1);
@@ -115,33 +113,13 @@ fn wire_route_slot_peer_observes_configured_slot() {
     let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(ID_A, ID_B);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and the connect address are valid for this attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until the end of the test.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
-    // node2 (responder) must have admitted node1's inbound connection under
-    // its configured route slot (331). Poll briefly: `wait_for_handshake`
-    // only proves the socket is up; claim publication completes a moment
-    // later inside admission.
-    // SAFETY: node2 is valid and its conn_mgr is live while node2 runs.
+    // SAFETY: node2 retains its manager after its admission worker has finished.
     let mgr2 = unsafe { (*node2.as_ptr()).conn_mgr };
     assert!(!mgr2.is_null(), "node2 conn_mgr must be live");
-    let mut conn_id = -1;
-    let mut authenticated = 0u16;
-    for _ in 0..100 {
-        // SAFETY: mgr2 is a live manager pointer for the duration of the read.
-        conn_id = unsafe { connection::first_active_connection_for_test(mgr2, ID_A) };
-        if conn_id >= 0 {
-            // SAFETY: mgr2 is live for this read.
-            authenticated =
-                connection::authenticated_peer_node_id_for_conn(unsafe { &*mgr2 }, conn_id);
-            if authenticated == ID_A {
-                break;
-            }
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+    // SAFETY: the responder is running and the manager is live.
+    let conn_id = unsafe { connection::first_active_connection_for_test(mgr2, ID_A) };
     assert!(
         conn_id >= 0,
         "node2 must route the initiator under its configured id {ID_A}"
@@ -154,7 +132,8 @@ fn wire_route_slot_peer_observes_configured_slot() {
         "peer-observed route slot must equal the configured slot"
     );
     assert_eq!(
-        authenticated, ID_A,
+        connection::authenticated_peer_node_id_for_conn(mgr2_ref, conn_id),
+        ID_A,
         "the observed NodeId must be credential-bound (authenticated), not merely declared"
     );
 
@@ -171,10 +150,7 @@ fn wire_route_slot_peer_observes_configured_slot() {
 /// must surface a typed diagnostic rather than silently degrading or
 /// hanging.
 ///
-/// Per the M3 trust-bar: no silent fallback. The connect-with-retry loop
-/// is therefore tolerable in the success test but here we want a single
-/// `hew_node_connect` call to return -1 (the transport adapter sets
-/// `last_error` to a `quic_mesh connect: …` diagnostic).
+/// Check the refusal and diagnostic from the first handshake attempt.
 #[cfg(feature = "quic")]
 #[test]
 fn two_node_remote_send_quic_mesh_rejects_unknown_peer() {
@@ -195,19 +171,8 @@ fn two_node_remote_send_quic_mesh_rejects_unknown_peer() {
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
 
-    // Try once — the mTLS handshake must fail. We loop briefly to allow
-    // for connection-attempt teardown, but every attempt must return -1.
-    // (We deliberately do NOT call `connect_with_retry`, which would
-    //  panic on persistent failure: here failure IS the success case.)
-    let mut last_rc = 0;
-    for _ in 0..3 {
-        // SAFETY: node1 and connect_addr are valid for this call.
-        last_rc = unsafe { hew_node_connect(node1.as_ptr(), connect_addr.as_ptr()) };
-        if last_rc != 0 {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    // SAFETY: the node and bound peer address are live for this handshake.
+    let last_rc = unsafe { hew_node_connect(node1.as_ptr(), connect_addr.as_ptr()) };
     assert_eq!(
         last_rc,
         hew_cabi::node::NodeFailure::Refused as i32,
@@ -262,10 +227,7 @@ fn two_node_remote_void_ask_returns_sentinel() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 314);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and the connect address are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until the end of the test.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let target = granted_target_for_node(
         &node1,
@@ -346,10 +308,7 @@ fn remote_ask_reply_from_an_actor_on_route(spawn_route: u16) {
     assert_eq!(crate::pid::hew_pid_node(actor_id), spawn_route);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this call.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers are valid.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     // Remote ask from node1 (CURRENT_NODE, LOCAL_NODE_ID=311) to actor on node2.
     //
@@ -418,10 +377,7 @@ fn two_node_remote_call_wakes_on_wire_reply() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 322);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this call.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers are valid.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let send_value: u32 = 21;
     let target = granted_target_for_node(&node1, &node2, actor_id, test_dispatch(), 1);
@@ -440,9 +396,13 @@ fn two_node_remote_call_wakes_on_wire_reply() {
             crate::request_state::RequestKind::CallWait,
         )
     };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     // SAFETY: `call` is live and exclusively driven here.
     while unsafe { hew_remote_call_poll(call) } == -1 {
-        readiness.wait();
+        assert!(
+            readiness.wait_until(deadline),
+            "wire reply did not wake its caller"
+        );
     }
     let mut reply_value: u32 = 0;
     // SAFETY: the call is ready and the output holds its u32 reply.
@@ -486,10 +446,7 @@ fn two_node_inbound_orphaned_ask_reports_orphaned() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 316);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until teardown.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let target = granted_target_for_node(
         &node1,
@@ -552,10 +509,7 @@ fn two_node_inbound_actor_stopped_reports_actor_stopped() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 318);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until teardown.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let target = granted_target_for_node(
         &node1,
@@ -621,10 +575,7 @@ fn two_node_inbound_ask_after_reclamation_reports_dead() {
         .actor_id();
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until teardown.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
     let target = granted_target_for_node(
         &node1,
         &node2,
@@ -639,7 +590,10 @@ fn two_node_inbound_ask_after_reclamation_reports_dead() {
     unsafe {
         let wait = crate::actor_native::hew_actor_wait_new(token, waker.descriptor());
         if crate::actor_native::hew_actor_wait_poll(wait) == 0 {
-            ready.wait();
+            assert!(
+                ready.wait_until(std::time::Instant::now() + Duration::from_secs(5)),
+                "actor stop did not wake its observer"
+            );
         }
         assert_eq!(crate::actor_native::hew_actor_wait_poll(wait), 1);
         crate::actor_native::hew_actor_wait_free(wait);
@@ -700,10 +654,7 @@ fn two_node_inbound_ask_to_never_spawned_actor_reports_dead() {
     let bogus_serial = crate::pid::hew_pid_serial(anchor_id) + 1_000_000;
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until teardown.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     // SAFETY: node2 is a live test node.
     let node2_ref = unsafe { node2.as_ptr().as_ref() }.expect("test node must be live");
@@ -785,10 +736,7 @@ fn two_node_inbound_dead_actor_ask_reports_dead_not_decode_failure() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 320);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until teardown.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let target = granted_target_for_node(
         &node1,
@@ -876,10 +824,7 @@ fn two_node_inbound_mailbox_full_reports_mailbox_full() {
     );
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and connect_addr are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until teardown.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let target = granted_target_for_node(
         &node1,
@@ -943,10 +888,7 @@ fn two_node_remote_nonvoid_empty_reply_returns_null() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 318);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and the connect address are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until the end of the test.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let target = granted_target_for_node(
         &node1,
@@ -989,6 +931,7 @@ fn two_node_remote_nonvoid_empty_reply_returns_null() {
 #[test]
 fn two_node_remote_ask_timeout_reports_timeout() {
     let _guard = crate::runtime_test_guard();
+    let _clock = SimulatedNodeClock::for_process_wheel();
     let _real_sched;
     crate::registry::hew_registry_clear();
 
@@ -1008,10 +951,7 @@ fn two_node_remote_ask_timeout_reports_timeout() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 329);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and the connect address are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until the end of the test.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let target = granted_target_for_node(
         &node1,
@@ -1020,24 +960,13 @@ fn two_node_remote_ask_timeout_reports_timeout() {
         inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
         1,
     );
-    // SAFETY: the actor pid and null payload are valid for this remote ask probe.
-    let (_, status) = unsafe {
-        ask_for_test(
-            target.route(),
-            inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
-            1,
-            TEST_U32_REQUEST.cast_mut(),
-            std::mem::size_of::<u32>(),
-            TEST_REMOTE_ASK_TIMEOUT_MS,
-            std::mem::size_of::<u32>(),
-        )
-    };
-    let err = status;
-
-    assert!(
-        status != AskError::None as i32,
-        "timed-out remote ask must return null"
+    let expiry = crate::request_deadline::RequestDeadline::after(
+        i64::try_from(TEST_REMOTE_ASK_TIMEOUT_MS * 1_000_000).unwrap(),
     );
+    let ask = pending_remote_ask(target, expiry);
+    SimulatedNodeClock::advance_wheel(TEST_REMOTE_ASK_TIMEOUT_MS);
+    let (replied, err) = ask.join().expect("remote ask");
+    assert!(replied == 0, "timed-out remote ask must return null");
     assert_eq!(
         err,
         AskError::Timeout as i32,
@@ -1113,6 +1042,49 @@ fn unconfigured_peer_pair_rejected_during_connection_admission() {
     crate::registry::hew_registry_clear();
 }
 
+/// Return only after the call registered its waker and its first poll found
+/// no outcome. The waiter retains the grant until teardown wakes the call.
+fn pending_remote_ask(
+    target: GrantedTestTarget,
+    expiry: crate::request_deadline::RequestDeadline,
+) -> thread::JoinHandle<(usize, i32)> {
+    let (registered, pending) = std::sync::mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
+        // SAFETY: the request and grant are live and the output is a u32.
+        unsafe {
+            let call = remote_call::start_granted_call(
+                Ok(target.route()),
+                inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
+                1,
+                TEST_U32_REQUEST.cast_mut(),
+                std::mem::size_of::<u32>(),
+                std::mem::size_of::<u32>(),
+                expiry.raw(),
+                waker.descriptor(),
+                crate::request_state::RequestKind::CallReject,
+            );
+            assert_eq!(hew_remote_call_poll(call), -1, "ask must start pending");
+            registered.send(()).expect("registration receiver");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                assert!(readiness.wait_until(deadline), "pending ask was not woken");
+                if hew_remote_call_poll(call) != -1 {
+                    break;
+                }
+            }
+            let mut output = 0_u32;
+            let err = hew_remote_call_take(call, (&raw mut output).cast());
+            hew_remote_call_free(call);
+            (usize::from(err == AskError::None as i32), err)
+        }
+    });
+    pending
+        .recv_timeout(Duration::from_secs(5))
+        .expect("ask registration");
+    handle
+}
+
 #[test]
 fn node_stop_wakes_pending_remote_ask() {
     let _guard = crate::runtime_test_guard();
@@ -1134,10 +1106,7 @@ fn node_stop_wakes_pending_remote_ask() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 316);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and the connect address are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until the end of the test.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     let target = granted_target_for_node(
         &node1,
@@ -1146,32 +1115,9 @@ fn node_stop_wakes_pending_remote_ask() {
         inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
         1,
     );
-    // SAFETY: the actor pid and null payload are valid for this remote ask probe.
-    let ask_handle = thread::spawn(move || unsafe {
-        let (_, err) = ask_for_test(
-            target.route(),
-            inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
-            1,
-            TEST_U32_REQUEST.cast_mut(),
-            std::mem::size_of::<u32>(),
-            NO_ASK_DEADLINE_MS,
-            std::mem::size_of::<u32>(),
-        );
-        (usize::from(err == AskError::None as i32), err)
-    });
-
-    poll_until(|_| {
-        let guard = reply_table()
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let seen = !guard.is_empty();
-        drop(guard);
-        if !seen {
-            thread::sleep(Duration::from_millis(10));
-        }
-        seen
-    });
+    let ask_handle =
+        pending_remote_ask(target, crate::request_deadline::RequestDeadline::default());
+    assert!(!reply_table().pending.lock_or_recover().is_empty());
 
     // SAFETY: node1 remains valid here and stopping it is the behavior under test.
     unsafe {
@@ -1214,10 +1160,7 @@ fn connection_drop_wakes_pending_remote_ask() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 321);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and the connect address are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until the end of the test.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     // SAFETY: both nodes are running and their connection managers are valid here.
     let outbound_conn_id =
@@ -1246,34 +1189,13 @@ fn connection_drop_wakes_pending_remote_ask() {
         inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
         1,
     );
-    // SAFETY: the actor pid and null payload are valid for this remote ask probe.
-    let ask_handle = thread::spawn(move || unsafe {
-        let (_, err) = ask_for_test(
-            target.route(),
-            inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
-            1,
-            TEST_U32_REQUEST.cast_mut(),
-            std::mem::size_of::<u32>(),
-            NO_ASK_DEADLINE_MS,
-            std::mem::size_of::<u32>(),
-        );
-        (usize::from(err == AskError::None as i32), err)
-    });
-
-    poll_until(|_| {
-        let guard = reply_table()
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let seen = guard
-            .values()
-            .any(|pending| pending.connection == outbound_key);
-        drop(guard);
-        if !seen {
-            thread::sleep(Duration::from_millis(10));
-        }
-        seen
-    });
+    let ask_handle =
+        pending_remote_ask(target, crate::request_deadline::RequestDeadline::default());
+    assert!(reply_table()
+        .pending
+        .lock_or_recover()
+        .values()
+        .any(|pending| pending.connection == outbound_key));
 
     // SAFETY: node2 remains valid here and removing its accepted connection simulates a peer drop.
     unsafe {
@@ -1334,10 +1256,7 @@ fn swim_dead_wakes_pending_remote_ask_with_partition() {
     assert_eq!(crate::pid::hew_pid_node(actor_id), 331);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
-    // SAFETY: node1 and the connect address are valid for this connection attempt.
-    unsafe { connect_with_retry(node1.as_ptr(), &connect_addr) };
-    // SAFETY: both node pointers remain valid until the end of the test.
-    unsafe { wait_for_handshake(node1.as_ptr(), node2.as_ptr()) };
+    connect_started_nodes(&node1, &node2, &connect_addr);
 
     // SAFETY: both nodes are running and their connection managers are valid here.
     let outbound_conn_id =
@@ -1359,34 +1278,13 @@ fn swim_dead_wakes_pending_remote_ask_with_partition() {
         inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
         1,
     );
-    // SAFETY: the actor pid and null payload are valid for this remote ask probe.
-    let ask_handle = thread::spawn(move || unsafe {
-        let (_, err) = ask_for_test(
-            target.route(),
-            inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
-            1,
-            TEST_U32_REQUEST.cast_mut(),
-            std::mem::size_of::<u32>(),
-            NO_ASK_DEADLINE_MS,
-            std::mem::size_of::<u32>(),
-        );
-        (usize::from(err == AskError::None as i32), err)
-    });
-
-    poll_until(|_| {
-        let guard = reply_table()
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let seen = guard
-            .values()
-            .any(|pending| pending.connection == outbound_key);
-        drop(guard);
-        if !seen {
-            thread::sleep(Duration::from_millis(10));
-        }
-        seen
-    });
+    let ask_handle =
+        pending_remote_ask(target, crate::request_deadline::RequestDeadline::default());
+    assert!(reply_table()
+        .pending
+        .lock_or_recover()
+        .values()
+        .any(|pending| pending.connection == outbound_key));
 
     // Re-admit a higher durable session before the old terminal verdict drains.
     // Keep the socket open so the replacement's pending ask remains unresolved.

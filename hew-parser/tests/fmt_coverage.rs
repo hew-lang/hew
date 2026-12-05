@@ -1099,3 +1099,30 @@ fn fmt_invisible_escapes_preserved_exact() {
         "fn main() {\n    let s = f\"a\\u{200B}{x}b\";\n}\n",
     ]);
 }
+
+#[test]
+fn fmt_keeps_triple_slash_lines_inside_bodies_as_comments() {
+    for source in [
+        "fn main() {\n    /// a note\n    let x = 1;\n    match x {\n        /// arm note\n        1 => 2,\n        _ => 3,\n    }\n    /// trailing\n}\n",
+        "//// banner\nfn main() {}\n",
+    ] {
+        assert_eq!(roundtrip(source), source);
+    }
+}
+
+#[test]
+fn fmt_drops_a_leading_byte_order_mark() {
+    let source = "\u{FEFF}// lead\nfn main() {}\n";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let formatted =
+        hew_parser::fmt::format_checked(source, &parsed.program).expect("faithful reprint");
+    assert_eq!(formatted, "// lead\nfn main() {}\n");
+}
+
+#[test]
+fn fmt_keeps_range_patterns_as_written() {
+    let source = "fn f(n: i64, c: char) -> i64 {\n    match (n, c) {\n        (-10..=-1, 'a'..='z') => 0,\n        (0..10, _) => 1,\n        _ => 2,\n    }\n}\n";
+    assert_eq!(roundtrip(source), source);
+    assert_eq!(roundtrip_no_comments(source), source);
+}

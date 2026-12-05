@@ -620,30 +620,60 @@ mod tests {
     use super::*;
     use std::ffi::c_void;
 
-    /// Helper: free a header-aware Hew string (reduces boilerplate).
-    unsafe fn free_ptr(ptr: *mut c_char) {
-        // SAFETY: `ptr` was produced by `malloc_cstring` / `str_to_malloc`, which
-        // are header-aware (S1), so it must be released through `free_cstring`.
-        unsafe { free_cstring(ptr) };
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    use proptest::prelude::*;
 
-    // ── malloc_cstring ───────────────────────────────────────────────────
+    #[cfg(not(target_arch = "wasm32"))]
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
 
-    #[test]
-    fn malloc_cstring_copies_exact_bytes() {
-        let src = b"ABC";
-        // SAFETY: src points to 3 valid bytes.
-        let ptr = unsafe { malloc_cstring(src.as_ptr(), src.len()) };
-        assert!(!ptr.is_null());
-        // Verify each byte individually, plus the NUL terminator.
-        let raw = ptr.cast::<u8>();
-        // SAFETY: ptr is freshly allocated with 4 bytes (3 + NUL).
-        unsafe {
-            assert_eq!(*raw, b'A');
-            assert_eq!(*raw.add(1), b'B');
-            assert_eq!(*raw.add(2), b'C');
-            assert_eq!(*raw.add(3), 0u8, "missing NUL terminator");
-            free_ptr(ptr);
+        #[test]
+        fn byte_allocations_copy_the_entire_slice(
+            src in prop_oneof![
+                Just(Vec::new()),
+                prop::collection::vec(any::<u8>(), 1),
+                prop::collection::vec(any::<u8>(), 2..128),
+                prop::collection::vec(any::<u8>(), 1024),
+            ],
+        ) {
+            let raw = malloc_bytes(&src);
+            assert!(!raw.is_null());
+            // SAFETY: raw owns space for the copied bytes, even for an empty
+            // slice. malloc_cstring adds one initialized byte for its terminator.
+            unsafe {
+                assert_eq!(std::slice::from_raw_parts(raw, src.len()), src);
+                crate::mem::buf_free(raw.cast());
+
+                let cstr = malloc_cstring(src.as_ptr(), src.len());
+                assert!(!cstr.is_null());
+                let bytes = std::slice::from_raw_parts(cstr.cast::<u8>(), src.len() + 1);
+                assert_eq!(&bytes[..src.len()], src);
+                assert_eq!(bytes[src.len()], 0);
+                free_cstring(cstr);
+            }
+        }
+
+        #[test]
+        fn allocated_utf8_preserves_bytes_and_decodes_the_c_prefix(
+            text in prop_oneof![
+                1 => Just(String::new()),
+                1 => Just("hew".repeat(1000)),
+                4 => "(?s:.{1,96})",
+                2 => "(?s:.{0,32}\\x00.{1,32})",
+            ],
+        ) {
+            let data = str_to_malloc(&text);
+            assert!(!data.is_null());
+            // SAFETY: str_to_malloc supplies the payload and one trailing NUL.
+            // Check that terminator before calling the unbounded C-string reader.
+            unsafe {
+                let bytes = std::slice::from_raw_parts(data.cast::<u8>(), text.len() + 1);
+                assert_eq!(&bytes[..text.len()], text.as_bytes());
+                assert_eq!(bytes[text.len()], 0);
+                let prefix = text.split_once('\0').map_or(text.as_str(), |(prefix, _)| prefix);
+                assert_eq!(cstr_to_str(data), Some(prefix));
+                free_cstring(data);
+            }
         }
     }
 
@@ -657,130 +687,7 @@ mod tests {
             assert_eq!(*ptr.cast::<u8>(), 0u8, "should be only a NUL byte");
             let recovered = CStr::from_ptr(ptr).to_str().unwrap();
             assert_eq!(recovered, "");
-            free_ptr(ptr);
-        }
-    }
-
-    #[test]
-    fn malloc_cstring_single_byte() {
-        let src = b"X";
-        // SAFETY: src points to 1 valid byte.
-        let ptr = unsafe { malloc_cstring(src.as_ptr(), 1) };
-        assert!(!ptr.is_null());
-        // SAFETY: ptr is a freshly allocated 2-byte buffer.
-        unsafe {
-            let recovered = CStr::from_ptr(ptr).to_str().unwrap();
-            assert_eq!(recovered, "X");
-            free_ptr(ptr);
-        }
-    }
-
-    // ── str_to_malloc ────────────────────────────────────────────────────
-
-    #[test]
-    fn str_to_malloc_roundtrip() {
-        let input = "hello, hew!";
-        let ptr = str_to_malloc(input);
-        assert!(!ptr.is_null());
-        // SAFETY: ptr was just allocated by str_to_malloc with a NUL terminator.
-        let recovered = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap();
-        assert_eq!(recovered, input);
-        // SAFETY: ptr was allocated by the sized-block allocator.
-        unsafe { free_ptr(ptr) };
-    }
-
-    #[test]
-    fn str_to_malloc_empty() {
-        let ptr = str_to_malloc("");
-        assert!(!ptr.is_null());
-        // SAFETY: ptr was just allocated by str_to_malloc with a NUL terminator.
-        let recovered = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap();
-        assert_eq!(recovered, "");
-        // SAFETY: ptr was allocated by the sized-block allocator.
-        unsafe { free_ptr(ptr) };
-    }
-
-    #[test]
-    fn str_to_malloc_multibyte_utf8() {
-        // Covers multi-byte sequences: 2-byte (é), 3-byte (€), 4-byte (🍁).
-        let input = "café €42 🍁";
-        let ptr = str_to_malloc(input);
-        assert!(!ptr.is_null());
-        // SAFETY: ptr is a valid NUL-terminated string.
-        unsafe {
-            let recovered = CStr::from_ptr(ptr).to_str().unwrap();
-            assert_eq!(recovered, input);
-            assert_eq!(recovered.len(), input.len(), "byte length must match");
-            free_ptr(ptr);
-        }
-    }
-
-    #[test]
-    fn str_to_malloc_embedded_nul_bytes_are_not_special() {
-        // Rust &str can't contain NUL, but we verify the contract: the full
-        // byte content of the str is copied and the result is NUL-terminated.
-        let input = "ab";
-        let ptr = str_to_malloc(input);
-        assert!(!ptr.is_null());
-        // SAFETY: ptr is a freshly allocated 3-byte buffer ("ab\0").
-        unsafe {
-            let raw = ptr.cast::<u8>();
-            assert_eq!(*raw, b'a');
-            assert_eq!(*raw.add(1), b'b');
-            assert_eq!(*raw.add(2), 0u8);
-            free_ptr(ptr);
-        }
-    }
-
-    #[test]
-    fn str_to_malloc_long_string() {
-        // Exercise a longer allocation to catch off-by-one in the copy.
-        let input: String = "hew".repeat(1000);
-        let ptr = str_to_malloc(&input);
-        assert!(!ptr.is_null());
-        // SAFETY: ptr is a valid NUL-terminated string.
-        unsafe {
-            let recovered = CStr::from_ptr(ptr).to_str().unwrap();
-            assert_eq!(recovered.len(), 3000);
-            assert_eq!(recovered, input);
-            free_ptr(ptr);
-        }
-    }
-
-    // ── malloc_bytes ─────────────────────────────────────────────────────
-
-    #[test]
-    fn malloc_bytes_empty_returns_nonnull_and_freeable() {
-        let ptr = malloc_bytes(&[]);
-        assert!(!ptr.is_null(), "empty slice must yield a non-null sentinel");
-        // SAFETY: ptr was allocated by malloc_bytes via the sized-block allocator.
-        unsafe { crate::mem::buf_free(ptr.cast::<c_void>()) }; // ALLOCATOR-PAIRING: GlobalAlloc
-    }
-
-    #[test]
-    fn malloc_bytes_roundtrips_1kb_buffer() {
-        // Build a 1 KiB buffer with a known pattern.
-        let src: Vec<u8> = (0u8..=255).cycle().take(1024).collect();
-        let ptr = malloc_bytes(&src);
-        assert!(!ptr.is_null());
-        // SAFETY: ptr was allocated with 1024 bytes by malloc_bytes.
-        unsafe {
-            for (i, &expected) in src.iter().enumerate() {
-                assert_eq!(*ptr.add(i), expected, "byte mismatch at index {i}");
-            }
-            crate::mem::buf_free(ptr.cast::<c_void>()); // ALLOCATOR-PAIRING: GlobalAlloc
-        }
-    }
-
-    #[test]
-    fn malloc_bytes_single_byte_roundtrip() {
-        let src = [0x42u8];
-        let ptr = malloc_bytes(&src);
-        assert!(!ptr.is_null());
-        // SAFETY: ptr points to 1 byte allocated by malloc_bytes.
-        unsafe {
-            assert_eq!(*ptr, 0x42);
-            crate::mem::buf_free(ptr.cast::<c_void>()); // ALLOCATOR-PAIRING: GlobalAlloc
+            free_cstring(ptr);
         }
     }
 
@@ -806,36 +713,12 @@ mod tests {
     }
 
     #[test]
-    fn cstr_to_str_valid() {
-        let s = c"hello";
-        // SAFETY: s is a valid C string literal.
-        let result = unsafe { cstr_to_str(s.as_ptr()) };
-        assert_eq!(result, Some("hello"));
-    }
-
-    #[test]
-    fn cstr_to_str_empty_cstring() {
-        let s = c"";
-        // SAFETY: s is a valid (empty) C string literal.
-        let result = unsafe { cstr_to_str(s.as_ptr()) };
-        assert_eq!(result, Some(""));
-    }
-
-    #[test]
     fn cstr_to_str_invalid_utf8_returns_none() {
         // 0xFF is not valid in any UTF-8 sequence.
         let bytes: &[u8] = &[0xFF, 0xFE, 0x00];
         // SAFETY: bytes is a NUL-terminated buffer; invalid UTF-8 is intentional.
         let result = unsafe { cstr_to_str(bytes.as_ptr().cast::<c_char>()) };
         assert_eq!(result, None, "invalid UTF-8 should produce None");
-    }
-
-    #[test]
-    fn cstr_to_str_multibyte_utf8() {
-        let s = c"héllo 🍁";
-        // SAFETY: s is a valid C string literal.
-        let result = unsafe { cstr_to_str(s.as_ptr()) };
-        assert_eq!(result, Some("héllo 🍁"));
     }
 
     // ── cstr_to_string_lossy ───────────────────────────────────────────────
@@ -861,46 +744,6 @@ mod tests {
         // SAFETY: bytes is a NUL-terminated buffer; invalid UTF-8 is intentional.
         let result = unsafe { cstr_to_string_lossy(bytes.as_ptr().cast::<c_char>()) };
         assert_eq!(result, "fo�");
-    }
-
-    // ── roundtrip: str_to_malloc → cstr_to_str ───────────────────────────
-
-    #[test]
-    fn str_to_malloc_then_cstr_to_str_roundtrip() {
-        let original = "roundtrip through the ABI boundary";
-        let ptr = str_to_malloc(original);
-        assert!(!ptr.is_null());
-        // SAFETY: ptr is a valid NUL-terminated C string from str_to_malloc.
-        unsafe {
-            let recovered = cstr_to_str(ptr);
-            assert_eq!(recovered, Some(original));
-            free_ptr(ptr);
-        }
-    }
-
-    #[test]
-    fn roundtrip_empty_string() {
-        let ptr = str_to_malloc("");
-        assert!(!ptr.is_null());
-        // SAFETY: ptr is a valid NUL-terminated C string from str_to_malloc.
-        unsafe {
-            let recovered = cstr_to_str(ptr);
-            assert_eq!(recovered, Some(""));
-            free_ptr(ptr);
-        }
-    }
-
-    #[test]
-    fn roundtrip_unicode() {
-        let original = "日本語テスト 🎵";
-        let ptr = str_to_malloc(original);
-        assert!(!ptr.is_null());
-        // SAFETY: ptr is a valid NUL-terminated C string from str_to_malloc.
-        unsafe {
-            let recovered = cstr_to_str(ptr);
-            assert_eq!(recovered, Some(original));
-            free_ptr(ptr);
-        }
     }
 
     // ── header-aware allocator: alloc_cstring / free_cstring ──
@@ -961,23 +804,6 @@ mod tests {
         unsafe {
             assert_eq!(*data.cast::<u8>(), 0u8, "empty string is a lone NUL");
             free_cstring(data);
-        }
-    }
-
-    /// Round-trip across the full byte-length range, including multibyte UTF-8
-    /// and a long allocation (off-by-one in the copy would show here).
-    #[test]
-    fn alloc_cstring_roundtrips_varied_inputs() {
-        for input in ["", "X", "café €42 🍁", &"hew".repeat(1000)] {
-            let data = alloc_cstring_from_str(input);
-            assert!(!data.is_null());
-            // SAFETY: data is a valid header-aware NUL-terminated string.
-            unsafe {
-                let recovered = CStr::from_ptr(data).to_str().unwrap();
-                assert_eq!(recovered, input);
-                assert_eq!(recovered.len(), input.len(), "byte length must match");
-                free_cstring(data);
-            }
         }
     }
 

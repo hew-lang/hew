@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "pair=true pair-ne=false slot=true slot-ne=false bag=true bag-ne=false\n"
+stdout_file = "../../examples/playground/types/generic_aggregate_eq.expected"
 exit = 0

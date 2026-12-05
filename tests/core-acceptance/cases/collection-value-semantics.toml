@@ -1,0 +1,10 @@
+[[case]]
+id = "collection-value-semantics"
+intent = "A Vec or HashMap passed to a function or copied into another binding is an independent value, so a change reaches the caller only through a returned value, and enums with payloads compare by variant and then payload."
+source = "cases/collection-value-semantics.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "4 3\n3 4 4\n1 100\n1 2 1\ntrue false true\ntrue false false true\ntrue\n"
+exit = 0

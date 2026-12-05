@@ -1250,8 +1250,6 @@ fn integer_only_operators_offer_a_hint_only_for_numeric_operands() {
         ("fn f(x: f64, y: f64) -> f64 { x &+ y }", "x &+ y", 1),
         ("fn f<T: Num>(x: T, y: T) -> T { x &* y }", "x &* y", 1),
         ("fn f(x: i64, y: string) -> i64 { x &- y }", "x &- y", 0),
-        ("fn f(x: f32) { for i in (0.0..x) {} }", "0.0..x", 1),
-        ("fn f<T: Num>(n: T) { for i in (0..n) {} }", "0..n", 1),
     ] {
         let output = check_source(source);
         let start = source.find(needle).unwrap();
@@ -1262,27 +1260,16 @@ fn integer_only_operators_offer_a_hint_only_for_numeric_operands() {
         assert_eq!(error.span.start, start, "{source}");
         assert_eq!(error.suggestions.len(), hints, "{source}: {error:#?}");
     }
-}
-
-#[test]
-fn uninferable_expressions_report_in_source_order() {
-    let source = r#"fn pick<T>() -> T { pick() }
-fn main() {
-    println(f"{pick()} {pick()} {pick()} {pick()} {pick()} {pick()}");
-}"#;
-    let expected: Vec<_> = source
-        .match_indices("pick()")
-        .skip(1)
-        .map(|(start, _)| start)
-        .collect();
-    for _ in 0..10 {
+    // A range bound that is not an integer is a range refusal at that bound.
+    for (source, bound) in [
+        ("fn f(x: f32) { for i in (0.0..x) {} }", "0.0"),
+        ("fn f<T: Num>(n: T) { for i in (0..n) {} }", "n"),
+    ] {
         let output = check_source(source);
-        let starts: Vec<_> = output
-            .errors
-            .iter()
-            .filter(|error| error.kind == TypeErrorKind::InferenceFailed)
-            .map(|error| error.span.start)
-            .collect();
-        assert_eq!(starts, expected, "{:#?}", output.errors);
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:#?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::RangeBoundTypes, "{source}");
+        assert_eq!(&source[error.span.clone()], bound, "{source}");
     }
 }

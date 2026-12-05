@@ -1,0 +1,6 @@
+// A block comment closes at its matching `*/`, so one inner close leaves the
+// outer comment open to the end of the file.
+
+fn main() {}
+
+/* outer /* inner */ still open

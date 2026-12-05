@@ -56,6 +56,12 @@ fn widens_to(from: &Ty, to: &Ty) -> bool {
         })
 }
 
+/// A concrete signed integer narrower than `i64`, which an index widens to
+/// the runtime's `i64` exactly.
+fn is_narrower_signed_int(ty: &Ty) -> bool {
+    matches!(ty, Ty::I8 | Ty::I16 | Ty::I32)
+}
+
 fn narrowest(demands: &[Ty]) -> Option<Ty> {
     let candidate = demands
         .iter()
@@ -208,11 +214,10 @@ impl Checker {
             .map_or_else(|| ty.clone(), |r| r.binding.clone())
     }
 
-    /// Indexing requires an integer. The runtime's i64 argument is a
-    /// conversion at the bracket after inference, not a width demanded of
-    /// the index's storage.
-    pub(super) fn check_numeric_index(&mut self, index: &super::Spanned<Expr>, allow_signed: bool) {
-        let (expr, span) = index;
+    /// Indexing requires an integer. A narrower signed integer widens to the
+    /// runtime's `i64` at the bracket; that conversion is published after
+    /// inference, not demanded of the index's storage.
+    pub(super) fn check_numeric_index(&mut self, expr: &Expr, span: &Span) {
         let ty = self.synthesize(expr, span);
         let resolved = self.subst.resolve(&ty);
         let site = self.numeric_site(span);
@@ -220,11 +225,10 @@ impl Checker {
             let binding = self.literal_read(&ty, &site.key).is_some();
             self.literal_inference.relations.push(Relation::Index {
                 operand: ty,
-                allow_signed,
                 binding,
                 site,
             });
-        } else if allow_signed && Self::is_narrower_signed_int(&resolved) {
+        } else if is_narrower_signed_int(&resolved) {
             self.numeric_operand_coercions.insert(site.key, Ty::I64);
         } else {
             self.expect_type(&Ty::I64, &ty, span);
@@ -535,9 +539,10 @@ impl Checker {
                 ))
             }
             ConstValue::Float(value) if ty.is_float() && !float_fits_type(value, ty) => {
+                let spelled = float_spelling(value);
                 let subject = constant.map_or_else(
-                    || format!("float literal `{value}`"),
-                    |constant| format!("constant `{constant}` (value {value})"),
+                    || format!("float literal `{spelled}`"),
+                    |constant| format!("constant `{constant}` (value {spelled})"),
                 );
                 Some(format!("{subject} does not fit in `{name}`"))
             }
@@ -624,10 +629,15 @@ impl Checker {
         expected.clone()
     }
 
-    /// Whether an operand of type `ty` fixes the type of a literal beside it.
-    /// Two open literals meet through their common type instead.
-    pub(super) fn fixes_literal_operand(&self, ty: &Ty) -> bool {
-        (ty.is_numeric() && !ty.is_numeric_literal()) || self.is_numeric_parameter(ty)
+    /// Whether the literal or default-width constant `expr` takes the type
+    /// `ty` of the operand beside it. Two open literals meet through their
+    /// common type instead, and a constant whose value does not fit `ty`
+    /// keeps its declared type and meets `ty` by the ordinary operand rule.
+    pub(super) fn takes_operand_type(&mut self, expr: &Expr, span: &Span, ty: &Ty) -> bool {
+        ((ty.is_numeric() && !ty.is_numeric_literal()) || self.is_numeric_parameter(ty))
+            && self
+                .numeric_constant(expr, span)
+                .is_none_or(|(name, value)| self.numeric_misfit(&value, Some(name), ty).is_none())
     }
 
     /// Settle both operands of one operator on their common numeric type: an
@@ -650,6 +660,43 @@ impl Checker {
                 self.expect_type(common_ty, operand_ty, span);
             }
         }
+    }
+
+    /// Settle the integer that scales a `duration` (`d * n`, `n * d`,
+    /// `d / n`) at `i64`, the duration's count type: a literal takes it and a
+    /// narrower signed integer widens to it as an operand does. Any other
+    /// integer is refused, and `false` returned.
+    pub(super) fn settle_duration_count(
+        &mut self,
+        op: hew_parser::ast::BinaryOp,
+        span: &Span,
+        count: &Ty,
+    ) -> bool {
+        let resolved = self.subst.resolve(count);
+        if !resolved.is_integer() || resolved == Ty::I64 {
+            return true;
+        }
+        if resolved.is_numeric_literal() {
+            self.expect_type(&Ty::I64, count, span);
+            return true;
+        }
+        if super::coerce::common_integer_type(&resolved, &Ty::I64, self.pointer_width())
+            == Some(Ty::I64)
+        {
+            self.numeric_operand_coercions
+                .insert(SpanKey::in_module(span, self.current_module_idx), Ty::I64);
+            return true;
+        }
+        self.report_error(
+            TypeErrorKind::BinaryOperandTypes,
+            span,
+            format!(
+                "cannot apply `{op}` to `duration` and `{}`; a duration is scaled by an \
+                 `i64`, so convert with `as i64`",
+                resolved.user_facing()
+            ),
+        );
+        false
     }
 
     /// The substitution to restore if relating two types fails. A literal makes
@@ -809,5 +856,18 @@ impl Checker {
                     self.dispatch
                         .selects_by_instance(head, Symbol::intern(method))
                 }))
+    }
+}
+
+/// The shortest Hew spelling that reads back as `value`: an exponent where
+/// the plain form would be long, with the fractional part Hew requires
+/// before it (`1.0e-39`, not `1e-39`).
+fn float_spelling(value: f64) -> String {
+    let shortest = format!("{value:?}");
+    match shortest.split_once('e') {
+        Some((mantissa, exponent)) if !mantissa.contains('.') => {
+            format!("{mantissa}.0e{exponent}")
+        }
+        _ => shortest,
     }
 }

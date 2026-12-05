@@ -569,8 +569,8 @@ fn range_slice_of_an_errored_receiver_reports_only_the_receiver() {
 }
 
 #[test]
-fn bracket_indexing_widens_after_the_peer_selects_storage_width() {
-    for (site, expected) in [("values[k]", Ty::I16), ("values.get(k)", Ty::I64)] {
+fn every_index_widens_after_the_peer_selects_storage_width() {
+    for (site, index) in [("values[k]", "[k]"), ("values.get(k)", "(k)")] {
         for first in [true, false] {
             let uses = if first {
                 format!("let _ = {site}; let _ = k + peer;")
@@ -583,17 +583,42 @@ fn bracket_indexing_widens_after_the_peer_selects_storage_width() {
             let literal = source.find("= 0;").unwrap() + 2;
             assert_eq!(
                 output.expr_types[&SpanKey::from(&(literal..literal + 1))],
-                expected,
+                Ty::I16,
                 "{source}"
             );
-            if site == "values[k]" {
-                let index = source.find("[k]").unwrap() + 1;
-                assert_eq!(
-                    output.numeric_operand_coercions[&SpanKey::from(&(index..index + 1))],
-                    Ty::I64,
-                    "{source}"
-                );
-            }
+            let index = source.find(index).unwrap() + 1;
+            assert_eq!(
+                output.numeric_operand_coercions[&SpanKey::from(&(index..index + 1))],
+                Ty::I64,
+                "{source}"
+            );
         }
     }
+}
+
+#[test]
+fn a_literal_index_outside_a_fixed_array_is_refused() {
+    for (index, needle) in [
+        (
+            "3",
+            "index 3 is out of range for `[i64; 3]`; its indexes are 0 to 2",
+        ),
+        ("-1", "index -1 is out of range for `[i64; 3]`"),
+    ] {
+        let output = check_source(&format!(
+            "fn main() {{\n    let a: [i64; 3] = [1, 2, 3];\n    let _x = a[{index}];\n}}\n"
+        ));
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains(needle)),
+            "{index}: {:#?}",
+            output.errors
+        );
+    }
+    let output = check_source(
+        "fn main() {\n    let a: [i64; 3] = [1, 2, 3];\n    let i = 3;\n    let _x = a[2];\n    let _y = a[i];\n}\n",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }

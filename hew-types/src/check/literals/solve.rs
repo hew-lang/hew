@@ -76,7 +76,6 @@ impl Member {
 pub(super) enum Relation {
     Index {
         operand: Ty,
-        allow_signed: bool,
         binding: bool,
         site: NumericSite,
     },
@@ -210,7 +209,6 @@ impl Node {
 enum Edge {
     Index {
         operand: usize,
-        allow_signed: bool,
         binding: bool,
     },
     Member {
@@ -404,20 +402,12 @@ impl Graph {
         let (edge, site) = match relation {
             Relation::Index {
                 operand,
-                allow_signed,
                 binding,
                 site,
             } => {
                 let operand = self.node(checker, &operand);
                 self.nodes[operand].integer = true;
-                (
-                    Edge::Index {
-                        operand,
-                        allow_signed,
-                        binding,
-                    },
-                    site,
-                )
+                (Edge::Index { operand, binding }, site)
             }
 
             Relation::Member {
@@ -846,18 +836,14 @@ impl Graph {
     fn check_conversions(&self, checker: &mut Checker) {
         for edge in &self.edges {
             match &edge.edge {
-                Edge::Index {
-                    operand,
-                    allow_signed,
-                    binding,
-                } => {
+                Edge::Index { operand, binding } => {
                     let Some(index) = &self.nodes[*operand].state.value else {
                         continue;
                     };
                     if index.ty == Ty::I64 {
                         continue;
                     }
-                    if (*allow_signed && Checker::is_narrower_signed_int(&index.ty))
+                    if super::is_narrower_signed_int(&index.ty)
                         || (*binding && widens_to(&index.ty, &Ty::I64))
                     {
                         checker

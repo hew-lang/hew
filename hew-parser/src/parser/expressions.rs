@@ -779,6 +779,18 @@ impl Parser<'_> {
                     inclusive,
                 }
             }
+            // `a...b`: a range operator ran on into a `.`. Refuse the
+            // spelling and read the operand after it.
+            Token::Dot if self.dot_extends_range_operator() => {
+                let operator = self.tokens[self.pos - 1].1.clone();
+                self.error_at_with_hint(
+                    "`...` is not a range operator".to_string(),
+                    operator.start..token_span.end,
+                    "write `..=` for an inclusive range or `..` for an exclusive one",
+                );
+                self.advance();
+                return self.parse_primary();
+            }
             Token::Dot if self.peek_at(self.pos + 1).is_some_and(Self::is_ident_token) => {
                 self.advance();
                 Expr::ContextVariant(ContextVariantExpr {
@@ -814,44 +826,19 @@ impl Parser<'_> {
                 }
             }
             Token::Float(s) => {
-                let cleaned: String = s.chars().filter(|c| *c != '_').collect();
-                if let Ok(val) = cleaned.parse::<f64>() {
-                    self.advance();
-                    Expr::Literal(Literal::Float(val))
-                } else {
-                    self.error_invalid_literal(format!("invalid float literal '{s}'"));
-                    return None;
-                }
+                let val = self.float_literal_value(s, self.peek_span())?;
+                self.advance();
+                Expr::Literal(Literal::Float(val))
             }
             Token::StringLit(s) => {
-                let inner = unquote_str(s);
-                let tok_start = start;
-                let (unescaped, unescape_errs) = unescape_string(inner);
-                for (off, msg) in unescape_errs {
-                    let err_start = tok_start + 1 + off;
-                    self.errors.push(ParseError {
-                        fixes: Vec::new(),
-                        message: msg.to_string(),
-                        span: err_start..err_start + 2,
-                        hint: None,
-                        severity: Severity::Error,
-                        kind: ParseDiagnosticKind::InvalidLiteral,
-                    });
-                }
+                let value = decode_text(unquote_str(s), start + 1, &mut self.errors);
                 self.advance();
-                Expr::Literal(Literal::String(unescaped))
+                Expr::Literal(Literal::String(value))
             }
             Token::CharLit(s) => {
-                let inner = s
-                    .strip_prefix('\'')
-                    .and_then(|s| s.strip_suffix('\''))
-                    .unwrap_or(s);
-                if let Some(c) = self.parse_char_escape(inner) {
-                    self.advance();
-                    Expr::Literal(Literal::Char(c))
-                } else {
-                    return None;
-                }
+                let value = decode_char(s, start, &mut self.errors);
+                self.advance();
+                Expr::Literal(Literal::Char(value?))
             }
             Token::RawString(s) => {
                 let s = unquote_str(s).to_string();
@@ -859,26 +846,13 @@ impl Parser<'_> {
                 Expr::Literal(Literal::String(s))
             }
             Token::ByteStringLit(s) => {
-                // Strip b"..." wrapper and unescape.
-                let inner = s
+                let body = s
                     .strip_prefix("b\"")
                     .and_then(|s| s.strip_suffix('"'))
                     .unwrap_or(s);
-                let tok_start = start;
-                let (unescaped, unescape_errs) = unescape_bytes(inner);
-                for (off, msg) in unescape_errs {
-                    let err_start = tok_start + 2 + off;
-                    self.errors.push(ParseError {
-                        fixes: Vec::new(),
-                        message: msg.to_string(),
-                        span: err_start..err_start + 2,
-                        hint: None,
-                        severity: Severity::Error,
-                        kind: ParseDiagnosticKind::InvalidLiteral,
-                    });
-                }
+                let value = decode_bytes(body, start + 2, &mut self.errors);
                 self.advance();
-                Expr::ByteStringLiteral(unescaped)
+                Expr::ByteStringLiteral(value)
             }
             Token::InterpolatedString(s) => {
                 let s = s.to_string();
@@ -1226,8 +1200,14 @@ impl Parser<'_> {
                 } else {
                     // Parenthesized expression or tuple
                     let mut exprs = vec![self.parse_expr()?];
-                    while self.eat(&Token::Comma) {
+                    let mut trailing_comma = None;
+                    loop {
+                        let comma = self.peek_span();
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
                         if self.peek() == Some(&Token::RightParen) {
+                            trailing_comma = Some(comma);
                             break;
                         }
                         exprs.push(self.parse_expr()?);
@@ -1235,6 +1215,7 @@ impl Parser<'_> {
                     self.expect(&Token::RightParen)?;
 
                     if exprs.len() == 1 {
+                        self.refuse_one_element_tuple(trailing_comma, "value");
                         // Safe: len == 1 guarantees next() yields one element.
                         return Some(exprs.into_iter().next().unwrap());
                     }
@@ -1757,6 +1738,10 @@ impl Parser<'_> {
                 self.advance();
                 Expr::Ident(ident)
             }
+            // `.5` is not a float literal: the point needs a digit before it.
+            Token::Dot if self.leading_point_float().is_some() => {
+                self.refuse_leading_point_float()?
+            }
             _ => {
                 let found = match self.peek() {
                     Some(tok) => format!("{tok}"),
@@ -2010,17 +1995,160 @@ impl Parser<'_> {
         Some(body)
     }
 
+    /// Refuse a tuple index spelled other than as plain decimal: `t.00`,
+    /// `t.0x1` and `t.1_0` would otherwise name a position by another number.
+    fn check_tuple_index(&mut self, text: &str, span: &Span) {
+        if !hew_lexer::is_tuple_index(text) {
+            self.error_at_with_kind_and_hint(
+                format!("`{text}` is not a tuple index"),
+                span.clone(),
+                "write the position as plain decimal digits with no leading zero, such as `0` or `12`",
+                ParseDiagnosticKind::InvalidLiteral,
+            );
+        }
+    }
+
+    /// The digits and span of `.5` or `.5e3` written as a number: a `.`
+    /// directly followed by a decimal integer, or by one the lexer refused
+    /// for its exponent.
+    fn leading_point_float(&self) -> Option<(String, Span)> {
+        let (Token::Dot, dot) = self.tokens.get(self.pos)? else {
+            return None;
+        };
+        let (token, number) = self.tokens.get(self.pos + 1)?;
+        let written = match token {
+            Token::Integer(digits) => *digits,
+            // The lexer's stand-in for `5e3`, refused for its exponent.
+            Token::Float(_) => self.source_text(number.clone()),
+            _ => return None,
+        };
+        (dot.end == number.start && is_decimal_with_exponent(written))
+            .then(|| (written.to_string(), dot.start..number.end))
+    }
+
+    /// Whether the `.` at the cursor directly follows a `..`, as in `1...5`.
+    fn dot_extends_range_operator(&self) -> bool {
+        let Some((Token::Dot, dot)) = self.tokens.get(self.pos) else {
+            return false;
+        };
+        self.pos
+            .checked_sub(1)
+            .and_then(|i| self.tokens.get(i))
+            .is_some_and(|(token, operator)| *token == Token::DotDot && operator.end == dot.start)
+    }
+
+    /// Refuse `.5` or `.5e3` at the start of an operand with one diagnostic
+    /// that gives the literal, replacing the lexer's exponent refusal.
+    fn refuse_leading_point_float(&mut self) -> Option<Expr> {
+        let (written, span) = self.leading_point_float()?;
+        self.advance();
+        let number = self.peek_span();
+        self.advance();
+        self.errors.retain(|error| error.span != number);
+        self.push_error(ParseError {
+            fixes: Vec::new(),
+            message: format!(
+                "`.{written}` is not a number; a float literal needs a digit before its point"
+            ),
+            span,
+            hint: Some(format!("write `0.{written}`")),
+            severity: Severity::Error,
+            kind: ParseDiagnosticKind::InvalidLiteral,
+        });
+        Some(Expr::Literal(Literal::Float(0.0)))
+    }
+
+    /// `5.` and `5.e3` are not float literals: the point needs a digit after
+    /// it. Reports the refusal when the consumed `dot` directly follows a
+    /// decimal integer and no field, method or tuple index follows it.
+    fn refuse_trailing_point_float(&mut self, lhs: &Spanned<Expr>, dot: &Span) -> bool {
+        let Expr::Literal(Literal::Integer {
+            radix: IntRadix::Decimal,
+            ..
+        }) = &lhs.0
+        else {
+            return false;
+        };
+        if lhs.1.end != dot.start
+            || matches!(self.peek(), Some(Token::Integer(_) | Token::Float(_)))
+        {
+            return false;
+        }
+        let exponent_end = self.trailing_point_exponent(dot.end);
+        if exponent_end.is_none() && self.peek().is_some_and(Self::is_ident_token) {
+            return false;
+        }
+        let end = exponent_end.unwrap_or(dot.end);
+        while self.peek_span().start < end && !self.at_end() {
+            self.advance();
+        }
+        let written = self.source_text(lhs.1.clone());
+        let exponent = self.source_text(dot.end..end);
+        self.push_error(ParseError {
+            fixes: Vec::new(),
+            message: format!(
+                "`{written}.{exponent}` is not a number; a float literal needs a digit after its point"
+            ),
+            span: lhs.1.start..end,
+            hint: Some(format!("write `{written}.0{exponent}`")),
+            severity: Severity::Error,
+            kind: ParseDiagnosticKind::InvalidLiteral,
+        });
+        true
+    }
+
+    /// Where an exponent written straight after `5.` ends: `e3`, or `e` then
+    /// a sign and digits, all touching. A call such as `5.e3()` is a method.
+    fn trailing_point_exponent(&self, after_dot: usize) -> Option<usize> {
+        let (Token::Identifier(name), span) = self.tokens.get(self.pos)? else {
+            return None;
+        };
+        if span.start != after_dot {
+            return None;
+        }
+        let mut end = span.end;
+        let mut next = self.pos + 1;
+        if matches!(*name, "e" | "E") {
+            let (Token::Plus | Token::Minus, sign) = self.tokens.get(next)? else {
+                return None;
+            };
+            let (Token::Integer(digits), number) = self.tokens.get(next + 1)? else {
+                return None;
+            };
+            if sign.start != end
+                || number.start != sign.end
+                || !digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            end = number.end;
+            next += 2;
+        } else if !is_decimal_with_exponent(&format!("0{name}")) {
+            return None;
+        }
+        let call =
+            matches!(self.tokens.get(next), Some((Token::LeftParen, paren)) if paren.start == end);
+        (!call).then_some(end)
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "single dispatch over all postfix-dot syntactic forms; splitting fragments shared start/cursor state"
     )]
     pub(crate) fn parse_dot_postfix(&mut self, lhs: Spanned<Expr>) -> Option<Spanned<Expr>> {
         let start = lhs.1.start;
+        let dot = self.peek_span();
         self.advance(); // consume .
 
+        if self.refuse_trailing_point_float(&lhs, &dot) {
+            return Some((Expr::Literal(Literal::Float(0.0)), lhs.1.start..dot.end));
+        }
+
         // Handle tuple index: t.0, t.1, etc.
-        if let Some(Token::Integer(n)) = self.peek() {
-            let field = (self.ident_at(n, &self.peek_span()), self.peek_span());
+        if let Some(&Token::Integer(n)) = self.peek() {
+            let span = self.peek_span();
+            self.check_tuple_index(n, &span);
+            let field = (self.ident_at(n, &span), span);
             self.advance();
             let end = self.last_token_end;
             return Some((
@@ -2029,6 +2157,34 @@ impl Parser<'_> {
                     field,
                 },
                 start..end,
+            ));
+        }
+
+        // `t.0.1` lexes its indexes as the one float `0.1`: two tuple indexes.
+        if let Some((first, second)) = self.peek().and_then(|token| match token {
+            Token::Float(text) => hew_lexer::tuple_index_pair(text),
+            _ => None,
+        }) {
+            let span = self.peek_span();
+            let first_span = span.start..span.start + first.len();
+            let second_span = span.end - second.len()..span.end;
+            self.check_tuple_index(first, &first_span);
+            self.check_tuple_index(second, &second_span);
+            let inner = (
+                Expr::FieldAccess {
+                    object: Chain::new(lhs),
+                    field: (self.ident_at(first, &first_span), first_span.clone()),
+                },
+                start..first_span.end,
+            );
+            let field = (self.ident_at(second, &second_span), second_span);
+            self.advance();
+            return Some((
+                Expr::FieldAccess {
+                    object: Chain::new(inner),
+                    field,
+                },
+                start..span.end,
             ));
         }
 
@@ -2470,4 +2626,16 @@ impl Parser<'_> {
             start..end,
         ))
     }
+}
+
+/// `5`, `5e3`, `5e+3` or `5e-3`: decimal digits with an optional exponent.
+fn is_decimal_with_exponent(text: &str) -> bool {
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (text, None),
+    };
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    digits(mantissa)
+        && exponent
+            .is_none_or(|exponent| digits(exponent.strip_prefix(['+', '-']).unwrap_or(exponent)))
 }

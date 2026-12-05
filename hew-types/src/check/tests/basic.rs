@@ -1304,6 +1304,31 @@ fn for_range_mixed_width_bounds_resolves_to_wider_type() {
     );
 }
 
+/// The values of an `if` or `match` with no expected type join only at one
+/// type: a literal takes the other value's type, and two concrete numeric
+/// types must be equal, as for a binding.
+#[test]
+fn branch_values_join_only_at_one_type() {
+    let joined = check_source(
+        "fn main() { let a: i32 = 1; let b: i64 = 2; let c = true;\n\
+         let v = if c { a } else { 7 }; let w: i32 = v;\n\
+         let x = if c { 1 } else { b }; let y: i64 = x;\n\
+         let g: f64 = 0.5; let z = if c { g } else { 2 }; let q: f64 = z;\n\
+         println(f\"{w} {y} {q}\"); }\n",
+    );
+    assert!(joined.errors.is_empty(), "{:#?}", joined.errors);
+    for source in [
+        "fn main() { let a: i32 = 1; let b: i64 = 2; let v = if true { a } else { b }; println(v); }\n",
+        "fn main() { let a: i32 = 1; let b: i64 = 2; let v = match 1 { 0 => b, _ => a }; println(v); }\n",
+        "fn main() { let a: i32 = 1; let g: f64 = 0.5; let v = if true { a } else { g }; println(v); }\n",
+        "fn main() { let a: i32 = 1; let g: f64 = 0.5; let v = if true { g } else { a }; println(v); }\n",
+        "fn main() { let a: i32 = 1; let v = if true { a } else { 4.5 }; println(v); }\n",
+    ] {
+        let output = check_source(source);
+        assert_eq!(output.errors.len(), 1, "{source}: {:#?}", output.errors);
+    }
+}
+
 /// `for i in 0 .. n` where BOTH bounds are unannotated literal-coercible
 /// (the start literal `0` and an unannotated `let n = 6;` local) — and the
 /// loop variable `i` is later forced to `i32` by a use-site constraint
@@ -1388,38 +1413,6 @@ fn for_range_mixed_signedness_bounds_are_rejected() {
         .expect("incompatible range bounds");
     assert_eq!(source[diagnostic.span.clone()].trim(), "start");
     assert!(diagnostic.message.contains("i32") && diagnostic.message.contains("u64"));
-}
-
-#[test]
-fn numeric_branch_joins_accept_checker_selected_common_types() {
-    let source = r"
-        fn main() {
-            let flag = true;
-            let narrow_signed: i32 = -2;
-            let wide_signed: i64 = 4;
-            let signed = if flag { narrow_signed } else { wide_signed };
-            let narrow_unsigned: u16 = 65534;
-            let wide_unsigned: u64 = 65537;
-            let unsigned = if flag { narrow_unsigned } else { wide_unsigned };
-            let float = if flag { narrow_signed } else { 4.5 };
-            let present: Option<i64> = .Some(1);
-            let signed_if_let = if let .Some(_) = present {
-                narrow_signed
-            } else {
-                wide_signed
-            };
-            println(signed);
-            println(unsigned);
-            println(float);
-            println(signed_if_let);
-        }
-    ";
-    let output = check_source(source);
-    assert!(
-        output.errors.is_empty(),
-        "checker-selected branch normalizations must remain explicit downstream, not be rejected by the ownership graph: {:#?}",
-        output.errors
-    );
 }
 
 /// Checker accepts negative literal range bounds (`-5..5`) when the loop
@@ -2402,7 +2395,7 @@ fn selected_eq_admits_types_recursive_through_a_vector() {
 #[test]
 fn selected_eq_rejects_recursive_types_with_a_member_without_eq() {
     let source = r"
-        enum Shape { Mark(HashMap<string, i64>); Group(Vec<Shape>); }
+        enum Shape { Mark([i64; 2]); Group(Vec<Shape>); }
         enum Grow<T> { Leaf(T); Nest(Vec<Grow<Vec<T>>>); }
         fn compare(a: Shape, b: Shape, c: Grow<i64>, d: Grow<i64>) -> bool {
             a == b || c == d
@@ -2550,7 +2543,7 @@ fn variants(left: Option<Result<Key, bytes>>, right: Option<Result<Key, bytes>>)
 fn selected_eq_rejects_nested_members_without_an_eq_implementation() {
     let source = r"type Key {
     id: i64;
-    values: HashMap<string, i64>;
+    values: [i64; 2];
 }
 
 type Wrapper {
@@ -2579,8 +2572,8 @@ fn selected_eq_waits_for_inference_before_rejecting_a_vector() {
             var left = Vec.new();
             var right = Vec.new();
             let same = left == right;
-            let a: HashMap<string, i64> = HashMap.new();
-            let b: HashMap<string, i64> = HashMap.new();
+            let a: [i64; 2] = [1, 2];
+            let b: [i64; 2] = [1, 2];
             left.push(a);
             right.push(b);
             same
@@ -2589,9 +2582,7 @@ fn selected_eq_waits_for_inference_before_rejecting_a_vector() {
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
-    assert!(output.errors[0]
-        .message
-        .contains("Vec<HashMap<string, i64>>"));
+    assert!(output.errors[0].message.contains("Vec<[i64; 2]>"));
     assert_eq!(
         source[output.errors[0].span.clone()].trim(),
         "left == right"
@@ -2666,14 +2657,12 @@ fn compare(left: Option<Key<bytes>>, right: Option<Key<bytes>>) -> bool {
 #[test]
 fn selected_eq_checks_both_result_payload_capabilities() {
     let source = r"
-        fn compare(left: Result<bytes, HashMap<string, i64>>, right: Result<bytes, HashMap<string, i64>>) -> bool { left == right }
+        fn compare(left: Result<bytes, [i64; 2]>, right: Result<bytes, [i64; 2]>) -> bool { left == right }
     ";
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
-    assert!(output.errors[0]
-        .message
-        .contains("Result<bytes, HashMap<string, i64>>"));
+    assert!(output.errors[0].message.contains("Result<bytes, [i64; 2]>"));
     assert_eq!(
         source[output.errors[0].span.clone()].trim(),
         "left == right"

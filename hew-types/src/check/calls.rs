@@ -637,6 +637,24 @@ impl Checker {
         sig.return_type.clone()
     }
 
+    /// Whether parameter `i` of a built-in method is a collection index, the
+    /// `i64` named `index` in its standard-library declaration. An index
+    /// widens a narrower signed integer, as `x[i]` does.
+    pub(super) fn is_index_parameter(sig: &FnSig, i: usize) -> bool {
+        sig.extern_symbol.is_some()
+            && sig.param_names.get(i).is_some_and(|name| name == "index")
+            && sig.params.get(i).is_some_and(|param| param.ty == Ty::I64)
+    }
+
+    /// Check argument `i` against its parameter type; an index widens.
+    fn check_positional_argument(&mut self, sig: &FnSig, i: usize, arg: (&Expr, &Span), ty: &Ty) {
+        if Self::is_index_parameter(sig, i) {
+            self.check_numeric_index(arg.0, arg.1);
+        } else {
+            self.check_against(arg.0, arg.1, ty);
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "call application needs the signature, source args, span, arity mode, and the callee identity that makes generic obligations discoverable"
@@ -692,7 +710,7 @@ impl Checker {
                     for (i, arg) in args.iter().enumerate() {
                         if let Some(param_ty) = freshened_params.get(i) {
                             let (expr, sp) = arg.expr();
-                            self.check_against(expr, sp, param_ty);
+                            self.check_positional_argument(sig, i, (expr, sp), param_ty);
                             self.record_declared_argument_consumption(sig, i, expr, sp);
                         }
                     }

@@ -173,7 +173,7 @@ pub fn is_identifier_span(source: &str, span: OffsetSpan) -> bool {
     let Some(text) = source.get(span.start..span.end) else {
         return false;
     };
-    matches!(hew_lexer::lex(text).as_slice(), [(hew_lexer::Token::Identifier(_), token)]
+    matches!(hew_lexer::lex_fragment(text).as_slice(), [(hew_lexer::Token::Identifier(_), token)]
         if token.start == 0 && token.end == text.len())
 }
 

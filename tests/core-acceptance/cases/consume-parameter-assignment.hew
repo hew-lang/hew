@@ -1,0 +1,11 @@
+// Assigning to an immutable `consume` parameter is refused; the suggested
+// declaration keeps the parameter's mode.
+
+fn bump(consume n: i64) -> i64 {
+    n = n + 1;
+    n
+}
+
+fn main() {
+    println(bump(1));
+}

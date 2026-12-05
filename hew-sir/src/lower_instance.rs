@@ -154,17 +154,16 @@ impl<'a> InstanceService<'a> {
             },
         );
         if derived {
-            let result = crate::derived_capability_components(
+            let result = crate::derived_capability_demands(
                 ty,
+                capability,
                 &self.aggregate_shapes,
                 &self.variant_shapes,
             )
             .map_err(SirLoweringError::from)
-            .and_then(|components| {
-                for component in components {
-                    for component_capability in capability.component_capabilities() {
-                        self.require_value_capability(&component, *component_capability)?;
-                    }
+            .and_then(|demands| {
+                for (component, component_capability) in demands {
+                    self.require_value_capability(&component, component_capability)?;
                 }
                 Ok(())
             });

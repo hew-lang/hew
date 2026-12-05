@@ -79,11 +79,7 @@ pub(super) fn callees(
         if let PhysicalValueMethod::User(id) = selected.method {
             callees.insert(id);
         } else {
-            for component in derived_components(module, ty, selected.method)? {
-                for capability in capability.component_capabilities() {
-                    pending.push((component, *capability));
-                }
-            }
+            pending.extend(derived_demands(module, ty, selected.method, capability)?);
         }
     }
     Ok(callees)
@@ -148,22 +144,41 @@ pub(super) fn verify(module: &PhysicalModule) -> Result<(), PhysicalError> {
                     "physical derived capability carries an unselected callable",
                 ));
             }
-            let components = derived_components(module, ty, plan.method)?;
-            for component in components {
-                for component_capability in capability.component_capabilities() {
-                    if !module
-                        .value_capabilities
-                        .contains_key(&(component.clone(), *component_capability))
-                    {
-                        return Err(PhysicalError::new(
-                            "physical derived capability lacks its selected component",
-                        ));
-                    }
+            for (component, component_capability) in
+                derived_demands(module, ty, plan.method, *capability)?
+            {
+                if !module
+                    .value_capabilities
+                    .contains_key(&(component.clone(), component_capability))
+                {
+                    return Err(PhysicalError::new(
+                        "physical derived capability lacks its selected component",
+                    ));
                 }
             }
         }
     }
     Ok(())
+}
+
+/// The selected operations a structural capability invokes: its components'
+/// own, plus the key `Hash` map and set equality probes with.
+fn derived_demands<'a>(
+    module: &'a PhysicalModule,
+    ty: &'a ResolvedTy,
+    method: PhysicalValueMethod,
+    capability: ValueCapability,
+) -> Result<Vec<(&'a ResolvedTy, ValueCapability)>, PhysicalError> {
+    let mut demands = Vec::new();
+    for component in derived_components(module, ty, method)? {
+        for component_capability in capability.component_capabilities() {
+            demands.push((component, *component_capability));
+        }
+    }
+    if let Some(key) = hew_sir::equality_lookup_key(ty, capability) {
+        demands.push((key, ValueCapability::Hash));
+    }
+    Ok(demands)
 }
 
 fn derived_components<'a>(

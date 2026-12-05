@@ -1,0 +1,42 @@
+// Every numeric radix and separator, every escape in every quoted literal,
+// nested block comments and nested tuple indexes.
+
+fn codes(text: string) -> string {
+    var out = "";
+    for c in text {
+        out = out + f"{c as u32} ";
+    }
+    out
+}
+
+fn main() {
+    /* a block comment /* nests */ until its matching close */
+    println(f"{0xFF} {0Xff} {0o17} {0O17} {0b1010} {0B11}");
+    println(f"{1_000_000} {0xFF_FF} {1__0} {7_} {-0x10}");
+    println(f"{1.5} {1.0e3} {2.5E-2} {1_000.000_5} {6.02e+23}");
+    println(codes("\n\r\t\0\\\"\'"));
+    println(codes("\x41\x7F\u{e9}\u{1F600}\u{10FFFF}"));
+    let nul = "a\0b";
+    println(f"nul length {nul.len()}");
+    let chars = ['\n', '\0', '\\', '\'', '"', '\x41', '\u{e9}'];
+    var char_codes = "";
+    for c in chars {
+        char_codes = char_codes + f"{c as u32} ";
+    }
+    println(char_codes);
+    let bytes = b"A\xFF\0\u{e9}";
+    var byte_values = "";
+    for byte in bytes {
+        byte_values = byte_values + f"{byte} ";
+    }
+    println(f"bytes {bytes.len()}: {byte_values}");
+    println(r"raw \n \t {kept} \u{e9}");
+    println(f"\{braces\} {1 + 1} {"inner \"quoted\""}");
+    let multi = "first
+second";
+    println(multi);
+    var nested = ((1, 2), 3);
+    println(f"read {nested.0.1}");
+    nested.0.1 = 20;
+    println(f"written {nested.0.1} {nested.0.0} {nested.1}");
+}

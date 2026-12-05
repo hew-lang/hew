@@ -1,0 +1,10 @@
+[[case]]
+id = "consume-copyable-parameters"
+intent = "A consume parameter of a value that is not affine leaves the caller binding usable, and consume var lets the callee assign to its own copy."
+source = "cases/consume-copyable-parameters.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "10 1.5 false 65 4\n6 11 2\ncaller keeps 5 3 true A text 1 2\n"
+exit = 0

@@ -1,6 +1,6 @@
 use hew_hir::{
-    lower_program, HirExprKind, HirItem, HirLiteral, HirMatchArmPredicate, HirStmtKind,
-    ResolutionCtx,
+    lower_program, HirExprKind, HirItem, HirLiteral, HirLiteralTest, HirMatchArmPredicate,
+    HirStmtKind, ResolutionCtx,
 };
 use hew_types::{module_registry::ModuleRegistry, Checker, ResolvedTy};
 
@@ -78,8 +78,8 @@ fn classify(x: Maybe) -> i64 {
     assert_eq!(arms[0].payload_predicates.len(), 1);
     assert_eq!(arms[0].payload_predicates[0].field_idx, 0);
     assert_eq!(
-        arms[0].payload_predicates[0].literal,
-        HirLiteral::Integer(0)
+        arms[0].payload_predicates[0].test,
+        HirLiteralTest::Equal(HirLiteral::Integer(0))
     );
     assert!(arms[0].bindings.is_empty());
 }

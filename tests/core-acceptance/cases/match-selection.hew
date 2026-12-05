@@ -1,0 +1,139 @@
+// A match evaluates its scrutinee once and runs the first arm whose pattern
+// matches and whose guard holds; guards run only for matching patterns.
+
+enum Colour {
+    Red;
+    Green;
+    Blue;
+}
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+enum Event {
+    Move { to: Point; colour: Colour; }
+    Pair((i64, (i64, bool)));
+    Quit;
+}
+
+fn note(value: i64) -> i64 {
+    println("scrutinee");
+    value
+}
+
+fn check(label: string, result: bool) -> bool {
+    println(f"guard {label}");
+    result
+}
+
+fn classify(value: i64) -> string {
+    match value {
+        n if n <= 5 => "low",
+        n if n >= 5 && n <= 10 => "middle",
+        _ => "high",
+    }
+}
+
+fn describe(event: Event) -> string {
+    match event {
+        .Move { to: Point { x, y }, colour: .Red } => f"red move to {x},{y}",
+        .Move { to, colour } => f"move to {to.x},{to.y}",
+        .Pair((a, (b, flag))) if flag => f"pair sum {a + b}",
+        .Pair((a, (b, _))) => f"pair difference {a - b}",
+        .Quit => "quit",
+    }
+}
+
+fn pick(value: Option<(i64, bool)>) -> string {
+    match value {
+        .Some((n, flag)) if n == 1 && flag => "one and true",
+        .Some((n, _)) => f"some {n}",
+        .None => "none",
+    }
+}
+
+fn main() {
+    let text = match note(2) {
+        1 => "one",
+        2 if check("first", false) => "two, first guard",
+        2 if check("second", true) => "two, second guard",
+        2 => "two, unguarded",
+        _ => "other",
+    };
+    println(text);
+    for value in [0, 5, 10, 15] {
+        println(f"{value} {classify(value)}");
+    }
+    let first = match 3 {
+        _ => "wildcard first",
+        3 => "never",
+    };
+    println(first);
+    for n in [-1, 0, 1] {
+        match n {
+            -1 => println("negative one"),
+            0 => println("zero"),
+            _ => println("positive"),
+        }
+    }
+    for word in ["a", "b", "zz"] {
+        let rank = match word {
+            "a" => 1,
+            "b" => 2,
+            _ => 0,
+        };
+        println(f"{word} {rank}");
+    }
+    for c in ['a', '\n', 'z'] {
+        match c {
+            'a' => println("letter a"),
+            '\n' => println("newline"),
+            _ => println("other char"),
+        }
+    }
+    match 2.5 {
+        2.5 => println("two and a half"),
+        _ => println("other float"),
+    }
+    for pair in [(true, true), (true, false), (false, true)] {
+        match pair {
+            (true, true) => println("both"),
+            (true, false) => println("first only"),
+            (false, _) => println("not first"),
+        }
+    }
+    for n in [1, 2, 3, 4] {
+        match n {
+            1 | 2 => println(f"small {n}"),
+            m if m % 2 == 0 => println(f"even {m}"),
+            m => println(f"odd {m}"),
+        }
+    }
+    let colour = Colour.Blue;
+    match colour {
+        .Red => println("red"),
+        .Green => println("green"),
+        .Blue => println("blue"),
+    }
+    let maybe: Option<i64> = .Some(3);
+    match maybe {
+        .Some(n) if n > 5 => println("big"),
+        .Some(n) => println(f"some {n}"),
+        .None => println("none"),
+    }
+    let outcome: Result<i64, string> = .Err("bad");
+    match outcome {
+        .Ok(v) => println(f"ok {v}"),
+        .Err(e) => println(f"err {e}"),
+    }
+    println(describe(Event.Move { to: Point { x: 1, y: 2 }, colour: Colour.Red }));
+    println(describe(Event.Move { to: Point { x: 3, y: 4 }, colour: Colour.Green }));
+    println(describe(Event.Pair((5, (2, true)))));
+    println(describe(Event.Pair((5, (2, false)))));
+    println(describe(Event.Quit));
+    println(pick(.Some((1, true))));
+    println(pick(.Some((1, false))));
+    println(pick(.None));
+}

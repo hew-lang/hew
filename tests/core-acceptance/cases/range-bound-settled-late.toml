@@ -1,0 +1,31 @@
+[[case]]
+id = "range-bound-settled-late"
+intent = "A range bound whose type a later use settles to a float, char or string is refused with E_RANGE_BOUND_TYPES at that bound rather than reaching lowering, and an integer literal beside a float bound is not the one blamed."
+source = "cases/range-bound-settled-late.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_RANGE_BOUND_TYPES"
+line = 10
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_RANGE_BOUND_TYPES"
+line = 19
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_RANGE_BOUND_TYPES"
+line = 28
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_RANGE_BOUND_TYPES"
+line = 35
+column = 17

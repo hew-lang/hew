@@ -44,8 +44,8 @@ pub use callable::{
     ClosureInstanceKey, GeneratorSendSite, SemCaptureField, SemClosure, SemClosureEntry,
 };
 pub use capability::{
-    derived_capability_components, is_actor_reference, is_identity_carrier,
-    value_capability_callees, SemValueMethodPlan,
+    derived_capability_components, derived_capability_demands, equality_lookup_key,
+    is_actor_reference, is_identity_carrier, value_capability_callees, SemValueMethodPlan,
 };
 pub use coverage::{CoverageCounter, CoveragePlan};
 pub use debug::{SemDebugFacts, SemDebugScope, SemSourceSite, ROOT_FILE};

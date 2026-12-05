@@ -1,0 +1,40 @@
+// Tuple and record patterns nest freely in `let` and `for` bindings and in a
+// variant payload destructure; a match arm binds an inner value and a `let`
+// destructures it.
+
+type Inner {
+    y: i64;
+}
+
+type Outer {
+    x: i64;
+    inner: Inner;
+}
+
+fn main() {
+    let o = Outer { x: 1, inner: Inner { y: 2 } };
+    let Outer { x, inner: Inner { y } } = o;
+    println(f"let record {x + y}");
+    for (a, (b, c)) in [(1, (2, 3)), (4, (5, 6))] {
+        println(f"for tuple {a + b + c}");
+    }
+    let pairs: Vec<(i64, (i64, bool))> = [(5, (2, true)), (5, (2, false))];
+    for index in 0..2 {
+        let .Some((n, (m, add))) = pairs.get(index) else {
+            return;
+        };
+        match pairs.get(index) {
+            .Some((a, (b, flag))) if flag => println(f"payload sum {a + b}"),
+            .Some((a, (b, _))) => println(f"payload difference {a - b}"),
+            .None => println("none"),
+        }
+        println(f"let else {if add { n + m } else { n - m }}");
+    }
+    let t = (1, (2, 3));
+    match t {
+        (a, inner) => {
+            let (b, c) = inner;
+            println(f"arm then let {a + b + c}");
+        }
+    }
+}

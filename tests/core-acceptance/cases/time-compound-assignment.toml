@@ -1,0 +1,10 @@
+[[case]]
+id = "time-compound-assignment"
+intent = "A compound assignment on a duration, instant or timestamp stores `x op v` in `x` wherever the binary operation applies and gives the target's type: a duration scales by an integer count, a narrower signed count widening to i64, and an instant or timestamp moves by a duration."
+source = "cases/time-compound-assignment.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "30\n7500\n1500\n750\n1500\n3\n101\n"
+exit = 0

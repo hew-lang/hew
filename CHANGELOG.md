@@ -102,6 +102,53 @@
   its argument without naming it. Reusing an affine item after a failed
   stream send now reports where the send consumed it.
 
+### Patterns
+
+- Add integer and `char` range patterns, `lo..=hi` and `lo..hi`, in `match`,
+  `if let` and `while let`, at the top of a pattern and inside tuples,
+  records, variant payloads and or-patterns. Ranges that together cover a
+  type's every value make a match exhaustive, and a gap is named in the error,
+  as in `missing 6..=255`. An empty range such as `5..=1` is refused.
+- Warn about a `match` arm written after an unguarded wildcard or binding arm,
+  which can never run.
+- A struct-variant pattern now follows the record rule: it names every field
+  or ends with `..`. `.Moved { tint }` on a variant with other fields is
+  refused; write `.Moved { tint, .. }`. A machine state's pattern still names
+  only the fields the state declares.
+- The sandbox orders `char` values by Unicode scalar, as native code does;
+  characters outside the Basic Multilingual Plane compared wrongly before.
+
+### Tuples, arrays and conversions
+
+- `(x,)` is refused in a type, value or pattern; it read silently as `x`,
+  whose `.0` then failed. There is no one-element tuple.
+- A literal index outside a fixed array's length, such as `a[3]` on
+  `[i64; 3]`, is a compile error instead of a run-time fault.
+- Native `n as bool` is `true` for every non-zero integer; it kept only the
+  low byte, so `256 as bool` was `false`.
+- The values of an `if` with no expected type join only at one type, as a
+  `match`'s arms already did: `if c { small } else { wide }` with an `i32` and
+  an `i64`, or an integer and a float, needs `as` on one side. A literal still
+  takes the other value's type.
+- A range expression with `char`, float or other non-integer bounds, such as
+  `for c in 'a'..='e'` or `a..b` over a generic `T`, is a type error instead
+  of an internal compiler error.
+- Numeric conversion errors name the cast to write: "cannot implicitly convert
+  `i32` to `f64`; use an explicit `as f64` cast", and "cannot mix `i32` and
+  `u32` in arithmetic; use an explicit cast".
+
+### Lexical rules
+
+- Refuse `\xHH` above `\x7F` outside `b"..."`, with a hint to write the
+  character as `\u{HH}` or the byte in a byte string.
+- Skip a leading UTF-8 byte-order mark.
+- `////` and longer runs of slashes, and `///` inside a function body, are
+  plain comments rather than misplaced documentation comments.
+- `.5`, `5.`, `.5e3` and `5.e3` are refused with a hint that gives the
+  literal, such as `0.5` or `5.0e3`.
+- A range pattern whose bound is a float, string, name or constant, or that
+  is written `1...5` or `1..=5..=9`, gets a diagnostic naming that mistake.
+
 ## [0.11.3] - 2026-12-02
 
 ### Program lifetime and shutdown

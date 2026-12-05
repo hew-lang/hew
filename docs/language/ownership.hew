@@ -37,6 +37,12 @@
 //! may still keep an independent value; an affine owner moves and cannot be
 //! reused from its previous place.
 //!
+//! Collections, strings, records and enums are values. A `Vec` passed to a
+//! function, even as a `var` parameter, is the callee's own copy: pushing to it
+//! does not change the caller's vector. Return the changed value when the
+//! caller needs it, as in `items = with_item(items, 4);`. Copies share storage
+//! until one of them is written, so passing a large collection is cheap.
+//!
 //! ## Value and owner categories
 //!
 //! | Category | Examples | Reuse and cleanup |

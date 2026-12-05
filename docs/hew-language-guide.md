@@ -5094,8 +5094,8 @@ fn main() {
 ```
 
 Bitwise semantics are what structural equality needs to stay reflexive. This
-guarantee applies to **structural positions** — record and enum fields, and
-`HashMap`/`HashSet` keys — so a float-bearing record or enum can always find
+guarantee applies to **structural positions** — record and enum fields, `Vec`
+elements, `HashMap` keys and values, and `HashSet` elements — so a float-bearing record or enum can always find
 itself in a `HashMap`/`HashSet` lookup, and dedup over records works correctly.
 The hash of a float field is computed from the same bit pattern, so `==`
 implies an equal hash and a float-bearing `record` is a sound `HashMap` key.

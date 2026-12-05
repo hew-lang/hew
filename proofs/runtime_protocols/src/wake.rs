@@ -1,9 +1,9 @@
 //! Production callback ownership and admission gates without hosting APIs.
 #[path = "../../../hew-runtime/src/waker_target.rs"]
 mod target;
-pub use target::{HewWaker, OwnedWaker};
 #[cfg(feature = "channel")]
 pub(crate) use target::WakeTarget;
+pub use target::{HewWaker, OwnedWaker};
 
 #[path = "../../../hew-runtime/src/ready_state.rs"]
 mod state;
@@ -52,7 +52,50 @@ pub(crate) fn gate(queued: bool) -> state::ReadyState<loom::sync::atomic::Atomic
     state::ReadyState::from_atomic(loom::sync::atomic::AtomicU8::new(u8::from(queued)))
 }
 
-#[cfg(any(feature = "semaphore", feature = "vector"))]
+#[cfg(any(feature = "loom", feature = "runtime_loom"))]
+pub mod blocking {
+    use super::{HewWaker, OwnedWaker};
+    use std::ffi::c_void;
+    use std::sync::Arc;
+
+    /// Model the host latch as a retained single-waiter notification. The
+    /// production semaphore still owns registration, status checks and take.
+    pub struct Readiness(loom::sync::Notify);
+
+    impl Readiness {
+        pub fn new() -> (Arc<Self>, OwnedWaker) {
+            let ready = Arc::new(Self(loom::sync::Notify::new()));
+            let descriptor = HewWaker {
+                context: Arc::as_ptr(&ready).cast_mut().cast(),
+                retain,
+                release,
+                wake,
+            };
+            // SAFETY: the latch stays live while its descriptor is retained.
+            let waker = unsafe { OwnedWaker::retain(&descriptor) };
+            (ready, waker)
+        }
+
+        pub fn wait(&self) {
+            self.0.wait();
+        }
+    }
+
+    unsafe extern "C" fn retain(context: *mut c_void) {
+        Arc::increment_strong_count(context.cast::<Readiness>());
+    }
+    unsafe extern "C" fn release(context: *mut c_void) {
+        Arc::decrement_strong_count(context.cast::<Readiness>());
+    }
+    unsafe extern "C" fn wake(context: *mut c_void) {
+        (&*context.cast::<Readiness>()).0.notify();
+    }
+}
+
+#[cfg(all(
+    any(feature = "semaphore", feature = "vector"),
+    not(any(feature = "loom", feature = "runtime_loom"))
+))]
 pub mod blocking {
     pub struct Readiness;
     impl Readiness {
@@ -66,6 +109,11 @@ pub mod blocking {
 }
 
 #[cfg(feature = "channel")]
-pub(crate) fn wait_for_peer<'a, T>(_: &'a crate::runtime_sync::Mutex<T>, _: &crate::runtime_sync::Condvar, _: crate::runtime_sync::MutexGuard<'a,T>, _: std::time::Duration) -> crate::runtime_sync::MutexGuard<'a,T> {
+pub(crate) fn wait_for_peer<'a, T>(
+    _: &'a crate::runtime_sync::Mutex<T>,
+    _: &crate::runtime_sync::Condvar,
+    _: crate::runtime_sync::MutexGuard<'a, T>,
+    _: std::time::Duration,
+) -> crate::runtime_sync::MutexGuard<'a, T> {
     panic!("channel: blocking driver path outside this model")
 }

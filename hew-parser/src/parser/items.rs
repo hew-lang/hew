@@ -165,10 +165,7 @@ impl Parser<'_> {
                             let value = if self.peek().is_some_and(|tok| Self::is_ident_token(tok))
                             {
                                 Some(self.expect_word())
-                            } else if let Some(Token::StringLit(s) | Token::RawString(s)) =
-                                self.peek()
-                            {
-                                let val = unquote_str(s).to_string();
+                            } else if let Some(val) = self.peek_string_value() {
                                 self.advance();
                                 Some(val)
                             } else if let Some(Token::Integer(n)) = self.peek() {
@@ -201,8 +198,7 @@ impl Parser<'_> {
                         } else {
                             args.push(AttributeArg::Positional(key));
                         }
-                    } else if let Some(Token::StringLit(s) | Token::RawString(s)) = self.peek() {
-                        let val = unquote_str(s).to_string();
+                    } else if let Some(val) = self.peek_string_value() {
                         self.advance();
                         args.push(AttributeArg::Positional(val));
                     } else if let Some(Token::Duration(s)) = self.peek() {
@@ -1159,6 +1155,33 @@ impl Parser<'_> {
     }
 
     /// Parse a field or variant in a type declaration.
+    /// The fields of a struct variant, after its `{`, through the closing `}`.
+    fn parse_struct_variant_fields(&mut self) -> Option<Vec<(Ident, Spanned<TypeExpr>)>> {
+        let mut fields = Vec::new();
+        while !self.at_end() && self.peek() != Some(&Token::RightBrace) {
+            if let Some(Token::DocComment(_)) = self.peek() {
+                let span = self.peek_span();
+                self.error_at_with_kind_and_hint(
+                    "a struct variant's field takes no doc comment".to_string(),
+                    span,
+                    "document the variant, or write `//` here",
+                    ParseDiagnosticKind::Other,
+                );
+                while let Some(Token::DocComment(_)) = self.peek() {
+                    self.advance();
+                }
+                continue;
+            }
+            let field_name = self.expect_ident()?;
+            self.expect(&Token::Colon)?;
+            let ty = self.parse_type()?;
+            fields.push((field_name, ty));
+            self.expect_member_terminator("field");
+        }
+        self.expect(&Token::RightBrace)?;
+        Some(fields)
+    }
+
     pub(crate) fn parse_type_body_item(
         &mut self,
         kind: TypeDeclKind,
@@ -1226,16 +1249,7 @@ impl Parser<'_> {
                     self.expect(&Token::RightParen)?;
                     VariantKind::Tuple(fields)
                 } else if self.eat(&Token::LeftBrace) {
-                    let mut fields = Vec::new();
-                    while !self.at_end() && self.peek() != Some(&Token::RightBrace) {
-                        let field_name = self.expect_ident()?;
-                        self.expect(&Token::Colon)?;
-                        let ty = self.parse_type()?;
-                        fields.push((field_name, ty));
-                        self.expect_member_terminator("field");
-                    }
-                    self.expect(&Token::RightBrace)?;
-                    VariantKind::Struct(fields)
+                    VariantKind::Struct(self.parse_struct_variant_fields()?)
                 } else {
                     VariantKind::Unit
                 };
@@ -1283,6 +1297,7 @@ impl Parser<'_> {
 
         let mut items = Vec::new();
         while !self.at_end() && self.peek() != Some(&Token::RightBrace) {
+            let item_pos = self.pos;
             if let Some(item) = self.parse_trait_item() {
                 if let TraitItem::Method(method) = item {
                     items.extend(
@@ -1294,11 +1309,16 @@ impl Parser<'_> {
                     items.push(item);
                 }
             } else {
-                self.error(format!(
-                    "expected trait item (fn or type), found {:?}",
-                    self.peek()
-                ));
-                self.advance(); // error recovery
+                // The refused member was reported; resume at the next one.
+                if self.pos == item_pos {
+                    self.advance();
+                }
+                self.skip_to_body_member(|token| {
+                    matches!(
+                        token,
+                        Token::Fn | Token::Type | Token::DocComment(_) | Token::HashBracket
+                    )
+                });
             }
         }
 
@@ -1386,13 +1406,11 @@ impl Parser<'_> {
             }
             Some(Token::Type) => self.parse_trait_associated_type(),
             _ => {
-                let found = match self.peek() {
-                    Some(tok) => format!("{tok}"),
-                    None => "end of file".to_string(),
-                };
-                self.error_with_hint(
-                    format!("expected trait item, found {found}"),
-                    "trait items must be 'fn' signatures or 'type' declarations",
+                let found = self.found_text();
+                self.error_unexpected_token_with_hint(
+                    "trait item (`fn` or `type`)",
+                    found,
+                    "a trait holds `fn` signatures and `type` declarations",
                 );
                 None
             }
@@ -1558,11 +1576,21 @@ impl Parser<'_> {
                         methods.extend(self.expand_member_attributes(method));
                     }
                 }
-                other => {
-                    let other_msg =
-                        format!("expected 'fn' or 'type' in impl body, found {other:?}");
-                    self.error(other_msg);
-                    self.advance(); // error recovery: skip the bad token
+                _ => {
+                    let found = self.found_text();
+                    self.error_unexpected_token("`fn` or `type` in impl body", found);
+                    self.advance();
+                    self.skip_to_body_member(|token| {
+                        matches!(
+                            token,
+                            Token::Fn
+                                | Token::Type
+                                | Token::Pub
+                                | Token::Package
+                                | Token::DocComment(_)
+                                | Token::HashBracket
+                        )
+                    });
                 }
             }
         }
@@ -1593,8 +1621,7 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_extern_block(&mut self) -> Option<ExternBlock> {
-        let abi = if let Some(Token::StringLit(s) | Token::RawString(s)) = self.peek() {
-            let abi = unquote_str(s).to_string();
+        let abi = if let Some(abi) = self.peek_string_value() {
             self.advance();
             abi
         } else {
@@ -1653,11 +1680,10 @@ impl Parser<'_> {
                         span,
                     );
                 }
-                self.error(format!(
-                    "expected 'fn' in extern block, found {:?}",
-                    self.peek()
-                ));
-                self.advance(); // error recovery
+                let found = self.found_text();
+                self.error_unexpected_token("`fn` in extern block", found);
+                self.advance();
+                self.skip_to_body_member(|token| matches!(token, Token::Fn | Token::HashBracket));
             }
         }
 
@@ -1673,8 +1699,7 @@ impl Parser<'_> {
     pub(crate) fn parse_import(&mut self) -> Option<ImportDecl> {
         // File-path import: import "path/to/file.hew"; optionally aliased
         // (`import "path/to/file.hew" as name;`).
-        if let Some(Token::StringLit(s) | Token::RawString(s)) = self.peek() {
-            let raw = *s;
+        if let Some(file_path) = self.peek_string_value() {
             self.advance();
             let module_alias = if self.eat(&Token::As) {
                 Some(self.expect_ident()?)
@@ -1682,7 +1707,6 @@ impl Parser<'_> {
                 None
             };
             self.expect(&Token::Semicolon)?;
-            let file_path = unquote_str(raw).to_owned();
             return Some(ImportDecl {
                 path: Path {
                     segments: Vec::new(),

@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "hello\nhello\ntrue\n4\n3\n"
+stdout_file = "../../examples/playground/basics/clone_value.expected"
 exit = 0

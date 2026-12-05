@@ -46,7 +46,7 @@
         "phase": "type",
         "severity": "error",
         "code": "HEW-TYPE-INVALID-OPERATION",
-        "message": "cannot implicitly coerce `i64` and `f64` for comparison; use an explicit cast",
+        "message": "cannot compare `i64` with `f64`; use an explicit cast",
         "span": {
           "source_id": "main",
           "path": "29-mixed-scalar-compare-rejected/main.hew",
@@ -97,7 +97,7 @@
         "phase": "type",
         "severity": "error",
         "code": "HEW-TYPE-INVALID-OPERATION",
-        "message": "cannot implicitly coerce `i64` and `f64` for comparison; use an explicit cast",
+        "message": "cannot compare `i64` with `f64`; use an explicit cast",
         "span": {
           "source_id": "main",
           "path": "29-mixed-scalar-compare-rejected/main.hew",

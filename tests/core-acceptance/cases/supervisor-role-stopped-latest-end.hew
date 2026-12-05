@@ -1,0 +1,58 @@
+// `stopped` on a role waits for the latest incarnation that began to end. A
+// replacement that stops itself after an earlier stop or terminate through
+// the role is that latest end, and so is a nested role's occupant after its
+// supervisor was replaced. Each stop hook pauses, so a `stopped` that answered
+// for an older incarnation would print before the hook.
+actor Worker {
+    let name: string;
+    receive fn quit() {
+        stop(self);
+    }
+    #[on(stop)]
+    fn finish() {
+        sleep(20ms);
+        println(f"{name} stop");
+    }
+}
+
+supervisor Branch {
+    child worker: Worker { name: "inner" };
+}
+
+supervisor Root {
+    child after_stop: Worker { name: "after stop" };
+    child after_terminate: Worker { name: "after terminate" };
+    child branch: Branch;
+}
+
+fn main() {
+    let root = spawn Root;
+
+    let a = root.after_stop;
+    stop(a);
+    restarted(a);
+    a.quit().expect("quit");
+    stopped(a);
+    println("stopped waited for the quit after a stop");
+
+    let t = root.after_terminate;
+    terminate(t);
+    restarted(t);
+    t.quit().expect("quit");
+    stopped(t);
+    println("stopped waited for the quit after a terminate");
+
+    let inner = root.branch.worker;
+    stop(inner);
+    restarted(inner);
+    stop(root.branch);
+    restarted(root.branch);
+    let again = root.branch.worker;
+    again.quit().expect("quit");
+    stopped(again);
+    println("stopped waited for the nested quit");
+
+    stop(root);
+    stopped(root);
+    println("done");
+}

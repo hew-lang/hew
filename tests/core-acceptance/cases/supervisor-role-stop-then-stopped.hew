@@ -1,7 +1,6 @@
-// `stopped` on a supervised role waits for the incarnation the latest `stop`
-// or `terminate` through that role selected, even once a replacement fills
-// the slot. With no stop through the role, it waits for the incarnation the
-// role holds.
+// `stopped` on a supervised role waits for the latest incarnation of that
+// role that began to end, even once a replacement fills the slot. With no
+// ending since the role began, it waits for the incarnation the role holds.
 import std.stream;
 
 actor Gate {
@@ -25,6 +24,7 @@ actor Quitter {
     fn finish() {
         if armed {
             let _ = gate.pass();
+            println("quitter released");
         }
     }
 }
@@ -123,17 +123,17 @@ fn main() {
     stopped(member);
     println("pool member replaced");
 
-    // The replacement stops itself: no stop went through the role since the
-    // last one, so `stopped` still answers for the incarnation that one chose.
+    // The replacement stops itself: that is now the role's latest end, so
+    // `stopped` waits for its stop hook, which finishes once the gate opens.
     let quitter = root.quitter;
     stop(quitter);
     restarted(quitter);
     stopped(quitter);
     quitter.arm().expect("arm");
     quitter.quit().expect("quit");
-    stopped(quitter);
     let _ = open.send(1);
-    println("quitter answered for its stopped incarnation");
+    stopped(quitter);
+    println("quitter waited for its own stop");
 
     root.once.quit().expect("quit");
     stopped(root.once);

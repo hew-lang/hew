@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-role-stopped-latest-end"
+intent = "`stopped` on a role waits for the latest incarnation that began to end: a replacement that stops itself after an earlier stop or terminate through the role, and a nested role's occupant after its supervisor was replaced."
+source = "cases/supervisor-role-stopped-latest-end.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "after stop stop\nafter stop stop\nstopped waited for the quit after a stop\nafter terminate stop\nstopped waited for the quit after a terminate\ninner stop\ninner stop\ninner stop\nstopped waited for the nested quit\ninner stop\nafter terminate stop\nafter stop stop\ndone\n"
+exit = 0

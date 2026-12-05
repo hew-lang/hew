@@ -1,11 +1,11 @@
 [[case]]
 id = "supervisor-role-stop-then-stopped"
-intent = "`stopped` on a role waits for the incarnation the latest stop or terminate through the role selected, even after a replacement fills the slot, and for the held incarnation when nothing stopped it."
+intent = "`stopped` on a role waits for the latest incarnation that began to end, including one that stopped itself, even after a replacement fills the slot, and for the held incarnation when nothing has ended."
 source = "cases/supervisor-role-stop-then-stopped.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "worker stop\ncache stopped through a temporary handle\nworker stop\ncache replaced\ncache terminated\nworker stop\ncache stopped by another actor\nworker stop\nbranch replaced\nworker stop\ninner worker replaced\nworker stop\npool member replaced\nquitter answered for its stopped incarnation\nworker stop\nonce stopped\nworker stop\nworker stop\nworker stop\nworker stop\ndone\n"
+stdout = "worker stop\ncache stopped through a temporary handle\nworker stop\ncache replaced\ncache terminated\nworker stop\ncache stopped by another actor\nworker stop\nbranch replaced\nworker stop\ninner worker replaced\nworker stop\npool member replaced\nquitter released\nquitter waited for its own stop\nworker stop\nonce stopped\nworker stop\nworker stop\nworker stop\nworker stop\ndone\n"
 exit = 0

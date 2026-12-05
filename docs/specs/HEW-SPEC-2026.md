@@ -6848,10 +6848,9 @@ Then:
 - `temporary`: never restart
 - `transient`: restart after `Terminated` or `Crashed`, but not `Stopped`
 
-The restart kind applies to the cause that began the end (§5.10.1). A
-requested stop stays a stop for this rule when its bound later cuts it or its
-stop hook faults: a `transient` child asked to stop is not restarted, although
-its monitors see `Terminated` or `Crashed`.
+A fault inside a stop hook does not turn a requested stop into a restart: a
+`transient` child asked to stop is not restarted when its hook faults,
+although its monitors see `Crashed(kind)` (§5.10.3).
 
 ### 5.3 Restart Strategies
 
@@ -7975,8 +7974,8 @@ once that incarnation's hooks have finished, or once its cleanup after a cut
 has finished, and it never waits for a replacement, whether or not the
 replacement is already live. A role that has ended before returns at once;
 code that waits for a live incarnation's later end monitors it (§5.7.1).
-`stopped` returns unit in every case; a program that must tell a cut from a
-finished stop monitors the role and reads `Terminated`.
+`stopped` is unit-typed; a program that must tell a cut from a finished stop
+monitors the role and reads `Terminated`.
 
 ```hew,ignore
 actor Worker {
@@ -8004,6 +8003,7 @@ fn main() {
     w.quit().expect("quit");
     stopped(w);            // waits for the incarnation that is quitting now
     println("after stopped");
+    restarted(w);          // the replacement of the quitter is live
     stop(root);
     stopped(root);
     println("done");
@@ -8020,8 +8020,8 @@ fn main() {
 `restarted(role)` returns when the ruling is `Live` or `Gone`; §5.6 says
 which crashes it counts as pending.
 
-A stop bound belongs to a supervised child's `stop:` clause (§5.1); nothing
-else bounds a stop, and a child with no clause has none.
+A stop bound belongs to a supervised child's `stop:` clause (§5.1); a child
+with no clause has none.
 
 | Case | `stopped(role)` | `monitor` | Report |
 |---|---|---|---|
@@ -8059,7 +8059,7 @@ tree waits for it, and supervisors spawned before it wait for that tree,
 because they are its dependencies; supervisors spawned after it have already
 stopped. The held-open report names it and a second signal ends the program.
 
-In the program below, `main` spawns a `#[background]` actor `Cache`, a
+In the run below, `main` spawns a `#[background]` actor `Cache`, a
 supervisor `First`, a supervisor `App` with the children `a`, `holder` and
 `c`, and an unsupervised actor `loose`, then calls `stop(app); stopped(app);
 println("main after stop")`. `holder` owns a `#[resource]` whose close waits

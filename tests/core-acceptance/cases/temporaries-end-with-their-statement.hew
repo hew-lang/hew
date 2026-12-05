@@ -1,7 +1,9 @@
-// A temporary created inside a `scope` body or a block ends when the block
-// does, after its bindings; only the block's result leaves. A `scope ... handle` joins
-// the same owners on its normal and recovered paths, and every temporary
-// closes exactly once, before the statement that used the scope moves on.
+// A temporary ends with the statement that created it, in a `scope` body, a
+// plain block and a function body alike; only what the statement binds,
+// assigns or returns survives it. A temporary in a block's result ends with
+// the block, after its bindings and before the statement that used the block
+// moves on. A `scope ... handle` joins the same owners on its normal and
+// recovered paths, and every temporary closes exactly once.
 #[resource]
 type Ticket { id: i64; }
 impl Ticket { fn close(consume self) { println(f"close {self.id}"); } }
@@ -9,8 +11,27 @@ impl Ticket { fn close(consume self) { println(f"close {self.id}"); } }
 fn issue(id: i64) -> Ticket { Ticket { id: id } }
 fn pick(values: Vec<i64>, at: i64) -> i64 { values[at] }
 
+fn tally(count: i64) -> i64 {
+    var total = 0;
+    for i in 0..count {
+        let id = issue(20 + i).id;
+        println(f"loop {id}");
+        total = total + id;
+    }
+    total
+}
+
 fn main() {
     let values: Vec<i64> = [1, 2];
+    let a = scope { let x = issue(10).id; println("mid scope"); x };
+    println(f"a {a}");
+    let b = { let y = issue(11).id; println("mid block"); y };
+    println(f"b {b}");
+    let c = issue(12).id;
+    println("after let");
+    println(f"c {c}");
+    println(f"expr {issue(13).id}");
+    println(tally(2));
     let plain = scope { issue(1).id };
     println(plain);
     let handled = scope { issue(2).id + pick(values, 1) } handle _ { -1 };

@@ -1,0 +1,10 @@
+[[case]]
+id = "borrowed-temporary-outlives-its-statement"
+intent = "A binding that borrows an element of a temporary collection keeps the collection until the binding's block ends, through a fall-through, `return`, `break`, `continue`, a deferred read and a recovered failure; every element closes exactly once."
+source = "cases/borrowed-temporary-outlives-its-statement.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 12\ndefer sees 10\nclose 10\nclose 11\n22\nclose 20\nclose 21\n21\nclose 22\nclose 20\nclose 21\n43\nclose 30\nclose 31\nclose 40\nclose 41\nclose 50\nclose 51\n31\nclose 72\nclose 70\nclose 71\nserve 143\nclose 72\nclose 70\nclose 71\nserve -1\nfirst 80\nclose 80\nclose 81\n"
+exit = 0

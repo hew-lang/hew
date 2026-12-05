@@ -3484,10 +3484,15 @@ order:
 3. a collection's elements in index order, then the collection's own storage;
 4. a record's or an enum payload's fields in reverse declaration order.
 
-A temporary that a block creates without naming it, such as the value of
-`issue(1)` in `scope { issue(1).id }`, ends with the block: it is released
-after the block's locals and before the statement that used the block moves
-on. Only the block's result leaves it.
+A temporary that a statement creates without naming it, such as the value
+of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every
+block and function body: it is released before the next statement runs. Only
+the value the statement binds, assigns or returns survives it. A temporary
+that a block's result expression creates, as in `scope { issue(1).id }`,
+ends with the block: it is released after the block's locals and before the
+statement that used the block moves on. A temporary that a binding still
+borrows, such as the vector in `let first = tickets()[0];`, ends with the
+binding's block instead.
 
 An actor's terminal sequence is §9 item 9. This order is observable, because a
 `close` body may run user code, and a failing `close` does not stop the

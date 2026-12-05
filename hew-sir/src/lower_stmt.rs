@@ -101,6 +101,7 @@ impl Builder<'_, '_> {
             if !self.is_open() {
                 break;
             }
+            let live_before = self.owned_live.clone();
             match &statement.kind {
                 HirStmtKind::Let(binding, value) => {
                     self.lower_let_statement(binding, value.as_ref())?;
@@ -138,6 +139,9 @@ impl Builder<'_, '_> {
                 } => {
                     self.register_defer(body, scope_id.0, *failure_only)?;
                 }
+            }
+            if self.is_open() {
+                self.end_statement_temporaries(live_before)?;
             }
         }
         if self.is_open() {
@@ -186,8 +190,20 @@ impl Builder<'_, '_> {
         Ok(result)
     }
 
-    /// Temporaries created inside a block die with it, exactly as its
-    /// bindings do. Only the block's own result leaves; without this a
+    /// A statement's temporaries end with the statement (D630(5), D632(2)):
+    /// only what it bound or stored survives. A temporary that a binding's
+    /// loan still names lives on with that loan and ends with the block.
+    fn end_statement_temporaries(
+        &mut self,
+        mut keep: std::collections::BTreeMap<ValueId, ResolvedTy>,
+    ) -> Result<(), SirLoweringError> {
+        self.retain_loaned_owners(&mut keep)?;
+        self.destroy_live_since(&keep)
+    }
+
+    /// Temporaries that a block's result expression created, and those a
+    /// binding's loan kept past their statement, die with the block after
+    /// its bindings. Only the block's own result leaves; without this a
     /// conditional block hands its leftover owners to the join, which then
     /// sees predecessors with different live temporaries. The block's scope
     /// has already ended, so a failing release does not end its bindings

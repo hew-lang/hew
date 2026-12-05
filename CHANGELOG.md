@@ -26,11 +26,13 @@
   where it stayed `1`: a deferred write to `self` was dropped before. A
   defer that only cleans up `self` and should not reach the caller belongs
   in the caller.
-- A temporary created inside a `scope` body or a block ends when the block
-  does, after its bindings and before the statement that used the block moves
-  on. After `let n = scope { issue(1).id }; println(n);` the value from
-  `issue(1)` is released before the `println`, where it was released at the
-  function's exit.
+- A temporary ends with the statement that created it, in every block and
+  function body. After `let n = issue(1).id; println(n);` the value from
+  `issue(1)` is released before the `println`, where it was released when the
+  enclosing block or function ended. A temporary in a block's result, as in
+  `let n = scope { issue(1).id };`, is released when the block ends, before
+  the statement that used it moves on. To keep a value until the block ends,
+  bind it: `let t = issue(1); let n = t.id;`.
 - An enum that a `match` only tests stays with its owner and is released
   where the owner ends, not at the end of the `match`. After
   `match o { .Some(_) => println("has"), .None => {} } println("after");`

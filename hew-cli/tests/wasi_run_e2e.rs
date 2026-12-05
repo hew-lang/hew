@@ -1,5 +1,6 @@
 mod support;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -437,210 +438,6 @@ fn main() {
     );
 }
 
-#[test]
-fn checked_tasks_select_and_scope_cleanup_run_under_wasi() {
-    assert_native_wasi_cases(&[
-        "task-call-values",
-        "fork-outlives-timed-select",
-        "select-first-completion",
-        "select-actor-dependencies",
-        "actor-mailbox-view",
-        "select-actor-lifecycle",
-        "task-nested-deadline",
-        "race-unobserved-result-cleanup",
-    ]);
-}
-
-#[test]
-fn supervisor_restart_one_for_one_runs_under_wasi() {
-    assert_native_wasi_cases(&["supervisor-restart-one-for-one"]);
-}
-
-// A program runs until its accepted work is done, and a shutdown deadline cuts
-// at its virtual instant, the same natively and under WASI.
-mod program_end {
-    use super::assert_native_wasi_cases;
-
-    #[test]
-    fn queued_work_finishes() {
-        assert_native_wasi_cases(&["program-end-queued-work-finishes"]);
-    }
-
-    #[test]
-    fn sleeping_handler_finishes() {
-        assert_native_wasi_cases(&["program-end-sleeping-handler-finishes"]);
-    }
-
-    #[test]
-    fn deadline_cuts_work() {
-        assert_native_wasi_cases(&["program-end-deadline-cuts-work"]);
-    }
-
-    #[test]
-    fn stop_order() {
-        assert_native_wasi_cases(&[
-            "program-end-idle-actors-stop-in-reverse-order",
-            "program-end-stop-order-clients-first",
-            "program-end-stop-none-child",
-            "program-end-stop-none-names-a-parameter",
-            "stop-none-scopes",
-        ]);
-    }
-
-    #[test]
-    fn background_actors_end_quietly() {
-        assert_native_wasi_cases(&[
-            "program-end-background-sleeper",
-            "program-end-background-actors-end-quietly",
-            "program-end-background-backoff-is-not-work",
-            "program-end-background-pool-and-hook-spawn",
-        ]);
-    }
-
-    #[test]
-    fn supervised_stall_runs_hooks() {
-        assert_native_wasi_cases(&["program-end-supervised-stall-runs-hooks"]);
-    }
-
-    #[test]
-    fn close_refuses_parked_root_call() {
-        assert_native_wasi_cases(&["program-end-close-refuses-parked-root-call"]);
-    }
-
-    #[test]
-    fn main_parked_on_a_pipe() {
-        assert_native_wasi_cases(&[
-            "program-end-main-stalls-on-a-pipe",
-            "program-end-main-waits-on-a-late-feed",
-        ]);
-    }
-
-    #[test]
-    fn stuck_stop_while_main_waits() {
-        assert_native_wasi_cases(&["program-end-stuck-stop-while-main-waits"]);
-    }
-
-    #[test]
-    fn stop_under_way_runs_beside_main() {
-        assert_native_wasi_cases(&[
-            "program-end-stop-hook-feeds-main",
-            "program-end-stop-waits-on-a-turn-main-feeds",
-        ]);
-    }
-
-    #[test]
-    fn slow_close_has_no_limit() {
-        assert_native_wasi_cases(&["program-end-slow-close-has-no-limit"]);
-    }
-
-    #[test]
-    fn cut_names_waits() {
-        assert_native_wasi_cases(&["program-end-cut-names-waits"]);
-    }
-}
-
-// Each fixture keeps native/WASI and O0/O2 coverage under its own test deadline.
-// An aggregate test accumulates compiler work across every fixture before the
-// runner can report a result or identify a slow case.
-mod supervised_actor_lifecycle {
-    use super::assert_native_wasi_cases;
-
-    #[test]
-    fn actor_typed_notifications() {
-        assert_native_wasi_cases(&["actor-typed-notifications"]);
-    }
-
-    #[test]
-    fn actor_notification_hooks_suspend() {
-        assert_native_wasi_cases(&["actor-notification-hooks-suspend"]);
-    }
-
-    #[test]
-    fn supervisor_wired_start_fault() {
-        assert_native_wasi_cases(&["supervisor-wired-start-fault"]);
-    }
-
-    #[test]
-    fn actor_init_deferred_supervised_fault() {
-        assert_native_wasi_cases(&["actor-init-deferred-supervised-fault"]);
-    }
-
-    #[test]
-    fn supervisor_role_observations() {
-        assert_native_wasi_cases(&["supervisor-role-observations"]);
-    }
-
-    #[test]
-    fn supervisor_role_lifecycle() {
-        assert_native_wasi_cases(&["supervisor-role-lifecycle"]);
-    }
-
-    #[test]
-    fn supervisor_role_stop_then_stopped() {
-        assert_native_wasi_cases(&["supervisor-role-stop-then-stopped"]);
-    }
-
-    #[test]
-    fn supervisor_stop_bounds_are_evaluated_at_construction() {
-        assert_native_wasi_cases(&[
-            "supervisor-stop-bound-evaluated",
-            "supervisor-stop-bound-faults-construction",
-            "imported-supervisor-stop-bound",
-            "supervisor-expressions-capture-parameters",
-        ]);
-    }
-
-    #[test]
-    fn supervisor_wired_stop_during_reconstruction() {
-        assert_native_wasi_cases(&["supervisor-wired-stop-during-reconstruction"]);
-    }
-
-    #[test]
-    fn supervisor_stop_waits_for_stop_hooks() {
-        assert_native_wasi_cases(&["supervisor-stop-waits-for-stop-hooks"]);
-    }
-
-    #[test]
-    fn supervisor_restart_backoff_cancel() {
-        assert_native_wasi_cases(&["supervisor-restart-backoff-cancel"]);
-    }
-
-    #[test]
-    fn supervisor_child_backoff() {
-        assert_native_wasi_cases(&["supervisor-child-backoff"]);
-    }
-
-    #[test]
-    fn supervisor_group_restart_absorbs_delay() {
-        assert_native_wasi_cases(&["supervisor-group-restart-absorbs-delay"]);
-    }
-
-    #[test]
-    fn supervisor_group_restart_repeated() {
-        assert_native_wasi_cases(&["supervisor-group-restart-repeated"]);
-    }
-
-    #[test]
-    fn supervisor_restart_backoff_invalid() {
-        assert_native_wasi_cases(&["supervisor-restart-backoff-invalid"]);
-    }
-
-    #[test]
-    fn actor_start_fault_contained() {
-        assert_native_wasi_cases(&["actor-start-fault-contained"]);
-    }
-
-    #[test]
-    fn actor_periodic_handlers() {
-        assert_native_wasi_cases(&["actor-periodic-handlers"]);
-    }
-
-    #[test]
-    fn toml_wire_decode() {
-        assert_native_wasi_cases(&["toml-wire-decode"]);
-    }
-}
-
 /// Signed division and remainder of the minimum by -1 trap with
 /// `SignedMinDivNegOne` at every width, optimization level and target, while
 /// the neighbouring operations stay representable. The sandbox VM checks the
@@ -902,103 +699,215 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
     );
 }
 
-fn assert_native_wasi_cases(names: &[&str]) {
+/// The program-end reports in a run's stderr, as the runtime writes them when
+/// a program cannot end as asked, with a worker's number removed. This is the
+/// filter `xtask core-acceptance` applies to every native row.
+fn program_end_reports(stderr: &str) -> String {
+    const HEADINGS: [&str; 5] = [
+        "hew: program cannot finish",
+        "hew: shutdown deadline",
+        "hew: stopping",
+        "hew: main ",
+        "hew: exiting without",
+    ];
+    let mut reported = String::new();
+    let mut within = false;
+    for line in stderr.lines() {
+        let detail = line
+            .strip_prefix("hew:   ")
+            .filter(|detail| !detail.starts_with("in actor") && !detail.starts_with("supervised"));
+        within = match detail {
+            Some(_) => within,
+            None => HEADINGS.iter().any(|heading| line.starts_with(heading)),
+        };
+        if within {
+            if let Some((before, after)) = line.split_once("running on worker ") {
+                let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+                let _ = writeln!(reported, "{before}running on worker N{rest}");
+            } else {
+                let _ = writeln!(reported, "{line}");
+            }
+        }
+    }
+    reported
+}
+
+/// A core-acceptance case that names the `wasi` engine: its source, the
+/// environment and arguments it runs under, and what it must produce.
+struct WasiCase {
+    id: String,
+    source: PathBuf,
+    env: Vec<(String, String)>,
+    argv: Vec<String>,
+    stdout: String,
+    exit: i64,
+    reports: Option<String>,
+}
+
+fn wasi_cases() -> Vec<WasiCase> {
+    let root = repo_root().join("tests/core-acceptance");
+    let mut paths: Vec<PathBuf> = fs::read_dir(root.join("cases"))
+        .expect("core-acceptance cases")
+        .map(|entry| entry.expect("case entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "toml")
+        })
+        .collect();
+    paths.sort();
+    let mut cases = Vec::new();
+    for path in paths {
+        let text = fs::read_to_string(&path).expect("read case manifest");
+        let manifest: toml::Value = toml::from_str(&text).expect("valid case manifest");
+        let case = &manifest["case"][0];
+        let names_wasi = case
+            .get("engines")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|engines| engines.iter().any(|engine| engine.as_str() == Some("wasi")));
+        if !names_wasi {
+            continue;
+        }
+        let expected = &case["expected"];
+        let stdout = match expected.get("stdout_file") {
+            Some(file) => fs::read_to_string(root.join(file.as_str().expect("stdout_file path")))
+                .expect("shared expected output"),
+            None => expected["stdout"]
+                .as_str()
+                .expect("expected stdout")
+                .to_owned(),
+        };
+        // A single-threaded engine runs the driver's virtual clock: the
+        // schedule the case's driver row names, else first-in first-out.
+        let schedule = case
+            .get("deterministic")
+            .and_then(toml::Value::as_str)
+            .filter(|schedule| !schedule.is_empty())
+            .unwrap_or("schedule=fifo");
+        let mut env = vec![("HEW_DETERMINISTIC".to_owned(), schedule.to_owned())];
+        if let Some(table) = case.get("env").and_then(toml::Value::as_table) {
+            for (key, value) in table {
+                env.push((
+                    key.clone(),
+                    value.as_str().expect("environment value").to_owned(),
+                ));
+            }
+        }
+        cases.push(WasiCase {
+            id: case["id"].as_str().expect("case id").to_owned(),
+            source: root.join(case["source"].as_str().expect("source path")),
+            env,
+            argv: case
+                .get("argv")
+                .and_then(toml::Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .map(|value| value.as_str().expect("argument").to_owned())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            stdout,
+            exit: expected["exit"].as_integer().expect("expected exit"),
+            reports: expected
+                .get("reports")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned),
+        });
+    }
+    cases
+}
+
+/// Build and run every case of one shard under WASI at O0 and O2, and compare
+/// stdout, the exit status and the program-end reports with its manifest.
+/// Cases split into shards by id so each test keeps its own deadline and an
+/// aggregate run does not hide a slow case; every failure of a shard is
+/// reported together.
+fn assert_wasi_shard(shard: u64, shards: u64) {
     require_codegen();
     require_wasi_runner();
     let output_dir = tempdir();
-    let root = repo_root().join("tests/core-acceptance");
-    for name in names {
-        let manifest = fs::read_to_string(root.join(format!("cases/{name}.toml")))
-            .expect("shared acceptance manifest");
-        let manifest: toml::Value = toml::from_str(&manifest).expect("valid manifest");
-        let case = &manifest["case"][0];
-        let source = root.join(case["source"].as_str().expect("source path"));
-        let expected = &case["expected"];
+    let mut failures = Vec::new();
+    let mut ran = 0;
+    for case in wasi_cases() {
+        let hash = case
+            .id
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        if hash % shards != shard {
+            continue;
+        }
+        ran += 1;
         for level in ["0", "2"] {
-            for target in ["native", "wasm32-wasi"] {
-                let extension = if target == "native" {
-                    std::env::consts::EXE_SUFFIX
-                } else {
-                    ".wasm"
-                };
-                let binary = output_dir
-                    .path()
-                    .join(format!("{name}-{target}-{level}{extension}"));
-                let mut build = support::hew_command();
-                build.current_dir(repo_root()).args([
-                    "build",
-                    source.to_str().expect("source path"),
-                    "--opt-level",
-                    level,
-                    "-o",
-                    binary.to_str().expect("binary path"),
-                ]);
-                if target != "native" {
-                    build.args(["--target", target]);
-                }
-                let started = std::time::Instant::now();
-                let compiled =
-                    support::run_bounded_command(build, format!("build {name} {target} O{level}"));
-                eprintln!("built {name} {target} O{level} in {:?}", started.elapsed());
-                support::assert_success(&compiled, &format!("build {name} {target} O{level}"));
-                let mut run = if target == "native" {
-                    let mut command = Command::new(&binary);
-                    command.env("HEW_DETERMINISTIC", "schedule=fifo");
-                    command
-                } else {
-                    let mut command = Command::new(support::find_wasmtime().expect("WASI runner"));
-                    command.args(["run", "--env", "HEW_DETERMINISTIC=schedule=fifo"]);
-                    command
-                };
-                if let Some(environment) = case.get("env").and_then(toml::Value::as_table) {
-                    for (key, value) in environment {
-                        let value = value.as_str().expect("environment value");
-                        if target == "native" {
-                            run.env(key, value);
-                        } else {
-                            run.args(["--env", &format!("{key}={value}")]);
-                        }
-                    }
-                }
-                if target != "native" {
-                    run.arg(&binary);
-                }
-                run.current_dir(repo_root());
-                let started = std::time::Instant::now();
-                let output =
-                    support::run_bounded_command(run, format!("run {name} {target} O{level}"));
-                eprintln!("ran {name} {target} O{level} in {:?}", started.elapsed());
-                assert!(
-                    output.status.code().map(i64::from) == expected["exit"].as_integer(),
-                    "{name} {target} O{level}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                assert_eq!(
-                    String::from_utf8_lossy(&output.stdout),
-                    expected["stdout"].as_str().expect("expected stdout"),
-                    "{name} {target} O{level}"
-                );
-                if let Some(stderr) = expected.get("stderr").and_then(toml::Value::as_str) {
-                    let actual = String::from_utf8_lossy(&output.stderr);
-                    if target == "native" || stderr.is_empty() {
-                        assert_eq!(actual, stderr, "{name} {target} O{level}");
-                    } else {
-                        // WASI has no profiler name registry; preserve every
-                        // language fault while excluding actor context labels.
-                        let faults = |text: &str| {
-                            text.lines()
-                                .filter(|line| !line.starts_with("hew:   in actor "))
-                                .map(str::to_owned)
-                                .collect::<Vec<_>>()
-                        };
-                        assert_eq!(faults(&actual), faults(stderr), "{name} {target} O{level}");
-                    }
+            let label = format!("{} wasm32-wasi O{level}", case.id);
+            let binary = output_dir.path().join(format!("{}-{level}.wasm", case.id));
+            let mut build = support::hew_command();
+            build.current_dir(repo_root()).args([
+                "build",
+                case.source.to_str().expect("source path"),
+                "--opt-level",
+                level,
+                "--target",
+                "wasm32-wasi",
+                "-o",
+                binary.to_str().expect("binary path"),
+            ]);
+            let compiled = support::run_bounded_command(build, format!("build {label}"));
+            support::assert_success(&compiled, &format!("build {label}"));
+            let mut run = Command::new(support::find_wasmtime().expect("WASI runner"));
+            run.arg("run");
+            for (key, value) in &case.env {
+                run.args(["--env", &format!("{key}={value}")]);
+            }
+            run.arg(&binary).args(&case.argv).current_dir(repo_root());
+            let output = support::run_bounded_command(run, format!("run {label}"));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if output.status.code().map(i64::from) != Some(case.exit) {
+                failures.push(format!(
+                    "{label}: exit {:?}\n{stderr}",
+                    output.status.code()
+                ));
+            } else if stdout != case.stdout {
+                failures.push(format!(
+                    "{label}: stdout {stdout:?}, expected {:?}\n{stderr}",
+                    case.stdout
+                ));
+            } else if let Some(reports) = &case.reports {
+                let actual = program_end_reports(&stderr);
+                if actual != *reports {
+                    failures.push(format!("{label}: reports {actual:?}, expected {reports:?}"));
                 }
             }
         }
     }
+    assert!(ran > 0, "shard {shard} of {shards} selected no case");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+macro_rules! wasi_shards {
+    ($($name:ident = $index:literal),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_wasi_shard($index, 8);
+            }
+        )*
+    };
+}
+
+// Every core-acceptance case that names the `wasi` engine runs in one of these.
+wasi_shards!(
+    wasi_manifest_shard_0 = 0,
+    wasi_manifest_shard_1 = 1,
+    wasi_manifest_shard_2 = 2,
+    wasi_manifest_shard_3 = 3,
+    wasi_manifest_shard_4 = 4,
+    wasi_manifest_shard_5 = 5,
+    wasi_manifest_shard_6 = 6,
+    wasi_manifest_shard_7 = 7,
+);
 #[test]
 fn toml_encoding_round_trips_under_wasi() {
     require_wasi_runner();

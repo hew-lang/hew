@@ -165,6 +165,18 @@ mod concurrent;
 mod lifecycle;
 #[cfg(feature = "runtime_loom")]
 pub use lifecycle::{semaphore_abandonment, semaphore_blocking_acquire_release_cancel};
+#[cfg(feature = "runtime_loom")]
+mod mpsc_loom;
+#[cfg(feature = "runtime_loom")]
+pub use mpsc_loom::mpsc_concurrent_producers;
+#[cfg(feature = "runtime_loom")]
+mod debugger_publication;
+#[cfg(feature = "runtime_loom")]
+pub use debugger_publication::debugger_pointer_during_publication;
+#[cfg(feature = "runtime_loom")]
+mod runtime_handle_loom;
+#[cfg(feature = "runtime_loom")]
+pub use runtime_handle_loom::runtime_handle_revive_release;
 #[cfg(all(kani, feature = "root_driver"))]
 #[path = "../../../hew-runtime/src/coro_root/poll.rs"]
 mod root_poll;

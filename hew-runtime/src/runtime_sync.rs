@@ -8,3 +8,61 @@ pub(crate) use std::sync::{Condvar, Mutex, MutexGuard};
 
 // Periodic cancellation relies on a total order across its two flags.
 pub(crate) use std::sync::atomic::AtomicBool as SeqCstFlag;
+
+/// Non-blocking publication to fixed storage that a debugger can locate
+/// without borrowing its contents while another thread writes them.
+pub(crate) mod publication {
+    use crate::runtime_sync::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    #[derive(Default)]
+    pub(crate) struct SnapshotPublication {
+        writer: AtomicBool,
+        present: AtomicBool,
+    }
+
+    impl SnapshotPublication {
+        #[cfg(not(hew_protocol_host))]
+        pub(crate) const fn new() -> Self {
+            Self {
+                writer: AtomicBool::new(false),
+                present: AtomicBool::new(false),
+            }
+        }
+
+        /// Skip a contended write, including re-entry from a signal handler.
+        /// The callback reports whether it installed a non-empty snapshot.
+        pub(crate) fn try_publish(&self, update: impl FnOnce() -> bool) {
+            if self
+                .writer
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                self.present.store(update(), Ordering::Release);
+                self.writer.store(false, Ordering::Release);
+            }
+        }
+
+        pub(crate) fn snapshot<T>(&self, copy: impl FnOnce() -> T) -> T {
+            while self
+                .writer
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                crate::runtime_sync::spin_loop();
+            }
+            let value = copy();
+            self.writer.store(false, Ordering::Release);
+            value
+        }
+
+        /// The caller may dereference the result only after stopping writers.
+        pub(crate) fn published_ptr<T>(&self, storage: *const T) -> *const T {
+            if self.present.load(Ordering::Acquire) && !self.writer.load(Ordering::Acquire) {
+                storage
+            } else {
+                std::ptr::null()
+            }
+        }
+    }
+}

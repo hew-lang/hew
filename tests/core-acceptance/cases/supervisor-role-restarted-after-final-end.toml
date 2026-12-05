@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-role-restarted-after-final-end"
+intent = "`restarted` on a role that is not coming back returns once the ending occupant has left the slot, after its stop hook, for a stopped transient child, a terminated temporary child and a stopped transient pool member."
+source = "cases/supervisor-role-restarted-after-final-end.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "hook done\nstopped transient gone: true\nterminated temporary gone: true\nhook done\nstopped member gone: true\nhook done\ndone\n"
+exit = 0

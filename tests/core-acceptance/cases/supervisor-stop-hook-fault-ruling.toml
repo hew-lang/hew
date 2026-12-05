@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-stop-hook-fault-ruling"
+intent = "A fault inside the stop hook of a requested stop keeps the stop's ruling: the transient role answers Dead while the hook runs and after `restarted`, and the fault is still reported."
+source = "cases/supervisor-stop-hook-fault-ruling.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "during its stop hook: Dead\nafter restarted: Dead\ndone\n"
+exit = 1

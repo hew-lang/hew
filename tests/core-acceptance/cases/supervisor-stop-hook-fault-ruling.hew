@@ -1,0 +1,37 @@
+// A fault inside the stop hook of a requested stop keeps the stop's ruling:
+// the transient role is not restarted because its hook failed, and it answers
+// `Dead` while the hook runs and after. The fault is still reported.
+actor Cache {
+    receive fn get() -> i64 {
+        1
+    }
+    #[on(stop)]
+    fn finish() {
+        sleep(30ms);
+        panic("hook failed");
+    }
+}
+
+supervisor App {
+    child cache: Cache restart: transient;
+}
+
+fn answer(result: Result<i64, ActorError>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let app = spawn App;
+    let cache = app.cache;
+    stop(cache);
+    println(f"during its stop hook: {answer(cache.get())}");
+    restarted(cache);
+    println(f"after restarted: {answer(cache.get())}");
+    stop(app);
+    println("done");
+}

@@ -5011,9 +5011,14 @@ bytes value's bytes, in each case yielding the same element `s[i]` would.
 and `v[i]` reads one the same way. The body may read the element and call its
 borrowing methods; consuming it — moving it into another binding, passing it
 to a consuming parameter, calling a `consume self` method, or returning it —
-is refused, as is mutating or draining the vector while the loop holds it. An
-owning removal moves elements out. An element type with a clone keeps the
-per-iteration independent copy, so existing loops are unchanged.
+is refused, as is mutating or draining the vector while the loop holds it.
+The loop holds the vector from its first iteration until it ends, by any
+exit, so an exit from inside the loop may run a deferred action that drains
+it, and code after the loop may take or replace it. Inside an actor, a call
+to one of the actor's own methods while a loop holds one of its fields is
+refused, since the method may change that field. An owning removal moves
+elements out. An element type with a clone keeps the per-iteration
+independent copy, so existing loops are unchanged.
 
 #### 3.10.6 Prelude (Automatically Imported)
 

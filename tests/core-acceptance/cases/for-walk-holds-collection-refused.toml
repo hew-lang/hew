@@ -1,0 +1,43 @@
+[[case]]
+id = "for-walk-holds-collection-refused"
+intent = "A `for` loop over elements with no clone holds its collection until the loop ends; draining, pushing to or replacing it in the body, directly, through `self` or through an actor's own method, is refused at that step."
+source = "cases/for-walk-holds-collection-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 16
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 26
+column = 28
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 38
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 48
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 61
+column = 32
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 69
+column = 13

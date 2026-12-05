@@ -1,0 +1,83 @@
+// A `for` loop over a collection whose elements have no clone lends each
+// element from the collection and holds it until the loop ends. Draining,
+// pushing to or replacing the collection inside the body, directly, through
+// `self` or through an actor's own method, is refused at that step.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take_seats(consume v: Vec<Seat>) -> i64 { v.len() }
+
+type Hall { seats: Vec<Seat>; count: i64; }
+impl Hall {
+    fn grow(var self) {
+        for s in self.seats {
+            self.count = self.count + s.number;
+            self.seats.push(Seat { number: 9 });
+        }
+    }
+}
+
+fn drain_while_walking() -> i64 {
+    var seats: Vec<Seat> = [Seat { number: 2 }, Seat { number: 3 }];
+    var t = 0;
+    for s in seats {
+        t = t + s.number;
+        let n = take_seats(seats);
+        seats = [Seat { number: 70 }];
+        t = t + n;
+    }
+    t
+}
+
+fn push_while_walking() -> i64 {
+    var seats: Vec<Seat> = [Seat { number: 2 }, Seat { number: 3 }];
+    var t = 0;
+    for s in seats {
+        t = t + s.number;
+        seats.push(Seat { number: 9 });
+    }
+    t
+}
+
+fn replace_while_walking() -> i64 {
+    var seats: Vec<Seat> = [Seat { number: 2 }, Seat { number: 3 }];
+    var t = 0;
+    for s in seats {
+        t = t + s.number;
+        seats = [Seat { number: 70 }];
+    }
+    t
+}
+
+actor Booth {
+    var seats: Vec<Seat>;
+    var total: i64;
+    fn add(n: i64) { total = total + n; }
+    receive fn drain(k: i64) -> i64 {
+        var t = 0;
+        for s in seats {
+            t = t + s.number;
+            let n = take_seats(seats);
+            seats = [Seat { number: 70 + k }];
+            t = t + n;
+        }
+        t
+    }
+    receive fn tally() -> i64 {
+        for s in seats {
+            add(s.number);
+        }
+        total
+    }
+}
+
+fn main() {
+    var hall = Hall { seats: [Seat { number: 1 }], count: 0 };
+    hall.grow();
+    println(drain_while_walking() + push_while_walking() + replace_while_walking());
+    let booth = spawn Booth { seats: [Seat { number: 1 }], total: 0 };
+    println(booth.drain(0).expect("drain") + booth.tally().expect("tally"));
+    stop(booth);
+    stopped(booth);
+}

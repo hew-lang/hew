@@ -1053,6 +1053,10 @@ fn deferred_ownership_matches_native() {
             source_rel:
                 "tests/core-acceptance/cases/actor-state-tuple-element-and-sibling-loans.hew",
         },
+        ParityCase {
+            test_name: "for-walk-hold-ends-with-the-loop",
+            source_rel: "tests/core-acceptance/cases/for-walk-hold-ends-with-the-loop.hew",
+        },
     ] {
         assert_case(&case, "");
     }

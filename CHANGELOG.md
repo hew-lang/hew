@@ -31,6 +31,11 @@
   on. After `let n = scope { issue(1).id }; println(n);` the value from
   `issue(1)` is released before the `println`, where it was released at the
   function's exit.
+- A `for` loop over a collection whose elements have no clone holds the
+  collection until the loop ends, so pushing to, draining or replacing it in
+  the loop body is refused. `for s in seats { seats.push(next()); }`
+  compiled before and kept walking the old length; collect the new elements
+  in another vector and append them after the loop.
 
 ### Language and tooling
 
@@ -76,6 +81,11 @@
 - An actor can read one element of a tuple state field that holds a
   resource, as in `pair.1`, and can change one state field while a loop or
   binding borrows an element of another.
+- A collection can be assigned again, and an actor can call its own
+  methods, once a binding that borrows an element is no longer used,
+  instead of failing inside the compiler. A call to one of the actor's own
+  methods inside a loop over one of its fields is refused, since the method
+  may change the field.
 - Every ownership refusal in a program is reported, one for each function
   it refuses, rather than only the first.
 - An actor state field of type `Option`, `Vec` or tuple can move into a

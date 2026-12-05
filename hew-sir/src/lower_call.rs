@@ -360,9 +360,23 @@ impl Builder<'_, '_> {
     /// binding afterwards is refused by name. A loan of a sibling field is
     /// unaffected.
     pub(super) fn end_binding_loans_on(&mut self, taken: PlaceId) -> Result<(), SirLoweringError> {
+        self.end_loans_where(
+            |builder, loan| builder.loan_overlaps(loan, taken),
+            borrowed_collection_error,
+        )
+    }
+
+    /// End the binding loans `holds` selects, before what they borrow is
+    /// taken, mutated or lent exclusively; a selected loan that must stay
+    /// live is refused with `held`.
+    fn end_loans_where(
+        &mut self,
+        holds: impl Fn(&Self, ValueId) -> Result<bool, SirLoweringError>,
+        held: fn() -> SirLoweringError,
+    ) -> Result<(), SirLoweringError> {
         let mut ending = Vec::new();
         for group in &self.binding_loans {
-            if !self.loan_overlaps(group.loans[0], taken)? {
+            if !holds(self, group.loans[0])? {
                 continue;
             }
             // A loan its scope already ended is not this take's concern.
@@ -378,15 +392,21 @@ impl Builder<'_, '_> {
             // Ending it inside a branch or a loop would leave it live on the
             // sibling path, so a take there meets the loan instead.
             if group.loop_depth != self.loops.len() || group.branch_depth != self.branch_depth {
-                return Err(borrowed_collection_error());
+                return Err(held());
             }
             ending.extend(live);
         }
-        if ending.is_empty() {
-            return Ok(());
+        if !ending.is_empty() {
+            self.end_call_loans(&ending)?;
+            self.ended_loans.extend(ending);
         }
-        self.end_call_loans(&ending)?;
-        self.ended_loans.extend(ending);
+        // Any other selected loan is still held: a loop walking the
+        // collection, or a read in progress.
+        for &loan in &self.scope_loans {
+            if !self.ended_loans.contains(&loan) && holds(self, loan)? {
+                return Err(held());
+            }
+        }
         Ok(())
     }
 
@@ -1263,13 +1283,19 @@ impl Builder<'_, '_> {
                 self.refuse_unavailable_method_fields(actor, *target)?;
             }
             let state = ValueId(0);
+            let root = crate::OwnerRoot::Value(state);
             // The callee mutates state exclusively; arguments read from it
-            // travel as independent copies.
+            // travel as independent copies, and no other loan of it outlives
+            // the call.
             self.snapshot_arguments_rooted_at(
-                crate::OwnerRoot::Value(state),
+                root,
                 &mut lowered_args,
                 &mut loans,
                 &Provenance::Site(expr.site),
+            )?;
+            self.end_loans_where(
+                |builder, loan| Ok(builder.value_borrow_root(loan)? == root),
+                borrowed_state_error,
             )?;
             lowered_args.insert(
                 0,
@@ -2548,11 +2574,6 @@ impl Builder<'_, '_> {
             // same owner forbids. Refusing here names the source construct
             // instead of leaving it to the ownership verifier.
             self.end_binding_loans_on(projected)?;
-            for &loan in &self.scope_loans {
-                if !self.ended_loans.contains(&loan) && self.loan_overlaps(loan, projected)? {
-                    return Err(borrowed_collection_error());
-                }
-            }
             let receiver_ty = self.ty(&args[0].ty);
             // A transform's failure edge keeps its receiver, so its place is
             // whole again wherever the call can fail.
@@ -3358,11 +3379,22 @@ impl Builder<'_, '_> {
     }
 }
 
+fn borrowed_state_error() -> SirLoweringError {
+    SirLoweringError::Ownership {
+        kind: SirOwnershipError::ConsumeBorrowed,
+        message: "a loop walking an actor field, or a live loan of one, holds the actor's state \
+                  across a call to one of its own methods, which may change it; call the method \
+                  after the loop or read ends"
+            .to_string(),
+        span: None,
+    }
+}
+
 fn borrowed_collection_error() -> SirLoweringError {
     SirLoweringError::Ownership {
         kind: SirOwnershipError::ConsumeBorrowed,
-        message: "this collection is borrowed by a live element loan; the loop or read \
-                  holding it must end before the collection is mutated or drained"
+        message: "this collection is held by a loop walking it or by a live element loan, \
+                  so it cannot be mutated or drained until that loop or read ends"
             .to_string(),
         span: None,
     }

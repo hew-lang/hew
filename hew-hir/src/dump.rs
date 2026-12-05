@@ -1065,10 +1065,15 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
             binding,
             range,
             body,
+            walks,
         } => {
             writeln!(out, "{pad}  for-range {} label={label:?}", binding.name)
                 .expect("write to string");
             dump_expr(defs, out, range, indent + 4);
+            if let Some(walks) = walks {
+                writeln!(out, "{pad}    walks").expect("write to string");
+                dump_expr(defs, out, walks, indent + 6);
+            }
             dump_block(defs, out, body, indent + 4);
         }
         HirExprKind::Match { scrutinee, arms } => {

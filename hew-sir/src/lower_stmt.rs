@@ -124,7 +124,9 @@ impl Builder<'_, '_> {
                     value,
                     first_store,
                 } => {
+                    let outer = self.current_span.replace(statement.span.clone());
                     self.lower_assignment(target, value, *first_store)?;
+                    self.current_span = outer;
                 }
                 HirStmtKind::Destructure { value, fields } => {
                     self.lower_destructure(value, fields)?;
@@ -675,7 +677,15 @@ impl Builder<'_, '_> {
                 binding,
                 range,
                 body,
+                walks,
             } => {
+                if let Some(walks) = walks {
+                    // The walk holds its collection until the loop statement
+                    // ends, so the body cannot mutate or drain it.
+                    let mut loans = Vec::new();
+                    self.lower_borrowed_read(walks, &mut loans)?;
+                    self.scope_loans.extend(loans);
+                }
                 return self.lower_for_range(expr.node, label.as_deref(), binding, range, body);
             }
             _ => {}

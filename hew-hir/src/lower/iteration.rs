@@ -327,6 +327,13 @@ impl LowerCtx<'_> {
                 iterable_span.clone(),
             )
         };
+        // A walk that lends elements from a place holds it for the whole loop.
+        let walks = match place_source {
+            Some(place) if borrowed && !string => {
+                Some(Box::new(self.lower_expr(place, IntentKind::Read)))
+            }
+            _ => None,
+        };
         let length_kind = self.collection_call_kind(
             length_family,
             vec![length_receiver],
@@ -450,6 +457,7 @@ impl LowerCtx<'_> {
                 binding: index_binding,
                 range: Box::new(range),
                 body: loop_body,
+                walks,
             }
         };
         let loop_expr = self.make_expr(loop_kind, ResolvedTy::Unit, IntentKind::Read, span.clone());
@@ -516,6 +524,7 @@ impl LowerCtx<'_> {
                 binding,
                 range: Box::new(lowered_iterable),
                 body,
+                walks: None,
             };
         }
 

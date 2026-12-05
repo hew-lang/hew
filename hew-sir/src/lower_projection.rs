@@ -350,6 +350,8 @@ impl Builder<'_, '_> {
         value: ValueId,
         provenance: Provenance,
     ) -> Result<(), SirLoweringError> {
+        // The replaced value ends here, so the loans on it end first.
+        self.end_binding_loans_on(place)?;
         self.note_release_may_fault(&self.places[place.0 as usize].ty.clone());
         self.emit_place_operation(
             SemOpKind::StoreAssign {

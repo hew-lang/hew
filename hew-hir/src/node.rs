@@ -1320,9 +1320,6 @@ impl HirExprKind {
                 body,
                 ..
             }
-            | Self::ForRange {
-                range: value, body, ..
-            }
             | Self::ScopeDeadline {
                 duration: value,
                 body,
@@ -1330,6 +1327,13 @@ impl HirExprKind {
             } => {
                 take(value, pending);
                 block(body, pending);
+            }
+            Self::ForRange {
+                range, body, walks, ..
+            } => {
+                take(range, pending);
+                block(body, pending);
+                optional(walks, pending);
             }
             Self::If {
                 condition,
@@ -2272,6 +2276,10 @@ pub enum HirExprKind {
         range: Box<HirExpr>,
         /// Loop body.
         body: HirBlock,
+        /// The collection place a `for x in place` walk lends elements with
+        /// no clone from. The loop holds it, so its body cannot mutate or
+        /// drain it.
+        walks: Option<Box<HirExpr>>,
     },
     /// `match scrutinee { arm; arm; ... }` — tag-dispatch over an enum-typed
     /// scrutinee. Produced exclusively from `Expr::Match` when the type

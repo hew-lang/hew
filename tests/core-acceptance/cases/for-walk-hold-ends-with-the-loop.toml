@@ -1,0 +1,10 @@
+[[case]]
+id = "for-walk-hold-ends-with-the-loop"
+intent = "A `for` loop holds the collection it walks only until the loop ends: an outer defer drains it on an exit from inside the loop, code after the loop takes and replaces it, the body changes a sibling field or walks it again, an ended element loan lets the collection be replaced or the actor call its own method, and a collection of copies is not held."
+source = "cases/for-walk-hold-ends-with-the-loop.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\nclose 2\ndrained 2\n17\nclose 1\nclose 2\ndrained 2\n-1\nclose 3\nclose 4\nclose 5\n7\nclose 6\nclose 7\n13\nclose 1\nclose 2\n9\n3 4\nclose 8\nclose 9\n9\n11\nclose 10\n"
+exit = 0

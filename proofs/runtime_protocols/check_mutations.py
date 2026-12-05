@@ -1164,8 +1164,8 @@ MUTATIONS = [
         "fault_terminal_erased",
         "fault_loom",
         "exit_status/state.rs",
-        "if !record.is_some() || !ruling.settles() {",
-        "if ruling == FaultRuling::Handled { self.terminal.store(false, Ordering::Release); }\n        if !record.is_some() || !ruling.settles() {",
+        "if !ruling.settles() {",
+        "if ruling == FaultRuling::Handled { self.terminal.store(false, Ordering::Release); }\n        if !ruling.settles() {",
         None,
     ),
     (
@@ -1349,8 +1349,8 @@ MUTATIONS = [
         "wheel_removal",
         "await_race",
         "timer_wheel.rs",
-        "remove_entry(&mut w, entry, generation)",
-        "ptr::null_mut()",
+        "let removed = remove_entry(&mut w, entry, generation);",
+        "let removed: *mut c_void = ptr::null_mut();",
         None,
     ),
     (

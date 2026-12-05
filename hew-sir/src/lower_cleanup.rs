@@ -277,6 +277,46 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// Add to `keep` every live owner that a lexical loan still names, so a
+    /// release that runs before the loan's scope ends leaves its parent.
+    pub(super) fn retain_loaned_owners(
+        &self,
+        keep: &mut BTreeMap<ValueId, ResolvedTy>,
+    ) -> Result<(), SirLoweringError> {
+        for loan in &self.scope_loans {
+            if self.live_loans.contains(loan) {
+                if let crate::OwnerRoot::Value(owner) = self.value_borrow_root(*loan)? {
+                    if let Some(ty) = self.owned_live.get(&owner) {
+                        keep.insert(owner, ty.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Release an exit's temporaries, then drain its scopes down to `floor`.
+    /// An owner that a binding's loan still names is released after the
+    /// drain has ended that loan; the scopes are left first, so a failing
+    /// release does not end their bindings again.
+    pub(super) fn drain_exit(
+        &mut self,
+        floor: usize,
+        preserved: &BTreeMap<ValueId, ResolvedTy>,
+    ) -> Result<(), SirLoweringError> {
+        let mut retained = preserved.clone();
+        self.retain_loaned_owners(&mut retained)?;
+        self.destroy_live_since(&retained)?;
+        self.end_scopes(floor)?;
+        if retained.len() > preserved.len() {
+            while self.scopes.len() > floor {
+                self.leave_scope();
+            }
+            self.destroy_live_since(preserved)?;
+        }
+        Ok(())
+    }
+
     /// Emit an exit's scope drain inline, without changing the declaration
     /// context used to generate another successor. A failed drain escalates
     /// through the enclosing cleanup boundary instead of resuming the exit.
@@ -340,15 +380,7 @@ impl Builder<'_, '_> {
         // temporary collection snapshot. Keep that parent until its scope's
         // defers and dependent loans have finished.
         let mut retained = preserved.clone();
-        for loan in &self.scope_loans {
-            if self.live_loans.contains(loan) {
-                if let crate::OwnerRoot::Value(owner) = self.value_borrow_root(*loan)? {
-                    if let Some(ty) = self.owned_live.get(&owner) {
-                        retained.insert(owner, ty.clone());
-                    }
-                }
-            }
-        }
+        self.retain_loaned_owners(&mut retained)?;
         let mut steps = self.plan_destroys(&retained);
         steps.extend(self.plan_scope_drain(floor).steps);
         steps.extend(

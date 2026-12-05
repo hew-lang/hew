@@ -26,16 +26,7 @@ impl Builder<'_, '_> {
             .iter()
             .map(|&binding| self.scalar_binding(binding).map(|value| Operand { value }))
             .collect::<Result<Vec<_>, SirLoweringError>>()?;
-        let dead = self
-            .owned_live
-            .keys()
-            .filter(|value| !scope.preserved.contains(value))
-            .copied()
-            .collect::<Vec<_>>();
-        for value in dead.into_iter().rev() {
-            self.emit_destroy(value)?;
-        }
-        self.end_scopes(scope.scope_floor)?;
+        self.drain_exit(scope.scope_floor, &preserved)?;
         self.loop_edge_seats.push((target, self.seat_state()));
         let terminal = self.current;
         self.restore_control_state(&saved);

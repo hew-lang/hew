@@ -281,8 +281,7 @@ impl Builder<'_, '_> {
         self.finish_recovery_scopes(0, &preserved)?;
         self.finish_task_scopes(0)?;
         self.end_loans_since(0)?;
-        self.destroy_live_since(&preserved)?;
-        self.end_scopes(0)?;
+        self.drain_exit(0, &preserved)?;
         // A seat the body owes back cannot be returned unsettled; a local's
         // storage has ended.
         if let Some(&seat) = self
@@ -333,8 +332,7 @@ impl Builder<'_, '_> {
             self.finish_task_scopes(boundary.floor)?;
             let mut keep = boundary.preserved;
             keep.extend(preserved.iter().map(|(value, ty)| (*value, ty.clone())));
-            self.destroy_live_since(&keep)?;
-            self.end_scopes(boundary.floor)?;
+            self.drain_exit(boundary.floor, &keep)?;
             self.recovery_bodies.pop();
             while self.scopes.len() > boundary.floor {
                 self.leave_scope();

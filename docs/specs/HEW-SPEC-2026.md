@@ -2544,7 +2544,10 @@ fn main() {
 
 A `var self` method that fails leaves the receiver, as last written, in the
 caller's binding, field, capture or actor state field, whatever its type; the
-place is never left empty.
+place is never left empty. A receiver that is a collection element, as in
+`points[0].bump()`, is read out of the collection and written back through
+the index when the call returns; a failing call leaves the collection as it
+was and releases the receiver it handed back.
 The method must therefore keep `self` whole wherever it can fail. While a field
 of `self` is moved out, the checker refuses every operation that can fail - a
 call, checked integer arithmetic, an index, an assignment or scope exit that
@@ -3259,11 +3262,14 @@ fallible operation locally, but a result that must reach the caller belongs in
 an explicit completion operation before cleanup. A secondary cleanup fault
 must not replace the primary fault.
 
-A fault can exit the scope at any point after a value moves, before the body
-assigns it again, so a deferred action that reads a value requires it to be
-live from the move onward, not only at the scope's normal exits. A deferred
-action that assigns the value restores it whether the exit came before or
-after the move: it fills a moved place and replaces a live one. Deferred
+A deferred action runs at every exit of its scope, a failure included. When
+a step that can fail runs while a value is moved out, after the move and
+before the body assigns it again, its failure would run the action on the
+empty value, so a deferred action that reads the value is refused at that
+step. A move followed straight away by its refill, with nothing between
+them that can fail, keeps the action valid. A deferred action that assigns
+the value restores it whether the exit came before or after the move: it
+fills a moved place and replaces a live one. Deferred
 actions run in LIFO order, each from the state the previous one left. A
 `var self` method's deferred actions run before its receiver returns to the
 caller, on return and when the method fails, so the caller sees what they
@@ -3367,6 +3373,11 @@ order:
 2. locals, innermost scope first and in reverse binding order within a scope;
 3. a collection's elements in index order, then the collection's own storage;
 4. a record's or an enum payload's fields in reverse declaration order.
+
+A temporary that a block creates without naming it, such as the value of
+`issue(1)` in `scope { issue(1).id }`, ends with the block: it is released
+after the block's locals and before the statement that used the block moves
+on. Only the block's result leaves it.
 
 An actor's terminal sequence is §9 item 9. This order is observable, because a
 `close` body may run user code, and a failing `close` does not stop the

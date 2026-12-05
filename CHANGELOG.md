@@ -18,6 +18,19 @@
   admits floats.
 - Integer-only expressions such as `1 << 3`, `7 % 2` and `~3` require an
   explicit cast in a float context.
+- A `var self` method's deferred actions run before its receiver returns to
+  the caller, so the caller sees what they write, on return and when the
+  method fails. With
+  `impl Point { fn bump(var self) -> i64 { defer { self.x = self.x + 100; } self.x } }`,
+  two calls of `p.bump()` on `Point { x: 1, y: 2 }` leave `p.x` at `201`,
+  where it stayed `1`: a deferred write to `self` was dropped before. A
+  defer that only cleans up `self` and should not reach the caller belongs
+  in the caller.
+- A temporary created inside a `scope` body or a block ends when the block
+  does, after its bindings and before the statement that used the block moves
+  on. After `let n = scope { issue(1).id }; println(n);` the value from
+  `issue(1)` is released before the `println`, where it was released at the
+  function's exit.
 
 ### Language and tooling
 
@@ -27,10 +40,13 @@
   same inferred type. When only arithmetic or comparisons constrain the
   width, the binding takes the widest peer width.
 - `math.fmod(x, y)` returns the float remainder of `x / y`.
-- A deferred action that reads a resource moved later in its scope is
-  refused: a fault after the move runs the action before the value is
-  assigned again. A deferred action that assigns an actor field restores it
-  whether the exit came before or after the field moved.
+- A deferred action that reads a value moved later in its scope is refused
+  when a step that can fail runs while the value is out, before it is
+  assigned again: the failure would run the action on the empty value. A
+  move followed straight away by its refill, with nothing between them that
+  can fail, stays valid. The refusal points at the step that can fail. A
+  deferred action that assigns an actor field restores it whether the exit
+  came before or after the field moved.
 - An actor state field that is empty on some paths and full on others where
   a branch, `match` or loop joins is refused at the join, instead of failing
   inside the compiler, including a join inside a deferred action. A
@@ -42,14 +58,24 @@
   that recovers, a later use of the value is refused, including a read
   through one of the actor's own methods. Preparing the refill value before
   the move keeps such code valid.
-- A `match` that binds a payload by value takes its scrutinee whole, so a
-  second `match` that binds it again reports a use of a moved value instead
-  of failing inside the compiler.
+- A `match` or `while let` on a local holding an enum or a resource takes
+  it whole, whatever its arms bind, so a later use of the local reports a
+  use of a moved value, with a hint naming the `match`, instead of failing
+  inside the compiler.
+- A local or field that a recovered `scope` or a deferred action can leave
+  empty in one loop iteration is refused where the next iteration uses it,
+  instead of failing inside the compiler.
+- A generic function that reads a value twice is refused in an
+  instantiation whose type has no copy, naming that type, instead of
+  failing inside the compiler.
 - Deferred actions can loop with `for` and `while` and call `var self`
-  methods on locals and fields, including a field inside a resource. A
-  `var self` method's deferred actions run before its receiver returns to
-  the caller, so the caller sees what they write, on return and when the
-  method fails.
+  methods on locals and fields, including a field inside a resource.
+- A `var self` method can be called on a collection element, as in
+  `points[0].bump()`; the updated element is written back, and a failing
+  call leaves the collection as it was.
+- An actor can read one element of a tuple state field that holds a
+  resource, as in `pair.1`, and can change one state field while a loop or
+  binding borrows an element of another.
 - An actor state field of type `Option`, `Vec` or tuple can move into a
   `consume` parameter, a literal, a `move` closure, a spawned actor, a
   message or a forked task, including while a sibling field is borrowed.

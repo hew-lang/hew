@@ -764,22 +764,20 @@ fn build_semantic_lsp_diagnostics(
                 None,
             );
         }
-        let (code, message, span) = error.source_refusal().map_or_else(
-            || ("E_SIR_VERIFY", error.to_string(), 0..0),
-            |(code, message, span)| (code, message.to_string(), span),
-        );
-        insert_diagnostic(
-            &mut diagnostics_by_uri,
-            root_uri.clone(),
-            Diagnostic {
-                range: super::span_to_range(root_source, root_line_offsets, &span),
-                severity: Some(DiagnosticSeverity::ERROR),
-                code: Some(NumberOrString::String(code.to_string())),
-                source: Some("hew-sir".to_string()),
-                message,
-                ..Default::default()
-            },
-        );
+        for (code, message, span) in error.coded_diagnostics() {
+            insert_diagnostic(
+                &mut diagnostics_by_uri,
+                root_uri.clone(),
+                Diagnostic {
+                    range: super::span_to_range(root_source, root_line_offsets, &span),
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    code: Some(NumberOrString::String(code.to_string())),
+                    source: Some("hew-sir".to_string()),
+                    message,
+                    ..Default::default()
+                },
+            );
+        }
     }
 
     diagnostics_by_uri

@@ -197,6 +197,19 @@ fn render_session_error(
                 sources.root().1,
             )
         }
+        hew_compile::SessionError::Refusals(refusals) => {
+            for refusal in &refusals {
+                diagnostic::render_coded_error(
+                    DiagChannel::User,
+                    refusal.kind.code(),
+                    &refusal.message,
+                    Some(&refusal.span),
+                    sources.root().0,
+                    sources.root().1,
+                );
+            }
+            DiagChannel::User
+        }
         hew_compile::SessionError::Selection(message) => {
             emit_semantic_error("E_SOURCE_SELECTION", &message, DiagChannel::User)
         }

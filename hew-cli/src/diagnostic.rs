@@ -250,7 +250,20 @@ pub(crate) fn render_lowering_error(
         SirLoweringError::Ownership { kind, .. } => (DiagChannel::User, kind.code()),
         SirLoweringError::Limit(_) => (DiagChannel::Limitation, "E_LIMIT_SPECIALIZATION"),
     };
-    let message = error.message();
+    render_coded_error(channel, code, error.message(), span, source, filename);
+    channel
+}
+
+/// Render one coded error at `span` in the root source, or as a plain line
+/// when it has no span there.
+pub(crate) fn render_coded_error(
+    channel: hew_types::error::DiagChannel,
+    code: &str,
+    message: &str,
+    span: Option<&Range<usize>>,
+    source: &str,
+    filename: &str,
+) {
     let prefix = channel.prefix();
     if let Some(span) = span {
         if span.start < source.len() {
@@ -271,7 +284,7 @@ pub(crate) fn render_lowering_error(
                     &[],
                 );
             }
-            return channel;
+            return;
         }
     }
     if crate::diagnostic_json::json_output_active() {
@@ -281,7 +294,6 @@ pub(crate) fn render_lowering_error(
     } else {
         emit_plain_diagnostic_line(&format!("{prefix}{code}: {message}"));
     }
-    channel
 }
 
 // ANSI colour helpers

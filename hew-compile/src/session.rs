@@ -409,6 +409,9 @@ pub enum SessionError {
     /// Source ownership obligations diagnosed by the semantic lifetime flow.
     Ownership(Vec<hew_sir::SirDiagnostic>),
     Selection(String),
+    /// The `E_OWN_*` refusals of root-file constructs, one per refused
+    /// callable, in source order.
+    Refusals(Vec<SourceRefusal>),
     Lowering {
         callable: Option<hew_sir::CallableId>,
         error: hew_sir::SirLoweringError,
@@ -419,18 +422,26 @@ pub enum SessionError {
     },
 }
 
+/// An `E_OWN_*` refusal of one root-file construct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRefusal {
+    pub kind: hew_sir::SirOwnershipError,
+    pub message: String,
+    pub span: Range<usize>,
+}
+
 impl SessionError {
-    /// The `E_OWN_*` refusal of a root-file construct this error reports: its
-    /// code, its message and the construct's span.
+    /// The coded diagnostics an editor or sandbox reports for this error:
+    /// each refusal at its source step, or the whole failure as
+    /// `E_SIR_VERIFY` with no span.
     #[must_use]
-    pub fn source_refusal(&self) -> Option<(&'static str, &str, Range<usize>)> {
+    pub fn coded_diagnostics(self) -> Vec<(&'static str, String, Range<usize>)> {
         match self {
-            Self::Lowering {
-                error: hew_sir::SirLoweringError::Ownership { kind, message, .. },
-                span: Some(span),
-                ..
-            } => Some((kind.code(), message, span.clone())),
-            _ => None,
+            Self::Refusals(refusals) => refusals
+                .into_iter()
+                .map(|refusal| (refusal.kind.code(), refusal.message, refusal.span))
+                .collect(),
+            error => vec![("E_SIR_VERIFY", error.to_string(), 0..0)],
         }
     }
 
@@ -460,6 +471,15 @@ impl std::fmt::Display for SessionError {
                 write!(formatter, "SIR verification failed: {diagnostics:?}")
             }
             Self::Lowering { error, .. } => error.fmt(formatter),
+            Self::Refusals(refusals) => {
+                for (at, refusal) in refusals.iter().enumerate() {
+                    if at > 0 {
+                        formatter.write_str("; ")?;
+                    }
+                    write!(formatter, "{}: {}", refusal.kind.code(), refusal.message)?;
+                }
+                Ok(())
+            }
             Self::Selection(message) => formatter.write_str(message),
         }
     }
@@ -482,26 +502,44 @@ fn require_complete_semantics(
             span: None,
         });
     }
+    let mut refusals = Vec::new();
     for (callable, status) in &sir.callable_statuses {
-        if let hew_sir::SirLoweringStatus::Failed { reason, span } = status {
+        let hew_sir::SirLoweringStatus::Failed { reason, span } = status else {
+            continue;
+        };
+        // Each refused callable reports its source step; a compiler failure
+        // is reported alone, named by its emitted symbol.
+        if let (hew_sir::SirLoweringError::Ownership { kind, message, .. }, Some(span)) =
+            (reason, span)
+        {
+            refusals.push(SourceRefusal {
+                kind: *kind,
+                message: message.clone(),
+                span: span.clone(),
+            });
+            continue;
+        }
+        let error = if matches!(reason, hew_sir::SirLoweringError::Ownership { .. }) {
+            reason.clone()
+        } else {
             let name = sir
                 .module
                 .callable(*callable)
                 .map_or("<unknown>", |item| item.symbol.as_str());
-            // An ownership refusal names its source step; the emitted
-            // symbol only helps diagnose a compiler failure.
-            let error = match reason {
-                hew_sir::SirLoweringError::Ownership { .. } => reason.clone(),
-                _ => reason
-                    .clone()
-                    .with_context(&format!("semantic lowering of `{name}`")),
-            };
-            return Err(SessionError::Lowering {
-                callable: Some(*callable),
-                error,
-                span: span.clone(),
-            });
-        }
+            reason
+                .clone()
+                .with_context(&format!("semantic lowering of `{name}`"))
+        };
+        return Err(SessionError::Lowering {
+            callable: Some(*callable),
+            error,
+            span: span.clone(),
+        });
+    }
+    if !refusals.is_empty() {
+        refusals.sort_by_key(|refusal| (refusal.span.start, refusal.span.end));
+        refusals.dedup();
+        return Err(SessionError::Refusals(refusals));
     }
     let body_index = sir.module.function_index();
     for callable in sir

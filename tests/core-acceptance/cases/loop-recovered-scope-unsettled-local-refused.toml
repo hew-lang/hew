@@ -1,6 +1,6 @@
 [[case]]
 id = "loop-recovered-scope-unsettled-local-refused"
-intent = "A recovered `scope` in a `for` loop that can fail after moving a local out, before refilling it, leaves the local empty on one path and full on the other; the next iteration's use is refused rather than compiled with a guess."
+intent = "A recovered `scope` in a `for` or `while` loop that can fail after moving a local out, before refilling it, leaves the local empty on one path and full on the other; each loop's next-iteration use is refused rather than compiled with a guess."
 source = "cases/loop-recovered-scope-unsettled-local-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -10,4 +10,10 @@ kind = "check"
 severity = "error"
 code = "E_OWN_UNSETTLED_LOCAL"
 line = 17
+column = 26
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_LOCAL"
+line = 32
 column = 26

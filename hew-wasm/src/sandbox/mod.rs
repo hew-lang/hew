@@ -574,7 +574,7 @@ fn compile_from_semantics(
                         .map(frontend_diagnostic),
                     );
                 }
-                error => diagnostics.push(semantic_diagnostic(&error)),
+                error => diagnostics.extend(semantic_diagnostics(error)),
             }
             return Ok((
                 CompileOutput {
@@ -640,23 +640,23 @@ fn compile_from_semantics(
 
 /// Render a semantic boundary failure the way the browser analysis surface
 /// does, so an editor and a run report the same thing.
-fn semantic_diagnostic(error: &hew_compile::SessionError) -> Diagnostic {
-    let (kind, message, span) = error.source_refusal().map_or_else(
-        || ("E_SIR_VERIFY", error.to_string(), 0..0),
-        |(code, message, span)| (code, message.to_string(), span),
-    );
-    Diagnostic {
-        severity: "error".to_string(),
-        phase: "sir".to_string(),
-        message,
-        span: DiagnosticSpan::from_span(&span),
-        start_offset: span.start,
-        end_offset: span.end,
-        kind: kind.to_string(),
-        notes: Vec::new(),
-        suggestions: Vec::new(),
-        source_module: None,
-    }
+fn semantic_diagnostics(error: hew_compile::SessionError) -> Vec<Diagnostic> {
+    error
+        .coded_diagnostics()
+        .into_iter()
+        .map(|(kind, message, span)| Diagnostic {
+            severity: "error".to_string(),
+            phase: "sir".to_string(),
+            message,
+            span: DiagnosticSpan::from_span(&span),
+            start_offset: span.start,
+            end_offset: span.end,
+            kind: kind.to_string(),
+            notes: Vec::new(),
+            suggestions: Vec::new(),
+            source_module: None,
+        })
+        .collect()
 }
 
 fn convert_parse_diagnostics(parse_errors: &[hew_parser::ParseError]) -> Vec<Diagnostic> {

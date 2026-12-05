@@ -76,6 +76,8 @@
 - An actor can read one element of a tuple state field that holds a
   resource, as in `pair.1`, and can change one state field while a loop or
   binding borrows an element of another.
+- Every ownership refusal in a program is reported, one for each function
+  it refuses, rather than only the first.
 - An actor state field of type `Option`, `Vec` or tuple can move into a
   `consume` parameter, a literal, a `move` closure, a spawned actor, a
   message or a forked task, including while a sibling field is borrowed.

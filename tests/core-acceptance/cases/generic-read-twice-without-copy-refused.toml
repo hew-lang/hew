@@ -1,6 +1,6 @@
 [[case]]
 id = "generic-read-twice-without-copy-refused"
-intent = "A generic body that reads a value twice compiles for an instantiation that can copy it, and is refused at the second read for an instantiation whose type has no copy."
+intent = "A generic body that reads a value twice compiles for an instantiation that can copy it, and is refused at the second read, in each such body, for an instantiation whose type has no copy."
 source = "cases/generic-read-twice-without-copy-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -11,3 +11,9 @@ severity = "error"
 code = "E_OWN_USE_AFTER_MOVE"
 line = 10
 column = 24
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_USE_AFTER_MOVE"
+line = 19
+column = 5

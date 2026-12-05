@@ -110,6 +110,27 @@ fn compound_and_index() {
     let over = narrow + LIMIT;
     let n: i32 = narrow + STEP;
     println(f"{over} {n}");
+    // In an `if` or `match` it takes the other values' type, in either order.
+    let first = if narrow > 0 { STEP } else { narrow };
+    let second = match narrow {
+        1 => narrow,
+        _ => STEP,
+    };
+    let third = match narrow {
+        5 => STEP,
+        _ => narrow,
+    };
+    let joined: i32 = first + second + third;
+    println(f"{joined}");
+}
+
+fn float_limits() {
+    // A float literal is rounded to its type; the usual spellings of the
+    // limits round to them.
+    let most: f32 = 3.40282347e38;
+    let least: f32 = 1.17549435e-38;
+    let widest: f64 = 1.7976931348623158e308;
+    println(f"{most == 3.4028235e38} {least > 0.0} {widest == 1.7976931348623157e308}");
 }
 
 fn exact_conversions() {
@@ -139,6 +160,7 @@ fn main() {
     char_and_bool();
     operand_widening();
     compound_and_index();
+    float_limits();
     exact_conversions();
     raw_bytes();
 }

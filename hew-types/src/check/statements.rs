@@ -597,9 +597,10 @@ impl Checker {
     /// inferred storage width rather than adopting one operand's width as if
     /// the assignment were a fresh direct write.
     /// `x op= v` applies to: every operator on an integer, arithmetic on a
-    /// float, `duration` and `instant`, `&= |= ^=` on `bool`, and `+=` alone
-    /// to join a `string` or `bytes`. Any other target has no compound
-    /// assignment.
+    /// float, `&= |= ^=` on `bool`, and `+=` alone to join a `string` or
+    /// `bytes`. A time value (`duration`, `instant`, `timestamp`) is checked
+    /// against its value by `check_time_compound`. Any other target has no
+    /// compound assignment.
     fn check_compound_operator(
         &mut self,
         op: hew_parser::ast::CompoundAssignOp,
@@ -617,36 +618,76 @@ impl Checker {
             Ty::Bool => matches!(op, Op::BitAnd | Op::BitOr | Op::BitXor),
             Ty::String | Ty::Bytes => op == Op::Add,
             ty if ty.is_integer() => true,
-            ty if ty.is_timestamp() => matches!(op, Op::Add | Op::Subtract),
             ty => {
                 arithmetic
-                    && (ty.is_numeric_literal()
-                        || ty.is_float()
-                        || self.is_numeric_parameter(ty)
-                        || ty.is_duration()
-                        || ty.is_instant())
+                    && (ty.is_numeric_literal() || ty.is_float() || self.is_numeric_parameter(ty))
             }
         };
         if admitted {
             return;
         }
-        let spelling = match op {
-            Op::Add => "+=",
-            Op::Subtract => "-=",
-            Op::Multiply => "*=",
-            Op::Divide => "/=",
-            Op::Modulo => "%=",
-            Op::BitAnd => "&=",
-            Op::BitOr => "|=",
-            Op::BitXor => "^=",
-            Op::Shl => "<<=",
-            Op::Shr => ">>=",
-        };
         self.report_error(
             TypeErrorKind::BinaryOperandTypes,
             span,
-            format!("cannot apply `{spelling}` to `{}`", resolved.user_facing()),
+            format!(
+                "cannot apply `{}=` to `{}`",
+                op.binary(),
+                resolved.user_facing()
+            ),
         );
+    }
+
+    /// `x op= v` on a `duration`, `instant` or `timestamp` stores `x op v`
+    /// in `x`: the operation must apply to the two types, as it does in the
+    /// binary form, and give back the target's type.
+    fn check_time_compound(
+        &mut self,
+        op: hew_parser::ast::CompoundAssignOp,
+        target_ty: &Ty,
+        value: &Spanned<Expr>,
+        span: &Span,
+    ) {
+        let value_ty = self.synthesize(&value.0, &value.1);
+        let value_ty = self.normalize_for_use(&value_ty);
+        if matches!(value_ty, Ty::Error) {
+            return;
+        }
+        let binary = op.binary();
+        if target_ty.is_duration()
+            && matches!(
+                binary,
+                hew_parser::ast::BinaryOp::Multiply | hew_parser::ast::BinaryOp::Divide
+            )
+            && !self.settle_duration_count(binary, &value.1, &value_ty)
+        {
+            return;
+        }
+        match super::expressions::synthesize::duration_arithmetic_result(
+            binary, target_ty, &value_ty,
+        ) {
+            Some(result) if result == *target_ty => {}
+            Some(result) => self.report_error(
+                TypeErrorKind::BinaryOperandTypes,
+                span,
+                format!(
+                    "cannot apply `{binary}=` to `{}` and `{}`: `{} {binary} {}` is `{}`",
+                    target_ty.user_facing(),
+                    value_ty.user_facing(),
+                    target_ty.user_facing(),
+                    value_ty.user_facing(),
+                    result.user_facing()
+                ),
+            ),
+            None => self.report_error(
+                TypeErrorKind::BinaryOperandTypes,
+                span,
+                format!(
+                    "cannot apply `{binary}=` to `{}` and `{}`",
+                    target_ty.user_facing(),
+                    value_ty.user_facing()
+                ),
+            ),
+        }
     }
 
     fn stream_source_actor_handler(&mut self, iterable: &Expr) -> Option<crate::DefId> {
@@ -1814,12 +1855,15 @@ impl Checker {
                         self.env.mark_written(name);
                     }
                 }
-                if let Some(op) = op {
-                    self.check_compound_operator(*op, &target_ty, span);
-                }
                 let resolved_target = self.subst.resolve(&target_ty);
-                if op.is_some() && resolved_target.is_timestamp() {
-                    self.check_against(&value.0, &value.1, &Ty::Duration);
+                let time_target = resolved_target.is_duration()
+                    || resolved_target.is_instant()
+                    || resolved_target.is_timestamp();
+                if let Some(op) = (*op).filter(|_| !time_target) {
+                    self.check_compound_operator(op, &target_ty, span);
+                }
+                if let (Some(op), true) = (*op, time_target) {
+                    self.check_time_compound(op, &resolved_target, value, span);
                 } else if op.is_some()
                     && resolved_target.is_numeric()
                     && !resolved_target.is_numeric_literal()

@@ -410,7 +410,7 @@ impl Checker {
         match td.kind {
             // An enum with no variants is uninhabited.
             TypeDefKind::Enum => Some(Vec::new()),
-            TypeDefKind::Struct | TypeDefKind::Record if !td.field_order.is_empty() => {
+            TypeDefKind::Struct | TypeDefKind::Record => {
                 let args = match &ty {
                     Ty::Named { args, .. } => args.clone(),
                     _ => Vec::new(),

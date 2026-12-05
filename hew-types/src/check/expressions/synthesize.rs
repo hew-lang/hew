@@ -2154,49 +2154,19 @@ impl Checker {
         right: &Ty,
         span: &Span,
     ) -> Ty {
-        match (left, right, op) {
-            // duration +/- duration → duration, duration % duration → duration
-            (Ty::Duration, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Modulo) => {
-                Ty::Duration
-            }
-            // duration * int → duration, int * duration → duration
-            (Ty::Duration, r, BinaryOp::Multiply) if r.is_integer() => Ty::Duration,
-            (l, Ty::Duration, BinaryOp::Multiply) if l.is_integer() => Ty::Duration,
-            // duration / int → duration
-            (Ty::Duration, r, BinaryOp::Divide) if r.is_integer() => Ty::Duration,
-            // duration / duration → i64 (ratio)
-            (Ty::Duration, Ty::Duration, BinaryOp::Divide) => Ty::I64,
-            // A wall-clock moment is advanced only by a duration. Its
-            // difference is checked against the existing duration range.
-            (l, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract) if l.is_timestamp() => {
-                left.clone()
-            }
-            (Ty::Duration, r, BinaryOp::Add) if r.is_timestamp() => right.clone(),
-            (l, r, BinaryOp::Subtract) if l.is_timestamp() && r.is_timestamp() => Ty::Duration,
-            // instant + duration → instant (advance a point in time by a duration)
-            (l, Ty::Duration, BinaryOp::Add) if l.is_instant() => left.clone(),
-            // duration + instant → instant (commutative: duration + instant)
-            (Ty::Duration, r, BinaryOp::Add) if r.is_instant() => right.clone(),
-            // instant - duration → instant (rewind a point in time by a duration)
-            (l, Ty::Duration, BinaryOp::Subtract) if l.is_instant() => left.clone(),
-            // instant - instant → duration (the elapsed gap between two points;
-            // both instants canonicalise to i64 nanos, the difference is a
-            // signed nanosecond duration). Not commutative — `duration - instant`
-            // is meaningless and stays on the error arm below.
-            (l, r, BinaryOp::Subtract) if l.is_instant() && r.is_instant() => Ty::Duration,
-            _ => {
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
-                    span,
-                    format!(
-                        "cannot apply `{op}` to `{}` and `{}`",
-                        left.user_facing(),
-                        right.user_facing()
-                    ),
-                );
-                Ty::Error
-            }
+        if let Some(ty) = duration_arithmetic_result(op, left, right) {
+            return ty;
         }
+        self.report_error(
+            TypeErrorKind::InvalidOperation,
+            span,
+            format!(
+                "cannot apply `{op}` to `{}` and `{}`",
+                left.user_facing(),
+                right.user_facing()
+            ),
+        );
+        Ty::Error
     }
 
     /// Check if an expression is typically used for side effects (not for its return value).
@@ -2286,4 +2256,38 @@ impl Checker {
 
         Ty::Bool
     }
+}
+
+/// The result of `left op right` when either side is a `duration`, an
+/// `instant` or a `timestamp`, or `None` when the operation does not apply.
+pub(in crate::check) fn duration_arithmetic_result(
+    op: BinaryOp,
+    left: &Ty,
+    right: &Ty,
+) -> Option<Ty> {
+    Some(match (left, right, op) {
+        // duration +/- duration → duration, duration % duration → duration
+        (Ty::Duration, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Modulo) => {
+            Ty::Duration
+        }
+        // duration * int → duration, int * duration → duration
+        (Ty::Duration, r, BinaryOp::Multiply) if r.is_integer() => Ty::Duration,
+        (l, Ty::Duration, BinaryOp::Multiply) if l.is_integer() => Ty::Duration,
+        // duration / int → duration
+        (Ty::Duration, r, BinaryOp::Divide) if r.is_integer() => Ty::Duration,
+        // duration / duration → i64 (ratio)
+        (Ty::Duration, Ty::Duration, BinaryOp::Divide) => Ty::I64,
+        // A wall-clock moment is advanced only by a duration. Its
+        // difference is checked against the existing duration range.
+        (l, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract) if l.is_timestamp() => left.clone(),
+        (Ty::Duration, r, BinaryOp::Add) if r.is_timestamp() => right.clone(),
+        (l, r, BinaryOp::Subtract) if l.is_timestamp() && r.is_timestamp() => Ty::Duration,
+        // instant +/- duration → instant, duration + instant → instant
+        (l, Ty::Duration, BinaryOp::Add | BinaryOp::Subtract) if l.is_instant() => left.clone(),
+        (Ty::Duration, r, BinaryOp::Add) if r.is_instant() => right.clone(),
+        // instant - instant → duration (the elapsed gap between two points).
+        // Not commutative: `duration - instant` has no meaning.
+        (l, r, BinaryOp::Subtract) if l.is_instant() && r.is_instant() => Ty::Duration,
+        _ => return None,
+    })
 }

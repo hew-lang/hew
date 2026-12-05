@@ -690,8 +690,14 @@ impl TraitRegistry {
             // Tuple: marker holds if ALL elements have it
             Ty::Tuple(elems) => elems.iter().all(|e| visiting.query(e, marker)),
 
-            // Array: marker holds if element has it
-            Ty::Array(inner, _) => visiting.query(inner, marker),
+            // Array: marker holds if element has it. A fixed array has no
+            // `==` and no ordering; its elements are compared one by one.
+            Ty::Array(inner, _) => {
+                !matches!(
+                    marker,
+                    MarkerTrait::Eq | MarkerTrait::Ord | MarkerTrait::PartialOrd
+                ) && visiting.query(inner, marker)
+            }
 
             // Slice: like array but NOT Copy (unsized)
             Ty::Slice(elem) => {
@@ -769,12 +775,15 @@ impl TraitRegistry {
                 }
                 // Built-in generic collections: Send/Clone/Debug if elements are,
                 // but NOT Copy or Frozen (heap-allocated, mutable)
+                // `==` compares a `Vec` element by element; a `HashMap` and a
+                // `HashSet` have no `==`.
                 if builtin.is_some_and(BuiltinType::is_collection) {
                     return match marker {
                         MarkerTrait::Copy
                         | MarkerTrait::Frozen
                         | MarkerTrait::Ord
                         | MarkerTrait::PartialOrd => false,
+                        MarkerTrait::Eq if builtin != Some(BuiltinType::Vec) => false,
                         _ => args.iter().all(|a| visiting.query(a, marker)),
                     };
                 }

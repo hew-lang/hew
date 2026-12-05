@@ -16,6 +16,8 @@ fn classify(value: Option<i64>) -> string {
     }
 }
 
+type Marker {}
+
 fn main() {
     let found: Option<i64> = .Some(5);
     let missing: Option<i64> = .None;
@@ -58,4 +60,14 @@ fn main() {
     if let .Some(_inner) = found {}
     while let .Some(_item) = next(queue, 9) {}
     println("empty bodies");
+
+    // A record with no fields has one value, which either form covers.
+    let marker = Marker {};
+    let named = match marker {
+        Marker {} => "marker",
+    };
+    let rest = match marker {
+        Marker { .. } => "rest",
+    };
+    println(f"{named} {rest}");
 }

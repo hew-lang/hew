@@ -797,6 +797,10 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "collection_value_semantics",
         source_rel: "tests/core-acceptance/cases/collection-value-semantics.hew",
     },
+    ParityCase {
+        test_name: "time_compound_assignment",
+        source_rel: "tests/core-acceptance/cases/time-compound-assignment.hew",
+    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[
@@ -3238,10 +3242,11 @@ fn main() {
 }
 
 /// The sandbox refuses the programs native refuses in the reject cases for
-/// late-settled range bounds and lexical refusals, at the same places and with
-/// no bytecode, rather than reaching SIR verification.
+/// late-settled range bounds, lexical refusals and operator refusals, with the
+/// same number of errors and no bytecode, rather than reaching SIR
+/// verification or printing a wrong answer.
 #[test]
-fn sandbox_refuses_late_range_bounds_and_lexical_mistakes() {
+fn sandbox_refuses_late_range_bounds_lexical_mistakes_and_operators() {
     for (source, source_text, kind, count) in [
         (
             "range-bound-settled-late.hew",
@@ -3254,6 +3259,12 @@ fn sandbox_refuses_late_range_bounds_and_lexical_mistakes() {
             include_str!("../../tests/core-acceptance/cases/lexical-refusals.hew"),
             "",
             3,
+        ),
+        (
+            "operator-refusals.hew",
+            include_str!("../../tests/core-acceptance/cases/operator-refusals.hew"),
+            "",
+            11,
         ),
     ] {
         let refused = compile_to_sandbox_bytecode_with_inputs(

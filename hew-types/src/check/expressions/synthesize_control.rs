@@ -1896,6 +1896,20 @@ impl Checker {
                     || left_resolved.is_timestamp()
                     || right_resolved.is_timestamp()
                 {
+                    let scaled = if right_resolved.is_duration() && op == BinaryOp::Multiply {
+                        Some((left.span(), &left_ty))
+                    } else if left_resolved.is_duration()
+                        && matches!(op, BinaryOp::Multiply | BinaryOp::Divide)
+                    {
+                        Some((&right.1, &right_ty))
+                    } else {
+                        None
+                    };
+                    if let Some((span, count)) = scaled {
+                        if !self.settle_duration_count(op, span, count) {
+                            return Ty::Error;
+                        }
+                    }
                     return self.check_duration_arithmetic(
                         op,
                         &left_resolved,
@@ -2104,7 +2118,6 @@ impl Checker {
                         self.reject_record_comparison(
                             op,
                             &left_resolved,
-                            &right_resolved,
                             left.span(),
                             &right.1,
                             expr_span,

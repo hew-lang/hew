@@ -925,7 +925,7 @@ impl LowerCtx<'_> {
                 target.1.clone(),
             );
             let updated = self.make_expr(
-                HirExprKind::binary(read, Self::compound_assign_binary_op(op), replacement),
+                HirExprKind::binary(read, op.binary(), replacement),
                 value_ty.clone(),
                 IntentKind::Read,
                 span.clone(),
@@ -1027,7 +1027,7 @@ impl LowerCtx<'_> {
         value: &Spanned<Expr>,
         span: &Span,
     ) -> HirStmtKind {
-        let binary_op = Self::compound_assign_binary_op(op);
+        let binary_op = op.binary();
         let mut target_read = self.lower_expr(target, IntentKind::Read);
         let rhs = self.lower_expr(value, IntentKind::Read);
         let mut target_write = self.lower_expr(target, IntentKind::Modify);
@@ -1111,21 +1111,6 @@ impl LowerCtx<'_> {
                 self.capture_compound_place_indices(read, write, prelude);
             }
             _ => {}
-        }
-    }
-
-    pub(super) fn compound_assign_binary_op(op: CompoundAssignOp) -> BinaryOp {
-        match op {
-            CompoundAssignOp::Add => BinaryOp::Add,
-            CompoundAssignOp::Subtract => BinaryOp::Subtract,
-            CompoundAssignOp::Multiply => BinaryOp::Multiply,
-            CompoundAssignOp::Divide => BinaryOp::Divide,
-            CompoundAssignOp::Modulo => BinaryOp::Modulo,
-            CompoundAssignOp::BitAnd => BinaryOp::BitAnd,
-            CompoundAssignOp::BitOr => BinaryOp::BitOr,
-            CompoundAssignOp::BitXor => BinaryOp::BitXor,
-            CompoundAssignOp::Shl => BinaryOp::Shl,
-            CompoundAssignOp::Shr => BinaryOp::Shr,
         }
     }
 

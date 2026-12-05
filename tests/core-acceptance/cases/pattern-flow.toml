@@ -1,10 +1,10 @@
 [[case]]
 id = "pattern-flow"
-intent = "An `if let` without `else` runs only on a match, a failed guard moves on to the next arm, `while let` evaluates its scrutinee before every iteration and stops at the first miss, and pattern bindings are visible only in the guarded block."
+intent = "An `if let` without `else` runs only on a match, a failed guard moves on to the next arm, `while let` evaluates its scrutinee before every iteration and stops at the first miss, pattern bindings are visible only in the guarded block, and `Marker {}` or `Marker { .. }` alone covers a record with no fields."
 source = "cases/pattern-flow.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "found 5\n10 0\nnegative\neven\nodd\nnone\ncheck 0\nitem 10\ncheck 1\nitem 20\ncheck 2\ninner 5\ncheck 9\nempty bodies\n"
+stdout = "found 5\n10 0\nnegative\neven\nodd\nnone\ncheck 0\nitem 10\ncheck 1\nitem 20\ncheck 2\ninner 5\ncheck 9\nempty bodies\nmarker rest\n"
 exit = 0

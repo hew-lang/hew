@@ -1,0 +1,73 @@
+[[case]]
+id = "operator-refusals"
+intent = "Ordering on a Vec, fixed array or bytes, `==` on a value holding a fixed array or a HashMap, a duration compound assignment whose result is not a duration, an unsigned duration count, a later narrower push into a Vec whose element an index fixed at i64, and a range over a closure's unannotated parameters are each refused once at the operator, with no internal error."
+source = "cases/operator-refusals.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 10
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 11
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 12
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 13
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 14
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 16
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_BINARY_OPERAND_TYPES"
+line = 18
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_BINARY_OPERAND_TYPES"
+line = 19
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_BINARY_OPERAND_TYPES"
+line = 21
+column = 17
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "Mismatch"
+line = 27
+column = 18
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InferenceFailed"
+line = 28
+column = 25

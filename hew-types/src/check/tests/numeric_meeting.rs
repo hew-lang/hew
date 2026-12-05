@@ -202,3 +202,105 @@ fn fixed_array_equality_refusal_says_what_to_do() {
         "{error:?}"
     );
 }
+
+#[test]
+fn equality_refusal_names_the_component_without_eq() {
+    for (source, component) in [
+        (
+            "fn main() { let a: [i64; 2] = [1, 2]; println((a, 1) == (a, 1)); }",
+            "[i64; 2]",
+        ),
+        (
+            "type R { cells: [i64; 2]; } fn main() { let a: [i64; 2] = [1, 2]; println(R { cells: a } == R { cells: a }); }",
+            "[i64; 2]",
+        ),
+        (
+            "fn main() { let m: HashMap<string, i64> = HashMap.new(); let o: Option<HashMap<string, i64>> = .Some(m); println(o == o); }",
+            "HashMap<string, i64>",
+        ),
+    ] {
+        let (error, _) = single_error(source);
+        assert!(
+            error
+                .suggestions
+                .iter()
+                .any(|hint| hint.contains(&format!("it holds a `{component}`"))),
+            "{source}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn ordering_is_refused_on_types_without_an_order() {
+    for source in [
+        "fn main() { let a = [1, 2]; println(a < a); }",
+        "fn main() { let a: [i64; 2] = [1, 2]; println(a >= a); }",
+        "fn main() { let a = b\"ab\"; println(a < a); }",
+        "fn main() { let m: HashSet<i64> = HashSet.new(); println(m < m); }",
+    ] {
+        let (error, _) = single_error(source);
+        assert!(
+            error.message.contains("has no ordering"),
+            "{source}: {error:?}"
+        );
+    }
+    assert_accepted(
+        "fn main() { println(\"a\" < \"b\"); println(false < true); println((1, 'a') < (1, 'b')); println(1s < 2s); }",
+    );
+}
+
+#[test]
+fn time_compound_assignment_follows_the_binary_operation() {
+    assert_accepted(
+        "fn main() { var d = 1s; let k: i32 = 2; d *= 2; d /= 2; d *= k; d %= 1s; var t = instant.now(); t += 5ms; t -= 1ms; println(d); println(t - t); }",
+    );
+    for (source, text) in [
+        ("fn main() { var d = 1s; d *= 2s; println(d); }", "d *= 2s"),
+        ("fn main() { var d = 1s; d /= 2s; println(d); }", "d /= 2s"),
+        (
+            "fn main() { var t = instant.now(); t *= 2; println(t - t); }",
+            "t *= 2",
+        ),
+        (
+            "fn main() { var d = 1s; let u: u8 = 2; d *= u; println(d); }",
+            "u",
+        ),
+    ] {
+        let (error, covered) = single_error(source);
+        assert_eq!(error.kind, TypeErrorKind::BinaryOperandTypes, "{source}");
+        assert_eq!(covered, text, "{source}");
+    }
+}
+
+#[test]
+fn an_ambiguous_closure_range_is_one_error() {
+    let (error, _) = single_error("fn main() { let f = |a, b| a..b; let _ = f; }");
+    assert_eq!(error.kind, TypeErrorKind::InferenceFailed, "{error:?}");
+}
+
+#[test]
+fn a_constant_joins_an_if_or_match_like_its_literal() {
+    assert_accepted(
+        "const SMALL: i64 = 7;
+         fn show(x: i32) { println(x); }
+         fn main() {
+             let a: i32 = 1;
+             show(if a > 0 { SMALL } else { a });
+             show(if a > 0 { a } else { SMALL });
+             show(match a { 5 => SMALL, _ => a });
+             show(match a { 5 => a, _ => SMALL });
+         }",
+    );
+}
+
+#[test]
+fn float_limits_round_to_the_type() {
+    assert_accepted(
+        "fn main() { let a: f32 = 3.40282347e38; let b: f32 = 1.17549435e-38; let c: f64 = 1.7976931348623158e308; println(a); println(b); println(c); }",
+    );
+    let (error, _) = single_error("fn main() { let a: f32 = 1.0e-39; println(a); }");
+    assert!(
+        error.message.contains("`1.0e-39`"),
+        "the value is spelled as a Hew literal: {error:?}"
+    );
+}

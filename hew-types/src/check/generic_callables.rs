@@ -61,7 +61,19 @@ impl Checker {
             ambiguous: Vec::new(),
         };
         super::lints::walk_expr(&body.0, &body.1, &mut uses);
-        for span in uses.ambiguous {
+        // The ambiguity error is the one diagnostic for such an operation; a
+        // range bound inside it is not checked again against the binder.
+        let ambiguous = uses.ambiguous;
+        let module = self.current_diagnostic_source_module();
+        self.deferred_range_bound_checks.retain(|check| {
+            check.source_module != module
+                || !check.bounds.iter().any(|(_, bound)| {
+                    ambiguous
+                        .iter()
+                        .any(|span| span.start <= bound.start && bound.end <= span.end)
+                })
+        });
+        for span in ambiguous {
             self.report_error_with_suggestions(
                 TypeErrorKind::InferenceFailed,
                 &span,

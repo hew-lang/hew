@@ -1191,6 +1191,25 @@ pub enum CompoundAssignOp {
     Shr,
 }
 
+impl CompoundAssignOp {
+    /// The binary operator `x op= v` applies: it stores `x op v` in `x`.
+    #[must_use]
+    pub fn binary(self) -> BinaryOp {
+        match self {
+            Self::Add => BinaryOp::Add,
+            Self::Subtract => BinaryOp::Subtract,
+            Self::Multiply => BinaryOp::Multiply,
+            Self::Divide => BinaryOp::Divide,
+            Self::Modulo => BinaryOp::Modulo,
+            Self::BitAnd => BinaryOp::BitAnd,
+            Self::BitOr => BinaryOp::BitOr,
+            Self::BitXor => BinaryOp::BitXor,
+            Self::Shl => BinaryOp::Shl,
+            Self::Shr => BinaryOp::Shr,
+        }
+    }
+}
+
 /// Radix of an integer literal for faithful round-trip formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IntRadix {

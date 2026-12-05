@@ -588,7 +588,7 @@ impl Checker {
                 }
             }
 
-            if result_ty.is_none() && super::super::branch_join::expr_needs_context(&arm.body.0) {
+            if result_ty.is_none() && self.expr_needs_context(&arm.body) {
                 let start = self.env.ownership_snapshot();
                 waiting.push((arm, self.env.suspend_scope(), start, guard_diverges));
                 continue;
@@ -755,7 +755,7 @@ impl Checker {
             }
             self.bind_pattern(&arm.binding.0, source_ty, false, &arm.binding.1);
             self.require_irrefutable_binding(&arm.binding, source_ty, "select");
-            if result_ty.is_none() && super::super::branch_join::expr_needs_context(&arm.body.0) {
+            if result_ty.is_none() && self.expr_needs_context(&arm.body) {
                 let start = self.env.ownership_snapshot();
                 waiting.push((arm, self.env.suspend_scope(), start));
                 continue;
